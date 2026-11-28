@@ -1806,6 +1806,8 @@ fn translate_step(
                     Mark::Var(v) | Mark::SensitiveVar(v) if v.starts_with("anvil_ds_") => has_dataset_mark = true,
                     Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {}
                     Mark::Secret(_) => has_secret_mark = true,
+                    // Already refused as `dynamic_helper` below; do not also report a redundant `url_path` reason.
+                    Mark::Unsupported(_) => {}
                     _ => has_unverifiable = true,
                 }
             }
