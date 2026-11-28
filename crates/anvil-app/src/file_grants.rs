@@ -969,8 +969,14 @@ impl FileGrants {
                 if let Some(ref sibling) = sibling_name {
                     if let Some(live_handle) = ds_owned_handle.take() {
                         match plan_folder.rollback_owned(sibling, live_handle, ds_backup.take()) {
-                            crate::no_follow::RollbackOutcome::Restored => {
+                            crate::no_follow::RollbackOutcome::Restored { quarantine_left } => {
                                 published.retain(|(role, _)| *role != PublishedRole::Dataset);
+                                if let Some((q_name, q_err)) = quarantine_left {
+                                    recovery.push_str(&format!(
+                                        "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                        display_name(Some(&q_name))
+                                    ));
+                                }
                             }
                             crate::no_follow::RollbackOutcome::Skipped { backup_name, quarantine_left } => {
                                 if let Some(name) = backup_name {
@@ -986,11 +992,17 @@ impl FileGrants {
                                     ));
                                 }
                             }
-                            crate::no_follow::RollbackOutcome::Failed { backup_name, err: restore_err } => {
+                            crate::no_follow::RollbackOutcome::Failed { backup_name, err: restore_err, quarantine_left } => {
                                 recovery = format!(
                                     "; dataset rollback failed ({restore_err}), previous dataset backup preserved at {}",
                                     display_name(Some(&backup_name))
                                 );
+                                if let Some((q_name, q_err)) = quarantine_left {
+                                    recovery.push_str(&format!(
+                                        "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                        display_name(Some(&q_name))
+                                    ));
+                                }
                             }
                         }
                     } else if let Some(backup) = ds_backup.take() {
@@ -1512,11 +1524,13 @@ impl PinnedOutput {
     pub fn rollback_owned(&self, live_handle: File, backup: Option<PinnedBackup<'_>>) -> PinnedRollback {
         let raw = backup.and_then(|mut b| b.backup.take());
         match self.dir.rollback_owned(&self.name, live_handle, raw) {
-            crate::no_follow::RollbackOutcome::Restored => PinnedRollback::Restored,
+            crate::no_follow::RollbackOutcome::Restored { quarantine_left } => PinnedRollback::Restored { quarantine_left },
             crate::no_follow::RollbackOutcome::Skipped { backup_name, quarantine_left } => {
                 PinnedRollback::Skipped { backup_name, quarantine_left }
             }
-            crate::no_follow::RollbackOutcome::Failed { backup_name, err } => PinnedRollback::Failed { backup_name, err },
+            crate::no_follow::RollbackOutcome::Failed { backup_name, err, quarantine_left } => {
+                PinnedRollback::Failed { backup_name, err, quarantine_left }
+            }
         }
     }
 
@@ -1558,9 +1572,9 @@ impl PinnedOutput {
 
 /// Outcome of [`PinnedOutput::rollback_owned`].
 pub enum PinnedRollback {
-    Restored,
+    Restored { quarantine_left: Option<(OsString, std::io::Error)> },
     Skipped { backup_name: Option<OsString>, quarantine_left: Option<(OsString, std::io::Error)> },
-    Failed { backup_name: OsString, err: std::io::Error },
+    Failed { backup_name: OsString, err: std::io::Error, quarantine_left: Option<(OsString, std::io::Error)> },
 }
 
 /// A backup of a pre-existing file at a [`PinnedOutput`] destination that

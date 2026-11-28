@@ -353,8 +353,15 @@ pub fn export_jmx(
                     let (ds_path, ds_pin) = find_pinned("the dataset file");
                     if let Some(live_handle) = dataset_live_handle.take() {
                         match ds_pin.rollback_owned(live_handle, dataset_backup.take()) {
-                            anvil_app::file_grants::PinnedRollback::Restored => {
+                            anvil_app::file_grants::PinnedRollback::Restored { quarantine_left } => {
                                 published.retain(|p| p != &ds_note);
+                                if let Some((q_name, q_err)) = quarantine_left {
+                                    let q_path = ds_path.parent().map(|p| p.join(&q_name)).unwrap_or_else(|| PathBuf::from(&q_name));
+                                    recovery.push_str(&format!(
+                                        "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                        q_path.display()
+                                    ));
+                                }
                             }
                             anvil_app::file_grants::PinnedRollback::Skipped { backup_name, quarantine_left } => {
                                 if let Some(name) = backup_name {
@@ -372,13 +379,20 @@ pub fn export_jmx(
                                     ));
                                 }
                             }
-                            anvil_app::file_grants::PinnedRollback::Failed { backup_name, err: restore_err } => {
+                            anvil_app::file_grants::PinnedRollback::Failed { backup_name, err: restore_err, quarantine_left } => {
                                 let backup_path =
                                     ds_path.parent().map(|p| p.join(&backup_name)).unwrap_or_else(|| PathBuf::from(&backup_name));
                                 recovery = format!(
                                     "; dataset rollback failed ({restore_err}), previous dataset backup preserved at {}",
                                     backup_path.display()
                                 );
+                                if let Some((q_name, q_err)) = quarantine_left {
+                                    let q_path = ds_path.parent().map(|p| p.join(&q_name)).unwrap_or_else(|| PathBuf::from(&q_name));
+                                    recovery.push_str(&format!(
+                                        "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                        q_path.display()
+                                    ));
+                                }
                             }
                         }
                     } else if let Some(backup) = dataset_backup.take()

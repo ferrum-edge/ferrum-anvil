@@ -1151,13 +1151,48 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     bad_hdr_val.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_bhv, c_bhv) = step(bad_hdr_val);
     let fx_bhv = Fx::new(iterations(1, 1), vec![(id_bhv, c_bhv, "bad-hdr-val")], None);
-    let err_bhv = export_jmx(&fx_bhv.plan, &fx_bhv.ctx(), &ExportOptions::default()).unwrap_err();
-    assert_eq!(err_bhv.reasons.iter().map(|r| r.code.as_str()).collect::<Vec<_>>(), ["auth"]);
+    let err_bhv = fx_bhv.export(&ExportOptions::default()).unwrap_err();
+    assert_eq!(err_bhv.reasons.iter().map(|r| r.code).collect::<Vec<_>>(), ["auth"]);
     assert!(
         err_bhv.reasons.iter().all(|r| !r.message.contains("top-secret-token")),
         "header API key value must never appear in diagnostics: {:?}",
         err_bhv.reasons
     );
+
+    // Non-ASCII header API key values are refused without leaking the credential
+    // because JMeter's HttpClient 4 serializer would alter them on the wire.
+    let mut non_ascii_hdr = RequestSpec::http("GET", "http://example.test/items");
+    non_ascii_hdr.auth =
+        AuthConfig::ApiKey { name: "X-Api-Key".into(), value: SensitiveValue::template("secret-tökén"), location: KeyLocation::Header };
+    non_ascii_hdr.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_nah, c_nah) = step(non_ascii_hdr);
+    let fx_nah = Fx::new(iterations(1, 1), vec![(id_nah, c_nah, "non-ascii-hdr")], None);
+    let err_nah = fx_nah.export(&ExportOptions::default()).unwrap_err();
+    assert_eq!(err_nah.reasons.iter().map(|r| r.code).collect::<Vec<_>>(), ["auth"]);
+    assert!(
+        err_nah.reasons.iter().all(|r| !r.message.contains("tökén")),
+        "non-ASCII header API key value must never appear in diagnostics: {:?}",
+        err_nah.reasons
+    );
+
+    // Runtime markers must not suppress validation of adjacent literal fragments
+    // or dataset cells in the same header API key value.
+    let mut runtime_lit_hdr = RequestSpec::http("GET", "http://example.test/items");
+    runtime_lit_hdr.auth = AuthConfig::ApiKey {
+        name: "X-Api-Key".into(),
+        value: SensitiveValue::template("{{$guid}}\r\nInjected: 1"),
+        location: KeyLocation::Header,
+    };
+    runtime_lit_hdr.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_rlh, c_rlh) = step(runtime_lit_hdr);
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_rlh, c_rlh, "runtime-lit-hdr")], None)), ["auth"]);
+
+    let mut ds_non_ascii_hdr = RequestSpec::http("GET", "http://example.test/items");
+    ds_non_ascii_hdr.auth =
+        AuthConfig::ApiKey { name: "X-Api-Key".into(), value: SensitiveValue::template("prefix-{{tok}}"), location: KeyLocation::Header };
+    ds_non_ascii_hdr.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_dnh, c_dnh) = step(ds_non_ascii_hdr);
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_dnh, c_dnh, "ds-non-ascii-hdr")], Some(dataset("tok\ncafé\n")))), ["auth"]);
 
     // Dataset column names containing line breaks are refused because JMeter's
     // CSV Data Set skips a single physical line for the header.

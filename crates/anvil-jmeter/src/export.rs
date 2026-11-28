@@ -914,32 +914,46 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     }
     for (rq_name, header_name, marked_val) in &t.header_secret_checks {
         let parts = t.markers.split(marked_val);
-        let mut resolved = Zeroizing::new(String::new());
-        let mut all_local = true;
+        let mut invalid = false;
         for part in parts {
             match part {
-                Part::Lit(lit) => resolved.push_str(lit),
-                Part::Mark(mi) => match t.markers.list[mi] {
-                    Mark::Secret(idx) => match secret_value_for_check(idx) {
-                        Some(val) => resolved.push_str(&val),
-                        None => {
-                            all_local = false;
-                            break;
-                        }
-                    },
-                    _ => {
-                        all_local = false;
+                Part::Lit(lit) => {
+                    if !is_valid_ascii_header_value(lit) {
+                        invalid = true;
                         break;
                     }
+                }
+                Part::Mark(mi) => match t.markers.list[mi] {
+                    Mark::Secret(idx) => {
+                        if let Some(val) = secret_value_for_check(idx)
+                            && !is_valid_ascii_header_value(&val)
+                        {
+                            invalid = true;
+                            break;
+                        }
+                    }
+                    Mark::Column(col_idx) => {
+                        if let Some(ds) = dataset
+                            && ds
+                                .rows
+                                .iter()
+                                .filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref()))
+                                .any(|cell| !is_valid_ascii_header_value(cell))
+                        {
+                            invalid = true;
+                            break;
+                        }
+                    }
+                    _ => {}
                 },
             }
         }
-        if all_local && http::HeaderValue::from_str(&resolved).is_err() {
+        if invalid {
             post_reasons.push(reason(
                 Some(rq_name),
                 "auth",
                 format!(
-                    "the API key header '{header_name}' has a value that is not a valid HTTP header value (it holds a line break or control character)"
+                    "the API key header '{header_name}' has a value that is not a valid ASCII HTTP header value (it holds a line break, control character, or non-ASCII character that JMeter would alter on the wire)"
                 ),
             ));
         }
@@ -1867,12 +1881,12 @@ fn translate_step(
                 Ok(v) => match location {
                     KeyLocation::Header => {
                         if !t.markers.has_marks(&v) {
-                            if http::HeaderValue::from_str(&v).is_err() {
+                            if !is_valid_ascii_header_value(&v) {
                                 rs.push(reason(
                                     rq,
                                     "auth",
                                     format!(
-                                        "the API key header '{key}' has a value that is not a valid HTTP header value (it holds a line break or control character)"
+                                        "the API key header '{key}' has a value that is not a valid ASCII HTTP header value (it holds a line break, control character, or non-ASCII character that JMeter would alter on the wire)"
                                     ),
                                 ));
                             }
@@ -3203,6 +3217,12 @@ fn host_header_rewritten_by_hc4(raw: &str, scheme: &str, target_port: u16) -> bo
         None => target_port != default_port,
         Some(p) => p == default_port,
     }
+}
+
+/// Native `http::HeaderValue` validity restricted to ASCII because JMeter's
+/// HttpClient 4 header serializer truncates non-ASCII `char`s to low bytes.
+fn is_valid_ascii_header_value(s: &str) -> bool {
+    s.is_ascii() && http::HeaderValue::from_str(s).is_ok()
 }
 
 /// The dataset as CSV: a header row of the column names, every cell quoted.
