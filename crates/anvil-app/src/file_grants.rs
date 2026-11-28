@@ -956,11 +956,12 @@ impl FileGrants {
                                 }
                             }
                             crate::no_follow::RollbackOutcome::Skipped { backup_name, quarantine_left } => {
+                                published.retain(|(role, _)| *role != PublishedRole::Dataset);
+                                recovery.push_str(
+                                    "; dataset rollback was skipped (entry missing, changed concurrently, or could not be quarantined)",
+                                );
                                 if let Some(name) = backup_name {
-                                    recovery.push_str(&format!(
-                                        "; rollback was skipped, previous dataset backup preserved at {}",
-                                        display_name(Some(&name))
-                                    ));
+                                    recovery.push_str(&format!(", previous dataset backup preserved at {}", display_name(Some(&name))));
                                 }
                                 if let Some((q_name, q_err)) = quarantine_left {
                                     recovery.push_str(&format!(
@@ -1079,11 +1080,12 @@ impl FileGrants {
                                     }
                                 }
                                 crate::no_follow::RollbackOutcome::Skipped { backup_name, quarantine_left } => {
+                                    published.retain(|(role, _)| *role != PublishedRole::Dataset);
+                                    recovery.push_str(
+                                        "; dataset rollback was skipped (entry missing, changed concurrently, or could not be quarantined)",
+                                    );
                                     if let Some(name) = backup_name {
-                                        recovery.push_str(&format!(
-                                            "; rollback was skipped, previous dataset backup preserved at {}",
-                                            display_name(Some(&name))
-                                        ));
+                                        recovery.push_str(&format!(", previous dataset backup preserved at {}", display_name(Some(&name))));
                                     }
                                     if let Some((q_name, q_err)) = quarantine_left {
                                         recovery.push_str(&format!(
@@ -1175,11 +1177,12 @@ impl FileGrants {
                                 }
                             }
                             crate::no_follow::RollbackOutcome::Skipped { backup_name, quarantine_left } => {
+                                published.retain(|(role, _)| *role != PublishedRole::Dataset);
+                                recovery.push_str(
+                                    "; dataset rollback was skipped (entry missing, changed concurrently, or could not be quarantined)",
+                                );
                                 if let Some(name) = backup_name {
-                                    recovery.push_str(&format!(
-                                        "; dataset entry changed concurrently so rollback was skipped, previous dataset backup preserved at {}",
-                                        display_name(Some(&name))
-                                    ));
+                                    recovery.push_str(&format!(", previous dataset backup preserved at {}", display_name(Some(&name))));
                                 }
                                 if let Some((q_name, q_err)) = quarantine_left {
                                     recovery.push_str(&format!(

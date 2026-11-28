@@ -642,4 +642,13 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
         matches!(err_nested_url, JtlError::Invalid(ref msg) if msg.contains("unexpected nested element inside <java.net.URL>") && !msg.contains("secret_token")),
         "expected redacted Invalid for nested element inside <java.net.URL>, got {err_nested_url:?}"
     );
+
+    // A mismatched closing tag inside `<java.net.URL>` also never echoes raw
+    // URL text in the parser diagnostic.
+    let mismatched_url_xml = r#"<?xml version="1.0" encoding="UTF-8"?><testResults version="1.2"><httpSample t="12" ts="1700000000000" s="true" lb="get" rc="200"><java.net.URL>http://example.test/</secret_close></java.net.URL></httpSample></testResults>"#;
+    let err_mismatched_url = anvil_jmeter::import_jtl(Cursor::new(mismatched_url_xml.as_bytes()), &opts()).unwrap_err();
+    assert!(
+        matches!(err_mismatched_url, JtlError::Invalid(ref msg) if msg.contains("malformed XML inside <java.net.URL>") && !msg.contains("secret_close")),
+        "expected redacted Invalid for mismatched closing tag inside <java.net.URL>, got {err_mismatched_url:?}"
+    );
 }

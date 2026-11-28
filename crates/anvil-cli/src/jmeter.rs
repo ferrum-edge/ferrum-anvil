@@ -339,12 +339,15 @@ pub fn export_jmx(
                                 }
                             }
                             anvil_app::file_grants::PinnedRollback::Skipped { backup_name, quarantine_left } => {
+                                if let Some(ds_note) = dataset_published_note.take() {
+                                    published.retain(|p| p != &ds_note);
+                                }
+                                recovery.push_str(
+                                    "; dataset rollback was skipped (entry missing, changed concurrently, or could not be quarantined)",
+                                );
                                 if let Some(name) = backup_name {
                                     let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
-                                    recovery.push_str(&format!(
-                                        "; rollback was skipped, previous dataset backup preserved at {}",
-                                        backup_path.display()
-                                    ));
+                                    recovery.push_str(&format!(", previous dataset backup preserved at {}", backup_path.display()));
                                 }
                                 if let Some((q_name, q_err)) = quarantine_left {
                                     let q_path = ds_path.parent().map(|p| p.join(&q_name)).unwrap_or_else(|| PathBuf::from(&q_name));
@@ -468,13 +471,12 @@ pub fn export_jmx(
                                     }
                                 }
                                 anvil_app::file_grants::PinnedRollback::Skipped { backup_name, quarantine_left } => {
-                                    published.push(note);
+                                    recovery.push_str(
+                                        "; dataset rollback was skipped (entry missing, changed concurrently, or could not be quarantined)",
+                                    );
                                     if let Some(name) = backup_name {
                                         let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
-                                        recovery.push_str(&format!(
-                                            "; rollback was skipped, previous dataset backup preserved at {}",
-                                            backup_path.display()
-                                        ));
+                                        recovery.push_str(&format!(", previous dataset backup preserved at {}", backup_path.display()));
                                     }
                                     if let Some((q_name, q_err)) = quarantine_left {
                                         let q_path = ds_path.parent().map(|p| p.join(&q_name)).unwrap_or_else(|| PathBuf::from(&q_name));
@@ -511,11 +513,12 @@ pub fn export_jmx(
                             // preserve any backup instead of modifying the
                             // dataset entry and finalize deferred metadata on
                             // our retained descriptor.
+                            recovery.push_str("; published dataset entry is missing or changed before identity verification");
                             if let Some(backup) = dataset_backup.take()
                                 && let Some(name) = backup.preserve()
                             {
                                 let backup_path = dest.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
-                                recovery = format!("; previous dataset backup preserved at {}", backup_path.display());
+                                recovery.push_str(&format!(", previous dataset backup preserved at {}", backup_path.display()));
                             }
                             if let Some(meta) = ds_pending.take()
                                 && let Err(merr) = ds_pin.finalize_metadata(meta)
@@ -573,12 +576,13 @@ pub fn export_jmx(
                                 }
                             }
                             anvil_app::file_grants::PinnedRollback::Skipped { backup_name, quarantine_left } => {
+                                published.retain(|p| p != &ds_note);
+                                recovery.push_str(
+                                    "; dataset rollback was skipped (entry missing, changed concurrently, or could not be quarantined)",
+                                );
                                 if let Some(name) = backup_name {
                                     let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
-                                    recovery.push_str(&format!(
-                                        "; dataset entry changed concurrently so rollback was skipped, previous dataset backup preserved at {}",
-                                        backup_path.display()
-                                    ));
+                                    recovery.push_str(&format!(", previous dataset backup preserved at {}", backup_path.display()));
                                 }
                                 if let Some((q_name, q_err)) = quarantine_left {
                                     let q_path = ds_path.parent().map(|p| p.join(&q_name)).unwrap_or_else(|| PathBuf::from(&q_name));
@@ -640,8 +644,9 @@ pub fn export_jmx(
                         backup_path.display()
                     );
                 }
+                let published_before_err = err.published;
                 let err = anyhow::Error::new(err).context(format!("publishing {label} ({})", dest.display()));
-                if published.is_empty() && recovery.is_empty() {
+                if published.is_empty() && recovery.is_empty() && !published_before_err {
                     return Err(err.context("nothing was written"));
                 }
                 if published.is_empty() {

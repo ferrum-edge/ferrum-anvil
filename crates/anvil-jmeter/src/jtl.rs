@@ -626,7 +626,17 @@ fn xml_samples<R: Read>(
             Ok(e) => e,
             Err(e) => {
                 let g = reader.get_ref().get_ref();
-                return Err(limit_error(g, limits, "an XML element or text").unwrap_or_else(|| JtlError::Invalid(format!("{at}: {e}"))));
+                return Err(limit_error(g, limits, "an XML element or text").unwrap_or_else(|| {
+                    if matches!(field.as_ref(), Some((Field::Url, _))) {
+                        // Never quote raw parser errors while reading
+                        // `<java.net.URL>`: `quick_xml` echoes closing tag
+                        // names that may come from unescaped URL credentials
+                        // or query tokens.
+                        JtlError::Invalid(format!("{at}: malformed XML inside <java.net.URL>"))
+                    } else {
+                        JtlError::Invalid(format!("{at}: {e}"))
+                    }
+                }));
             }
         };
         // The event's exact size (the guard allows for read-ahead).
