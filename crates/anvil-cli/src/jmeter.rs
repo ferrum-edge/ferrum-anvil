@@ -275,31 +275,108 @@ pub fn export_jmx(
         }
         if label == "--out" && dataset_published_note.is_some() && dataset_reliable_id {
             let (ds_path, ds_pin) = find_pinned("the dataset file");
-            let still_owned = dataset_live_handle.as_ref().is_some_and(|h| ds_pin.verify_live_entry(h).unwrap_or(false));
-            if !still_owned {
-                drop(item);
-                drop(dataset_live_handle);
-                let mut recovery = String::new();
-                if let Some(backup) = dataset_backup.take()
-                    && let Some(name) = backup.preserve()
-                {
-                    let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
-                    recovery = format!("; previous dataset backup preserved at {}", backup_path.display());
+            let verify_res = match dataset_live_handle.as_ref() {
+                Some(h) => {
+                    let mut attempt = 0;
+                    loop {
+                        match ds_pin.verify_live_entry(h) {
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted && attempt < 3 => {
+                                attempt += 1;
+                            }
+                            res => break res,
+                        }
+                    }
                 }
-                // Verification may have failed transiently while our published
-                // dataset is still installed; settle its deferred mode/ACL
-                // through our own retained descriptor so it is never left at
-                // `0600`.
-                if let Some(meta) = dataset_pending_meta.take()
-                    && let Err(merr) = ds_pin.finalize_metadata(meta)
-                {
-                    recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                None => Ok(false),
+            };
+            match verify_res {
+                Ok(true) => {}
+                Ok(false) => {
+                    drop(item);
+                    drop(dataset_live_handle);
+                    let mut recovery = String::new();
+                    if let Some(backup) = dataset_backup.take()
+                        && let Some(name) = backup.preserve()
+                    {
+                        let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
+                        recovery = format!("; previous dataset backup preserved at {}", backup_path.display());
+                    }
+                    if let Some(meta) = dataset_pending_meta.take()
+                        && let Err(merr) = ds_pin.finalize_metadata(meta)
+                    {
+                        recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                    }
+                    return Err(anyhow::anyhow!(
+                        "published dataset entry changed concurrently before publishing {label} ({}) (already written: {}{recovery})",
+                        dest.display(),
+                        published.join(", ")
+                    ));
                 }
-                return Err(anyhow::anyhow!(
-                    "published dataset entry changed concurrently before publishing {label} ({}) (already written: {}{recovery})",
-                    dest.display(),
-                    published.join(", ")
-                ));
+                Err(verify_err) => {
+                    drop(item);
+                    let mut recovery = String::new();
+                    if let Some(live_handle) = dataset_live_handle.take() {
+                        match ds_pin.rollback_owned(live_handle, dataset_backup.take()) {
+                            anvil_app::file_grants::PinnedRollback::Restored { quarantine_left } => {
+                                if let Some(ds_note) = dataset_published_note.take() {
+                                    published.retain(|p| p != &ds_note);
+                                }
+                                if let Some((q_name, q_err)) = quarantine_left {
+                                    let q_path = ds_path.parent().map(|p| p.join(&q_name)).unwrap_or_else(|| PathBuf::from(&q_name));
+                                    recovery.push_str(&format!(
+                                        "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                        q_path.display()
+                                    ));
+                                }
+                            }
+                            anvil_app::file_grants::PinnedRollback::Skipped { backup_name, quarantine_left } => {
+                                if let Some(name) = backup_name {
+                                    let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
+                                    recovery.push_str(&format!(
+                                        "; rollback was skipped, previous dataset backup preserved at {}",
+                                        backup_path.display()
+                                    ));
+                                }
+                                if let Some((q_name, q_err)) = quarantine_left {
+                                    let q_path = ds_path.parent().map(|p| p.join(&q_name)).unwrap_or_else(|| PathBuf::from(&q_name));
+                                    recovery.push_str(&format!(
+                                        "; concurrent dataset entry could not be returned from quarantine ({q_err}), preserved at {}",
+                                        q_path.display()
+                                    ));
+                                }
+                                if let Some(meta) = dataset_pending_meta.take()
+                                    && let Err(merr) = ds_pin.finalize_metadata(meta)
+                                {
+                                    recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                                }
+                            }
+                            anvil_app::file_grants::PinnedRollback::Failed { backup_name, err: restore_err, quarantine_left } => {
+                                let backup_path =
+                                    ds_path.parent().map(|p| p.join(&backup_name)).unwrap_or_else(|| PathBuf::from(&backup_name));
+                                recovery = format!(
+                                    "; dataset rollback failed ({restore_err}), previous dataset backup preserved at {}",
+                                    backup_path.display()
+                                );
+                                if let Some((q_name, q_err)) = quarantine_left {
+                                    let q_path = ds_path.parent().map(|p| p.join(&q_name)).unwrap_or_else(|| PathBuf::from(&q_name));
+                                    recovery.push_str(&format!(
+                                        "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                        q_path.display()
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    let err = anyhow::Error::new(verify_err)
+                        .context(format!("verifying published dataset entry before publishing {label} ({})", dest.display()));
+                    if published.is_empty() && recovery.is_empty() {
+                        return Err(err.context("nothing was written"));
+                    }
+                    if published.is_empty() {
+                        return Err(err.context(format!("nothing was written{recovery}")));
+                    }
+                    return Err(err.context(format!("already written: {}{recovery}", published.join(", "))));
+                }
             }
         }
         let effective_no_clobber = if label == "the dataset file" {

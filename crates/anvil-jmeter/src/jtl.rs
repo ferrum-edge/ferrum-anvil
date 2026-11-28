@@ -408,7 +408,9 @@ fn parse_count(v: &str) -> u64 {
 
 fn check_http(url: &str, at: &str) -> Result<(), JtlError> {
     let u = url.trim();
-    if u.is_empty() || u.starts_with("http://") || u.starts_with("https://") {
+    let is_http = u.is_empty()
+        || url::Url::parse(u).ok().is_some_and(|p| matches!(p.scheme(), "http" | "https") && p.host_str().is_some_and(|h| !h.is_empty()));
+    if is_http {
         Ok(())
     } else {
         // Never quote the raw URL value in diagnostics: it may hold credentials

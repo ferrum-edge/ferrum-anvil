@@ -950,27 +950,104 @@ impl FileGrants {
             // replaced dataset.
             if let Some(ref sibling) = sibling_name
                 && reliable_identity
-                && !ds_owned_handle.as_ref().is_some_and(|h| plan_folder.verify_live_entry(sibling, h).unwrap_or(false))
             {
-                plan_folder.cleanup_staged(&tmp);
-                drop(ds_owned_handle);
-                let mut recovery = ds_backup
-                    .take()
-                    .map(|b| format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))))
-                    .unwrap_or_default();
-                // Verification may have failed transiently while our published
-                // dataset is still installed at `sibling`; settle its deferred
-                // mode/ACL through our own retained descriptor so it is never
-                // left at `0600`.
-                if let Some(meta) = ds_pending_meta.take()
-                    && let Err(merr) = plan_folder.finalize_metadata(meta)
-                {
-                    recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                let verify_res = match ds_owned_handle.as_ref() {
+                    Some(h) => {
+                        let mut attempt = 0;
+                        loop {
+                            match plan_folder.verify_live_entry(sibling, h) {
+                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted && attempt < 3 => {
+                                    attempt += 1;
+                                }
+                                res => break res,
+                            }
+                        }
+                    }
+                    None => Ok(false),
+                };
+                match verify_res {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        plan_folder.cleanup_staged(&tmp);
+                        drop(ds_owned_handle);
+                        let mut recovery = ds_backup
+                            .take()
+                            .map(|b| format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))))
+                            .unwrap_or_default();
+                        if let Some(meta) = ds_pending_meta.take()
+                            && let Err(merr) = plan_folder.finalize_metadata(meta)
+                        {
+                            recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                        }
+                        return Err(GrantError::Io(format!(
+                            "published dataset entry changed concurrently before test plan commit (already written: {}; the test plan was not written{recovery})",
+                            format_published(&published)
+                        )));
+                    }
+                    Err(verify_err) => {
+                        plan_folder.cleanup_staged(&tmp);
+                        let mut recovery = String::new();
+                        if let Some(live_handle) = ds_owned_handle.take() {
+                            match plan_folder.rollback_owned(sibling, live_handle, ds_backup.take()) {
+                                #[cfg(any(unix, windows))]
+                                crate::no_follow::RollbackOutcome::Restored { quarantine_left } => {
+                                    published.retain(|(role, _)| *role != PublishedRole::Dataset);
+                                    if let Some((q_name, q_err)) = quarantine_left {
+                                        recovery.push_str(&format!(
+                                            "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                            display_name(Some(&q_name))
+                                        ));
+                                    }
+                                }
+                                crate::no_follow::RollbackOutcome::Skipped { backup_name, quarantine_left } => {
+                                    if let Some(name) = backup_name {
+                                        recovery.push_str(&format!(
+                                            "; rollback was skipped, previous dataset backup preserved at {}",
+                                            display_name(Some(&name))
+                                        ));
+                                    }
+                                    if let Some((q_name, q_err)) = quarantine_left {
+                                        recovery.push_str(&format!(
+                                            "; concurrent dataset entry could not be returned from quarantine ({q_err}), preserved at {}",
+                                            display_name(Some(&q_name))
+                                        ));
+                                    }
+                                    if let Some(meta) = ds_pending_meta.take()
+                                        && let Err(merr) = plan_folder.finalize_metadata(meta)
+                                    {
+                                        recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                                    }
+                                }
+                                #[cfg(any(unix, windows))]
+                                crate::no_follow::RollbackOutcome::Failed { backup_name, err: restore_err, quarantine_left } => {
+                                    recovery = format!(
+                                        "; dataset rollback failed ({restore_err}), previous dataset backup preserved at {}",
+                                        display_name(Some(&backup_name))
+                                    );
+                                    if let Some((q_name, q_err)) = quarantine_left {
+                                        recovery.push_str(&format!(
+                                            "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                            display_name(Some(&q_name))
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        if published.is_empty() && recovery.is_empty() {
+                            restore_grants(plan_entry, secrets_entry);
+                            return Err(io(verify_err));
+                        }
+                        if published.is_empty() {
+                            return Err(GrantError::Io(format!(
+                                "could not verify published dataset entry before test plan commit: {verify_err} (the test plan was not written{recovery})"
+                            )));
+                        }
+                        return Err(GrantError::Io(format!(
+                            "could not verify published dataset entry before test plan commit: {verify_err} (already written: {}; the test plan was not written{recovery})",
+                            format_published(&published)
+                        )));
+                    }
                 }
-                return Err(GrantError::Io(format!(
-                    "published dataset entry changed concurrently before test plan commit (already written: {}; the test plan was not written{recovery})",
-                    format_published(&published)
-                )));
             }
             let target_blocked = match plan_folder.entry_identity(plan_name) {
                 Ok(Some((true, _))) => Some(std::io::Error::new(std::io::ErrorKind::InvalidInput, "plan destination is a symbolic link")),

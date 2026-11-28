@@ -602,4 +602,12 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
         "timeStamp,elapsed,label,responseCode,success,URL,failureMessage\n1700000000000,12,get,200,true,http://example.test/api,\"\"";
     let r_closed = anvil_jmeter::import_jtl(Cursor::new(closed_no_nl_csv.as_bytes()), &opts()).unwrap();
     assert_eq!(r_closed.requests.started, 1);
+
+    // A bare `http://` with no host is not a valid HTTP URL and is refused.
+    let bare_http_csv = "timeStamp,elapsed,label,responseCode,success,URL\n1700000000000,12,get,200,true,http://\n";
+    let err_bare = anvil_jmeter::import_jtl(Cursor::new(bare_http_csv.as_bytes()), &opts()).unwrap_err();
+    assert!(
+        matches!(err_bare, JtlError::Invalid(ref msg) if msg.contains("not an HTTP URL")),
+        "expected invalid HTTP URL error for bare http://, got {err_bare:?}"
+    );
 }

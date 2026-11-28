@@ -1349,6 +1349,9 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         fn validate_context(&self) -> Result<(), String> {
             Ok(())
         }
+        fn variable_secret(&self, _layer: usize, _variable: usize) -> Option<anvil_domain::secret::SecretRef> {
+            None
+        }
         fn resolve(&self, _reference: &anvil_domain::secret::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
             Ok(zeroize::Zeroizing::new("prefix-{{bad_var}}".into()))
         }

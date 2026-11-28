@@ -2723,7 +2723,8 @@ impl Dir {
     }
 
     pub(crate) fn lock_exclusive(&self) -> io::Result<(File, FileId)> {
-        let file = std::fs::OpenOptions::new().create(true).read(true).write(true).open(self.path.join(EXPORT_LOCK_NAME))?;
+        let file =
+            std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(self.path.join(EXPORT_LOCK_NAME))?;
         let meta = file.metadata()?;
         let id = file_id(&file, &meta)?;
         file.lock()?;

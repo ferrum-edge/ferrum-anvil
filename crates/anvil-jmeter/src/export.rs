@@ -978,42 +978,13 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     for (rq_name, marked_user) in &t.basic_user_checks {
         let mut has_colon = false;
         let mut non_ascii = false;
-        let mut unverifiable = false;
         for part in t.markers.split(marked_user) {
-            match part {
-                Part::Lit(lit) => {
-                    if lit.contains(':') {
-                        has_colon = true;
-                    }
-                    if !lit.is_ascii() {
-                        non_ascii = true;
-                    }
-                }
-                Part::Mark(mi) => match &t.markers.list[mi] {
-                    Mark::Vu => {}
-                    Mark::Var(v) if v == ITERATION_VAR => {}
-                    Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {}
-                    Mark::Var(v) | Mark::SensitiveVar(v) if v.starts_with("anvil_ds_") => {
-                        if let Some(col_idx) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
-                            && let Some(ds) = dataset
-                        {
-                            for cell in ds.rows.iter().filter_map(|row| row.get(col_idx).and_then(|c| c.as_deref())) {
-                                if cell.contains(':') {
-                                    has_colon = true;
-                                }
-                                if !cell.is_ascii() {
-                                    non_ascii = true;
-                                }
-                            }
-                        }
-                    }
-                    Mark::Secret(idx) => {
-                        let (c, na) = secret_basic_user_problems(&t, *idx, dataset, &resolved_secret_values, opts.include_secrets);
-                        has_colon |= c;
-                        non_ascii |= na;
-                    }
-                    _ => unverifiable = true,
-                },
+            if let Part::Mark(mi) = part
+                && let Mark::Secret(idx) = &t.markers.list[mi]
+            {
+                let (c, na) = secret_basic_user_problems(&t, *idx, dataset, &resolved_secret_values, opts.include_secrets);
+                has_colon |= c;
+                non_ascii |= na;
             }
         }
         if has_colon {
@@ -1024,13 +995,6 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                 Some(rq_name),
                 "auth",
                 "the Basic auth user name is not ASCII; JMeter's HttpClient encodes Basic credentials as ASCII",
-            ));
-        }
-        if unverifiable {
-            post_reasons.push(reason(
-                Some(rq_name),
-                "auth",
-                "the Basic auth user name substitutes a runtime value whose colon-free ASCII validity cannot be established at export",
             ));
         }
     }
@@ -1920,7 +1884,60 @@ fn translate_step(
                     String::new()
                 }
             };
-            t.basic_user_checks.push((name.to_string(), user.clone()));
+            // Validate all locally verifiable Basic username fragments (literals,
+            // dataset cells, and runtime substitution safety) immediately so
+            // they are reported alongside any other step refusals; defer only
+            // secret-backed username checks to post-resolution validation.
+            let mut has_colon = false;
+            let mut non_ascii = false;
+            let mut unverifiable = false;
+            let mut has_secret_mark = false;
+            for part in t.markers.split(&user) {
+                match part {
+                    Part::Lit(lit) => {
+                        has_colon |= lit.contains(':');
+                        non_ascii |= !lit.is_ascii();
+                    }
+                    Part::Mark(mi) => match &t.markers.list[mi] {
+                        Mark::Vu => {}
+                        Mark::Var(v) if v == ITERATION_VAR => {}
+                        Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {
+                        }
+                        Mark::Var(v) | Mark::SensitiveVar(v) if v.starts_with("anvil_ds_") => {
+                            if let Some(col_idx) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
+                                && let Some(ds) = t.input.job.dataset.as_ref()
+                            {
+                                for cell in ds.rows.iter().filter_map(|row| row.get(col_idx).and_then(|c| c.as_deref())) {
+                                    has_colon |= cell.contains(':');
+                                    non_ascii |= !cell.is_ascii();
+                                }
+                            }
+                        }
+                        Mark::Secret(_) => has_secret_mark = true,
+                        _ => unverifiable = true,
+                    },
+                }
+            }
+            if has_colon {
+                rs.push(reason(rq, "auth", "the Basic auth user name contains ':', which Anvil refuses on every send"));
+            }
+            if non_ascii {
+                rs.push(reason(
+                    rq,
+                    "auth",
+                    "the Basic auth user name is not ASCII; JMeter's HttpClient encodes Basic credentials as ASCII",
+                ));
+            }
+            if unverifiable {
+                rs.push(reason(
+                    rq,
+                    "auth",
+                    "the Basic auth user name substitutes a runtime value whose colon-free ASCII validity cannot be established at export",
+                ));
+            }
+            if has_secret_mark {
+                t.basic_user_checks.push((name.to_string(), user.clone()));
+            }
             match sensitive_value(t, pos, ctx, &resolver, name, password, "auth.password", format!("auth.{request_slug}.password")) {
                 Ok(pass) => {
                     let host = if target.host.contains(':') { format!("[{}]", target.host) } else { target.host.clone() };
