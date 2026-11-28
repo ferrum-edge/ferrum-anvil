@@ -466,7 +466,7 @@ struct Translator<'a> {
     jmeter_properties: Vec<(String, String)>,
     contexts: Vec<&'a ExecutionContext>,
     cookie_secret_checks: Vec<(String, String, usize)>,
-    header_secret_checks: Vec<(String, String, &'static str, String)>,
+    header_secret_checks: Vec<(String, String, &'static str, String, Option<String>)>,
     path_secret_checks: Vec<(String, String)>,
 }
 
@@ -912,22 +912,25 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             )),
         }
     }
-    for (rq_name, header_name, reason_code, marked_val) in &t.header_secret_checks {
-        let parts = t.markers.split(marked_val);
-        let mut invalid = false;
-        for part in parts {
+    enum HeaderValueProblem {
+        InvalidChars,
+        UnverifiableRuntime,
+    }
+    let inspect_marked_header = |marked_val: &str| -> Option<HeaderValueProblem> {
+        for part in t.markers.split(marked_val) {
             match part {
                 Part::Lit(lit) => {
-                    if lit.split(DEFERRED_SECRET_VALUE).any(|frag| !is_valid_ascii_header_value(frag)) {
-                        invalid = true;
-                        break;
+                    if !is_valid_ascii_header_value(lit) {
+                        return Some(HeaderValueProblem::InvalidChars);
                     }
                 }
                 Part::Mark(mi) => match &t.markers.list[mi] {
+                    Mark::Vu => {}
+                    Mark::Var(v) if v == ITERATION_VAR => {}
+                    Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {}
                     Mark::Secret(idx) => {
                         if secret_has_invalid_header_fragment(&t, *idx, dataset, &resolved_secret_values, opts.include_secrets) {
-                            invalid = true;
-                            break;
+                            return Some(HeaderValueProblem::InvalidChars);
                         }
                     }
                     Mark::Var(v) | Mark::SensitiveVar(v) if v.starts_with("anvil_ds_") => {
@@ -939,24 +942,35 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                                 .filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref()))
                                 .any(|cell| !is_valid_ascii_header_value(cell))
                         {
-                            invalid = true;
-                            break;
+                            return Some(HeaderValueProblem::InvalidChars);
                         }
                     }
-                    _ => {}
+                    _ => return Some(HeaderValueProblem::UnverifiableRuntime),
                 },
             }
         }
-        if invalid {
+        None
+    };
+    for (rq_name, header_name, reason_code, emitted_val, pre_collapse_expanded) in &t.header_secret_checks {
+        // Validate the emitted value first (so `include_secrets: true` checks
+        // the resolved emitted property including any vault-backed secrets),
+        // then check any pre-collapse template expansion (so
+        // `include_secrets: false` still validates locally known fragments and
+        // dataset cells alongside deferred vault references), emitting at most
+        // one refusal per header.
+        let problem = inspect_marked_header(emitted_val).or_else(|| pre_collapse_expanded.as_deref().and_then(inspect_marked_header));
+        if let Some(problem) = problem {
             let subject =
                 if *reason_code == "auth" { format!("the auth header '{header_name}'") } else { format!("the header '{header_name}'") };
-            post_reasons.push(reason(
-                Some(rq_name),
-                reason_code,
-                format!(
+            let msg = match problem {
+                HeaderValueProblem::InvalidChars => format!(
                     "{subject} has a value that is not a valid ASCII HTTP header value (it holds a line break, control character, or non-ASCII character that JMeter would alter on the wire)"
                 ),
-            ));
+                HeaderValueProblem::UnverifiableRuntime => format!(
+                    "{subject} substitutes a runtime value (such as a response extraction) whose ASCII HTTP header-value validity cannot be established at export (JMeter's HttpClient 4 alters non-ASCII header bytes on the wire)"
+                ),
+            };
+            post_reasons.push(reason(Some(rq_name), reason_code, msg));
         }
     }
     for (rq_name, marked_path) in &t.path_secret_checks {
@@ -1826,7 +1840,7 @@ fn translate_step(
     let mut basic = None;
     let mut credential_headers = false;
     let mut encoded_query_value = false;
-    let mut auth_header_override: Option<(String, String)> = None;
+    let mut auth_header_override: Option<(String, Option<String>)> = None;
     match &auth {
         AuthConfig::Basic { username, password } => {
             let user = match resolver.resolve(&mask_helpers(username, &mut t.markers), "auth.username") {
@@ -1866,11 +1880,10 @@ fn translate_step(
         AuthConfig::Bearer { token, prefix } => {
             match sensitive_value_with_expanded(t, pos, ctx, &resolver, name, token, "auth.token", format!("auth.{request_slug}.token")) {
                 Ok((tok, expanded)) => {
-                    let tok_check = expanded.unwrap_or_else(|| tok.clone());
-                    let (v, check_v) = if prefix.is_empty() {
-                        (tok, tok_check)
+                    let v = if prefix.is_empty() {
+                        tok
                     } else if !prefix.chars().any(char::is_whitespace) && is_recognized_auth_scheme(prefix) {
-                        (format!("{prefix} {tok}"), format!("{prefix} {tok_check}"))
+                        format!("{prefix} {tok}")
                     } else {
                         let key = format!("field:{}:auth.prefix", ctx.request_id.map(|i| i.to_string()).unwrap_or_else(|| pos.to_string()));
                         let idx = t.secrets.add(
@@ -1879,9 +1892,10 @@ fn translate_step(
                             format!("auth.prefix of request '{name}'"),
                             SecretSource::Literal(prefix.clone()),
                         );
-                        (format!("{} {tok}", t.markers.add(Mark::Secret(idx))), format!("{prefix} {tok_check}"))
+                        format!("{} {tok}", t.markers.add(Mark::Secret(idx)))
                     };
-                    auth_header_override = Some(("Authorization".to_string(), check_v));
+                    let expanded_check = expanded.map(|exp| if prefix.is_empty() { exp } else { format!("{prefix} {exp}") });
+                    auth_header_override = Some(("Authorization".to_string(), expanded_check));
                     set_header(&mut headers, "Authorization", Tmpl::raw(v));
                     credential_headers = true;
                     t.map("Bearer auth", "Authorization header in the sampler's HTTP Header Manager");
@@ -1904,8 +1918,7 @@ fn translate_step(
             {
                 Ok((v, expanded)) => match location {
                     KeyLocation::Header => {
-                        let check_val = expanded.unwrap_or_else(|| v.clone());
-                        auth_header_override = Some((key.clone(), check_val));
+                        auth_header_override = Some((key.clone(), expanded));
                         set_header(&mut headers, &key, Tmpl::raw(v));
                         credential_headers = true;
                         t.map("API key in a header", "header in the sampler's HTTP Header Manager");
@@ -1974,13 +1987,13 @@ fn translate_step(
         if cookie_api_key && h_name.eq_ignore_ascii_case("cookie") {
             continue;
         }
-        if let Some((auth_name, auth_check)) = &auth_header_override
+        let emitted = h_tmpl.0.iter().map(|(s, _)| s.as_str()).collect::<String>();
+        if let Some((auth_name, auth_expanded)) = &auth_header_override
             && h_name.eq_ignore_ascii_case(auth_name)
         {
-            t.header_secret_checks.push((name.to_string(), h_name.clone(), "auth", auth_check.clone()));
+            t.header_secret_checks.push((name.to_string(), h_name.clone(), "auth", emitted, auth_expanded.clone()));
         } else {
-            let val = h_tmpl.0.iter().map(|(s, _)| s.as_str()).collect::<String>();
-            t.header_secret_checks.push((name.to_string(), h_name.clone(), "header", val));
+            t.header_secret_checks.push((name.to_string(), h_name.clone(), "header", emitted, None));
         }
     }
     let query_tail_marked = path.0.iter().any(|(s, enc)| *enc && t.markers.has_marks(s));
@@ -3163,7 +3176,7 @@ fn secret_has_invalid_header_fragment(
         for part in markers.split(val) {
             match part {
                 Part::Lit(lit) => {
-                    if lit.split(DEFERRED_SECRET_VALUE).any(|frag| !is_valid_ascii_header_value(frag)) {
+                    if !is_valid_ascii_header_value(lit) {
                         return true;
                     }
                 }
@@ -3185,11 +3198,17 @@ fn secret_has_invalid_header_fragment(
         false
     };
     let build_offline_resolver = |ctx: &ExecutionContext, markers: &mut Markers| -> Resolver {
+        // Substitute an opaque alphanumeric marker (rather than
+        // `DEFERRED_SECRET_VALUE`, which `Resolver::variable_value` rejects
+        // without a vault) so expansion carries vault references straight
+        // through without touching the vault while still surfacing every
+        // locally known literal fragment and dataset reference.
+        let opaque_vault = markers.add(Mark::Helper("__anvil_deferred_vault__".into()));
         let mut layers = ctx.var_layers.clone();
         for (li, layer) in layers.iter_mut().enumerate() {
             for (vi, entry) in layer.vars.iter_mut().enumerate() {
-                if ctx.secrets.variable_secret(li, vi).is_some() {
-                    entry.value = DEFERRED_SECRET_VALUE.into();
+                if ctx.secrets.variable_secret(li, vi).is_some() || entry.value == DEFERRED_SECRET_VALUE {
+                    entry.value = opaque_vault.clone();
                     entry.literal = true;
                 } else if !entry.literal {
                     entry.value = mask_helpers(&entry.value, markers);

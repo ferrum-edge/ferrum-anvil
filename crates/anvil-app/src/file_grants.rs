@@ -588,6 +588,12 @@ impl FileGrants {
                 return Err(e);
             }
         };
+        if !plan_folder.has_file_identity() {
+            restore_grants(plan_entry, secrets_entry);
+            return Err(GrantError::Io(
+                "cannot verify file identities on this platform; refusing multi-file export. Nothing was written".into(),
+            ));
+        }
         let reliable_identity = if sibling_name.is_some() {
             match plan_folder.supports_reliable_identity() {
                 Ok(v) => v,
@@ -756,7 +762,7 @@ impl FileGrants {
             published.push((PublishedRole::Secrets, display_name(Some(sec_name))));
             protected.push(staged_id);
             match sec_folder.entry_identity(sec_name) {
-                Ok(Some((false, pub_id))) => {
+                Ok(Some((false, Some(pub_id)))) => {
                     if pub_id != staged_id {
                         protected.push(pub_id);
                     }
@@ -813,9 +819,13 @@ impl FileGrants {
                 Ok(Some((true, _))) => {
                     Some(std::io::Error::new(std::io::ErrorKind::InvalidInput, "dataset destination is a symbolic link"))
                 }
-                Ok(Some((false, id))) if protected.contains(&id) => Some(std::io::Error::new(
+                Ok(Some((false, Some(id)))) if protected.contains(&id) => Some(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "dataset destination aliases a protected sibling or lock file",
+                )),
+                Ok(Some((false, None))) => Some(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "cannot verify dataset destination identity on a platform without file identities",
                 )),
                 Ok(_) => match plan_folder.entry_aliases_export_lock(sibling) {
                     Ok(true) => Some(std::io::Error::new(
@@ -881,7 +891,7 @@ impl FileGrants {
             published.push((PublishedRole::Dataset, display_name(Some(sibling))));
             protected.push(staged_id);
             match plan_folder.entry_identity(sibling) {
-                Ok(Some((false, pub_id))) => {
+                Ok(Some((false, Some(pub_id)))) => {
                     let live_matches =
                         ds_live.as_ref().and_then(|h| h.metadata().and_then(|m| file_id(h, &m)).ok()).is_some_and(|lid| lid == pub_id);
                     if live_matches {
@@ -944,7 +954,6 @@ impl FileGrants {
             {
                 plan_folder.cleanup_staged(&tmp);
                 drop(ds_owned_handle);
-                ds_pending_meta = None;
                 let recovery = ds_backup
                     .take()
                     .map(|b| format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))))
@@ -956,9 +965,13 @@ impl FileGrants {
             }
             let target_blocked = match plan_folder.entry_identity(plan_name) {
                 Ok(Some((true, _))) => Some(std::io::Error::new(std::io::ErrorKind::InvalidInput, "plan destination is a symbolic link")),
-                Ok(Some((false, id))) if protected.contains(&id) => {
+                Ok(Some((false, Some(id)))) if protected.contains(&id) => {
                     Some(std::io::Error::new(std::io::ErrorKind::InvalidInput, "plan destination aliases a protected sibling or lock file"))
                 }
+                Ok(Some((false, None))) => Some(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "cannot verify plan destination identity on a platform without file identities",
+                )),
                 Ok(_) => match plan_folder.entry_aliases_export_lock(plan_name) {
                     Ok(true) => Some(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
@@ -1007,6 +1020,15 @@ impl FileGrants {
                                         display_name(Some(&q_name))
                                     ));
                                 }
+                                // Rollback may have been skipped before moving our
+                                // dataset file (e.g. quarantine failed); settle
+                                // its deferred mode/ACL through our own retained
+                                // descriptor so it is never left at `0600`.
+                                if let Some(meta) = ds_pending_meta.take()
+                                    && let Err(merr) = plan_folder.finalize_metadata(meta)
+                                {
+                                    recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                                }
                             }
                             crate::no_follow::RollbackOutcome::Failed { backup_name, err: restore_err, quarantine_left } => {
                                 recovery = format!(
@@ -1021,14 +1043,20 @@ impl FileGrants {
                                 }
                             }
                         }
-                    } else if let Some(backup) = ds_backup.take() {
-                        recovery = format!(
-                            "; published dataset ownership could not be verified against the live staged file so rollback was skipped, previous dataset backup preserved at {}",
-                            display_name(Some(backup.name()))
-                        );
+                    } else {
+                        if let Some(backup) = ds_backup.take() {
+                            recovery = format!(
+                                "; published dataset ownership could not be verified against the live staged file so rollback was skipped, previous dataset backup preserved at {}",
+                                display_name(Some(backup.name()))
+                            );
+                        }
+                        if let Some(meta) = ds_pending_meta.take()
+                            && let Err(merr) = plan_folder.finalize_metadata(meta)
+                        {
+                            recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                        }
                     }
                 }
-                ds_pending_meta = None;
                 if published.is_empty() && recovery.is_empty() {
                     restore_grants(plan_entry, secrets_entry);
                     return Err(io(err));
@@ -1436,6 +1464,12 @@ impl PinnedOutput {
         let dir = Dir::open(&canon_parent)?.ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "destination parent is a symbolic link or not a directory")
         })?;
+        if !dir.has_file_identity() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "cannot verify file identities on this platform; refusing guarded output",
+            ));
+        }
         if dir.entry_aliases_export_lock(&name)? {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1465,7 +1499,7 @@ impl PinnedOutput {
         if same_entry {
             return Ok(true);
         }
-        if let Some((false, existing_id)) = self.dir.entry_identity(&self.name)? {
+        if let Some((false, Some(existing_id))) = self.dir.entry_identity(&self.name)? {
             return Ok(existing_id == file_id(file, meta)?);
         }
         Ok(false)
@@ -1477,7 +1511,9 @@ impl PinnedOutput {
         if self.dir_id == other.dir_id && eq_filename(&self.name, &other.name) {
             return Ok(true);
         }
-        if let (Some((false, aid)), Some((false, bid))) = (self.dir.entry_identity(&self.name)?, other.dir.entry_identity(&other.name)?) {
+        if let (Some((false, Some(aid))), Some((false, Some(bid)))) =
+            (self.dir.entry_identity(&self.name)?, other.dir.entry_identity(&other.name)?)
+        {
             return Ok(aid == bid);
         }
         Ok(false)
@@ -1586,13 +1622,19 @@ impl PinnedOutput {
                     "destination is a symbolic link; refusing to back up or replace a symlink",
                 ));
             }
-            Some((false, existing_id)) if protected.contains(&PinnedFileId(existing_id)) => {
+            Some((false, Some(existing_id))) if protected.contains(&PinnedFileId(existing_id)) => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "destination resolves to a protected input or sibling output file; refusing to overwrite",
                 ));
             }
-            Some((false, _)) => {}
+            Some((false, None)) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "cannot verify destination identity on a platform without file identities",
+                ));
+            }
+            Some((false, Some(_))) => {}
         }
         Ok(self.dir.backup_existing_regular(&self.name)?.map(|backup| PinnedBackup { output: self, backup: Some(backup), replaced: false }))
     }
@@ -1774,13 +1816,19 @@ impl StagedPinnedOutput<'_> {
                     "destination is a symbolic link; refusing to write through or replace a symlink",
                 )));
             }
-            Some((false, existing_id)) if protected.contains(&PinnedFileId(existing_id)) => {
+            Some((false, Some(existing_id))) if protected.contains(&PinnedFileId(existing_id)) => {
                 return Err(pre(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "destination resolves to a protected input or sibling output file; refusing to overwrite",
                 )));
             }
-            Some((false, _)) => {}
+            Some((false, None)) => {
+                return Err(pre(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "cannot verify destination identity on a platform without file identities",
+                )));
+            }
+            Some((false, Some(_))) => {}
         }
         if no_clobber {
             self.output.dir.publish_staged_no_clobber(&self.tmp, &self.output.name).map_err(pre)?;
@@ -1808,7 +1856,7 @@ impl StagedPinnedOutput<'_> {
             PublishError { published: true, source: err }
         };
         match self.output.dir.entry_identity(&self.output.name) {
-            Ok(Some((false, id))) => {
+            Ok(Some((false, Some(id)))) => {
                 let verified_live = live_handle.and_then(|h| {
                     let lid = h.metadata().and_then(|m| file_id(&h, &m)).ok()?;
                     (lid == id).then_some(h)

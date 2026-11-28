@@ -1282,6 +1282,65 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         err_cvh.reasons
     );
 
+    // With `include_secrets: true`, a collapsed header template referencing a
+    // vault secret whose resolved value is invalid is refused with a single
+    // `auth` reason (without leaking the secret).
+    struct BadResolvedVault(anvil_domain::secret::SecretRef);
+    impl anvil_engine::context::SecretResolver for BadResolvedVault {
+        fn validate_context(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn variable_secret(&self, layer: usize, variable: usize) -> Option<anvil_domain::secret::SecretRef> {
+            ((layer, variable) == (0, 0)).then(|| self.0.clone())
+        }
+        fn resolve(&self, _reference: &anvil_domain::secret::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
+            Ok(zeroize::Zeroizing::new("secret-café\r\nBad: 1".into()))
+        }
+    }
+    let mut resolved_vault_hdr = RequestSpec::http("GET", "http://example.test/items");
+    resolved_vault_hdr.auth = AuthConfig::ApiKey {
+        name: "X-Api-Key".into(),
+        value: SensitiveValue::template("prefix-{{vault_tok}}"),
+        location: KeyLocation::Header,
+    };
+    resolved_vault_hdr.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_rvh, mut c_rvh) = step(resolved_vault_hdr);
+    c_rvh.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry {
+            name: "vault_tok".into(),
+            value: anvil_engine::vars::DEFERRED_SECRET_VALUE.into(),
+            secret: true,
+            literal: false,
+        }],
+    }];
+    c_rvh.secrets =
+        std::sync::Arc::new(BadResolvedVault(anvil_domain::secret::SecretRef { id: anvil_domain::Id::new(), label: "api-vault".into() }));
+    let fx_rvh = Fx::new(iterations(1, 1), vec![(id_rvh, c_rvh, "resolved-vault-hdr")], None);
+    let err_rvh = refused(fx_rvh.export(&ExportOptions { include_secrets: true, ..ExportOptions::default() }));
+    assert_eq!(err_rvh.reasons.iter().map(|r| r.code).collect::<Vec<_>>(), ["auth"]);
+    assert!(
+        err_rvh.reasons.iter().all(|r| !r.message.contains("secret-café")),
+        "resolved vault header value must never appear in diagnostics: {:?}",
+        err_rvh.reasons
+    );
+
+    // Response-extraction values substituted into an HTTP header cannot have
+    // their ASCII validity established at export and are refused cleanly.
+    let mut ext_step1 = RequestSpec::http("GET", "http://example.test/login");
+    ext_step1.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    ext_step1.extractions.push(Extraction {
+        variable: "dyn_hdr".into(),
+        source: ExtractionSource::JsonPath { path: "$.tok".into() },
+        sensitive: false,
+    });
+    let mut ext_step2 = RequestSpec::http("GET", "http://example.test/items");
+    ext_step2.headers.push(KeyValue::new("X-Dynamic", "{{dyn_hdr}}"));
+    ext_step2.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_es1, c_es1) = step(ext_step1);
+    let (id_es2, c_es2) = step(ext_step2);
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_es1, c_es1, "ext1"), (id_es2, c_es2, "ext2")], None)), ["header"]);
+
     // Dataset column names containing line breaks are refused because JMeter's
     // CSV Data Set skips a single physical line for the header.
     let mut ml_col_req = RequestSpec::http("GET", "http://example.test/items");

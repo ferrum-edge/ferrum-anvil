@@ -591,13 +591,15 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
 
     // A CSV ending inside an unterminated quoted field is rejected as truncated,
     // while a properly closed quoted final field without a trailing newline succeeds.
-    let unterminated_csv = "timeStamp,elapsed,label,responseCode,success,failureMessage\n1700000000000,12,get,200,true,\"unclosed";
+    let unterminated_csv =
+        "timeStamp,elapsed,label,responseCode,success,URL,failureMessage\n1700000000000,12,get,200,true,http://example.test/api,\"unclosed";
     let err_unterm = anvil_jmeter::import_jtl(Cursor::new(unterminated_csv.as_bytes()), &opts()).unwrap_err();
     assert!(
         matches!(err_unterm, JtlError::Invalid(ref msg) if msg.contains("unterminated quoted field")),
         "expected unterminated quoted CSV error, got {err_unterm:?}"
     );
-    let closed_no_nl_csv = "timeStamp,elapsed,label,responseCode,success,failureMessage\n1700000000000,12,get,200,true,\"\"";
+    let closed_no_nl_csv =
+        "timeStamp,elapsed,label,responseCode,success,URL,failureMessage\n1700000000000,12,get,200,true,http://example.test/api,\"\"";
     let r_closed = anvil_jmeter::import_jtl(Cursor::new(closed_no_nl_csv.as_bytes()), &opts()).unwrap();
     assert_eq!(r_closed.requests.started, 1);
 }

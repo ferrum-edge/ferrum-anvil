@@ -691,18 +691,22 @@ impl Dir {
         }
     }
 
+    pub(crate) fn has_file_identity(&self) -> bool {
+        true
+    }
+
     /// No-follow metadata lookup of `name` inside this opened folder
     /// (`fstatat` with `AT_SYMLINK_NOFOLLOW`, requiring no read permission on
     /// the entry itself). Returns `Ok(None)` only when `name` does not exist;
-    /// otherwise `Ok(Some((is_symlink, (dev, ino))))`.
-    pub(crate) fn entry_identity(&self, name: &OsStr) -> io::Result<Option<(bool, FileId)>> {
+    /// otherwise `Ok(Some((is_symlink, Some((dev, ino)))))`.
+    pub(crate) fn entry_identity(&self, name: &OsStr) -> io::Result<Option<(bool, Option<FileId>)>> {
         use rustix::fs::{AtFlags, FileType, statat};
         use rustix::io::Errno;
         match statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) => {
                 #[allow(clippy::unnecessary_cast)]
                 let id = (st.st_dev as u64, st.st_ino as u64);
-                Ok(Some((FileType::from_raw_mode(st.st_mode) == FileType::Symlink, id)))
+                Ok(Some((FileType::from_raw_mode(st.st_mode) == FileType::Symlink, Some(id))))
             }
             Err(Errno::NOENT) => Ok(None),
             Err(e) => Err(e.into()),
@@ -981,7 +985,7 @@ impl Dir {
     pub(crate) fn verify_live_entry(&self, name: &OsStr, live_handle: &File) -> io::Result<bool> {
         let live_meta = live_handle.metadata()?;
         let live_id = file_id(live_handle, &live_meta)?;
-        Ok(matches!(self.entry_identity(name)?, Some((false, cur)) if cur == live_id))
+        Ok(matches!(self.entry_identity(name)?, Some((false, Some(cur))) if cur == live_id))
     }
 
     /// Acquire an exclusive cross-process `flock` on a stable lock file opened
@@ -1162,10 +1166,10 @@ impl Dir {
     /// `.anvil-export.lock` entry in this directory (catches Unicode case-fold,
     /// NFC/NFD, or hard-link aliases even for writers that do not lock).
     pub(crate) fn entry_aliases_export_lock(&self, name: &OsStr) -> io::Result<bool> {
-        let Some((_, lock_id)) = self.entry_identity(OsStr::new(EXPORT_LOCK_NAME))? else {
+        let Some((_, Some(lock_id))) = self.entry_identity(OsStr::new(EXPORT_LOCK_NAME))? else {
             return Ok(false);
         };
-        Ok(matches!(self.entry_identity(name)?, Some((_, dest_id)) if dest_id == lock_id))
+        Ok(matches!(self.entry_identity(name)?, Some((_, Some(dest_id))) if dest_id == lock_id))
     }
 
     /// Back up an existing regular file `name` inside this folder without
@@ -1372,7 +1376,7 @@ impl Dir {
         let Some(expected_id) = live_id_now(&live_handle) else {
             return RollbackOutcome::Skipped { backup_name: backup.map(ExistingBackup::into_name), quarantine_left: None };
         };
-        if !matches!(self.entry_identity(target), Ok(Some((false, cur))) if cur == expected_id) {
+        if !matches!(self.entry_identity(target), Ok(Some((false, Some(cur)))) if cur == expected_id) {
             return RollbackOutcome::Skipped { backup_name: backup.map(ExistingBackup::into_name), quarantine_left: None };
         }
         let Ok(quarantine_dir) = self.create_private_scratch_dir(".anvil-rollback") else {
@@ -1706,7 +1710,7 @@ fn derive_linux_access_acl_from_default(default_acl: &[u8], base_mode: u16) -> i
     let mut entries: Vec<(u16, u16, u32)> = Vec::with_capacity((default_acl.len() - 4) / 8);
     let mut has_mask = false;
     let mut has_named = false;
-    for chunk in default_acl[4..].chunks_exact(8) {
+    for chunk in default_acl[4..].as_chunks::<8>().0 {
         let tag = u16::from_le_bytes(chunk[0..2].try_into().unwrap());
         let perm = u16::from_le_bytes(chunk[2..4].try_into().unwrap());
         let id = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
@@ -2232,7 +2236,7 @@ impl Dir {
     pub(crate) fn verify_live_entry(&self, name: &OsStr, live_handle: &File) -> io::Result<bool> {
         let live_meta = live_handle.metadata()?;
         let live_id = file_id(live_handle, &live_meta)?;
-        Ok(matches!(self.entry_identity(name)?, Some((false, cur)) if cur == live_id))
+        Ok(matches!(self.entry_identity(name)?, Some((false, Some(cur))) if cur == live_id))
     }
 
     pub(crate) fn remove_file(&self, name: &OsStr) -> io::Result<()> {
@@ -2272,11 +2276,15 @@ impl Dir {
         let _ = delete_by_handle(handle);
     }
 
+    pub(crate) fn has_file_identity(&self) -> bool {
+        true
+    }
+
     /// No-follow metadata lookup of `name` inside this held folder using
     /// attribute-only access (requiring no read permission on the file data).
     /// Returns `Ok(None)` only when `name` does not exist; otherwise
-    /// `Ok(Some((is_symlink, (volume_serial, file_index))))`.
-    pub(crate) fn entry_identity(&self, name: &OsStr) -> io::Result<Option<(bool, FileId)>> {
+    /// `Ok(Some((is_symlink, Some((volume_serial, file_index)))))`.
+    pub(crate) fn entry_identity(&self, name: &OsStr) -> io::Result<Option<(bool, Option<FileId>)>> {
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_READ_ATTRIBUTES: u32 = 0x0080;
         const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
@@ -2294,7 +2302,7 @@ impl Dir {
         };
         let meta = file.metadata()?;
         let id = file_id(&file, &meta)?;
-        Ok(Some((meta.file_type().is_symlink(), id)))
+        Ok(Some((meta.file_type().is_symlink(), Some(id))))
     }
 
     /// Acquire an exclusive cross-process lock on a stable, writable lock file
@@ -2316,10 +2324,10 @@ impl Dir {
     }
 
     pub(crate) fn entry_aliases_export_lock(&self, name: &OsStr) -> io::Result<bool> {
-        let Some((_, lock_id)) = self.entry_identity(OsStr::new(EXPORT_LOCK_NAME))? else {
+        let Some((_, Some(lock_id))) = self.entry_identity(OsStr::new(EXPORT_LOCK_NAME))? else {
             return Ok(false);
         };
-        Ok(matches!(self.entry_identity(name)?, Some((_, dest_id)) if dest_id == lock_id))
+        Ok(matches!(self.entry_identity(name)?, Some((_, Some(dest_id))) if dest_id == lock_id))
     }
 
     pub(crate) fn backup_existing_regular(&self, name: &OsStr) -> io::Result<Option<ExistingBackup>> {
@@ -2363,7 +2371,7 @@ impl Dir {
         // writer can never swap the backup target out from under us.
         rename_handle_no_clobber(&file, &self.path.join(&backup))?;
         let verify = match self.entry_identity(&backup) {
-            Ok(Some((false, actual_id))) if actual_id == expected_id => Ok(()),
+            Ok(Some((false, Some(actual_id)))) if actual_id == expected_id => Ok(()),
             Ok(Some((true, _))) => Err("moved entry is a symbolic link".to_string()),
             Ok(Some((false, _))) => Err("destination changed concurrently before backup move".to_string()),
             Ok(None) => Err("moved backup disappeared during verification".to_string()),
@@ -2406,7 +2414,7 @@ impl Dir {
         let Some(expected_id) = live_id_now(&live_handle) else {
             return RollbackOutcome::Skipped { backup_name: backup.map(ExistingBackup::into_name), quarantine_left: None };
         };
-        if !matches!(self.entry_identity(target), Ok(Some((false, cur))) if cur == expected_id) {
+        if !matches!(self.entry_identity(target), Ok(Some((false, Some(cur)))) if cur == expected_id) {
             return RollbackOutcome::Skipped { backup_name: backup.map(ExistingBackup::into_name), quarantine_left: None };
         }
         let quarantine = OsString::from(format!(".anvil-rollback-{}.partial", uuid::Uuid::new_v4().simple()));
@@ -2720,9 +2728,13 @@ impl Dir {
         Ok((file, id))
     }
 
-    pub(crate) fn entry_identity(&self, name: &OsStr) -> io::Result<Option<(bool, FileId)>> {
+    pub(crate) fn has_file_identity(&self) -> bool {
+        false
+    }
+
+    pub(crate) fn entry_identity(&self, name: &OsStr) -> io::Result<Option<(bool, Option<FileId>)>> {
         match std::fs::symlink_metadata(self.path.join(name)) {
-            Ok(meta) => Ok(Some((meta.file_type().is_symlink(), (0, 0)))),
+            Ok(meta) => Ok(Some((meta.file_type().is_symlink(), None))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
@@ -2872,7 +2884,7 @@ mod tests {
         assert_eq!(mode, 0o664);
         assert_eq!(derived.len(), raw.len());
         // Verify ACL_USER_OBJ=6, ACL_USER=7, ACL_GROUP_OBJ=5, ACL_MASK=6, ACL_OTHER=4.
-        let perms: Vec<u16> = derived[4..].chunks_exact(8).map(|c| u16::from_le_bytes([c[2], c[3]])).collect();
+        let perms: Vec<u16> = derived[4..].as_chunks::<8>().0.iter().map(|c| u16::from_le_bytes([c[2], c[3]])).collect();
         assert_eq!(perms, vec![6, 7, 5, 6, 4]);
     }
 }

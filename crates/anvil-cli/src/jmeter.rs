@@ -279,7 +279,6 @@ pub fn export_jmx(
             if !still_owned {
                 drop(item);
                 drop(dataset_live_handle);
-                dataset_pending_meta = None;
                 let mut recovery = String::new();
                 if let Some(backup) = dataset_backup.take()
                     && let Some(name) = backup.preserve()
@@ -420,6 +419,15 @@ pub fn export_jmx(
                                         q_path.display()
                                     ));
                                 }
+                                // Rollback may have been skipped before moving our
+                                // dataset file (e.g. quarantine failed); settle its
+                                // deferred mode/ACL through our own retained
+                                // descriptor so it is never left at `0600`.
+                                if let Some(meta) = dataset_pending_meta.take()
+                                    && let Err(merr) = ds_pin.finalize_metadata(meta)
+                                {
+                                    recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                                }
                             }
                             anvil_app::file_grants::PinnedRollback::Failed { backup_name, err: restore_err, quarantine_left } => {
                                 let backup_path =
@@ -437,16 +445,22 @@ pub fn export_jmx(
                                 }
                             }
                         }
-                    } else if let Some(backup) = dataset_backup.take()
-                        && let Some(name) = backup.preserve()
-                    {
-                        let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
-                        recovery = format!(
-                            "; published dataset ownership could not be verified against the live staged file so rollback was skipped, previous dataset backup preserved at {}",
-                            backup_path.display()
-                        );
+                    } else {
+                        if let Some(backup) = dataset_backup.take()
+                            && let Some(name) = backup.preserve()
+                        {
+                            let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
+                            recovery = format!(
+                                "; published dataset ownership could not be verified against the live staged file so rollback was skipped, previous dataset backup preserved at {}",
+                                backup_path.display()
+                            );
+                        }
+                        if let Some(meta) = dataset_pending_meta.take()
+                            && let Err(merr) = ds_pin.finalize_metadata(meta)
+                        {
+                            recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                        }
                     }
-                    dataset_pending_meta = None;
                 } else if label == "the dataset file"
                     && let Some(backup) = dataset_backup.take()
                     && let Err((name, restore_err)) = backup.abort()
