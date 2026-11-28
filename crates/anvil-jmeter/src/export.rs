@@ -3870,7 +3870,7 @@ fn verify_native_preparation(
             vars: per_run.extracted.iter().map(|(n, _, _)| stand_in(n)).collect(),
         });
     }
-    let check_forged = |text: &str, field: &str| -> Result<(), (&'static str, String)> {
+    let check_reserved = |text: &str, field: &str| -> Result<(), (&'static str, String)> {
         if let Ok(expanded) = Resolver::new(non_secret_layers.clone(), Some(0)).resolve(text, field)
             && has_reserved(&expanded)
         {
@@ -3878,42 +3878,40 @@ fn verify_native_preparation(
         }
         Ok(())
     };
-    check_forged(&ctx.spec.method, "method")?;
-    check_forged(&ctx.spec.url, "url")?;
+    check_reserved(&ctx.spec.method, "method")?;
+    check_reserved(&ctx.spec.url, "url")?;
     for p in ctx.spec.params.iter().filter(|p| p.enabled) {
-        check_forged(&p.name, "query")?;
-        check_forged(&p.value, "query")?;
+        check_reserved(&p.name, "query")?;
+        check_reserved(&p.value, "query")?;
     }
     for h in ctx.spec.headers.iter().filter(|h| h.enabled) {
-        check_forged(&h.name, "header")?;
-        check_forged(&h.value, "header")?;
+        check_reserved(&h.name, "header")?;
+        check_reserved(&h.value, "header")?;
     }
     match &ctx.spec.body {
-        Body::Raw { text, .. } | Body::Json { text } | Body::Xml { text } => check_forged(text, "body")?,
+        Body::Raw { text, .. } | Body::Json { text } | Body::Xml { text } => check_reserved(text, "body")?,
         Body::FormUrlEncoded { fields } => {
             for f in fields.iter().filter(|f| f.enabled) {
-                check_forged(&f.name, "form")?;
-                check_forged(&f.value, "form")?;
+                check_reserved(&f.name, "form")?;
+                check_reserved(&f.value, "form")?;
             }
         }
         _ => {}
     }
     match auth {
         AuthConfig::Basic { username, password } => {
-            check_forged(username, "auth.username")?;
+            check_reserved(username, "auth.username")?;
             if let SensitiveValue::Template { value } = password {
-                check_forged(value, "auth.password")?;
+                check_reserved(value, "auth.password")?;
             }
         }
-        AuthConfig::Bearer { token, .. } => {
-            if let SensitiveValue::Template { value } = token {
-                check_forged(value, "auth.token")?;
-            }
+        AuthConfig::Bearer { token: SensitiveValue::Template { value }, .. } => {
+            check_reserved(value, "auth.token")?;
         }
         AuthConfig::ApiKey { name, value, .. } => {
-            check_forged(name, "auth.name")?;
+            check_reserved(name, "auth.name")?;
             if let SensitiveValue::Template { value } = value {
-                check_forged(value, "auth.api_key")?;
+                check_reserved(value, "auth.api_key")?;
             }
         }
         _ => {}
