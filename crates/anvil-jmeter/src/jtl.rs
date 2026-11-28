@@ -624,19 +624,15 @@ fn xml_samples<R: Read>(
         let at = format!("XML byte {pos}");
         let event = match reader.read_event_into(&mut buf) {
             Ok(e) => e,
-            Err(e) => {
+            Err(_) => {
                 let g = reader.get_ref().get_ref();
-                return Err(limit_error(g, limits, "an XML element or text").unwrap_or_else(|| {
-                    if matches!(field.as_ref(), Some((Field::Url, _))) {
-                        // Never quote raw parser errors while reading
-                        // `<java.net.URL>`: `quick_xml` echoes closing tag
-                        // names that may come from unescaped URL credentials
-                        // or query tokens.
-                        JtlError::Invalid(format!("{at}: malformed XML inside <java.net.URL>"))
-                    } else {
-                        JtlError::Invalid(format!("{at}: {e}"))
-                    }
-                }));
+                // Never quote raw `quick_xml` parser errors: variants such as
+                // `MismatchedEndTag` echo raw tag text (which inside top-level
+                // or sub-result `<java.net.URL>` or captured headers/bodies
+                // may contain credentials or query tokens).
+                return Err(
+                    limit_error(g, limits, "an XML element or text").unwrap_or_else(|| JtlError::Invalid(format!("{at}: malformed XML")))
+                );
             }
         };
         // The event's exact size (the guard allows for read-ahead).
@@ -774,9 +770,11 @@ fn xml_samples<R: Read>(
                     match quick_xml::escape::resolve_predefined_entity(name) {
                         Some(v) => v.to_string(),
                         None => {
+                            // Never quote the undeclared entity name: inside
+                            // `<java.net.URL>` or sub-results an unescaped
+                            // `&token;` can carry credentials or query secrets.
                             return Err(JtlError::Invalid(format!(
-                                "{at}: the entity &{};, which is not predefined; entities are never expanded",
-                                bounded(name)
+                                "{at}: an undeclared entity reference is not predefined; entities are never expanded"
                             )));
                         }
                     }

@@ -643,12 +643,25 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
         "expected redacted Invalid for nested element inside <java.net.URL>, got {err_nested_url:?}"
     );
 
-    // A mismatched closing tag inside `<java.net.URL>` also never echoes raw
-    // URL text in the parser diagnostic.
+    // A mismatched closing tag inside `<java.net.URL>` (top-level or inside an
+    // ignored sub-result) and an undeclared entity reference inside
+    // `<java.net.URL>` never echo raw URL text in diagnostics.
     let mismatched_url_xml = r#"<?xml version="1.0" encoding="UTF-8"?><testResults version="1.2"><httpSample t="12" ts="1700000000000" s="true" lb="get" rc="200"><java.net.URL>http://example.test/</secret_close></java.net.URL></httpSample></testResults>"#;
     let err_mismatched_url = anvil_jmeter::import_jtl(Cursor::new(mismatched_url_xml.as_bytes()), &opts()).unwrap_err();
     assert!(
-        matches!(err_mismatched_url, JtlError::Invalid(ref msg) if msg.contains("malformed XML inside <java.net.URL>") && !msg.contains("secret_close")),
+        matches!(err_mismatched_url, JtlError::Invalid(ref msg) if msg.contains("malformed XML") && !msg.contains("secret_close")),
         "expected redacted Invalid for mismatched closing tag inside <java.net.URL>, got {err_mismatched_url:?}"
+    );
+    let sub_mismatched_url_xml = r#"<?xml version="1.0" encoding="UTF-8"?><testResults version="1.2"><httpSample t="12" ts="1700000000000" s="true" lb="get" rc="200"><httpSample t="5" ts="1700000000000" s="true" lb="sub" rc="200"><java.net.URL>http://example.test/</sub_secret></java.net.URL></httpSample></httpSample></testResults>"#;
+    let err_sub_mismatched = anvil_jmeter::import_jtl(Cursor::new(sub_mismatched_url_xml.as_bytes()), &opts()).unwrap_err();
+    assert!(
+        matches!(err_sub_mismatched, JtlError::Invalid(ref msg) if msg.contains("malformed XML") && !msg.contains("sub_secret")),
+        "expected redacted Invalid for mismatched closing tag inside sub-result <java.net.URL>, got {err_sub_mismatched:?}"
+    );
+    let entity_url_xml = r#"<?xml version="1.0" encoding="UTF-8"?><testResults version="1.2"><httpSample t="12" ts="1700000000000" s="true" lb="get" rc="200"><java.net.URL>http://example.test/?k=&secret_entity;</java.net.URL></httpSample></testResults>"#;
+    let err_entity_url = anvil_jmeter::import_jtl(Cursor::new(entity_url_xml.as_bytes()), &opts()).unwrap_err();
+    assert!(
+        matches!(err_entity_url, JtlError::Invalid(ref msg) if msg.contains("not predefined") && !msg.contains("secret_entity")),
+        "expected redacted Invalid for undeclared entity inside <java.net.URL>, got {err_entity_url:?}"
     );
 }
