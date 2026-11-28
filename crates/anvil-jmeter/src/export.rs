@@ -745,7 +745,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     // and whole-field templates, expanding through nested non-literal secret
     // variables too) so no static JMeter property can silently freeze a
     // per-iteration value or dynamic helper.
-    let mut secret_reasons = Vec::new();
+    let mut template_refusals = Vec::new();
     for i in &used_secrets {
         let p = &t.secrets.props[*i];
         match &p.source {
@@ -758,19 +758,19 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                     && let Err(r) =
                         validate_static_secret_template(&t, *step, &entry.value, &p.purpose, entry.secret, dataset, chain, false)
                 {
-                    secret_reasons.push(r);
+                    template_refusals.push(r);
                 }
             }
             SecretSource::Template { step, template } if template.contains("{{") => {
                 if let Err(r) = validate_static_secret_template(&t, *step, template, &p.purpose, true, dataset, chain, false) {
-                    secret_reasons.push(r);
+                    template_refusals.push(r);
                 }
             }
             _ => {}
         }
     }
-    if !secret_reasons.is_empty() {
-        return Err(ExportRefused { reasons: secret_reasons });
+    if !template_refusals.is_empty() {
+        return Err(ExportRefused { reasons: template_refusals });
     }
 
     let mut plan_children = Vec::new();

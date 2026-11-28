@@ -837,8 +837,8 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         .export(&ExportOptions { include_secrets: true, ..ExportOptions::default() })
         .expect("exported");
     let props_iso = out_iso.secrets_properties.as_deref().expect("secrets written");
-    assert!(props_iso.contains("=folder-OVERRIDE-val\n"), "step 0 folder override missing: {props_iso}");
-    assert!(props_iso.contains("=workspace-SECRET-val\n"), "step 1 workspace secret overwritten by step 0 folder: {props_iso}");
+    assert!(props_iso.contains("=folder-OVERRIDE-val\n"), "step 0 folder override missing");
+    assert!(props_iso.contains("=workspace-SECRET-val\n"), "step 1 workspace secret overwritten by step 0 folder");
     assert_eq!(out_iso.report.secret_properties.len(), 2, "distinct secret properties required");
 
     // Templated header name resolving to `Authorization` is overridden by Basic/Bearer auth.
@@ -926,8 +926,8 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         .export(&ExportOptions { include_secrets: true, ..ExportOptions::default() })
         .expect("exported");
     let props_ms = out_ms.secrets_properties.as_deref().expect("secrets written");
-    assert!(props_ms.contains("=prefix-resolved-tail\n"), "mixed secret variable must expand recursively: {props_ms}");
-    assert!(!props_ms.contains("{{suffix}}"), "unresolved template leaked into secrets.properties: {props_ms}");
+    assert!(props_ms.contains("=prefix-resolved-tail\n"), "mixed secret variable must expand recursively");
+    assert!(!props_ms.contains("{{suffix}}"), "unresolved template leaked into secrets.properties");
 
     // Secret variable depending on a per-iteration value is refused with `secret_mixed`.
     let mut dyn_sec = RequestSpec::http("GET", "http://127.0.0.1:8080/sec");
