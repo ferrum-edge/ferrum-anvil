@@ -1091,15 +1091,25 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             ));
         }
     }
-    let (max_iter_digits, max_vu_digits): (u64, u64) = match &plan.workload {
-        Workload::Iterations { iterations, concurrency } => {
-            (iterations.saturating_sub(1).to_string().len() as u64, iterations.min(concurrency).saturating_sub(1).to_string().len() as u64)
-        }
-        Workload::ClosedVirtualUsers { stages, .. } => {
-            let max_vus = stages.iter().map(|s| s.target).max().unwrap_or(0);
-            (20, max_vus.saturating_sub(1).to_string().len() as u64)
-        }
-        Workload::OpenArrivalRate { .. } => (20, 20),
+    let max_iter_digits: u64 = match &plan.workload {
+        Workload::Iterations { iterations, .. } => iterations.saturating_sub(1).to_string().len() as u64,
+        _ => 20,
+    };
+    let max_vu_digits: u64 = if groups.iter().any(|g| matches!(g.kind, GroupKind::Open { .. })) {
+        20
+    } else {
+        groups
+            .iter()
+            .map(|g| match g.kind {
+                GroupKind::Closed { threads, .. } | GroupKind::Iterations { threads, .. } => {
+                    (g.vu_offset.max(0) as u64).saturating_add(threads).saturating_sub(1)
+                }
+                GroupKind::Open { .. } => 0,
+            })
+            .max()
+            .unwrap_or(0)
+            .to_string()
+            .len() as u64
     };
     let active_dataset_rows: Option<&[Vec<Option<String>>]> = dataset.and_then(|d| {
         if d.rows.is_empty() {
@@ -3828,19 +3838,99 @@ fn verify_native_preparation(
     };
     let reserved_err = || ("reserved_text", format!("the request expands to the text '{MARK}', which the export reserves"));
     let has_reserved = |s: &str| s.to_ascii_uppercase().contains(MARK);
+    let stand_in = |name: &str| VarEntry { name: name.into(), value: "1".into(), secret: false, literal: true };
+
+    // First verify that expanding non-secret static variables (with secrets,
+    // vault entries, and per-run values replaced by neutral "1" stand-ins)
+    // cannot forge the reserved `MARK` prefix in any raw field before URL
+    // fragment stripping or encoding, without rejecting valid vault credential
+    // bytes destined only for `secrets.properties`.
+    let mut non_secret_layers = Vec::with_capacity(ctx.var_layers.len() + 3);
+    for (li, l) in ctx.var_layers.iter().enumerate() {
+        let mut vars = Vec::with_capacity(l.vars.len());
+        for (vi, e) in l.vars.iter().enumerate() {
+            let vault = ctx.secrets.variable_secret(li, vi).is_some();
+            let credential = anvil_domain::credential_names::is_export_secret_name(&e.name, &ctx.redaction_names)
+                && classify_template_value(&e.value, TemplateSyntax::Nunjucks) == TemplateKind::Literal;
+            if e.secret || vault || e.value == DEFERRED_SECRET_VALUE || credential {
+                vars.push(stand_in(&e.name));
+            } else {
+                vars.push(e.clone());
+            }
+        }
+        non_secret_layers.push(VarLayer { label: l.label.clone(), vars });
+    }
+    non_secret_layers.push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration"), stand_in("anvil.vu")] });
+    if per_run.with_dataset {
+        non_secret_layers.push(VarLayer { label: "dataset".into(), vars: per_run.dataset_columns.iter().map(|c| stand_in(c)).collect() });
+    }
+    if !per_run.extracted.is_empty() {
+        non_secret_layers.push(VarLayer {
+            label: "iteration (extracted)".into(),
+            vars: per_run.extracted.iter().map(|(n, _, _)| stand_in(n)).collect(),
+        });
+    }
+    let check_forged = |text: &str, field: &str| -> Result<(), (&'static str, String)> {
+        if let Ok(expanded) = Resolver::new(non_secret_layers.clone(), Some(0)).resolve(text, field)
+            && has_reserved(&expanded)
+        {
+            return Err(reserved_err());
+        }
+        Ok(())
+    };
+    check_forged(&ctx.spec.method, "method")?;
+    check_forged(&ctx.spec.url, "url")?;
+    for p in ctx.spec.params.iter().filter(|p| p.enabled) {
+        check_forged(&p.name, "query")?;
+        check_forged(&p.value, "query")?;
+    }
+    for h in ctx.spec.headers.iter().filter(|h| h.enabled) {
+        check_forged(&h.name, "header")?;
+        check_forged(&h.value, "header")?;
+    }
+    match &ctx.spec.body {
+        Body::Raw { text, .. } | Body::Json { text } | Body::Xml { text } => check_forged(text, "body")?,
+        Body::FormUrlEncoded { fields } => {
+            for f in fields.iter().filter(|f| f.enabled) {
+                check_forged(&f.name, "form")?;
+                check_forged(&f.value, "form")?;
+            }
+        }
+        _ => {}
+    }
+    match auth {
+        AuthConfig::Basic { username, password } => {
+            check_forged(username, "auth.username")?;
+            if let SensitiveValue::Template { value } = password {
+                check_forged(value, "auth.password")?;
+            }
+        }
+        AuthConfig::Bearer { token, .. } => {
+            if let SensitiveValue::Template { value } = token {
+                check_forged(value, "auth.token")?;
+            }
+        }
+        AuthConfig::ApiKey { name, value, .. } => {
+            check_forged(name, "auth.name")?;
+            if let SensitiveValue::Template { value } = value {
+                check_forged(value, "auth.api_key")?;
+            }
+        }
+        _ => {}
+    }
+
     let mut layers = Vec::with_capacity(ctx.var_layers.len() + 3);
     for (li, l) in ctx.var_layers.iter().enumerate() {
         let mut vars = Vec::with_capacity(l.vars.len());
         for (vi, e) in l.vars.iter().enumerate() {
             if !include_secrets && (ctx.secrets.variable_secret(li, vi).is_some() || e.value == DEFERRED_SECRET_VALUE) {
-                vars.push(VarEntry { name: e.name.clone(), value: "1".into(), secret: false, literal: true });
+                vars.push(stand_in(&e.name));
             } else {
                 vars.push(e.clone());
             }
         }
         layers.push(VarLayer { label: l.label.clone(), vars });
     }
-    let stand_in = |name: &str| VarEntry { name: name.into(), value: "1".into(), secret: false, literal: true };
     layers.push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration"), stand_in("anvil.vu")] });
     if per_run.with_dataset {
         layers.push(VarLayer { label: "dataset".into(), vars: per_run.dataset_columns.iter().map(|c| stand_in(c)).collect() });
@@ -3855,50 +3945,33 @@ fn verify_native_preparation(
         if include_secrets { Resolver::new(layers, Some(0)).with_secrets(ctx.secrets.clone()) } else { Resolver::new(layers, Some(0)) };
     let mut budget_settings = settings.clone();
     budget_settings.limits.max_request_body_bytes = u64::MAX;
-    let prepared = anvil_engine::prepare::prepare_http(&ctx.spec, &resolver, &*ctx.attachments, &budget_settings, true, schemes)
+    anvil_engine::prepare::prepare_http(&ctx.spec, &resolver, &*ctx.attachments, &budget_settings, true, schemes)
         .map_err(|_| prepare_err())?;
-    if has_reserved(&prepared.method)
-        || has_reserved(&prepared.target.host)
-        || has_reserved(&prepared.target.authority)
-        || has_reserved(&prepared.target.path)
-        || has_reserved(&prepared.target.query)
-        || prepared.headers.iter().any(|(n, v)| has_reserved(n) || has_reserved(v))
-        || has_reserved(&String::from_utf8_lossy(&prepared.body))
-    {
-        return Err(reserved_err());
-    }
     let resolve_sensitive = |val: &SensitiveValue, field: &str| -> Result<(), (&'static str, String)> {
-        let resolved = match val {
-            SensitiveValue::Template { value } => resolver.resolve(value, field).map_err(|_| prepare_err())?,
+        match val {
+            SensitiveValue::Template { value } => {
+                resolver.resolve(value, field).map_err(|_| prepare_err())?;
+            }
             SensitiveValue::Secret { secret } => {
                 if !include_secrets {
                     return Ok(());
                 }
                 let raw = ctx.secrets.resolve(secret).map_err(|_| prepare_err())?;
-                resolver.resolve(&raw, field).map_err(|_| prepare_err())?
+                resolver.resolve(&raw, field).map_err(|_| prepare_err())?;
             }
-        };
-        if has_reserved(&resolved) {
-            return Err(reserved_err());
         }
         Ok(())
     };
     match auth {
         AuthConfig::Basic { username, password } => {
-            let user = resolver.resolve(username, "auth.username").map_err(|_| prepare_err())?;
-            if has_reserved(&user) {
-                return Err(reserved_err());
-            }
+            resolver.resolve(username, "auth.username").map_err(|_| prepare_err())?;
             resolve_sensitive(password, "auth.password")?;
         }
         AuthConfig::Bearer { token, .. } => {
             resolve_sensitive(token, "auth.token")?;
         }
         AuthConfig::ApiKey { name, value, .. } => {
-            let key = resolver.resolve(name, "auth.name").map_err(|_| prepare_err())?;
-            if has_reserved(&key) {
-                return Err(reserved_err());
-            }
+            resolver.resolve(name, "auth.name").map_err(|_| prepare_err())?;
             resolve_sensitive(value, "auth.api_key")?;
         }
         _ => {}
