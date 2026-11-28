@@ -623,11 +623,15 @@ fn xml_samples<R: Read>(
                     "the file has a DOCTYPE: JMeter result files never have one, and document type definitions (and their entities) are refused".into(),
                 ));
             }
-            Event::Decl(_) | Event::Comment(_) => {}
+            Event::Decl(d) => {
+                let version = d.version().map_err(|e| JtlError::Invalid(format!("{at}: malformed XML declaration: {e}")))?;
+                if version.trim().is_empty() {
+                    return Err(JtlError::Invalid(format!("{at}: malformed XML declaration: missing version")));
+                }
+            }
+            Event::Comment(_) => {}
             Event::PI(pi) => {
-                let raw: &str = &pi;
-                let target = raw.split(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n')).next().unwrap_or("");
-                if target.eq_ignore_ascii_case("xml") {
+                if pi.target().eq_ignore_ascii_case("xml") {
                     return Err(JtlError::Invalid(format!("{at}: reserved XML processing instruction target")));
                 }
             }

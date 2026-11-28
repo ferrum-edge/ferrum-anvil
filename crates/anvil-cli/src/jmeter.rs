@@ -211,7 +211,8 @@ pub fn export_jmx(
         staged.push((
             "the dataset file",
             p,
-            pin.stage_owned(csv, sensitive_dataset).with_context(|| format!("staging the dataset file ({})", p.display()))?,
+            pin.stage_owned(csv, sensitive_dataset, dataset_reliable_id)
+                .with_context(|| format!("staging the dataset file ({})", p.display()))?,
             !force,
         ));
     }

@@ -1441,12 +1441,12 @@ impl PinnedOutput {
         self.stage_with_options(bytes, owner_only, false)
     }
 
-    /// Like [`PinnedOutput::stage`], keeping a live OS handle open when the
-    /// directory's filesystem supports reliable identity so dataset ownership
-    /// can be verified against the live file object through JMX commit or
-    /// rollback.
-    pub fn stage_owned(&self, bytes: &[u8], owner_only: bool) -> std::io::Result<StagedPinnedOutput<'_>> {
-        let keep_live = self.dir.supports_reliable_identity().unwrap_or(false);
+    /// Like [`PinnedOutput::stage`], keeping a live OS handle open when
+    /// `keep_live` is true (from the caller's preflight
+    /// [`Self::supports_reliable_identity`] check) so dataset ownership can be
+    /// verified against the live file object through JMX commit or rollback,
+    /// surfacing any handle-pinning failure before publication.
+    pub fn stage_owned(&self, bytes: &[u8], owner_only: bool, keep_live: bool) -> std::io::Result<StagedPinnedOutput<'_>> {
         self.stage_with_options(bytes, owner_only, keep_live)
     }
 

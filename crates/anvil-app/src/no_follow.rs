@@ -426,13 +426,14 @@ impl Dir {
                 }
             };
 
+            let is_probe_unavail = |e: &io::Error| matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem);
             let run_probe_in = |probe_parent: &File| -> io::Result<Option<bool>> {
                 let probe_dir = OsString::from(format!(".anvil-probe-{}", uuid::Uuid::new_v4().simple()));
                 match rustix::fs::mkdirat(probe_parent, &probe_dir, Mode::from_raw_mode(0o700)) {
                     Ok(()) => {}
                     Err(e) => {
                         let io_err: io::Error = e.into();
-                        if matches!(io_err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) {
+                        if is_probe_unavail(&io_err) {
                             return Ok(None);
                         }
                         return Err(io_err);
@@ -442,8 +443,21 @@ impl Dir {
                 let probe_fd = match rustix::fs::openat(probe_parent, &probe_dir, dir_flags, Mode::empty()) {
                     Ok(fd) => File::from(fd),
                     Err(e) => {
+                        // Clean up the newly created scratch directory if we can
+                        // verify (without following symlinks) under the verified
+                        // parent that it is a directory owned by us.
+                        if let Ok(st) = statat(probe_parent, &probe_dir, AtFlags::SYMLINK_NOFOLLOW)
+                            && FileType::from_raw_mode(st.st_mode) == FileType::Directory
+                            && {
+                                #[allow(clippy::unnecessary_cast)]
+                                let uid = st.st_uid as u32;
+                                uid == my_uid
+                            }
+                        {
+                            let _ = rustix::fs::unlinkat(probe_parent, &probe_dir, AtFlags::REMOVEDIR);
+                        }
                         let io_err: io::Error = e.into();
-                        if io_err.kind() == io::ErrorKind::PermissionDenied {
+                        if is_probe_unavail(&io_err) {
                             return Ok(None);
                         }
                         return Err(io_err);
@@ -475,7 +489,7 @@ impl Dir {
                 };
                 if let Err(err) = enforce_owner_only_mode(&probe_fd, 0o700) {
                     cleanup_dir(probe_fd);
-                    if err.kind() == io::ErrorKind::PermissionDenied {
+                    if is_probe_unavail(&err) {
                         return Ok(None);
                     }
                     return Err(err);
@@ -488,7 +502,7 @@ impl Dir {
                     Err(err) => {
                         cleanup_dir(probe_fd);
                         let io_err: io::Error = err.into();
-                        if matches!(io_err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) {
+                        if is_probe_unavail(&io_err) {
                             return Ok(None);
                         }
                         return Err(io_err);
@@ -533,6 +547,10 @@ impl Dir {
                     Err(err) if err.kind() == io::ErrorKind::Unsupported => {
                         unlink_if_owned(src);
                         Ok(Some(false))
+                    }
+                    Err(err) if is_probe_unavail(&err) => {
+                        unlink_if_owned(src);
+                        Ok(None)
                     }
                     Err(err) => {
                         unlink_if_owned(src);
@@ -1138,7 +1156,9 @@ fn clear_and_verify_macos_acl(file: &File) -> io::Result<()> {
 
 /// Return `true` only when `file` is confirmed to carry zero extended macOS
 /// ACL entries (or when extended ACLs are unsupported on the filesystem).
-/// Fails closed (`false`) if an ACL is present or cannot be inspected.
+/// Validates the returned `acl_t` handle with `acl_valid` before accepting
+/// Darwin's documented `acl_get_entry == -1` / `EINVAL` empty-ACL result,
+/// failing closed (`false`) if an ACL is present or cannot be inspected.
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
 fn has_no_macos_acl(file: &File) -> bool {
@@ -1148,10 +1168,12 @@ fn has_no_macos_acl(file: &File) -> bool {
     const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
     const ACL_FIRST_ENTRY: c_int = 0;
     const ENOENT: i32 = 2;
+    const EINVAL: i32 = 22;
     const ENOTSUP: i32 = 45;
 
     unsafe extern "C" {
         fn acl_get_fd_np(fd: c_int, acl_type: c_int) -> *mut c_void;
+        fn acl_valid(acl: *mut c_void) -> c_int;
         fn acl_get_entry(acl: *mut c_void, entry_id: c_int, entry_p: *mut *mut c_void) -> c_int;
         fn acl_free(obj_p: *mut c_void) -> c_int;
     }
@@ -1162,13 +1184,21 @@ fn has_no_macos_acl(file: &File) -> bool {
         let err = io::Error::last_os_error();
         return matches!(err.raw_os_error(), Some(ENOENT | ENOTSUP));
     }
-    let mut entry: *mut c_void = std::ptr::null_mut();
-    // SAFETY: `current` is a valid `acl_t` returned by `acl_get_fd_np`.
-    let has_entry = unsafe { acl_get_entry(current, ACL_FIRST_ENTRY, &mut entry) == 0 };
+    // SAFETY: `current` is a non-NULL `acl_t` returned by `acl_get_fd_np`.
+    let valid = unsafe { acl_valid(current) == 0 };
+    let is_empty = if valid {
+        let mut entry: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `current` was validated above by `acl_valid`; on Darwin an
+        // empty valid `acl_t` returns `-1` with `errno == EINVAL`.
+        let rc = unsafe { acl_get_entry(current, ACL_FIRST_ENTRY, &mut entry) };
+        rc == -1 && io::Error::last_os_error().raw_os_error() == Some(EINVAL)
+    } else {
+        false
+    };
     unsafe {
         acl_free(current);
     }
-    !has_entry
+    is_empty
 }
 
 /// The file just opened without following a link, if it is a regular file;

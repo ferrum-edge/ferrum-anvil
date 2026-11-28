@@ -555,6 +555,8 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
             format!(r#"<?xml version="1.0"?><testResults version="1.2">{sample}</testResults><?XML version="1.0"?>"#),
             "reserved XML processing instruction",
         ),
+        (format!(r#"<?xml?><testResults version="1.2">{sample}</testResults>"#), "malformed XML declaration"),
+        (format!(r#"<?xml version=""?><testResults version="1.2">{sample}</testResults>"#), "malformed XML declaration"),
         (format!("<testResults version=\"1.2\">{sample}\u{00A0}{sample}</testResults>"), "text outside the samples"),
     ] {
         let err = anvil_jmeter::import_jtl(Cursor::new(bad_xml.as_bytes()), &opts()).unwrap_err();
