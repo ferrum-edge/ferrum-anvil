@@ -279,7 +279,7 @@ pub fn export_jmx(
             if !still_owned {
                 drop(item);
                 drop(dataset_live_handle);
-                drop(dataset_pending_meta);
+                dataset_pending_meta = None;
                 let mut recovery = String::new();
                 if let Some(backup) = dataset_backup.take()
                     && let Some(name) = backup.preserve()
@@ -446,7 +446,7 @@ pub fn export_jmx(
                             backup_path.display()
                         );
                     }
-                    drop(dataset_pending_meta.take());
+                    dataset_pending_meta = None;
                 } else if label == "the dataset file"
                     && let Some(backup) = dataset_backup.take()
                     && let Err((name, restore_err)) = backup.abort()

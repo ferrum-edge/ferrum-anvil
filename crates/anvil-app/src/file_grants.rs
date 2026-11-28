@@ -944,7 +944,7 @@ impl FileGrants {
             {
                 plan_folder.cleanup_staged(&tmp);
                 drop(ds_owned_handle);
-                drop(ds_pending_meta);
+                ds_pending_meta = None;
                 let recovery = ds_backup
                     .take()
                     .map(|b| format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))))
@@ -1028,7 +1028,7 @@ impl FileGrants {
                         );
                     }
                 }
-                drop(ds_pending_meta);
+                ds_pending_meta = None;
                 if published.is_empty() && recovery.is_empty() {
                     restore_grants(plan_entry, secrets_entry);
                     return Err(io(err));
@@ -1760,7 +1760,6 @@ impl StagedPinnedOutput<'_> {
         protected: &[PinnedFileId],
     ) -> Result<(PinnedFileId, Option<File>, Option<PendingOutputMetadata>), PublishError> {
         let pre = |source| PublishError { published: false, source };
-        let post = |source| PublishError { published: true, source };
         if self.output.dir.entry_aliases_export_lock(&self.output.name).map_err(pre)? {
             return Err(pre(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1794,21 +1793,30 @@ impl StagedPinnedOutput<'_> {
         // Re-read the published entry's file identity so filesystems where
         // rename changes FileId (e.g. FAT32/exFAT) still protect the published
         // sibling from subsequent aliasing writes; fail closed if identity
-        // verification fails rather than falling back to a potentially stale ID.
-        match self.output.dir.entry_identity(&self.output.name).map_err(post)? {
-            Some((false, id)) => {
+        // verification fails rather than falling back to a potentially stale ID,
+        // while still settling any deferred mode/ACL metadata through the
+        // retained descriptor and reporting any finalization error as well.
+        let finalize_on_post_err = |output: &PinnedOutput, pending: Option<PendingOutputMetadata>, err: std::io::Error| -> PublishError {
+            if let Some(meta) = pending
+                && let Err(merr) = output.finalize_metadata(meta)
+            {
+                return PublishError {
+                    published: true,
+                    source: std::io::Error::new(err.kind(), format!("{err}; additionally failed to apply final permissions/ACL: {merr}")),
+                };
+            }
+            PublishError { published: true, source: err }
+        };
+        match self.output.dir.entry_identity(&self.output.name) {
+            Ok(Some((false, id))) => {
                 let verified_live = live_handle.and_then(|h| {
                     let lid = h.metadata().and_then(|m| file_id(&h, &m)).ok()?;
                     (lid == id).then_some(h)
                 });
                 Ok((PinnedFileId(id), verified_live, pending_meta))
             }
-            _ => {
-                if let Some(meta) = pending_meta {
-                    let _ = self.output.finalize_metadata(meta);
-                }
-                Err(post(std::io::Error::other("cannot verify published file identity")))
-            }
+            Ok(_) => Err(finalize_on_post_err(self.output, pending_meta, std::io::Error::other("cannot verify published file identity"))),
+            Err(err) => Err(finalize_on_post_err(self.output, pending_meta, err)),
         }
     }
 }

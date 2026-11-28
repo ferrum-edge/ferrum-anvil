@@ -1151,7 +1151,7 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     bad_hdr_val.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_bhv, c_bhv) = step(bad_hdr_val);
     let fx_bhv = Fx::new(iterations(1, 1), vec![(id_bhv, c_bhv, "bad-hdr-val")], None);
-    let err_bhv = fx_bhv.export(&ExportOptions::default()).unwrap_err();
+    let err_bhv = refused(fx_bhv.export(&ExportOptions::default()));
     assert_eq!(err_bhv.reasons.iter().map(|r| r.code).collect::<Vec<_>>(), ["auth"]);
     assert!(
         err_bhv.reasons.iter().all(|r| !r.message.contains("top-secret-token")),
@@ -1167,7 +1167,7 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     non_ascii_hdr.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_nah, c_nah) = step(non_ascii_hdr);
     let fx_nah = Fx::new(iterations(1, 1), vec![(id_nah, c_nah, "non-ascii-hdr")], None);
-    let err_nah = fx_nah.export(&ExportOptions::default()).unwrap_err();
+    let err_nah = refused(fx_nah.export(&ExportOptions::default()));
     assert_eq!(err_nah.reasons.iter().map(|r| r.code).collect::<Vec<_>>(), ["auth"]);
     assert!(
         err_nah.reasons.iter().all(|r| !r.message.contains("tökén")),
@@ -1191,18 +1191,31 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     let (id_dnh, c_dnh) = step(ds_non_ascii_hdr);
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_dnh, c_dnh, "ds-non-ascii-hdr")], Some(dataset("tok\ncafé\n")))), ["auth"]);
 
-    // A whole-field template mixing a deferred vault secret with an invalid
-    // literal fragment is still refused without touching the vault or leaking
-    // the credential text.
-    struct DeferredVault(anvil_domain::SecretRef);
+    // Configured headers and Bearer auth apply the same ASCII wire-value check
+    // (including dataset-backed cells).
+    let mut cfg_ds_hdr = RequestSpec::http("GET", "http://example.test/items");
+    cfg_ds_hdr.headers.push(KeyValue::new("X-Tenant", "{{tok}}"));
+    let (id_cdh, c_cdh) = step(cfg_ds_hdr);
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_cdh, c_cdh, "cfg-ds-hdr")], Some(dataset("tok\ncafé\n")))), ["header"]);
+
+    let mut bearer_non_ascii = RequestSpec::http("GET", "http://example.test/items");
+    bearer_non_ascii.auth = AuthConfig::Bearer { token: SensitiveValue::template("{{tok}}"), prefix: "Bearer".into() };
+    bearer_non_ascii.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_bna, c_bna) = step(bearer_non_ascii);
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_bna, c_bna, "bearer-ds-hdr")], Some(dataset("tok\ncafé\n")))), ["auth"]);
+
+    // A whole-field template (and a secret variable chain) mixing a deferred
+    // vault secret with an invalid literal fragment is still refused without
+    // touching the vault or leaking the credential text.
+    struct DeferredVault(anvil_domain::secret::SecretRef);
     impl anvil_engine::context::SecretResolver for DeferredVault {
         fn validate_context(&self) -> Result<(), String> {
             Ok(())
         }
-        fn variable_secret(&self, layer: usize, variable: usize) -> Option<anvil_domain::SecretRef> {
+        fn variable_secret(&self, layer: usize, variable: usize) -> Option<anvil_domain::secret::SecretRef> {
             ((layer, variable) == (0, 0)).then(|| self.0.clone())
         }
-        fn resolve(&self, _reference: &anvil_domain::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
+        fn resolve(&self, _reference: &anvil_domain::secret::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
             panic!("vault must not be read when include_secrets is false")
         }
     }
@@ -1223,14 +1236,50 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
             literal: false,
         }],
     }];
-    c_dvh.secrets = std::sync::Arc::new(DeferredVault(anvil_domain::SecretRef { id: Id::new(), label: "api-vault".into() }));
+    c_dvh.secrets =
+        std::sync::Arc::new(DeferredVault(anvil_domain::secret::SecretRef { id: anvil_domain::Id::new(), label: "api-vault".into() }));
     let fx_dvh = Fx::new(iterations(1, 1), vec![(id_dvh, c_dvh, "deferred-vault-hdr")], None);
-    let err_dvh = fx_dvh.export(&ExportOptions { include_secrets: false, ..ExportOptions::default() }).unwrap_err();
+    let err_dvh = refused(fx_dvh.export(&ExportOptions { include_secrets: false, ..ExportOptions::default() }));
     assert_eq!(err_dvh.reasons.iter().map(|r| r.code).collect::<Vec<_>>(), ["auth"]);
     assert!(
         err_dvh.reasons.iter().all(|r| !r.message.contains("Injected")),
         "header API key fragment must never appear in diagnostics: {:?}",
         err_dvh.reasons
+    );
+
+    // Same check when the header API key references a secret variable whose
+    // own template combines a deferred vault variable with an invalid fragment.
+    let mut chained_vault_hdr = RequestSpec::http("GET", "http://example.test/items");
+    chained_vault_hdr.auth =
+        AuthConfig::ApiKey { name: "X-Api-Key".into(), value: SensitiveValue::template("{{outer_tok}}"), location: KeyLocation::Header };
+    chained_vault_hdr.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_cvh, mut c_cvh) = step(chained_vault_hdr);
+    c_cvh.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry {
+                name: "vault_tok".into(),
+                value: anvil_engine::vars::DEFERRED_SECRET_VALUE.into(),
+                secret: true,
+                literal: false,
+            },
+            anvil_engine::vars::VarEntry {
+                name: "outer_tok".into(),
+                value: "{{vault_tok}}\r\nInjected: 2".into(),
+                secret: true,
+                literal: false,
+            },
+        ],
+    }];
+    c_cvh.secrets =
+        std::sync::Arc::new(DeferredVault(anvil_domain::secret::SecretRef { id: anvil_domain::Id::new(), label: "api-vault".into() }));
+    let fx_cvh = Fx::new(iterations(1, 1), vec![(id_cvh, c_cvh, "chained-vault-hdr")], None);
+    let err_cvh = refused(fx_cvh.export(&ExportOptions { include_secrets: false, ..ExportOptions::default() }));
+    assert_eq!(err_cvh.reasons.iter().map(|r| r.code).collect::<Vec<_>>(), ["auth"]);
+    assert!(
+        err_cvh.reasons.iter().all(|r| !r.message.contains("Injected")),
+        "chained secret variable fragment must never appear in diagnostics: {:?}",
+        err_cvh.reasons
     );
 
     // Dataset column names containing line breaks are refused because JMeter's

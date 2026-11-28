@@ -1545,10 +1545,9 @@ fn same_mount(a: &File, a_meta: &Metadata, b: &File, b_meta: &Metadata) -> bool 
 }
 
 /// Validate and apply pre-publish destination group and Linux POSIX default
-/// ACL compatibility for a non-secret file staged outside `&self.fd` (or
-/// inside an ACL-cleared subdir on macOS). Fails closed if the destination
-/// group cannot be applied/verified or if a Linux destination carries a
-/// default POSIX ACL that external staging cannot inherit, and strips any
+/// ACL compatibility for a non-secret file staged outside `&self.fd`. Fails
+/// closed if the destination group cannot be applied/verified or if a Linux
+/// destination's default POSIX ACL cannot be read/parsed, and strips any
 /// spurious access ACL inherited from an external temp directory on Linux.
 #[cfg(unix)]
 fn prepare_external_non_secret_metadata(dest_dir: &File, dest_meta: &Metadata, file: &File) -> io::Result<()> {
@@ -1556,11 +1555,8 @@ fn prepare_external_non_secret_metadata(dest_dir: &File, dest_meta: &Metadata, f
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        if has_linux_posix_acl_via_procfs(dest_dir, c"system.posix_acl_default")? {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "cannot preserve destination default POSIX ACL when staging outside the destination directory",
-            ));
+        if let Some(default_acl) = read_linux_posix_acl_via_procfs(dest_dir, c"system.posix_acl_default")? {
+            let _ = derive_linux_access_acl_from_default(&default_acl, 0o666)?;
         }
         clear_linux_posix_xattr(file, c"system.posix_acl_access")?;
     }
@@ -1586,14 +1582,31 @@ fn prepare_external_non_secret_metadata(dest_dir: &File, dest_meta: &Metadata, f
     Ok(())
 }
 
-/// Apply the final umask-derived mode and macOS file-inheritable extended ACL
-/// onto a non-secret output file through its retained descriptor immediately
-/// AFTER `renameat` publishes it (so a macOS file-inheritable `DELETE` denial
-/// ACE never blocks publication).
+/// Apply the final umask-derived mode (or Linux POSIX.1e default-ACL-derived
+/// access ACL and mode) and macOS file-inheritable extended ACL onto a
+/// non-secret output file through its retained descriptor AFTER publication
+/// settles (so a macOS file-inheritable `DELETE` denial ACE never blocks
+/// publication or dataset rollback).
 #[cfg(unix)]
 fn finalize_non_secret_metadata(dest_dir: &File, file: &File, desired_mode: u32) -> io::Result<()> {
     use rustix::fs::Mode;
     use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Some(default_acl) = read_linux_posix_acl_via_procfs(dest_dir, c"system.posix_acl_default")? {
+        let (access_acl, expected_mode) = derive_linux_access_acl_from_default(&default_acl, 0o666)?;
+        set_linux_posix_xattr(file, c"system.posix_acl_access", &access_acl)?;
+        let actual = file.metadata()?.permissions().mode() & 0o777;
+        if actual != expected_mode {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "cannot verify final POSIX ACL permissions on published output file (expected {expected_mode:04o}, got {actual:04o})"
+                ),
+            ));
+        }
+        return Ok(());
+    }
 
     #[allow(clippy::unnecessary_cast)]
     rustix::fs::fchmod(file, Mode::from_raw_mode((desired_mode & 0o777) as rustix::fs::RawMode))?;
@@ -1615,15 +1628,16 @@ fn finalize_non_secret_metadata(dest_dir: &File, file: &File, desired_mode: u32)
     Ok(())
 }
 
-/// Query a POSIX ACL extended attribute on a pinned Linux directory descriptor
+/// Read a POSIX ACL extended attribute on a pinned Linux directory descriptor
 /// that may have been opened with `O_PATH` (where `fgetxattr` returns `EBADF`)
 /// by addressing `/proc/self/fd/<fd>` directly on the kernel's pinned dentry.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[allow(unsafe_code)]
-fn has_linux_posix_acl_via_procfs(fd_file: &File, attr_name: &std::ffi::CStr) -> io::Result<bool> {
+fn read_linux_posix_acl_via_procfs(fd_file: &File, attr_name: &std::ffi::CStr) -> io::Result<Option<Vec<u8>>> {
     use std::ffi::{CString, c_char, c_void};
     use std::os::fd::AsRawFd;
 
+    const ERANGE: i32 = 34;
     const ENODATA: i32 = 61;
     const ENOTSUP: i32 = 95;
 
@@ -1633,18 +1647,139 @@ fn has_linux_posix_acl_via_procfs(fd_file: &File, attr_name: &std::ffi::CStr) ->
 
     let proc_path = CString::new(format!("/proc/self/fd/{}", fd_file.as_raw_fd()))
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid procfs fd path"))?;
-    // SAFETY: `proc_path` and `attr_name` are valid NUL-terminated C strings;
-    // passing NULL/0 queries the attribute size on the kernel's pinned dentry
-    // without writing memory.
-    let rc = unsafe { getxattr(proc_path.as_ptr(), attr_name.as_ptr(), std::ptr::null_mut(), 0) };
-    if rc >= 0 {
-        return Ok(rc > 0);
+    for _ in 0..4 {
+        // SAFETY: `proc_path` and `attr_name` are valid NUL-terminated C strings;
+        // passing NULL/0 queries the attribute size on the kernel's pinned dentry
+        // without writing memory.
+        let rc = unsafe { getxattr(proc_path.as_ptr(), attr_name.as_ptr(), std::ptr::null_mut(), 0) };
+        if rc == 0 {
+            return Ok(None);
+        }
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if matches!(err.raw_os_error(), Some(ENODATA | ENOTSUP)) {
+                return Ok(None);
+            }
+            return Err(err);
+        }
+        let mut buf = vec![0u8; rc as usize];
+        // SAFETY: `buf` is writable for `buf.len()` bytes and `proc_path`/`attr_name` are valid C strings.
+        let got = unsafe { getxattr(proc_path.as_ptr(), attr_name.as_ptr(), buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
+        if got >= 0 {
+            buf.truncate(got as usize);
+            return Ok((!buf.is_empty()).then_some(buf));
+        }
+        let err = io::Error::last_os_error();
+        if matches!(err.raw_os_error(), Some(ENODATA | ENOTSUP)) {
+            return Ok(None);
+        }
+        if err.raw_os_error() == Some(ERANGE) {
+            continue;
+        }
+        return Err(err);
     }
-    let err = io::Error::last_os_error();
-    if matches!(err.raw_os_error(), Some(ENODATA | ENOTSUP)) {
-        return Ok(false);
+    Err(io::Error::other("POSIX default ACL changed repeatedly while reading"))
+}
+
+/// Derive a Linux `system.posix_acl_access` xattr payload and resulting file
+/// permission mode (`0o777`) from a parent directory's `system.posix_acl_default`
+/// xattr using the Linux kernel's POSIX.1e `posix_acl_create_masq` rules
+/// (intersecting `base_mode`, ignoring `umask`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn derive_linux_access_acl_from_default(default_acl: &[u8], base_mode: u16) -> io::Result<(Vec<u8>, u32)> {
+    const POSIX_ACL_XATTR_VERSION: u32 = 0x0002;
+    const ACL_USER_OBJ: u16 = 0x01;
+    const ACL_USER: u16 = 0x02;
+    const ACL_GROUP_OBJ: u16 = 0x04;
+    const ACL_GROUP: u16 = 0x08;
+    const ACL_MASK: u16 = 0x10;
+    const ACL_OTHER: u16 = 0x20;
+
+    if default_acl.len() < 4 || !(default_acl.len() - 4).is_multiple_of(8) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "malformed Linux POSIX default ACL xattr length"));
     }
-    Err(err)
+    let version = u32::from_le_bytes(default_acl[0..4].try_into().unwrap());
+    if version != POSIX_ACL_XATTR_VERSION {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unsupported Linux POSIX ACL xattr version {version}")));
+    }
+
+    let mut entries: Vec<(u16, u16, u32)> = Vec::with_capacity((default_acl.len() - 4) / 8);
+    let mut has_mask = false;
+    let mut has_named = false;
+    for chunk in default_acl[4..].chunks_exact(8) {
+        let tag = u16::from_le_bytes(chunk[0..2].try_into().unwrap());
+        let perm = u16::from_le_bytes(chunk[2..4].try_into().unwrap());
+        let id = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
+        if perm > 7 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "malformed Linux POSIX ACL permission bits"));
+        }
+        match tag {
+            ACL_USER_OBJ | ACL_GROUP_OBJ | ACL_OTHER => {}
+            ACL_USER | ACL_GROUP => has_named = true,
+            ACL_MASK => has_mask = true,
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unknown Linux POSIX ACL tag {tag:#x}"))),
+        }
+        entries.push((tag, perm, id));
+    }
+    if has_named && !has_mask {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Linux POSIX default ACL has named entries without ACL_MASK"));
+    }
+
+    let mut user_bits: Option<u16> = None;
+    let mut group_bits: Option<u16> = None;
+    let mut other_bits: Option<u16> = None;
+    let mut out = Vec::with_capacity(default_acl.len());
+    out.extend_from_slice(&POSIX_ACL_XATTR_VERSION.to_le_bytes());
+    for (tag, mut perm, id) in entries {
+        match tag {
+            ACL_USER_OBJ => {
+                perm &= (base_mode >> 6) & 7;
+                user_bits = Some(perm);
+            }
+            ACL_MASK => {
+                perm &= (base_mode >> 3) & 7;
+                group_bits = Some(perm);
+            }
+            ACL_GROUP_OBJ => {
+                if !has_mask {
+                    perm &= (base_mode >> 3) & 7;
+                    group_bits = Some(perm);
+                }
+            }
+            ACL_OTHER => {
+                perm &= base_mode & 7;
+                other_bits = Some(perm);
+            }
+            ACL_USER | ACL_GROUP => {}
+            _ => unreachable!(),
+        }
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&perm.to_le_bytes());
+        out.extend_from_slice(&id.to_le_bytes());
+    }
+    let (Some(u), Some(g), Some(o)) = (user_bits, group_bits, other_bits) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Linux POSIX default ACL is missing required base entries"));
+    };
+    let expected_mode = (u32::from(u) << 6) | (u32::from(g) << 3) | u32::from(o);
+    Ok((out, expected_mode))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(unsafe_code)]
+fn set_linux_posix_xattr(file: &File, attr_name: &std::ffi::CStr, value: &[u8]) -> io::Result<()> {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::os::fd::AsRawFd;
+
+    unsafe extern "C" {
+        fn fsetxattr(fd: c_int, name: *const c_char, value: *const c_void, size: usize, flags: c_int) -> c_int;
+    }
+
+    // SAFETY: `file` is an open descriptor, `attr_name` is a valid CStr, and
+    // `value` is readable for `value.len()` bytes.
+    if unsafe { fsetxattr(file.as_raw_fd(), attr_name.as_ptr(), value.as_ptr().cast::<c_void>(), value.len(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -2029,6 +2164,7 @@ impl Dir {
         const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
         let _ = owner_only;
         std::fs::OpenOptions::new()
+            .write(true)
             .access_mode(GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES)
             .create_new(true)
             .share_mode(FILE_SHARE_ALL)
@@ -2327,6 +2463,12 @@ fn rename_handle_with_replace(handle: &File, dest_path: &Path, replace_if_exists
     use std::os::windows::io::AsRawHandle;
 
     const FILE_RENAME_INFO_CLASS: u32 = 3;
+    const FILE_RENAME_INFO_EX_CLASS: u32 = 22;
+    const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x0000_0001;
+    const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x0000_0002;
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
 
     #[repr(C)]
     struct FileRenameInfo {
@@ -2360,15 +2502,37 @@ fn rename_handle_with_replace(handle: &File, dest_path: &Path, replace_if_exists
     let mut buf = vec![0usize; word_count];
     let base = buf.as_mut_ptr().cast::<u8>();
     // SAFETY: `buf` is pointer-aligned (`usize`) and at least `total_bytes`
-    // long, which exceeds `size_of::<FileRenameInfo>()` and fits all UTF-16
-    // units plus NUL terminator starting at `header_offset`.
+    // long, which exceeds `size_of::<FileRenameInfo>()` (matching both Win32
+    // `FILE_RENAME_INFO` and `FILE_RENAME_INFO_EX`) and fits all UTF-16 units
+    // plus NUL terminator starting at `header_offset`.
     unsafe {
         let info = base.cast::<FileRenameInfo>();
-        (*info).replace_if_exists_or_flags = u32::from(replace_if_exists);
         (*info).root_directory = std::ptr::null_mut();
         (*info).file_name_length = name_bytes;
         std::ptr::copy_nonoverlapping(wide.as_ptr(), base.add(header_offset).cast::<u16>(), wide.len());
         *base.add(header_offset + wide.len() * 2).cast::<u16>() = 0;
+
+        if replace_if_exists {
+            // Match `std::fs::rename` by preferring `FileRenameInfoEx` with
+            // POSIX semantics (so replacing an open destination that permits
+            // delete sharing succeeds), falling back to classic `FileRenameInfo`
+            // on filesystems/OS builds that do not support the extended class.
+            for (info_class, flags) in [
+                (FILE_RENAME_INFO_EX_CLASS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS),
+                (FILE_RENAME_INFO_EX_CLASS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS),
+            ] {
+                (*info).replace_if_exists_or_flags = flags;
+                if SetFileInformationByHandle(handle.as_raw_handle(), info_class, base.cast::<c_void>(), total_u32) != 0 {
+                    return Ok(());
+                }
+                let err = io::Error::last_os_error();
+                if !matches!(err.raw_os_error(), Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)) {
+                    return Err(err);
+                }
+            }
+        }
+
+        (*info).replace_if_exists_or_flags = u32::from(replace_if_exists);
         if SetFileInformationByHandle(handle.as_raw_handle(), FILE_RENAME_INFO_CLASS, base.cast::<c_void>(), total_u32) == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -2686,6 +2850,30 @@ mod tests {
         assert!(open_regular(&root.join("link.txt")).unwrap().is_none());
         assert!(dir.create_new(OsStr::new("link.txt"), false).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"secret");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn linux_default_acl_derives_posix_access_acl_and_mode() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&2u32.to_le_bytes()); // POSIX_ACL_XATTR_VERSION
+        for (tag, perm, id) in [
+            (0x01u16, 7u16, u32::MAX), // ACL_USER_OBJ rwx -> rw (6)
+            (0x02u16, 7u16, 1001u32),  // ACL_USER rwx (kept; masked by ACL_MASK)
+            (0x04u16, 5u16, u32::MAX), // ACL_GROUP_OBJ r-x (kept; masked by ACL_MASK)
+            (0x10u16, 7u16, u32::MAX), // ACL_MASK rwx -> rw (6)
+            (0x20u16, 5u16, u32::MAX), // ACL_OTHER r-x -> r-- (4)
+        ] {
+            raw.extend_from_slice(&tag.to_le_bytes());
+            raw.extend_from_slice(&perm.to_le_bytes());
+            raw.extend_from_slice(&id.to_le_bytes());
+        }
+        let (derived, mode) = super::derive_linux_access_acl_from_default(&raw, 0o666).unwrap();
+        assert_eq!(mode, 0o664);
+        assert_eq!(derived.len(), raw.len());
+        // Verify ACL_USER_OBJ=6, ACL_USER=7, ACL_GROUP_OBJ=5, ACL_MASK=6, ACL_OTHER=4.
+        let perms: Vec<u16> = derived[4..].chunks_exact(8).map(|c| u16::from_le_bytes([c[2], c[3]])).collect();
+        assert_eq!(perms, vec![6, 7, 5, 6, 4]);
     }
 }
 

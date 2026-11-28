@@ -588,4 +588,16 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
     let r_xml_bom = anvil_jmeter::import_jtl(&mut xml_bom_reader, &opts()).unwrap();
     assert_eq!(r_xml_bom.requests.started, 1);
     assert!(xml_bom_reader.interrupted_guard_bom, "must exercise EINTR retry inside Guard::read BOM top-up for XML");
+
+    // A CSV ending inside an unterminated quoted field is rejected as truncated,
+    // while a properly closed quoted final field without a trailing newline succeeds.
+    let unterminated_csv = "timeStamp,elapsed,label,responseCode,success,failureMessage\n1700000000000,12,get,200,true,\"unclosed";
+    let err_unterm = anvil_jmeter::import_jtl(Cursor::new(unterminated_csv.as_bytes()), &opts()).unwrap_err();
+    assert!(
+        matches!(err_unterm, JtlError::Invalid(ref msg) if msg.contains("unterminated quoted field")),
+        "expected unterminated quoted CSV error, got {err_unterm:?}"
+    );
+    let closed_no_nl_csv = "timeStamp,elapsed,label,responseCode,success,failureMessage\n1700000000000,12,get,200,true,\"\"";
+    let r_closed = anvil_jmeter::import_jtl(Cursor::new(closed_no_nl_csv.as_bytes()), &opts()).unwrap();
+    assert_eq!(r_closed.requests.started, 1);
 }

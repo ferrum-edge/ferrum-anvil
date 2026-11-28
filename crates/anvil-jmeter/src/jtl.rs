@@ -512,6 +512,9 @@ fn csv_samples<R: Read>(
             destination: origin(url),
         })?;
     }
+    if rdr.get_ref().csv_state == CsvState::Quoted {
+        return Err(JtlError::Invalid("truncated CSV: unterminated quoted field at end of file".into()));
+    }
     Ok((Stats::default(), rdr.get_ref().digest()))
 }
 
