@@ -407,11 +407,11 @@ fn helper_expr(helper: &str) -> Result<String, String> {
                 _ => (0, 1000),
             };
             if hi < lo {
-                return Err(format!("the dynamic helper {{{{${helper}}}}} has an empty range, so Anvil refuses every send"));
+                return Err("a {{$randomInt}} dynamic helper has an empty range, so Anvil refuses every send".into());
             }
             if hi == i64::MAX {
                 return Err(format!(
-                    "the dynamic helper {{{{${helper}}}}} uses upper bound {} (i64::MAX); JMeter's __Random adds 1 to the maximum and overflows",
+                    "a {{{{$randomInt}}}} dynamic helper uses upper bound {} (i64::MAX); JMeter's __Random adds 1 to the maximum and overflows",
                     i64::MAX
                 ));
             }
@@ -422,7 +422,7 @@ fn helper_expr(helper: &str) -> Result<String, String> {
         }
         "counter" => return Err("{{$counter}} restarts for every Anvil send; JMeter has no per-send counter".into()),
         "randomFrom" => return Err("{{$randomFrom}} has no JMeter core function that picks from literal choices".into()),
-        other => return Err(format!("the dynamic helper {{{{${other}}}}} is unknown to Anvil, which refuses every send")),
+        _ => return Err("an unknown dynamic helper is used, which Anvil refuses on every send".into()),
     })
 }
 
@@ -1436,9 +1436,12 @@ fn credential_field(
     if !(sensitive || name_is_dynamic || anvil_domain::credential_names::is_export_secret_name(&resolved_name, &ctx.redaction_names)) {
         return Ok(None);
     }
-    let Ok(out) = resolver.resolve(masked_value, kind) else { return Ok(None) };
     let allow_auth_scheme = !name_is_dynamic && kind == "header" && resolved_name.eq_ignore_ascii_case("authorization");
     let display_name = if name_is_dynamic { name.trim() } else { resolved_name.as_str() };
+    let Ok(out) = resolver.resolve(masked_value, kind) else {
+        let label = if name_is_dynamic { format!("a {kind} field") } else { format!("the {kind} '{display_name}'") };
+        return Err(reason(Some(request), "does_not_prepare", format!("could not resolve {label}; check the vault and active variables")));
+    };
     match needs_property(&t.markers, &out, allow_auth_scheme) {
         Ok(false) => Ok(None),
         Ok(true) => {
@@ -1611,7 +1614,10 @@ fn translate_step(
         match credential_field(t, pos, ctx, &resolver, name, "query", i, &p.name, &p.value, &original, p.sensitive) {
             Ok(Some(m)) => p.value = m,
             Ok(None) => {}
-            Err(r) => rs.push(r),
+            Err(r) => {
+                p.value.clear();
+                rs.push(r);
+            }
         }
     }
     let auth_overrides_authorization = matches!(auth, AuthConfig::Basic { .. } | AuthConfig::Bearer { .. });
@@ -1621,11 +1627,23 @@ fn translate_step(
         h.value = mask_helpers(&h.value, &mut t.markers);
         let overridden_auth = auth_overrides_authorization
             && resolver.resolve(h.name.trim(), "header").is_ok_and(|n| n.eq_ignore_ascii_case("authorization"));
-        if !overridden_auth {
+        if overridden_auth {
+            if resolver.resolve(&h.value, "header").is_err() {
+                h.value.clear();
+                rs.push(reason(
+                    rq,
+                    "does_not_prepare",
+                    "could not resolve the header 'Authorization'; check the vault and active variables",
+                ));
+            }
+        } else {
             match credential_field(t, pos, ctx, &resolver, name, "header", i, &h.name, &h.value, &original, h.sensitive) {
                 Ok(Some(m)) => h.value = m,
                 Ok(None) => {}
-                Err(r) => rs.push(r),
+                Err(r) => {
+                    h.value.clear();
+                    rs.push(r);
+                }
             }
         }
     }
@@ -1639,7 +1657,10 @@ fn translate_step(
                 match credential_field(t, pos, ctx, &resolver, name, "form", i, &f.name, &f.value, &original, f.sensitive) {
                     Ok(Some(m)) => f.value = m,
                     Ok(None) => {}
-                    Err(r) => rs.push(r),
+                    Err(r) => {
+                        f.value.clear();
+                        rs.push(r);
+                    }
                 }
             }
         }
