@@ -589,10 +589,10 @@ fn xml_samples<R: Read>(
             if i >= MAX_SAMPLE_ATTRIBUTES {
                 return Err(JtlError::Invalid(format!("{at}: the sample has more than {MAX_SAMPLE_ATTRIBUTES} attributes")));
             }
-            let a = a.map_err(|x| JtlError::Invalid(format!("{at}: attribute: {x}")))?;
+            let a = a.map_err(|_| JtlError::Invalid(format!("{at}: malformed sample attribute")))?;
             let v = a
                 .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .map_err(|x| JtlError::Invalid(format!("{at}: attribute value: {x}")))?;
+                .map_err(|_| JtlError::Invalid(format!("{at}: invalid sample attribute value")))?;
             let key: &str = a.key.as_ref();
             match key {
                 "ts" => ts = Some(parse_ts(&v, at)?),
@@ -624,15 +624,19 @@ fn xml_samples<R: Read>(
         let at = format!("XML byte {pos}");
         let event = match reader.read_event_into(&mut buf) {
             Ok(e) => e,
-            Err(_) => {
+            Err(err) => {
                 let g = reader.get_ref().get_ref();
+                if let Some(lim) = limit_error(g, limits, "an XML element or text") {
+                    return Err(lim);
+                }
+                if let quick_xml::Error::Io(io_err) = err {
+                    return Err(JtlError::Io(std::io::Error::new(io_err.kind(), io_err.to_string())));
+                }
                 // Never quote raw `quick_xml` parser errors: variants such as
                 // `MismatchedEndTag` echo raw tag text (which inside top-level
                 // or sub-result `<java.net.URL>` or captured headers/bodies
                 // may contain credentials or query tokens).
-                return Err(
-                    limit_error(g, limits, "an XML element or text").unwrap_or_else(|| JtlError::Invalid(format!("{at}: malformed XML")))
-                );
+                return Err(JtlError::Invalid(format!("{at}: malformed XML")));
             }
         };
         // The event's exact size (the guard allows for read-ahead).

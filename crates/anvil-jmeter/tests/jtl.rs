@@ -664,4 +664,53 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
         matches!(err_entity_url, JtlError::Invalid(ref msg) if msg.contains("not predefined") && !msg.contains("secret_entity")),
         "expected redacted Invalid for undeclared entity inside <java.net.URL>, got {err_entity_url:?}"
     );
+    let entity_attr_xml = r#"<?xml version="1.0" encoding="UTF-8"?><testResults version="1.2"><httpSample t="12" ts="1700000000000" s="true" lb="&secret_attr;" rc="200"/></testResults>"#;
+    let err_entity_attr = anvil_jmeter::import_jtl(Cursor::new(entity_attr_xml.as_bytes()), &opts()).unwrap_err();
+    assert!(
+        matches!(err_entity_attr, JtlError::Invalid(ref msg) if msg.contains("invalid sample attribute value") && !msg.contains("secret_attr")),
+        "expected redacted Invalid for undeclared entity in sample attribute, got {err_entity_attr:?}"
+    );
+
+    // An underlying read error during XML parsing surfaces as `JtlError::Io`,
+    // not as `JtlError::Invalid("...malformed XML")`.
+    struct FailingXmlReader {
+        prefix: Vec<u8>,
+        pos: usize,
+        fail_after: usize,
+    }
+    impl std::io::Read for FailingXmlReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.fail_after {
+                return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "simulated read error"));
+            }
+            let end = self.fail_after.min(self.prefix.len());
+            let avail = &self.prefix[self.pos..end];
+            let n = avail.len().min(buf.len());
+            buf[..n].copy_from_slice(&avail[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+    impl std::io::Seek for FailingXmlReader {
+        fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+            let len = self.prefix.len() as i64;
+            let next = match from {
+                std::io::SeekFrom::Start(o) => o as i64,
+                std::io::SeekFrom::End(o) => len + o,
+                std::io::SeekFrom::Current(o) => self.pos as i64 + o,
+            };
+            if next < 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "negative seek"));
+            }
+            self.pos = next as usize;
+            Ok(self.pos as u64)
+        }
+    }
+    let valid_xml = r#"<?xml version="1.0" encoding="UTF-8"?><testResults version="1.2"><httpSample t="12" ts="1700000000000" s="true" lb="get" rc="200"/></testResults>"#;
+    let failing = FailingXmlReader { prefix: valid_xml.as_bytes().to_vec(), pos: 0, fail_after: 64 };
+    let err_io = anvil_jmeter::import_jtl(failing, &opts()).unwrap_err();
+    assert!(
+        matches!(err_io, JtlError::Io(ref e) if e.kind() == std::io::ErrorKind::BrokenPipe),
+        "expected JtlError::Io(BrokenPipe) for underlying XML read failure, got {err_io:?}"
+    );
 }
