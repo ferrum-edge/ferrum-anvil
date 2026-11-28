@@ -77,9 +77,10 @@ const METHODS: &[&str] = &[
 ];
 /// Methods that may carry a request body in the exported sampler.
 /// Methods for which JMeter 5.6.3's HttpClient 4 sampler attaches a request
-/// entity (`HTTPHC4Impl` constructs `HttpDelete` for `DELETE`, which is not an
-/// `HttpEntityEnclosingRequest`, so bodies on `DELETE` are silently dropped).
-const BODY_METHODS: &[&str] = &["POST", "PUT", "PATCH"];
+/// entity (`HTTPHC4Impl` defines its own `HttpDelete` extending
+/// `HttpEntityEnclosingRequestBase`, so `POST`, `PUT`, `PATCH`, and `DELETE`
+/// all send raw request bodies).
+const BODY_METHODS: &[&str] = &["POST", "PUT", "PATCH", "DELETE"];
 
 /// JMeter variable holding the previous chain step's 3-digit status (or
 /// `none` after a transport failure or timeout).
@@ -636,6 +637,12 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             "cookies",
             "the plan's requests differ in cookie handling; JMeter's cookie manager applies to every request of a thread",
         ));
+    } else if matches!(plan.workload, Workload::OpenArrivalRate { .. }) && use_cookies {
+        t.reasons.push(reason(
+            None,
+            "cookies",
+            "an open workload with cookies enabled reuses each slot's cookie jar across arrivals in Anvil even in fresh connection mode, whereas JMeter's open model starts every arrival with a new cookie jar; turn cookies off on the plan's requests to export an open workload",
+        ));
     }
     let total_weight: u64 = mix.iter().map(|(_, w)| *w as u64).sum();
     if !chain && total_weight > i32::MAX as u64 {
@@ -874,9 +881,9 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     }
 
     // Validate secret-backed cookie API keys (RFC 6265 cookie-octets) and
-    // secret-bearing URL path segments (no empty `//` or `.`/`..` segments
-    // that JMeter's HttpClient 4 rewrites) without reading the vault unless
-    // `include_secrets` is true.
+    // secret-bearing URL path segments (no `?`/`#` delimiters or empty `//`
+    // segments that JMeter's HttpClient 4 collapses) without reading the vault
+    // unless `include_secrets` is true.
     let mut post_reasons = Vec::new();
     let secret_value_for_check = |idx: usize| -> Option<Zeroizing<String>> {
         if let Some(v) = resolved_secret_values.get(&idx) {
@@ -1540,7 +1547,9 @@ fn translate_step(
                     rs.push(reason(
                         rq,
                         "body",
-                        format!("the request sends a body with {method}; the exported sampler sends a body only with POST, PUT or PATCH"),
+                        format!(
+                            "the request sends a body with {method}; the exported sampler sends a body only with POST, PUT, PATCH or DELETE"
+                        ),
                     ));
                 }
                 let encoded = matches!(spec.body, Body::FormUrlEncoded { .. });
@@ -1575,11 +1584,12 @@ fn translate_step(
     // ---- URL ----
     let resolved_url = resolver.resolve(&spec.url, "url").unwrap_or_default();
     let base_query = anvil_engine::prepare::parse_target(&resolved_url, schemes, &mut Vec::new()).map(|b| b.query.len()).unwrap_or(0);
-    // JMeter 5.6.3's HttpClient 4 sampler normalizes URI paths by default
-    // (`URIUtils.rewriteURI` with `normalizeUri=true`), collapsing empty
-    // segments (`//`) and dot segments that Anvil sends verbatim. Validate
-    // static paths, every rendered dataset row, and any secret/dynamic path
-    // segments whose runtime shape could produce a rewritten path.
+    // JMeter 5.6.3's HttpClient 4 sampler rewrites direct request paths via
+    // `URIUtils.rewriteURI` with `DROP_FRAGMENT_AND_NORMALIZE`, collapsing
+    // empty segments (`//`) that Anvil sends verbatim (while preserving `.`
+    // and `..` segments on direct requests). Validate static paths, every
+    // rendered dataset row, and any secret/dynamic path segments whose runtime
+    // shape could produce a rewritten path.
     if target.port == 0 {
         rs.push(reason(
             rq,
@@ -2538,7 +2548,7 @@ fn thread_groups(t: &mut Translator<'_>) -> Vec<Group> {
                 t.reasons.push(reason(
                     None,
                     "open_connections",
-                    "an open workload in the persistent connection mode reuses connections and cookies across arrivals in Anvil; JMeter's open model starts every arrival as a new thread with its own connections. Choose the fresh connection mode to export it",
+                    "an open workload in the persistent connection mode reuses connections across arrivals in Anvil; JMeter's open model starts every arrival as a new thread with its own connections. Choose the fresh connection mode to export it",
                 ));
             }
             let mut schedule = String::from("rate(0/s)");
@@ -2555,7 +2565,7 @@ fn thread_groups(t: &mut Translator<'_>) -> Vec<Group> {
                 "Open Model Thread Group: even_arrivals between the stages' rates, one new thread per arrival",
             );
             t.note(format!(
-                "Open workload: the in-flight cap ({max_in_flight}) covers all {total_arrivals} scheduled arrivals, so Anvil never drops an arrival and JMeter's uncapped open model starts the same arrivals; each JMeter arrival is a new thread with its own cookie jar."
+                "Open workload: the in-flight cap ({max_in_flight}) covers all {total_arrivals} scheduled arrivals, so Anvil never drops an arrival and JMeter's uncapped open model starts the same arrivals (with cookies disabled so Anvil's per-slot cookie jars do not carry state across arrivals)."
             ));
             t.note("Arrival counts: Anvil schedules arrivals on the integral of the rate across stages; JMeter rounds each stage's arrivals down separately, so a multi-stage schedule may differ by one arrival per stage.");
             vec![Group { kind: GroupKind::Open { schedule }, vu_offset: 0 }]

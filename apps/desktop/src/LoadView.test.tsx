@@ -18,7 +18,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: (cmd: string, args?: unknown) =
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import { listen } from "@tauri-apps/api/event";
-import type { LoadPlanCheck, LoadPreflight } from "./api";
+import type { JmxExportOutcome, LoadPlanCheck, LoadPreflight } from "./api";
 import type { Dataset, LatencySummary, LoadPlan, LoadReport, ProtocolLoadMetrics, RequestCounts, UnitSemantics } from "./generated/contracts";
 import { JmeterExportDialog, JtlImportDialog, LoadView, PlanEditor, ProtocolCards, ProtocolPanel, ReportView, UnitBox, freshJtlName, jmeterCommand, quotePowerShell } from "./LoadView";
 
@@ -1467,9 +1467,9 @@ describe("LOAD-012 JMeter adapter", () => {
     let attempt = 0;
     backend({
       file_choose: () => [{ token: "fg-jmx", file_name: "plan.jmx" }],
-      load_export_jmx: () => ({
+      load_export_jmx: (): JmxExportOutcome => ({
         written: [],
-        refused: [{ code: "strict_tls", request: "Get", detail: "strict TLS is refused" }],
+        refused: [{ code: "strict_tls", request: "Get", message: "strict TLS is refused" }],
         report: null,
       }),
     });

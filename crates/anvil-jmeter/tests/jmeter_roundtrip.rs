@@ -351,13 +351,41 @@ async fn load_012_jmeter_runs_closed_open_and_mixed_workloads() {
     assert!(r.requests.started > 5 && r.requests.completed == r.requests.started, "{:?}", r.requests);
     assert_eq!(f.log.count_requests() as u64, r.requests.started);
 
-    // Open: 5 arrivals/s for 3 s.
+    // Open: Anvil's fresh open workload still reuses per-slot cookie jars
+    // across arrivals (whereas JMeter starts a new cookie jar per arrival), so
+    // cookies-on open workloads are refused while cookies-off exports and runs.
+    let mut cookie_req = RequestSpec::http("GET", &f.url("/set-cookie?name=slot&value=reused"));
+    cookie_req.settings.cookies = Some(true);
+    let (cid, cc) = step(cookie_req);
+    let open_cookie = Workload::OpenArrivalRate {
+        stages: vec![Stage { duration_secs: 0, target: 5 }, Stage { duration_secs: 2, target: 5 }],
+        max_in_flight: 100,
+    };
+    let mut fx_open_cookies = Fx::new(open_cookie, vec![(cid, cc, "cookie")], None);
+    fx_open_cookies.plan.connection_mode = ConnectionMode::Fresh;
+    let Err(cookie_err) = fx_open_cookies.export(&export_opts(false)) else {
+        panic!("open workload with cookies enabled must be refused");
+    };
+    assert!(cookie_err.reasons.iter().any(|r| r.code == "cookies"), "{cookie_err:?}");
+    f.log.clear();
+    let _ = native(&fx_open_cookies).await;
+    let cookie_hits = received(&f, "/set-cookie");
+    assert!(cookie_hits.len() >= 2, "{cookie_hits:?}");
+    assert!(
+        cookie_hits.iter().any(|(_, h)| header(h, "cookie").is_some_and(|v| v.contains("slot=reused"))),
+        "Anvil fresh open workload reuses slot cookie jars across arrivals: {cookie_hits:?}"
+    );
+
+    // Open (cookies off): 5 arrivals/s for 3 s.
     let open = Workload::OpenArrivalRate {
         stages: vec![Stage { duration_secs: 0, target: 5 }, Stage { duration_secs: 3, target: 5 }],
         // The cap covers 5/s × the default 120 s deadline; connections are fresh.
         max_in_flight: 1_000,
     };
-    let mut fx_open = Fx::new(open, vec![(id, c, "root")], None);
+    let mut open_req = RequestSpec::http("GET", &f.url("/"));
+    open_req.settings.cookies = Some(false);
+    let (oid, oc) = step(open_req);
+    let mut fx_open = Fx::new(open, vec![(oid, oc, "root")], None);
     fx_open.plan.connection_mode = ConnectionMode::Fresh;
     let out = fx_open.export(&export_opts(false)).expect("exported");
     f.log.clear();
@@ -543,6 +571,46 @@ async fn load_012_default_export_properties_do_not_write_url_credentials_to_jtl(
         assert_eq!(jmeter_dot.len(), 1, "{jmeter_dot:?}");
         assert_eq!(jmeter_dot[0].0, dot_path, "JMeter sends dot-segment path verbatim with redirects off");
     }
+
+    // Wire-level DELETE body parity: JMeter 5.6.3's HttpDelete extends
+    // HttpEntityEnclosingRequestBase and delivers raw request bodies verbatim.
+    let mut del_spec = RequestSpec::http("DELETE", &f.url("/echo"));
+    del_spec.body = Body::Raw { text: "delete-payload".into(), content_type: Some("text/plain".into()) };
+    del_spec.settings.redirects = Some(RedirectPolicy { follow: false, max: 10, forward_credentials_cross_origin: false });
+    del_spec.assertions.push(anvil_domain::assertions::Assertion {
+        id: anvil_domain::Id::new(),
+        enabled: true,
+        kind: AssertionKind::Body { comparison: Comparison::Contains, value: "delete-payload".into() },
+    });
+    let (del_id, del_c) = step(del_spec);
+    let del_plan = Fx::new(iterations(1, 1), vec![(del_id, del_c, "del")], None);
+    let del_out = del_plan.export(&export_opts(false)).expect("DELETE with body exports");
+    f.log.clear();
+    let anvil_del = native(&del_plan).await;
+    assert_eq!(anvil_del.requests.succeeded, 1, "{anvil_del:?}");
+    let anvil_del_bytes: Vec<u64> = f
+        .log
+        .entries()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            GroundTruth::RequestReceived { method, path, body_bytes, .. } if method == "DELETE" && path == "/echo" => Some(body_bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(anvil_del_bytes, vec!["delete-payload".len() as u64]);
+    f.log.clear();
+    let jmeter_del = import(&run_jmeter(&del_out, "xml", false).await, &del_plan);
+    assert_eq!(jmeter_del.requests.succeeded, 1, "{jmeter_del:?}");
+    let jmeter_del_bytes: Vec<u64> = f
+        .log
+        .entries()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            GroundTruth::RequestReceived { method, path, body_bytes, .. } if method == "DELETE" && path == "/echo" => Some(body_bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(jmeter_del_bytes, vec!["delete-payload".len() as u64]);
 
     // Wire-level query encoding note coverage: `*` and `~` in a per-iteration
     // query value are encoded differently by JMeter's __urlencode vs Anvil's

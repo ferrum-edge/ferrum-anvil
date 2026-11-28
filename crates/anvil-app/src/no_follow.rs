@@ -399,25 +399,49 @@ impl Dir {
         }
         #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
         {
-            let probe_src = OsString::from(format!(".anvil-probe-{}.partial", uuid::Uuid::new_v4().simple()));
-            let probe_dst = OsString::from(format!(".anvil-probe-{}.partial", uuid::Uuid::new_v4().simple()));
-            let file = self.create_new(&probe_src, false)?;
+            use rustix::fs::{AtFlags, Mode, OFlags};
+            // Run the live `RENAME_NOREPLACE`/`RENAME_EXCL` probe inside a
+            // private scratch directory so the probe can never collide with or
+            // unlink any pre-existing file in the user's output folder.
+            let probe_dir = OsString::from(format!(".anvil-probe-{}", uuid::Uuid::new_v4().simple()));
+            rustix::fs::mkdirat(&self.fd, &probe_dir, Mode::from_raw_mode(0o700))?;
+            let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let probe_fd = match rustix::fs::openat(&self.fd, &probe_dir, dir_flags, Mode::empty()) {
+                Ok(fd) => File::from(fd),
+                Err(err) => {
+                    let _ = rustix::fs::unlinkat(&self.fd, &probe_dir, AtFlags::REMOVEDIR);
+                    return Err(err.into());
+                }
+            };
+            let src = OsStr::new("src");
+            let dst = OsStr::new("dst");
+            let file_flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let file = match rustix::fs::openat(&probe_fd, src, file_flags, Mode::from_raw_mode(0o600)) {
+                Ok(fd) => File::from(fd),
+                Err(err) => {
+                    drop(probe_fd);
+                    let _ = rustix::fs::unlinkat(&self.fd, &probe_dir, AtFlags::REMOVEDIR);
+                    return Err(err.into());
+                }
+            };
             drop(file);
-            match self.rename_no_clobber_atomic(&probe_src, &probe_dst) {
+            let res = match rename_no_clobber_atomic(&probe_fd, src, &probe_fd, dst) {
                 Ok(()) => {
-                    let _ = self.remove_file(&probe_dst);
+                    let _ = rustix::fs::unlinkat(&probe_fd, dst, AtFlags::empty());
                     Ok(true)
                 }
                 Err(err) if err.kind() == io::ErrorKind::Unsupported => {
-                    let _ = self.remove_file(&probe_src);
+                    let _ = rustix::fs::unlinkat(&probe_fd, src, AtFlags::empty());
                     Ok(false)
                 }
                 Err(err) => {
-                    let _ = self.remove_file(&probe_src);
-                    let _ = self.remove_file(&probe_dst);
+                    let _ = rustix::fs::unlinkat(&probe_fd, src, AtFlags::empty());
                     Err(err)
                 }
-            }
+            };
+            drop(probe_fd);
+            let _ = rustix::fs::unlinkat(&self.fd, &probe_dir, AtFlags::REMOVEDIR);
+            res
         }
     }
 
@@ -627,60 +651,131 @@ impl Dir {
     }
 
     /// Back up an existing regular file `name` inside this folder without
-    /// following symlinks by atomically moving it aside (`rename_no_clobber_atomic`)
-    /// and verifying it still matches the inspected regular file's OS identity.
+    /// following symlinks by holding a live no-follow descriptor across an
+    /// atomic exclusive move (`rename_no_clobber_atomic`) and verifying the
+    /// moved entry still matches that live file object's OS identity.
     /// Refuses replacement up front on filesystems without reliable file
     /// identity or atomic exclusive rename. Because `name` is atomically
     /// vacated, the caller always publishes the replacement via no-clobber so a
     /// concurrently installed file can never be overwritten. If post-move
-    /// verification fails, attempts a no-clobber restore and includes the
-    /// preserved backup filename and error if restoration fails.
+    /// verification fails, attempts a no-clobber return to `name` and reports
+    /// the backup filename (qualified if preservation cannot be verified) and
+    /// error if returning it fails.
     pub(crate) fn backup_existing_regular(&self, name: &OsStr) -> io::Result<Option<ExistingBackup>> {
-        use rustix::fs::{AtFlags, FileType, statat};
+        use rustix::fs::{FileType, Mode, OFlags, fstat, openat};
         use rustix::io::Errno;
-        match statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Err(Errno::NOENT) => Ok(None),
-            Err(e) => Err(e.into()),
-            Ok(st) => {
-                let ft = FileType::from_raw_mode(st.st_mode);
-                if ft == FileType::Symlink {
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let orig_fd = {
+            let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            match openat(&self.fd, name, flags, Mode::empty()) {
+                Ok(fd) => fd,
+                Err(Errno::NOENT) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            }
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let orig_fd = {
+            let ro_flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            match openat(&self.fd, name, ro_flags, Mode::empty()) {
+                Ok(fd) => fd,
+                Err(Errno::NOENT) => return Ok(None),
+                Err(Errno::LOOP) => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "destination is a symbolic link; refusing to back up or replace a symlink",
                     ));
                 }
-                if ft != FileType::RegularFile {
+                Err(Errno::ISDIR) => {
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, "destination is not a regular file"));
                 }
-                #[allow(clippy::unnecessary_cast)]
-                let expected_id: FileId = (st.st_dev as u64, st.st_ino as u64);
-                if !self.supports_reliable_identity()? {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "cannot safely replace an existing dataset file on a filesystem without reliable file identity or atomic exclusive rename",
-                    ));
+                Err(Errno::ACCESS) => {
+                    use rustix::fs::{AtFlags, statat};
+                    match statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+                        Err(Errno::NOENT) => return Ok(None),
+                        Err(e) => return Err(e.into()),
+                        Ok(st) => {
+                            let ft = FileType::from_raw_mode(st.st_mode);
+                            if ft == FileType::Symlink {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    "destination is a symbolic link; refusing to back up or replace a symlink",
+                                ));
+                            }
+                            if ft != FileType::RegularFile {
+                                return Err(io::Error::new(io::ErrorKind::InvalidInput, "destination is not a regular file"));
+                            }
+                        }
+                    }
+                    let wo_flags = OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                    match openat(&self.fd, name, wo_flags, Mode::empty()) {
+                        Ok(fd) => fd,
+                        Err(Errno::NOENT) => return Ok(None),
+                        Err(Errno::LOOP) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "destination is a symbolic link; refusing to back up or replace a symlink",
+                            ));
+                        }
+                        Err(Errno::ISDIR) => {
+                            return Err(io::Error::new(io::ErrorKind::InvalidInput, "destination is not a regular file"));
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
                 }
-                let backup = OsString::from(format!(".anvil-backup-{}.partial", uuid::Uuid::new_v4().simple()));
-                self.rename_no_clobber_atomic(name, &backup)?;
-                let verify = match self.entry_identity(&backup) {
-                    Ok(Some((false, actual_id))) if actual_id == expected_id => Ok(()),
-                    Ok(Some((true, _))) => Err("moved entry is a symbolic link".to_string()),
-                    Ok(Some((false, _))) => Err("destination changed concurrently before backup move".to_string()),
-                    Ok(None) => Err("moved backup disappeared during verification".to_string()),
-                    Err(err) => Err(err.to_string()),
-                };
-                if let Err(reason) = verify {
-                    return match self.rename_no_clobber_atomic(&backup, name) {
-                        Ok(()) => Err(io::Error::other(format!("cannot verify moved dataset backup ({reason}); original entry restored"))),
-                        Err(restore_err) => Err(io::Error::other(format!(
-                            "cannot verify moved dataset backup ({reason}) and could not restore it ({restore_err}); moved entry preserved at {}",
-                            backup.to_string_lossy()
-                        ))),
-                    };
-                }
-                Ok(Some(ExistingBackup { name: backup }))
+                Err(e) => return Err(e.into()),
             }
+        };
+
+        let st = fstat(&orig_fd)?;
+        let ft = FileType::from_raw_mode(st.st_mode);
+        if ft == FileType::Symlink {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "destination is a symbolic link; refusing to back up or replace a symlink",
+            ));
         }
+        if ft != FileType::RegularFile {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "destination is not a regular file"));
+        }
+        #[allow(clippy::unnecessary_cast)]
+        let expected_id: FileId = (st.st_dev as u64, st.st_ino as u64);
+        if !self.supports_reliable_identity()? {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "cannot safely replace an existing dataset file on a filesystem without reliable file identity or atomic exclusive rename",
+            ));
+        }
+        let backup = OsString::from(format!(".anvil-backup-{}.partial", uuid::Uuid::new_v4().simple()));
+        // Keep `orig_fd` open across the atomic move and identity check so the
+        // kernel cannot recycle `expected_id` while we verify the moved entry.
+        self.rename_no_clobber_atomic(name, &backup)?;
+        let verify = match self.entry_identity(&backup) {
+            Ok(Some((false, actual_id))) if actual_id == expected_id => Ok(()),
+            Ok(Some((true, _))) => Err("moved entry is a symbolic link".to_string()),
+            Ok(Some((false, _))) => Err("destination changed concurrently before backup move".to_string()),
+            Ok(None) => Err("moved backup disappeared during verification".to_string()),
+            Err(err) => Err(err.to_string()),
+        };
+        drop(orig_fd);
+        if let Err(reason) = verify {
+            return match self.rename_no_clobber_atomic(&backup, name) {
+                Ok(()) => {
+                    Err(io::Error::other(format!("cannot verify moved dataset backup ({reason}); moved entry returned to destination")))
+                }
+                Err(restore_err) => {
+                    let location = if matches!(self.entry_identity(&backup), Ok(Some(_))) {
+                        format!("moved entry preserved at {}", backup.to_string_lossy())
+                    } else {
+                        format!("moved entry preservation at {} could not be verified", backup.to_string_lossy())
+                    };
+                    Err(io::Error::other(format!(
+                        "cannot verify moved dataset backup ({reason}) and could not return it to destination ({restore_err}); {location}"
+                    )))
+                }
+            };
+        }
+        Ok(Some(ExistingBackup { name: backup }))
     }
 
     /// Abort a moved backup before replacement landed, restoring it via atomic
@@ -1220,11 +1315,19 @@ impl Dir {
         drop(file);
         if let Err(reason) = verify {
             return match self.rename_no_clobber_atomic(&backup, name) {
-                Ok(()) => Err(io::Error::other(format!("cannot verify moved dataset backup ({reason}); original entry restored"))),
-                Err(restore_err) => Err(io::Error::other(format!(
-                    "cannot verify moved dataset backup ({reason}) and could not restore it ({restore_err}); moved entry preserved at {}",
-                    backup.to_string_lossy()
-                ))),
+                Ok(()) => {
+                    Err(io::Error::other(format!("cannot verify moved dataset backup ({reason}); moved entry returned to destination")))
+                }
+                Err(restore_err) => {
+                    let location = if matches!(self.entry_identity(&backup), Ok(Some(_))) {
+                        format!("moved entry preserved at {}", backup.to_string_lossy())
+                    } else {
+                        format!("moved entry preservation at {} could not be verified", backup.to_string_lossy())
+                    };
+                    Err(io::Error::other(format!(
+                        "cannot verify moved dataset backup ({reason}) and could not return it to destination ({restore_err}); {location}"
+                    )))
+                }
             };
         }
         Ok(Some(ExistingBackup { name: backup }))

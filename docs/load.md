@@ -736,7 +736,7 @@ contains `$` or `\` is escaped for JMeter's function parser.
 | `unsupported_protocol` | WebSocket, gRPC, SSE, TCP, UDP/DTLS and MCP units. JMeter's core samplers have no equivalent. |
 | `load_refusal` | Any plan a native run refuses (LOAD-013 refusals such as early data). |
 | `proxy`, `dns`, `retries`, `proxy_protocol` | A proxy profile, DNS overrides or a custom resolver or IP preference, automatic retries, a PROXY protocol header. |
-| `body` | GraphQL and SOAP bodies: Anvil judges their outcome from the response body, JMeter judges by status. Multipart and binary bodies, whose attachments stay in encrypted storage. A body on GET, HEAD, OPTIONS, TRACE or DELETE (JMeter 5.6.3's `HttpDelete` drops request bodies). |
+| `body` | GraphQL and SOAP bodies: Anvil judges their outcome from the response body, JMeter judges by status. Multipart and binary bodies, whose attachments stay in encrypted storage. A body on GET, HEAD, OPTIONS or TRACE. |
 | `auth` | JWT, OAuth 2, HMAC, DPoP, WS-Security, JWT-SVID and multi-auth: Anvil generates them per send, which JMeter core cannot do. |
 | `assertion`, `extraction` | Kinds without an equivalent that judges the same way: patterns (Rust vs Perl 5 regular expressions), XPath, JSON Schema, gRPC, message counts, diagnostics, MCP and JSON-RPC. Comparisons outside the table above. A non-simple JSONPath. |
 | `dynamic_helper` | `{{$isoTimestamp}}` (JMeter formats in local time), `{{$counter}}`, `{{$randomFrom}}`, where a request uses them. |
@@ -752,17 +752,17 @@ contains `$` or `\` is escaped for JMeter's function parser.
 | `url_path` | A URL path with an empty (`//`) segment (which Anvil sends verbatim whereas JMeter's HttpClient 4 sampler collapses), or a dataset/secret/unverified dynamic path substitution that could introduce `?` or `#` delimiters (which Anvil parses as query/fragment delimiters before sending) or `//` segments. |
 | `url_port` | A request URL targeting explicit port `0`, which JMeter interprets as the scheme's default port (`80` or `443`). |
 | `timeout` | A mapped connect, response-headers, or body-idle timeout outside JMeter's positive 32-bit millisecond range (`1..=2147483647` ms; JMeter treats `0` as no timeout). |
-| `open_cap`, `open_connections` | An open workload whose in-flight cap could bind: JMeter's open model has no cap and its socket read timeout does not bound a slow-streaming response, so JMeter would start arrivals Anvil drops. The cap must be at least the schedule's total possible arrivals. In the persistent connection mode Anvil reuses connections and cookies across arrivals, which JMeter's per-arrival threads cannot; choose the fresh mode. |
+| `open_cap`, `open_connections` | An open workload whose in-flight cap could bind: JMeter's open model has no cap and its socket read timeout does not bound a slow-streaming response, so JMeter would start arrivals Anvil drops. The cap must be at least the schedule's total possible arrivals. In the persistent connection mode Anvil reuses connections across arrivals, which JMeter's per-arrival threads cannot; choose the fresh mode. |
 | `accept_encoding` | An explicit `Accept-Encoding` offering a coding JMeter 5.6.3 cannot decode (anything but gzip, deflate, br and identity), or automatic decompression turned off (Anvil keeps compressed responses encoded, whereas JMeter's HttpClient 4 sampler automatically decompresses them regardless of the request's `Accept-Encoding` header). |
 | `redirect_credentials` | A request that follows redirects while it carries credentials in headers or its body. JMeter's Header Manager sends them to every redirect target, and Anvil never forwards them to another origin. Turn off following redirects for the request. |
-| `cookies` | Requests that differ in cookie handling, or a manual `Cookie` header while cookies are on. |
+| `cookies` | Requests that differ in cookie handling, a manual `Cookie` header while cookies are on, or an open workload with cookies enabled (Anvil reuses each slot's cookie jar across arrivals even in fresh mode, whereas JMeter starts a new cookie jar per arrival). |
 | `dataset`, `dataset_secret`, `scope` | A dataset row without a value for a column, a cell with a line break, sensitive columns without the secret path, or steps of an unopened import root. |
 | `secret_mixed` | A credential field that mixes literal text with a per-iteration value, or a secret variable whose template depends on a per-iteration value or dynamic helper. |
 | `lint` | A JSON or XML body that takes per-iteration values or secrets under a blocking lint policy: Anvil lints every iteration's body and does not send an invalid one, JMeter cannot. Set the lint policy to warn or off. Also a body that fails lint under a blocking policy (Anvil never sends it). |
 
 **Listed** in the export report (`--report FILE`, and printed): dataset row
 order, ramp timing (JMeter starts a ramp's first thread at its start), the
-open model's per-stage rounding and per-arrival cookie jars, weighted-mix
+open model's per-stage rounding, weighted-mix
 randomness, DNS resolution without Anvil's destination network-zone checks,
 redirect responses without `Location` (301, 302, 303, 308, and
 307 on GET/HEAD: Anvil keeps the completed response, whereas JMeter records a

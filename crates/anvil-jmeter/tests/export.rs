@@ -242,13 +242,16 @@ fn load_012_workloads_become_thread_groups() {
     let think = doc.child(groups[0], "TestAction");
     assert_eq!((read(think, "ActionProcessor.action"), read(think, "ActionProcessor.duration")), ("1".into(), "250".into()));
 
-    // Open: the open model's schedule, with Anvil's 5 s graceful stop.
+    // Open: the open model's schedule, with Anvil's 5 s graceful stop (cookies off).
     let open = Workload::OpenArrivalRate {
         stages: vec![Stage { duration_secs: 0, target: 5 }, Stage { duration_secs: 30, target: 5 }],
         // 5/s × the default 120 s total deadline: Anvil's cap never binds.
         max_in_flight: 600,
     };
-    let mut fx = Fx::new(open, vec![(id, c.clone(), "root")], None);
+    let mut open_spec = RequestSpec::http("GET", "http://127.0.0.1:8080/");
+    open_spec.settings.cookies = Some(false);
+    let (open_id, open_c) = step(open_spec);
+    let mut fx = Fx::new(open, vec![(open_id, open_c, "root")], None);
     fx.plan.connection_mode = ConnectionMode::Fresh;
     let out = fx.export(&ExportOptions::default()).expect("exported");
     let doc = Doc::parse(&out.jmx);
@@ -407,7 +410,8 @@ fn load_012_open_workloads_need_a_cap_that_never_binds_and_fresh_connections() {
     };
     let mut spec = RequestSpec::http("GET", "http://127.0.0.1:8080/");
     spec.settings.timeouts = Some(TimeoutOverrides { total_ms: Some(Some(2_000)), ..Default::default() });
-    let (id, c) = step(spec);
+    spec.settings.cookies = Some(false);
+    let (id, c) = step(spec.clone());
     let fx = |cap: u64, mode: ConnectionMode| {
         let mut f = Fx::new(open(cap), vec![(id, c.clone(), "root")], None);
         f.plan.connection_mode = mode;
@@ -420,6 +424,15 @@ fn load_012_open_workloads_need_a_cap_that_never_binds_and_fresh_connections() {
     assert_eq!(export_codes(&fx(20, ConnectionMode::Fresh)), ["open_cap"]);
     assert!(export_codes(&fx(50, ConnectionMode::Fresh)).is_empty());
     assert_eq!(export_codes(&fx(50, ConnectionMode::Persistent)), ["open_connections"]);
+
+    // Even in Fresh connection mode, Anvil reuses per-slot cookie jars across
+    // arrivals whereas JMeter starts a new cookie jar per arrival, so open
+    // workloads with cookies enabled are refused.
+    spec.settings.cookies = Some(true);
+    let (cid, cc) = step(spec);
+    let mut fx_cookies = Fx::new(open(50), vec![(cid, cc, "root")], None);
+    fx_cookies.plan.connection_mode = ConnectionMode::Fresh;
+    assert_eq!(export_codes(&fx_cookies), ["cookies"]);
 }
 
 #[test]
@@ -853,6 +866,7 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     // Open workload whose stages round down to 0 arrivals in JMeter (e.g., 0 -> 1 over 1 s = 0.5 -> 0) is refused.
     let mut open_zero_req = RequestSpec::http("GET", "http://127.0.0.1:8080/open");
     open_zero_req.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    open_zero_req.settings.cookies = Some(false);
     let (id_oz, c_oz) = step(open_zero_req);
     let mut fx_oz = Fx::new(
         Workload::OpenArrivalRate { stages: vec![Stage { duration_secs: 1, target: 1 }], max_in_flight: 10 },
@@ -1035,7 +1049,7 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     ds_path.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_dsp, c_dsp) = step(ds_path);
     assert_eq!(
-        export_codes(&Fx::new(iterations(1, 1), vec![(id_dsp, c_dsp.clone(), "ds-empty")], Some(dataset("seg\nok\n\n")))),
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_dsp, c_dsp.clone(), "ds-empty")], Some(dataset("seg\nok\n\"\"\n")))),
         ["url_path"]
     );
     assert_eq!(
@@ -1060,17 +1074,18 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     c_spf.var_layers.push(layer("env", &[("sec_seg", "a#b", true)]));
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_spf, c_spf, "sec-frag")], None)), ["url_path"]);
 
-    // DELETE with a nonempty body is refused because JMeter 5.6.3's HttpDelete
-    // does not attach a request entity; a bodyless DELETE is allowed.
+    // DELETE with a nonempty body is supported by JMeter 5.6.3's HttpDelete
+    // (which extends HttpEntityEnclosingRequestBase), while GET with a body is refused.
     let mut del_body = RequestSpec::http("DELETE", "http://example.test/items/1");
     del_body.body = Body::Raw { text: "payload".into(), content_type: Some("text/plain".into()) };
     del_body.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_db, c_db) = step(del_body);
-    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_db, c_db, "del-body")], None)), ["body"]);
-    let mut del_empty = RequestSpec::http("DELETE", "http://example.test/items/1");
-    del_empty.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
-    let (id_de, c_de) = step(del_empty);
-    assert!(Fx::new(iterations(1, 1), vec![(id_de, c_de, "del-empty")], None).export(&export_opts(false)).is_ok());
+    assert!(Fx::new(iterations(1, 1), vec![(id_db, c_db, "del-body")], None).export(&ExportOptions::default()).is_ok());
+    let mut get_body = RequestSpec::http("GET", "http://example.test/items/1");
+    get_body.body = Body::Raw { text: "payload".into(), content_type: Some("text/plain".into()) };
+    get_body.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_gb, c_gb) = step(get_body);
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_gb, c_gb, "get-body")], None)), ["body"]);
 
     // Cookie API keys follow RFC 6265 validation just like `anvil-auth` and refuse
     // invalid names, invalid static/secret values, and dynamic values.
