@@ -233,7 +233,9 @@ enum Mark {
     /// `anvil.vu`: depends on the thread group.
     Vu,
     /// A dynamic helper JMeter cannot reproduce; refused where it is used.
-    Unsupported(String),
+    /// `anvil_refuses` is true when Anvil itself refuses every send (unknown
+    /// helper or empty `$randomInt` range).
+    Unsupported { message: String, anvil_refuses: bool },
 }
 
 #[derive(Default)]
@@ -380,7 +382,7 @@ fn mask_helpers(input: &str, markers: &mut Markers) -> String {
             Some(helper) => {
                 let mark = match helper_expr(helper) {
                     Ok(e) => Mark::Helper(e),
-                    Err(why) => Mark::Unsupported(why),
+                    Err((message, anvil_refuses)) => Mark::Unsupported { message, anvil_refuses },
                 };
                 out.push_str(&markers.add(mark));
             }
@@ -392,8 +394,8 @@ fn mask_helpers(input: &str, markers: &mut Markers) -> String {
     out
 }
 
-/// The JMeter function for an Anvil dynamic helper, or why there is none.
-fn helper_expr(helper: &str) -> Result<String, String> {
+/// The JMeter function for an Anvil dynamic helper, or `(reason, anvil_refuses)`.
+fn helper_expr(helper: &str) -> Result<String, (String, bool)> {
     let mut parts = helper.split_whitespace();
     let name = parts.next().unwrap_or("");
     let args: Vec<&str> = parts.collect();
@@ -407,22 +409,25 @@ fn helper_expr(helper: &str) -> Result<String, String> {
                 _ => (0, 1000),
             };
             if hi < lo {
-                return Err("a {{$randomInt}} dynamic helper has an empty range, so Anvil refuses every send".into());
+                return Err(("a {{$randomInt}} dynamic helper has an empty range, so Anvil refuses every send".into(), true));
             }
             if hi == i64::MAX {
-                return Err(format!(
-                    "a {{{{$randomInt}}}} dynamic helper uses upper bound {} (i64::MAX); JMeter's __Random adds 1 to the maximum and overflows",
-                    i64::MAX
+                return Err((
+                    format!(
+                        "a {{{{$randomInt}}}} dynamic helper uses upper bound {} (i64::MAX); JMeter's __Random adds 1 to the maximum and overflows",
+                        i64::MAX
+                    ),
+                    false,
                 ));
             }
             format!("${{__Random({lo},{hi},)}}")
         }
         "isoTimestamp" => {
-            return Err("{{$isoTimestamp}} is UTC in Anvil; JMeter's __time formats in the JVM's local time zone".into());
+            return Err(("{{$isoTimestamp}} is UTC in Anvil; JMeter's __time formats in the JVM's local time zone".into(), false));
         }
-        "counter" => return Err("{{$counter}} restarts for every Anvil send; JMeter has no per-send counter".into()),
-        "randomFrom" => return Err("{{$randomFrom}} has no JMeter core function that picks from literal choices".into()),
-        _ => return Err("an unknown dynamic helper is used, which Anvil refuses on every send".into()),
+        "counter" => return Err(("{{$counter}} restarts for every Anvil send; JMeter has no per-send counter".into(), false)),
+        "randomFrom" => return Err(("{{$randomFrom}} has no JMeter core function that picks from literal choices".into(), false)),
+        _ => return Err(("an unknown dynamic helper is used, which Anvil refuses on every send".into(), true)),
     })
 }
 
@@ -469,7 +474,7 @@ struct Translator<'a> {
     header_secret_checks: Vec<(String, String, &'static str, String, Option<String>)>,
     basic_user_checks: Vec<(String, String)>,
     path_secret_checks: Vec<(String, String)>,
-    prepared_secrets: BTreeSet<usize>,
+    overwritten_header_secrets: Vec<(String, usize)>,
 }
 
 impl Translator<'_> {
@@ -577,7 +582,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         header_secret_checks: Vec::new(),
         basic_user_checks: Vec::new(),
         path_secret_checks: Vec::new(),
-        prepared_secrets: BTreeSet::new(),
+        overwritten_header_secrets: Vec::new(),
     };
     // Markers must be ours alone.
     for (id, ctx) in steps.iter().zip(&contexts) {
@@ -748,8 +753,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     // variables too) so no static JMeter property can silently freeze a
     // per-iteration value or dynamic helper.
     let mut template_refusals = Vec::new();
-    let secrets_to_validate: BTreeSet<usize> = used_secrets.iter().copied().chain(t.prepared_secrets.iter().copied()).collect();
-    for i in &secrets_to_validate {
+    for i in &used_secrets {
         let p = &t.secrets.props[*i];
         match &p.source {
             SecretSource::VariableEntry { step, layer, var } => {
@@ -975,6 +979,11 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                 ),
             };
             post_reasons.push(reason(Some(rq_name), reason_code, msg));
+        }
+    }
+    for (rq_name, idx) in &t.overwritten_header_secrets {
+        if let Err(r) = validate_overwritten_header_secret(&t, rq_name, *idx, dataset, chain, opts.include_secrets) {
+            post_reasons.push(r);
         }
     }
     for (rq_name, marked_user) in &t.basic_user_checks {
@@ -1620,7 +1629,11 @@ fn translate_step(
     rs.extend(basic_user_rs);
 
     // The step's own fields, with dynamic helpers masked and credential
-    // fields with literal material replaced by property markers.
+    // fields with literal material replaced by property markers. Share one
+    // `prepare_resolver` across replaced credential fields, `prepare_http`, and
+    // auth so the exporter enforces the exact same 16,384-reference budget as
+    // native HTTP execution.
+    let prepare_resolver = fresh_resolver();
     let mut spec = ctx.spec.clone();
     spec.method = mask_helpers(&spec.method, &mut t.markers);
     spec.url = mask_helpers(&spec.url, &mut t.markers);
@@ -1629,7 +1642,16 @@ fn translate_step(
         p.name = mask_helpers(&p.name, &mut t.markers);
         p.value = mask_helpers(&p.value, &mut t.markers);
         match credential_field(t, pos, ctx, &layers, name, "query", i, &p.name, &p.value, &original, p.sensitive) {
-            Ok(Some(m)) => p.value = m,
+            Ok(Some(m)) => {
+                if prepare_resolver.resolve(&p.value, "query").is_err() {
+                    rs.push(reason(
+                        rq,
+                        "does_not_prepare",
+                        "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+                    ));
+                }
+                p.value = m;
+            }
             Ok(None) => {}
             Err(r) => {
                 p.value.clear();
@@ -1646,7 +1668,16 @@ fn translate_step(
             && fresh_resolver().resolve(h.name.trim(), "header").is_ok_and(|n| n.eq_ignore_ascii_case("authorization"));
         if !overridden_auth {
             match credential_field(t, pos, ctx, &layers, name, "header", i, &h.name, &h.value, &original, h.sensitive) {
-                Ok(Some(m)) => h.value = m,
+                Ok(Some(m)) => {
+                    if prepare_resolver.resolve(&h.value, "header").is_err() {
+                        rs.push(reason(
+                            rq,
+                            "does_not_prepare",
+                            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+                        ));
+                    }
+                    h.value = m;
+                }
                 Ok(None) => {}
                 Err(r) => {
                     h.value.clear();
@@ -1663,7 +1694,16 @@ fn translate_step(
                 f.name = mask_helpers(&f.name, &mut t.markers);
                 f.value = mask_helpers(&f.value, &mut t.markers);
                 match credential_field(t, pos, ctx, &layers, name, "form", i, &f.name, &f.value, &original, f.sensitive) {
-                    Ok(Some(m)) => f.value = m,
+                    Ok(Some(m)) => {
+                        if prepare_resolver.resolve(&f.value, "form").is_err() {
+                            rs.push(reason(
+                                rq,
+                                "does_not_prepare",
+                                "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+                            ));
+                        }
+                        f.value = m;
+                    }
                     Ok(None) => {}
                     Err(r) => {
                         f.value.clear();
@@ -1675,7 +1715,6 @@ fn translate_step(
         _ => {}
     }
     let schemes = anvil_load::protocol::send_schemes(Protocol::Http);
-    let prepare_resolver = fresh_resolver();
     let prepared = match anvil_engine::prepare::prepare_http(&spec, &prepare_resolver, &*ctx.attachments, &settings, true, schemes) {
         Ok(p) => p,
         Err(_) => {
@@ -1845,7 +1884,7 @@ fn translate_step(
                     Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {}
                     Mark::Secret(_) => has_secret_mark = true,
                     // Already refused as `dynamic_helper` below; do not also report a redundant `url_path` reason.
-                    Mark::Unsupported(_) => {}
+                    Mark::Unsupported { .. } => {}
                     _ => has_unverifiable = true,
                 }
             }
@@ -1973,10 +2012,18 @@ fn translate_step(
             }
         }
     }
-    fn set_header(headers: &mut Vec<(String, Tmpl)>, name: &str, value: Tmpl) {
-        headers.retain(|(h, _)| !h.eq_ignore_ascii_case(name));
-        headers.push((name.to_string(), value));
-    }
+    let mut overwritten_headers: Vec<(String, String)> = Vec::new();
+    let take_overwritten = |headers: &mut Vec<(String, Tmpl)>, name: &str, out: &mut Vec<(String, String)>| {
+        headers.retain(|(h, v)| {
+            if h.eq_ignore_ascii_case(name) {
+                let text = v.0.iter().map(|(s, _)| s.as_str()).collect::<String>();
+                out.push((h.clone(), text));
+                false
+            } else {
+                true
+            }
+        });
+    };
     let request_slug = slug(name);
     let mut basic = None;
     let mut credential_headers = false;
@@ -2004,7 +2051,7 @@ fn translate_step(
                     } else {
                         format!("{}://{host}:{}/", target.scheme, target.port)
                     };
-                    headers.retain(|(n, _)| !n.eq_ignore_ascii_case("authorization"));
+                    take_overwritten(&mut headers, "authorization", &mut overwritten_headers);
                     basic = Some((url, Tmpl::raw(user), Tmpl::raw(pass)));
                     t.map("Basic auth", "HTTP Authorization Manager (Basic, preemptive), scoped to the sampler and its origin");
                     t.note("Basic auth: JMeter's HttpClient encodes the user name and password as ASCII; Anvil encodes them as UTF-8 (identical for ASCII values).");
@@ -2040,7 +2087,8 @@ fn translate_step(
                     };
                     let expanded_check = expanded.map(|exp| if prefix.is_empty() { exp } else { format!("{prefix} {exp}") });
                     auth_header_override = Some(("Authorization".to_string(), expanded_check));
-                    set_header(&mut headers, "Authorization", Tmpl::raw(v));
+                    take_overwritten(&mut headers, "authorization", &mut overwritten_headers);
+                    headers.push(("Authorization".to_string(), Tmpl::raw(v)));
                     credential_headers = true;
                     t.map("Bearer auth", "Authorization header in the sampler's HTTP Header Manager");
                 }
@@ -2083,7 +2131,8 @@ fn translate_step(
                 Ok((v, expanded)) => match location {
                     KeyLocation::Header => {
                         auth_header_override = Some((key.clone(), expanded));
-                        set_header(&mut headers, &key, Tmpl::raw(v));
+                        take_overwritten(&mut headers, &key, &mut overwritten_headers);
+                        headers.push((key.clone(), Tmpl::raw(v)));
                         credential_headers = true;
                         t.map("API key in a header", "header in the sampler's HTTP Header Manager");
                     }
@@ -2133,7 +2182,8 @@ fn translate_step(
                                 ));
                             }
                         }
-                        set_header(&mut headers, "Cookie", Tmpl::raw(format!("{key}={v}")));
+                        take_overwritten(&mut headers, "Cookie", &mut overwritten_headers);
+                        headers.push(("Cookie".to_string(), Tmpl::raw(format!("{key}={v}"))));
                         credential_headers = true;
                     }
                 },
@@ -2369,16 +2419,52 @@ fn translate_step(
         t.note("Anvil evaluates body assertions and extractions in a load run only when the body fits its 1 MiB capture (larger bodies are not evaluated); JMeter evaluates the whole body.");
     }
 
-    // Record any secret variables referenced in prepared headers (even those
-    // later overwritten by Basic/Bearer/ApiKey auth) so non-literal secret
-    // templates with invalid helpers or unresolved expressions are still
-    // validated.
-    for (_, v) in &prepared.headers {
+    // Headers overwritten by Basic/Bearer/ApiKey auth are still prepared by
+    // Anvil before auth replaces them, so validate that they contain no
+    // invalid `http::HeaderValue` bytes, no Anvil-refused helpers, and (for
+    // secret-backed values) no unresolvable or invalid header templates —
+    // without rejecting valid per-iteration helpers or adding unused secret
+    // properties.
+    for (_, v) in &overwritten_headers {
         for p in t.markers.split(v) {
-            if let Part::Mark(i) = p
-                && let Mark::Secret(s) = t.markers.list[i]
-            {
-                t.prepared_secrets.insert(s);
+            match p {
+                Part::Lit(lit) => {
+                    if http::HeaderValue::from_str(lit).is_err() {
+                        rs.push(reason(
+                            rq,
+                            "does_not_prepare",
+                            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+                        ));
+                    }
+                }
+                Part::Mark(i) => match &t.markers.list[i] {
+                    Mark::Unsupported { message, anvil_refuses: true } => {
+                        rs.push(reason(rq, "does_not_prepare", message.clone()));
+                    }
+                    Mark::Secret(s) => {
+                        let entry = (name.to_string(), *s);
+                        if !t.overwritten_header_secrets.contains(&entry) {
+                            t.overwritten_header_secrets.push(entry);
+                        }
+                    }
+                    Mark::Var(var) | Mark::SensitiveVar(var) if var.starts_with("anvil_ds_") => {
+                        if let Some(col_idx) = var.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
+                            && let Some(ds) = t.input.job.dataset.as_ref()
+                            && ds
+                                .rows
+                                .iter()
+                                .filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref()))
+                                .any(|cell| http::HeaderValue::from_str(cell).is_err())
+                        {
+                            rs.push(reason(
+                                rq,
+                                "does_not_prepare",
+                                "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+                            ));
+                        }
+                    }
+                    _ => {}
+                },
             }
         }
     }
@@ -2386,7 +2472,6 @@ fn translate_step(
     // ---- dynamic helpers JMeter cannot reproduce, where used ----
     let mut texts: Vec<&str> = vec![method.as_str()];
     texts.extend(path.0.iter().map(|(s, _)| s.as_str()));
-    texts.extend(prepared.headers.iter().map(|(_, v)| v.as_str()));
     texts.extend(headers.iter().flat_map(|(_, v)| v.0.iter().map(|(s, _)| s.as_str())));
     if let Some(b) = &body {
         texts.extend(b.0.iter().map(|(s, _)| s.as_str()));
@@ -2398,10 +2483,10 @@ fn translate_step(
     for s in texts {
         for p in t.markers.split(s) {
             if let Part::Mark(i) = p
-                && let Mark::Unsupported(why) = &t.markers.list[i]
+                && let Mark::Unsupported { message, .. } = &t.markers.list[i]
                 && seen_unsupported.insert(i)
             {
-                rs.push(reason(rq, "dynamic_helper", why.clone()));
+                rs.push(reason(rq, "dynamic_helper", message.clone()));
             }
         }
     }
@@ -2910,7 +2995,7 @@ impl Render<'_> {
             Mark::Helper(e) => e.clone(),
             Mark::Vu => format!("${{__intSum(${{__threadNum}},{})}}", self.vu_offset - 1),
             // Refused before rendering.
-            Mark::Unsupported(_) => String::new(),
+            Mark::Unsupported { .. } => String::new(),
         }
     }
 }
@@ -3325,6 +3410,191 @@ fn validate_static_secret_template(
         }
         if !newly_expanded {
             return Ok(());
+        }
+    }
+}
+
+/// Validate a secret referenced only by a request header that auth later
+/// overwrites: unlike static JMeter properties, per-iteration values and valid
+/// dynamic helpers are allowed, while unresolved expressions, Anvil-refused
+/// helpers, and invalid `http::HeaderValue` bytes must still fail closed.
+fn validate_overwritten_header_secret(
+    t: &Translator<'_>,
+    rq_name: &str,
+    idx: usize,
+    dataset: Option<&anvil_load::Dataset>,
+    chain: bool,
+    expand_vault: bool,
+) -> Result<(), Reason> {
+    let fail = || {
+        reason(
+            Some(rq_name),
+            "does_not_prepare",
+            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+        )
+    };
+    let check_template = |step: usize, template: &str| -> Result<(), Reason> {
+        let ctx = t.contexts[step];
+        let mut probe_markers = Markers::default();
+        let mut probe_layers = Vec::new();
+        let mut vault_markers: Vec<(usize, usize, usize)> = Vec::new();
+        for (li, l) in ctx.var_layers.iter().enumerate() {
+            let mut vars = Vec::new();
+            for (vi, e) in l.vars.iter().enumerate() {
+                let vault_ref = ctx.secrets.variable_secret(li, vi);
+                if expand_vault && vault_ref.is_some() {
+                    let slot = vault_markers.len() + 1;
+                    let marker = probe_markers.add(Mark::Secret(slot));
+                    vault_markers.push((slot, li, vi));
+                    vars.push(VarEntry { name: e.name.clone(), value: marker, secret: false, literal: true });
+                } else if vault_ref.is_some() || e.value == DEFERRED_SECRET_VALUE {
+                    vars.push(VarEntry { name: e.name.clone(), value: probe_markers.add(Mark::Secret(0)), secret: false, literal: true });
+                } else if e.literal || !e.value.contains("{{") {
+                    vars.push(VarEntry { name: e.name.clone(), value: e.value.clone(), secret: false, literal: true });
+                } else {
+                    vars.push(VarEntry {
+                        name: e.name.clone(),
+                        value: mask_helpers(&e.value, &mut probe_markers),
+                        secret: false,
+                        literal: false,
+                    });
+                }
+            }
+            probe_layers.push(VarLayer { label: l.label.clone(), vars });
+        }
+        let stand_in = |name: &str, value: String| VarEntry { name: name.into(), value, secret: false, literal: true };
+        let iter_mark = probe_markers.add(Mark::Var(ITERATION_VAR.into()));
+        let vu_mark = probe_markers.add(Mark::Vu);
+        probe_layers
+            .push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration", iter_mark), stand_in("anvil.vu", vu_mark)] });
+        if let Some(d) = dataset
+            && ctx.scope.is_none()
+        {
+            let vars =
+                d.columns.iter().enumerate().map(|(ci, c)| stand_in(c, probe_markers.add(Mark::Var(format!("anvil_ds_{ci}"))))).collect();
+            probe_layers.push(VarLayer { label: "dataset".into(), vars });
+        }
+        if chain {
+            let mut ext_vars = Vec::new();
+            for earlier in &t.contexts[..step] {
+                if earlier.scope == ctx.scope {
+                    for ex in &earlier.spec.extractions {
+                        ext_vars.push(stand_in(&ex.variable, probe_markers.add(Mark::Var(ex.variable.clone()))));
+                    }
+                }
+            }
+            if !ext_vars.is_empty() {
+                probe_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
+            }
+        }
+        let real_for_vault = expand_vault.then(|| Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone()));
+        let masked = mask_helpers(template, &mut probe_markers);
+        let mut expanded_vault = vec![false; vault_markers.len()];
+        loop {
+            let probe = Resolver::new(probe_layers.clone(), None);
+            let expanded = probe.resolve(&masked, "variables").map_err(|_| fail())?;
+            let parts = probe_markers.split(&expanded);
+            let mut newly_expanded = false;
+            for part in &parts {
+                match part {
+                    Part::Lit(lit) => {
+                        if http::HeaderValue::from_str(lit).is_err() {
+                            return Err(fail());
+                        }
+                    }
+                    Part::Mark(mi) => match &probe_markers.list[*mi] {
+                        Mark::Unsupported { message, anvil_refuses: true } => {
+                            return Err(reason(Some(rq_name), "does_not_prepare", message.clone()));
+                        }
+                        Mark::Var(var) | Mark::SensitiveVar(var) if var.starts_with("anvil_ds_") => {
+                            if let Some(col_idx) = var.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
+                                && let Some(ds) = dataset
+                                && ds
+                                    .rows
+                                    .iter()
+                                    .filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref()))
+                                    .any(|cell| http::HeaderValue::from_str(cell).is_err())
+                            {
+                                return Err(fail());
+                            }
+                        }
+                        Mark::Secret(slot) if *slot > 0 && !expanded_vault[*slot - 1] => {
+                            if let Some(ref r) = real_for_vault {
+                                expanded_vault[*slot - 1] = true;
+                                newly_expanded = true;
+                                let (_, li, vi) = vault_markers[*slot - 1];
+                                let orig = &ctx.var_layers[li].vars[vi];
+                                let raw = r.variable_value(li, vi).map_err(|_| fail())?;
+                                let target = &mut probe_layers[li].vars[vi];
+                                if orig.literal || !raw.contains("{{") {
+                                    if http::HeaderValue::from_str(&raw).is_err() {
+                                        return Err(fail());
+                                    }
+                                    target.value = probe_markers.add(Mark::Secret(0));
+                                    target.literal = true;
+                                } else {
+                                    target.value = mask_helpers(&raw, &mut probe_markers);
+                                    target.literal = false;
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
+                }
+            }
+            if !newly_expanded {
+                return Ok(());
+            }
+        }
+    };
+    let prop = &t.secrets.props[idx];
+    match &prop.source {
+        SecretSource::Literal(val) => {
+            if http::HeaderValue::from_str(val).is_err() {
+                return Err(fail());
+            }
+            Ok(())
+        }
+        SecretSource::VariableEntry { step, layer, var } => {
+            let ctx = t.contexts[*step];
+            let entry = &ctx.var_layers[*layer].vars[*var];
+            if ctx.secrets.variable_secret(*layer, *var).is_some() {
+                if !expand_vault {
+                    return Ok(());
+                }
+                let r = Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone());
+                let raw = r.variable_value(*layer, *var).map_err(|_| fail())?;
+                if entry.literal || !raw.contains("{{") {
+                    if http::HeaderValue::from_str(&raw).is_err() {
+                        return Err(fail());
+                    }
+                    Ok(())
+                } else {
+                    check_template(*step, &raw)
+                }
+            } else if entry.literal || !entry.value.contains("{{") {
+                if http::HeaderValue::from_str(&entry.value).is_err() {
+                    return Err(fail());
+                }
+                Ok(())
+            } else {
+                check_template(*step, &entry.value)
+            }
+        }
+        SecretSource::Template { step, template } => check_template(*step, template),
+        SecretSource::Vault { step, secret } => {
+            if !expand_vault {
+                return Ok(());
+            }
+            let ctx = t.contexts[*step];
+            let raw = ctx.secrets.resolve(secret).map_err(|_| fail())?;
+            if raw.contains("{{") {
+                check_template(*step, &raw)
+            } else if http::HeaderValue::from_str(&raw).is_err() {
+                Err(fail())
+            } else {
+                Ok(())
+            }
         }
     }
 }
