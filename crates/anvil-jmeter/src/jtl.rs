@@ -845,7 +845,9 @@ fn open(
         return Ok(());
     }
     if let Some((which, _)) = field.as_ref() {
-        return Err(JtlError::Invalid(format!("{at}: unexpected nested element <{}> inside <{}>", bounded(name), which.tag_name())));
+        // Never quote the nested tag name in diagnostics: an unescaped `<...>`
+        // inside `<java.net.URL>` may contain credentials or tokens.
+        return Err(JtlError::Invalid(format!("{at}: unexpected nested element inside <{}>", which.tag_name())));
     }
     match depth {
         1 => {

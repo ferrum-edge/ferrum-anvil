@@ -917,8 +917,10 @@ impl FileGrants {
                 Ok(_) => {
                     drop(ds_live);
                     cleanup_remaining(jmx_t.as_ref(), None, None);
-                    // Ownership of `sibling` could not be verified, so do not
-                    // unlink or overwrite it; preserve any backup for recovery.
+                    published.retain(|(role, _)| *role != PublishedRole::Dataset);
+                    // Ownership of `sibling` could not be verified (entry is
+                    // missing or replaced by a symlink), so do not unlink or
+                    // overwrite it; preserve any backup for recovery.
                     let mut recovery = ds_backup
                         .take()
                         .map(|b| format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))))
@@ -928,8 +930,13 @@ impl FileGrants {
                     {
                         recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
                     }
+                    if published.is_empty() {
+                        return Err(GrantError::Io(format!(
+                            "cannot verify published dataset file identity: entry is missing or changed (the remaining files were not written{recovery})"
+                        )));
+                    }
                     return Err(GrantError::Io(format!(
-                        "cannot verify published dataset file identity (already written: {}; the remaining files were not written{recovery})",
+                        "cannot verify published dataset file identity: entry is missing or changed (already written: {}; the remaining files were not written{recovery})",
                         format_published(&published)
                     )));
                 }
@@ -1036,6 +1043,7 @@ impl FileGrants {
                     Ok(false) => {
                         plan_folder.cleanup_staged(&tmp);
                         drop(ds_owned_handle);
+                        published.retain(|(role, _)| *role != PublishedRole::Dataset);
                         let mut recovery = ds_backup
                             .take()
                             .map(|b| format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))))
@@ -1045,8 +1053,13 @@ impl FileGrants {
                         {
                             recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
                         }
+                        if published.is_empty() {
+                            return Err(GrantError::Io(format!(
+                                "published dataset entry is missing or changed concurrently before test plan commit (the test plan was not written{recovery})"
+                            )));
+                        }
                         return Err(GrantError::Io(format!(
-                            "published dataset entry changed concurrently before test plan commit (already written: {}; the test plan was not written{recovery})",
+                            "published dataset entry is missing or changed concurrently before test plan commit (already written: {}; the test plan was not written{recovery})",
                             format_published(&published)
                         )));
                     }

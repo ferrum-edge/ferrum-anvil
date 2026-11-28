@@ -635,11 +635,11 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
     );
 
     // A nested element inside `<java.net.URL>` is rejected rather than ending
-    // URL capture early on the prefix.
-    let nested_url_xml = r#"<?xml version="1.0" encoding="UTF-8"?><testResults version="1.2"><httpSample t="12" ts="1700000000000" s="true" lb="get" rc="200"><java.net.URL>http://example.test/<x/>trailing</java.net.URL></httpSample></testResults>"#;
+    // URL capture early on the prefix, and never echoes the nested tag name.
+    let nested_url_xml = r#"<?xml version="1.0" encoding="UTF-8"?><testResults version="1.2"><httpSample t="12" ts="1700000000000" s="true" lb="get" rc="200"><java.net.URL>http://example.test/<secret_token/>trailing</java.net.URL></httpSample></testResults>"#;
     let err_nested_url = anvil_jmeter::import_jtl(Cursor::new(nested_url_xml.as_bytes()), &opts()).unwrap_err();
     assert!(
-        matches!(err_nested_url, JtlError::Invalid(ref msg) if msg.contains("unexpected nested element")),
-        "expected Invalid for nested element inside <java.net.URL>, got {err_nested_url:?}"
+        matches!(err_nested_url, JtlError::Invalid(ref msg) if msg.contains("unexpected nested element inside <java.net.URL>") && !msg.contains("secret_token")),
+        "expected redacted Invalid for nested element inside <java.net.URL>, got {err_nested_url:?}"
     );
 }

@@ -294,6 +294,9 @@ pub fn export_jmx(
                 Ok(false) => {
                     drop(item);
                     drop(dataset_live_handle);
+                    if let Some(ds_note) = dataset_published_note.take() {
+                        published.retain(|p| p != &ds_note);
+                    }
                     let mut recovery = String::new();
                     if let Some(backup) = dataset_backup.take()
                         && let Some(name) = backup.preserve()
@@ -306,8 +309,14 @@ pub fn export_jmx(
                     {
                         recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
                     }
+                    if published.is_empty() {
+                        return Err(anyhow::anyhow!(
+                            "published dataset entry is missing or changed concurrently before publishing {label} ({}) (the requested output was not committed{recovery})",
+                            dest.display()
+                        ));
+                    }
                     return Err(anyhow::anyhow!(
-                        "published dataset entry changed concurrently before publishing {label} ({}) (already written: {}{recovery})",
+                        "published dataset entry is missing or changed concurrently before publishing {label} ({}) (already written: {}{recovery})",
                         dest.display(),
                         published.join(", ")
                     ));
@@ -376,7 +385,7 @@ pub fn export_jmx(
                         return Err(err.context("nothing was written"));
                     }
                     if published.is_empty() {
-                        return Err(err.context(format!("nothing was written{recovery}")));
+                        return Err(err.context(format!("the requested output was not committed{recovery}")));
                     }
                     return Err(err.context(format!("already written: {}{recovery}", published.join(", "))));
                 }
@@ -497,7 +506,6 @@ pub fn export_jmx(
                                 }
                             }
                         } else {
-                            published.push(note);
                             // Post-publish identity verification could not
                             // establish ownership (missing or symlinked entry);
                             // preserve any backup instead of modifying the
@@ -637,7 +645,7 @@ pub fn export_jmx(
                     return Err(err.context("nothing was written"));
                 }
                 if published.is_empty() {
-                    return Err(err.context(format!("nothing was written{recovery}")));
+                    return Err(err.context(format!("the requested output was not committed{recovery}")));
                 }
                 return Err(err.context(format!("already written: {}{recovery}", published.join(", "))));
             }
