@@ -400,43 +400,69 @@ impl Dir {
         #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
         {
             use rustix::fs::{AtFlags, FileType, Mode, OFlags, statat};
-            use std::os::unix::fs::MetadataExt;
-            // Run the live `RENAME_NOREPLACE`/`RENAME_EXCL` probe inside a
-            // private scratch directory with owner-only mode (and cleared
-            // macOS ACLs) verified before creating probe files, and verify
-            // entry identity before unlinking so cleanup can only ever remove
-            // the probe's own file.
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+            let my_uid = current_euid();
+            let self_meta = self.fd.metadata()?;
+            let is_entry_deletion_protected = |meta: &Metadata| -> bool {
+                let mode = meta.permissions().mode();
+                (mode & 0o1000 != 0) || (meta.uid() == my_uid && (mode & 0o022) == 0)
+            };
+
+            // Run the live `RENAME_NOREPLACE`/`RENAME_EXCL` probe under a
+            // same-filesystem parent whose entries cannot be unlinked or
+            // replaced by other writers. If `&self.fd` is itself a shared,
+            // non-sticky directory, fall back to the OS temp directory when it
+            // sits on the same filesystem and is entry-deletion protected;
+            // otherwise fail closed (`Ok(false)`) rather than probing inside an
+            // unprotected shared folder.
+            let same_fs_temp: Option<Dir> = if is_entry_deletion_protected(&self_meta) {
+                None
+            } else {
+                match std::fs::canonicalize(std::env::temp_dir()).ok().and_then(|p| Dir::open(&p).ok().flatten()) {
+                    Some(tmp) => match tmp.fd.metadata() {
+                        Ok(tmp_meta) if tmp_meta.dev() == self_meta.dev() && is_entry_deletion_protected(&tmp_meta) => Some(tmp),
+                        _ => return Ok(false),
+                    },
+                    None => return Ok(false),
+                }
+            };
+            let probe_parent: &File = same_fs_temp.as_ref().map_or(&self.fd, |d| &d.fd);
+
             let probe_dir = OsString::from(format!(".anvil-probe-{}", uuid::Uuid::new_v4().simple()));
-            rustix::fs::mkdirat(&self.fd, &probe_dir, Mode::from_raw_mode(0o700))?;
+            rustix::fs::mkdirat(probe_parent, &probe_dir, Mode::from_raw_mode(0o700))?;
             let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let probe_fd = match rustix::fs::openat(&self.fd, &probe_dir, dir_flags, Mode::empty()) {
-                Ok(fd) => File::from(fd),
-                Err(err) => {
-                    let _ = rustix::fs::unlinkat(&self.fd, &probe_dir, AtFlags::REMOVEDIR);
-                    return Err(err.into());
-                }
-            };
-            let cleanup_dir = |fd: File| {
-                drop(fd);
-                let _ = rustix::fs::unlinkat(&self.fd, &probe_dir, AtFlags::REMOVEDIR);
-            };
-            if let Err(err) = enforce_owner_only_mode(&probe_fd, 0o700) {
-                cleanup_dir(probe_fd);
-                return Err(err);
-            }
-            let dir_meta = match probe_fd.metadata() {
-                Ok(m) => m,
-                Err(err) => {
-                    cleanup_dir(probe_fd);
-                    return Err(err);
-                }
-            };
-            if dir_meta.uid() != current_euid() {
-                cleanup_dir(probe_fd);
+            let probe_fd = File::from(rustix::fs::openat(probe_parent, &probe_dir, dir_flags, Mode::empty())?);
+            // Verify ownership BEFORE mutating permissions/ACLs or cleaning up
+            // so we can never chmod, clear ACLs on, or remove another writer's
+            // directory.
+            let dir_meta = probe_fd.metadata()?;
+            if dir_meta.uid() != my_uid {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "cannot verify ownership of private rename-probe scratch directory",
                 ));
+            }
+            let probe_dir_id = file_id(&probe_fd, &dir_meta)?;
+            let cleanup_dir = |fd: File| {
+                let same_dir = matches!(
+                    statat(probe_parent, &probe_dir, AtFlags::SYMLINK_NOFOLLOW),
+                    Ok(st)
+                        if FileType::from_raw_mode(st.st_mode) == FileType::Directory
+                            && ({
+                                #[allow(clippy::unnecessary_cast)]
+                                let id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                                id == probe_dir_id
+                            })
+                );
+                drop(fd);
+                if same_dir {
+                    let _ = rustix::fs::unlinkat(probe_parent, &probe_dir, AtFlags::REMOVEDIR);
+                }
+            };
+            if let Err(err) = enforce_owner_only_mode(&probe_fd, 0o700) {
+                cleanup_dir(probe_fd);
+                return Err(err);
             }
             let src = OsStr::new("src");
             let dst = OsStr::new("dst");
@@ -470,10 +496,20 @@ impl Dir {
                 }
             };
             let res = match rename_no_clobber_atomic(&probe_fd, src, &probe_fd, dst) {
-                Ok(()) => {
-                    unlink_if_owned(dst);
-                    Ok(true)
-                }
+                Ok(()) => match statat(&probe_fd, dst, AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
+                        #[allow(clippy::unnecessary_cast)]
+                        let dst_id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                        if dst_id == src_id {
+                            let _ = rustix::fs::unlinkat(&probe_fd, dst, AtFlags::empty());
+                            Ok(true)
+                        } else {
+                            Ok(false)
+                        }
+                    }
+                    Ok(_) => Ok(false),
+                    Err(err) => Err(err.into()),
+                },
                 Err(err) if err.kind() == io::ErrorKind::Unsupported => {
                     unlink_if_owned(src);
                     Ok(false)
@@ -699,10 +735,11 @@ impl Dir {
     /// atomic exclusive move (`rename_no_clobber_atomic`) and verifying the
     /// moved entry still matches that live file object's OS identity.
     /// On Linux/Android this uses an `O_PATH` metadata-only descriptor (working
-    /// even on mode-`000` files); on macOS/other Unix it pins the file with a
-    /// read or write descriptor, so replacing an existing dataset file with
-    /// neither read nor write permission (e.g. mode `000`) returns an
-    /// actionable `PermissionDenied` error.
+    /// even on mode-`000` files); on macOS it pins the file with a read or
+    /// write descriptor, so replacing an existing dataset file with neither
+    /// read nor write permission (e.g. mode `000`) returns an actionable
+    /// `PermissionDenied` error (other non-Apple Unix targets reject
+    /// replacement via `supports_reliable_identity`).
     /// Refuses replacement up front on filesystems without reliable file
     /// identity or atomic exclusive rename. Because `name` is atomically
     /// vacated, the caller always publishes the replacement via no-clobber so a

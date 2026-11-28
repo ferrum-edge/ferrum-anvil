@@ -536,8 +536,9 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
             .to_string();
     assert!(err_mut.contains("changed while it was imported"), "{err_mut}");
 
-    // Trailing or leading CDATA and character/entity references outside
-    // `<testResults>` are rejected rather than silently ignored.
+    // Trailing or leading CDATA, character/entity references outside
+    // `<testResults>`, a second XML declaration after `</testResults>`, and
+    // non-XML Unicode whitespace (U+00A0) between samples are all rejected.
     let sample = format!(r#"<httpSample t="5" ts="{T0}" s="true" lb="a" rc="200" rm="OK" tn="t" dt="text" by="1" sby="1" ng="1" na="1"/>"#);
     for bad_xml in [
         format!(r#"<testResults version="1.2">{sample}</testResults><![CDATA[trailing]]>"#),
@@ -545,6 +546,8 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
         format!(r#"<testResults version="1.2">{sample}</testResults>&#65;"#),
         format!(r#"<testResults version="1.2">{sample}</testResults>&amp;"#),
         format!(r#"<testResults version="1.2">{sample}<![CDATA[stray]]></testResults>"#),
+        format!(r#"<?xml version="1.0"?><testResults version="1.2">{sample}</testResults><?xml version="1.0"?>"#),
+        format!(r#"<testResults version="1.2">{sample}\u{{00A0}}{sample}</testResults>"#),
     ] {
         let err = anvil_jmeter::import_jtl(Cursor::new(bad_xml.as_bytes()), &opts()).unwrap_err();
         assert!(matches!(err, JtlError::Invalid(_)), "expected Invalid for {bad_xml:?}, got {err:?}");

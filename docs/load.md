@@ -769,7 +769,9 @@ redirect responses without `Location` (301, 302, 303, 308, and
 transport failure and skips later chain steps even with Follow Redirects off),
 `Connection: close` in fresh mode, timeouts and response limits
 JMeter does not enforce, header assertions (any line vs Anvil's first value),
-body evaluation beyond Anvil's 1 MiB load capture, the encoding of
+body evaluation beyond Anvil's 1 MiB load capture and response charset decoding
+(Anvil evaluates body assertions on UTF-8 bytes whereas JMeter decodes using
+the response's declared charset), the encoding of
 per-iteration values in queries (JMeter's `__urlencode` uses form encoding:
 spaces become `+`, `*` stays literal, and `~` becomes `%7E`, whereas Anvil's
 RFC 3986 percent-encoding encodes spaces as `%20`, `*` as `%2A`, and leaves
@@ -791,9 +793,13 @@ then written owner-only. Secret output is refused on Windows, where a new file
 inherits its folder's access list and could be readable by others; export
 without it there and set the properties another way. Replacing an existing
 dataset file (`--force` / replace dataset) pins the existing file via a live
-descriptor across the atomic move; on macOS and non-Linux Unix, this requires
-read or write permission on the existing file (mode-`000` files return a
-permission error until made readable/writable or removed). The printed run command
+descriptor across the atomic move on Linux, Android, macOS, and Windows NTFS;
+on macOS this requires read or write permission on the existing file (mode-`000`
+files return a permission error until made readable/writable or removed). On
+other Unix targets or filesystems without reliable file identity and atomic
+exclusive rename (such as FAT/exFAT, ReFS, or Linux NFS), existing-file
+replacement is refused while fresh exports to an unoccupied destination still
+succeed. The printed run command
 quotes its paths. It names the secrets file by a placeholder; the desktop never
 learns where files were saved, so it shows the command for the plan's folder.
 

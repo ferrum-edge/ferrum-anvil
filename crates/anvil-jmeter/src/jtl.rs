@@ -588,6 +588,9 @@ fn xml_samples<R: Read>(
         Ok(s)
     }
 
+    let mut allow_decl = true;
+    let is_xml_ws = |s: &str| s.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+
     loop {
         reader.get_mut().get_mut().reset();
         let pos = reader.buffer_position();
@@ -605,6 +608,13 @@ fn xml_samples<R: Read>(
         }
         if root_closed && matches!(event, Event::Start(_) | Event::Empty(_)) {
             return Err(JtlError::Invalid(format!("{at}: content after </testResults>")));
+        }
+        let is_decl = matches!(event, Event::Decl(_));
+        if is_decl && !allow_decl {
+            return Err(JtlError::Invalid(format!("{at}: XML declaration is only allowed at the start of the document")));
+        }
+        if !matches!(event, Event::Eof) {
+            allow_decl = false;
         }
         match event {
             Event::Eof => break,
@@ -691,10 +701,10 @@ fn xml_samples<R: Read>(
                 depth = depth.saturating_sub(1);
             }
             Event::Text(t) => {
+                let raw: &str = &t;
                 if let Some((_, text, truncated)) = field.as_mut() {
-                    let raw: &str = &t;
                     *truncated |= capture(text, raw);
-                } else if depth <= 1 && !t.trim().is_empty() {
+                } else if depth <= 1 && !is_xml_ws(raw) {
                     return Err(JtlError::Invalid(format!("{at}: text outside the samples")));
                 }
             }
@@ -704,7 +714,7 @@ fn xml_samples<R: Read>(
                     *truncated |= capture(text, raw);
                 } else if depth == 0 {
                     return Err(JtlError::Invalid(format!("{at}: CDATA outside <testResults>")));
-                } else if depth == 1 && !raw.trim().is_empty() {
+                } else if depth == 1 && !is_xml_ws(raw) {
                     return Err(JtlError::Invalid(format!("{at}: text outside the samples")));
                 }
             }
@@ -730,7 +740,7 @@ fn xml_samples<R: Read>(
                     *truncated |= capture(text, &resolved);
                 } else if depth == 0 {
                     return Err(JtlError::Invalid(format!("{at}: character reference outside <testResults>")));
-                } else if depth == 1 && !resolved.trim().is_empty() {
+                } else if depth == 1 && !is_xml_ws(&resolved) {
                     return Err(JtlError::Invalid(format!("{at}: text outside the samples")));
                 }
             }

@@ -2308,6 +2308,7 @@ fn assertion_node(t: &mut Translator<'_>, a: &anvil_domain::assertions::Assertio
                 _ => return Err(refuse(&format!("body {comparison:?}"))),
             };
             t.map("body assertion", "Response Assertion on the response text (substring or equality, not a pattern)");
+            t.note("Body assertion charset: Anvil evaluates body assertions on UTF-8 (lossy-decoded) bytes, whereas JMeter decodes the response using the response's declared charset (e.g. UTF-16) before comparing text.");
             (response_assertion(&name(format!("body {comparison:?}")), "Assertion.response_data", tt, std::slice::from_ref(value)), true)
         }
         AssertionKind::JsonPath { path, comparison, value } => {
@@ -2522,18 +2523,19 @@ fn thread_groups(t: &mut Translator<'_>) -> Vec<Group> {
             // arrivals, so Anvil's cap can never bind regardless of response
             // duration.
             let mut prev_rate = 0u128;
-            let mut total_arrivals = 0u128;
+            let mut total_area_twice = 0u128;
             let mut jmeter_arrivals = 0u128;
             for s in stages {
                 let target = u128::from(s.target);
                 let dur = u128::from(s.duration_secs);
                 if dur > 0 {
                     let area_twice = prev_rate.saturating_add(target).saturating_mul(dur);
-                    total_arrivals = total_arrivals.saturating_add(area_twice.div_ceil(2));
+                    total_area_twice = total_area_twice.saturating_add(area_twice);
                     jmeter_arrivals = jmeter_arrivals.saturating_add(area_twice / 2);
                 }
                 prev_rate = target;
             }
+            let total_arrivals = total_area_twice.div_ceil(2);
             if jmeter_arrivals == 0 {
                 t.reasons.push(reason(
                     None,

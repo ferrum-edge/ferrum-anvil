@@ -433,6 +433,20 @@ fn load_012_open_workloads_need_a_cap_that_never_binds_and_fresh_connections() {
     let mut fx_cookies = Fx::new(open(50), vec![(cid, cc, "root")], None);
     fx_cookies.plan.connection_mode = ConnectionMode::Fresh;
     assert_eq!(export_codes(&fx_cookies), ["cookies"]);
+
+    // Anvil rounds the total schedule integral once rather than rounding each
+    // stage up separately: 0->3/s over 1s (1.5) + 3->0/s over 1s (1.5) = 3.0
+    // total Anvil arrivals, so max_in_flight = 3 succeeds and 2 is refused.
+    let ramp = |cap| Workload::OpenArrivalRate {
+        stages: vec![Stage { duration_secs: 1, target: 3 }, Stage { duration_secs: 1, target: 0 }],
+        max_in_flight: cap,
+    };
+    let mut fx_ramp_ok = Fx::new(ramp(3), vec![(id, c.clone(), "root")], None);
+    fx_ramp_ok.plan.connection_mode = ConnectionMode::Fresh;
+    assert!(export_codes(&fx_ramp_ok).is_empty());
+    let mut fx_ramp_low = Fx::new(ramp(2), vec![(id, c, "root")], None);
+    fx_ramp_low.plan.connection_mode = ConnectionMode::Fresh;
+    assert_eq!(export_codes(&fx_ramp_low), ["open_cap"]);
 }
 
 #[test]
