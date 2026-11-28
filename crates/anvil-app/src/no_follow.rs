@@ -180,6 +180,7 @@ pub(crate) enum RollbackOutcome {
     /// or restored from its backup without clobbering any concurrent entry.
     /// If removing the verified quarantined copy failed, `quarantine_left`
     /// carries its path and cleanup error.
+    #[cfg(any(unix, windows))]
     Restored { quarantine_left: Option<(OsString, io::Error)> },
     /// Ownership did not match (or atomic quarantine was unavailable), so
     /// rollback was skipped; any backup was preserved on disk. If a swapped
@@ -189,6 +190,7 @@ pub(crate) enum RollbackOutcome {
     /// Ownership matched and our published entry was quarantined, but restoring
     /// the previous backup via no-clobber rename failed; the backup was
     /// preserved. `quarantine_left` carries any quarantine removal error.
+    #[cfg(any(unix, windows))]
     Failed { backup_name: OsString, err: io::Error, quarantine_left: Option<(OsString, io::Error)> },
 }
 

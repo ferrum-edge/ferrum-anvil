@@ -467,6 +467,7 @@ struct Translator<'a> {
     contexts: Vec<&'a ExecutionContext>,
     cookie_secret_checks: Vec<(String, String, usize)>,
     header_secret_checks: Vec<(String, String, &'static str, String, Option<String>)>,
+    basic_user_checks: Vec<(String, String)>,
     path_secret_checks: Vec<(String, String)>,
 }
 
@@ -573,6 +574,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         contexts: contexts.clone(),
         cookie_secret_checks: Vec::new(),
         header_secret_checks: Vec::new(),
+        basic_user_checks: Vec::new(),
         path_secret_checks: Vec::new(),
     };
     // Markers must be ours alone.
@@ -973,6 +975,65 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             post_reasons.push(reason(Some(rq_name), reason_code, msg));
         }
     }
+    for (rq_name, marked_user) in &t.basic_user_checks {
+        let mut has_colon = false;
+        let mut non_ascii = false;
+        let mut unverifiable = false;
+        for part in t.markers.split(marked_user) {
+            match part {
+                Part::Lit(lit) => {
+                    if lit.contains(':') {
+                        has_colon = true;
+                    }
+                    if !lit.is_ascii() {
+                        non_ascii = true;
+                    }
+                }
+                Part::Mark(mi) => match &t.markers.list[mi] {
+                    Mark::Vu => {}
+                    Mark::Var(v) if v == ITERATION_VAR => {}
+                    Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {}
+                    Mark::Var(v) | Mark::SensitiveVar(v) if v.starts_with("anvil_ds_") => {
+                        if let Some(col_idx) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
+                            && let Some(ds) = dataset
+                        {
+                            for cell in ds.rows.iter().filter_map(|row| row.get(col_idx).and_then(|c| c.as_deref())) {
+                                if cell.contains(':') {
+                                    has_colon = true;
+                                }
+                                if !cell.is_ascii() {
+                                    non_ascii = true;
+                                }
+                            }
+                        }
+                    }
+                    Mark::Secret(idx) => {
+                        let (c, na) = secret_basic_user_problems(&t, *idx, dataset, &resolved_secret_values, opts.include_secrets);
+                        has_colon |= c;
+                        non_ascii |= na;
+                    }
+                    _ => unverifiable = true,
+                },
+            }
+        }
+        if has_colon {
+            post_reasons.push(reason(Some(rq_name), "auth", "the Basic auth user name contains ':', which Anvil refuses on every send"));
+        }
+        if non_ascii {
+            post_reasons.push(reason(
+                Some(rq_name),
+                "auth",
+                "the Basic auth user name is not ASCII; JMeter's HttpClient encodes Basic credentials as ASCII",
+            ));
+        }
+        if unverifiable {
+            post_reasons.push(reason(
+                Some(rq_name),
+                "auth",
+                "the Basic auth user name substitutes a runtime value whose colon-free ASCII validity cannot be established at export",
+            ));
+        }
+    }
     for (rq_name, marked_path) in &t.path_secret_checks {
         let parts = t.markers.split(marked_path);
         let mut unreadable_secret = false;
@@ -1346,8 +1407,17 @@ fn sensitive_value_with_expanded(
 ) -> Result<(String, Option<String>), Reason> {
     match value {
         SensitiveValue::Secret { secret } => {
+            // Key explicit auth vault references by request scope so template
+            // expansion in `resolve_secret` (matching `http_exec::resolve_auth`)
+            // never aliases a literal vault-backed variable or another step's
+            // variable scope.
+            let key = format!(
+                "vault_field:{pos}:{}:{field}:{}",
+                ctx.request_id.map(|i| i.to_string()).unwrap_or_else(|| pos.to_string()),
+                secret.id
+            );
             let idx = t.secrets.add(
-                format!("vault:{}", secret.id),
+                key,
                 base,
                 format!("{field} of request '{request}' (vault secret '{}')", secret.label),
                 SecretSource::Vault { step: pos, secret: secret.clone() },
@@ -1850,16 +1920,7 @@ fn translate_step(
                     String::new()
                 }
             };
-            if !t.markers.has_marks(&user) && user.contains(':') {
-                rs.push(reason(rq, "auth", "the Basic auth user name contains ':', which Anvil refuses on every send"));
-            }
-            if !user.is_ascii() {
-                rs.push(reason(
-                    rq,
-                    "auth",
-                    "the Basic auth user name is not ASCII; JMeter's HttpClient encodes Basic credentials as ASCII",
-                ));
-            }
+            t.basic_user_checks.push((name.to_string(), user.clone()));
             match sensitive_value(t, pos, ctx, &resolver, name, password, "auth.password", format!("auth.{request_slug}.password")) {
                 Ok(pass) => {
                     let host = if target.host.contains(':') { format!("[{}]", target.host) } else { target.host.clone() };
@@ -3255,6 +3316,98 @@ fn secret_has_invalid_header_fragment(
     }
 }
 
+/// Validate a secret property used in a Basic auth username without touching
+/// the vault when `include_secrets` is `false`. Returns `(has_colon, non_ascii)`.
+fn secret_basic_user_problems(
+    t: &Translator<'_>,
+    idx: usize,
+    dataset: Option<&anvil_load::Dataset>,
+    resolved_secret_values: &HashMap<usize, Zeroizing<String>>,
+    include_secrets: bool,
+) -> (bool, bool) {
+    if let Some(val) = resolved_secret_values.get(&idx) {
+        return (val.contains(':'), !val.is_ascii());
+    }
+    if include_secrets {
+        return (false, false);
+    }
+    let check_resolved = |markers: &Markers, val: &str| -> (bool, bool) {
+        let mut has_colon = false;
+        let mut non_ascii = false;
+        for part in markers.split(val) {
+            match part {
+                Part::Lit(lit) => {
+                    has_colon |= lit.contains(':');
+                    non_ascii |= !lit.is_ascii();
+                }
+                Part::Mark(mi) => {
+                    if let Mark::Var(v) | Mark::SensitiveVar(v) = &markers.list[mi]
+                        && let Some(col_idx) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
+                        && let Some(ds) = dataset
+                    {
+                        for cell in ds.rows.iter().filter_map(|row| row.get(col_idx).and_then(|c| c.as_deref())) {
+                            has_colon |= cell.contains(':');
+                            non_ascii |= !cell.is_ascii();
+                        }
+                    }
+                }
+            }
+        }
+        (has_colon, non_ascii)
+    };
+    let build_offline_resolver = |ctx: &ExecutionContext, markers: &mut Markers| -> Resolver {
+        let opaque_vault = markers.add(Mark::Helper("__anvil_deferred_vault__".into()));
+        let mut layers = ctx.var_layers.clone();
+        for (li, layer) in layers.iter_mut().enumerate() {
+            for (vi, entry) in layer.vars.iter_mut().enumerate() {
+                if ctx.secrets.variable_secret(li, vi).is_some() || entry.value == DEFERRED_SECRET_VALUE {
+                    entry.value = opaque_vault.clone();
+                    entry.literal = true;
+                } else if !entry.literal {
+                    entry.value = mask_helpers(&entry.value, markers);
+                }
+            }
+        }
+        if let Some(ds) = dataset {
+            layers.push(VarLayer {
+                label: "dataset".into(),
+                vars: ds
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .map(|(ci, col)| VarEntry {
+                        name: col.clone(),
+                        value: markers.add(Mark::Var(format!("anvil_ds_{ci}"))),
+                        secret: false,
+                        literal: true,
+                    })
+                    .collect(),
+            });
+        }
+        Resolver::new(layers, None)
+    };
+    match &t.secrets.props[idx].source {
+        SecretSource::Literal(s) => (s.contains(':'), !s.is_ascii()),
+        SecretSource::Vault { .. } => (false, false),
+        SecretSource::VariableEntry { step, layer, var } => {
+            let ctx = t.contexts[*step];
+            if ctx.secrets.variable_secret(*layer, *var).is_some() {
+                return (false, false);
+            }
+            let mut markers = Markers::default();
+            let r = build_offline_resolver(ctx, &mut markers);
+            r.resolve_entry(*layer, *var, "variables").ok().map_or((false, false), |val| check_resolved(&markers, &val))
+        }
+        SecretSource::Template { step, template } => {
+            let ctx = t.contexts[*step];
+            let mut markers = Markers::default();
+            let masked = mask_helpers(template, &mut markers);
+            let r = build_offline_resolver(ctx, &mut markers);
+            r.resolve(&masked, "variables").ok().map_or((false, false), |val| check_resolved(&markers, &val))
+        }
+    }
+}
+
 /// Resolve a secret source without touching the vault (used for export-time
 /// validation when `include_secrets` is `false`). Returns `None` if resolving
 /// the source would require reading any vault-backed secret.
@@ -3321,7 +3474,20 @@ fn resolve_secret(
                 .map_err(|f| reason(None, "secret_unavailable", format!("{purpose}: {}", f.message)))
         }
         SecretSource::Vault { step, secret } => {
-            t.contexts[*step].secrets.resolve(secret).map_err(|e| reason(None, "secret_unavailable", format!("{purpose}: {e}")))
+            let ctx = t.contexts[*step];
+            let raw = ctx.secrets.resolve(secret).map_err(|e| reason(None, "secret_unavailable", format!("{purpose}: {e}")))?;
+            // Match `anvil_engine::http_exec::resolve_auth`, which expands
+            // resolved `SensitiveValue::Secret` strings as templates in the
+            // request's variable scope.
+            if raw.contains("{{") {
+                validate_static_secret_template(t, *step, &raw, purpose, true, dataset, chain, true)?;
+                real(ctx)
+                    .resolve(&raw, "credential")
+                    .map(Zeroizing::new)
+                    .map_err(|f| reason(None, "secret_unavailable", format!("{purpose}: {}", f.message)))
+            } else {
+                Ok(raw)
+            }
         }
         SecretSource::Literal(value) => Ok(Zeroizing::new(value.clone())),
     }

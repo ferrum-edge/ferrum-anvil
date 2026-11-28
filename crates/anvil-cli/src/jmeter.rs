@@ -286,6 +286,15 @@ pub fn export_jmx(
                     let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
                     recovery = format!("; previous dataset backup preserved at {}", backup_path.display());
                 }
+                // Verification may have failed transiently while our published
+                // dataset is still installed; settle its deferred mode/ACL
+                // through our own retained descriptor so it is never left at
+                // `0600`.
+                if let Some(meta) = dataset_pending_meta.take()
+                    && let Err(merr) = ds_pin.finalize_metadata(meta)
+                {
+                    recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                }
                 return Err(anyhow::anyhow!(
                     "published dataset entry changed concurrently before publishing {label} ({}) (already written: {}{recovery})",
                     dest.display(),

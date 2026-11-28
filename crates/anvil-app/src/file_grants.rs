@@ -954,10 +954,19 @@ impl FileGrants {
             {
                 plan_folder.cleanup_staged(&tmp);
                 drop(ds_owned_handle);
-                let recovery = ds_backup
+                let mut recovery = ds_backup
                     .take()
                     .map(|b| format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))))
                     .unwrap_or_default();
+                // Verification may have failed transiently while our published
+                // dataset is still installed at `sibling`; settle its deferred
+                // mode/ACL through our own retained descriptor so it is never
+                // left at `0600`.
+                if let Some(meta) = ds_pending_meta.take()
+                    && let Err(merr) = plan_folder.finalize_metadata(meta)
+                {
+                    recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                }
                 return Err(GrantError::Io(format!(
                     "published dataset entry changed concurrently before test plan commit (already written: {}; the test plan was not written{recovery})",
                     format_published(&published)
@@ -998,6 +1007,7 @@ impl FileGrants {
                 if let Some(ref sibling) = sibling_name {
                     if let Some(live_handle) = ds_owned_handle.take() {
                         match plan_folder.rollback_owned(sibling, live_handle, ds_backup.take()) {
+                            #[cfg(any(unix, windows))]
                             crate::no_follow::RollbackOutcome::Restored { quarantine_left } => {
                                 published.retain(|(role, _)| *role != PublishedRole::Dataset);
                                 if let Some((q_name, q_err)) = quarantine_left {
@@ -1030,6 +1040,7 @@ impl FileGrants {
                                     recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
                                 }
                             }
+                            #[cfg(any(unix, windows))]
                             crate::no_follow::RollbackOutcome::Failed { backup_name, err: restore_err, quarantine_left } => {
                                 recovery = format!(
                                     "; dataset rollback failed ({restore_err}), previous dataset backup preserved at {}",
@@ -1600,10 +1611,12 @@ impl PinnedOutput {
     pub fn rollback_owned(&self, live_handle: File, backup: Option<PinnedBackup<'_>>) -> PinnedRollback {
         let raw = backup.and_then(|mut b| b.backup.take());
         match self.dir.rollback_owned(&self.name, live_handle, raw) {
+            #[cfg(any(unix, windows))]
             crate::no_follow::RollbackOutcome::Restored { quarantine_left } => PinnedRollback::Restored { quarantine_left },
             crate::no_follow::RollbackOutcome::Skipped { backup_name, quarantine_left } => {
                 PinnedRollback::Skipped { backup_name, quarantine_left }
             }
+            #[cfg(any(unix, windows))]
             crate::no_follow::RollbackOutcome::Failed { backup_name, err, quarantine_left } => {
                 PinnedRollback::Failed { backup_name, err, quarantine_left }
             }

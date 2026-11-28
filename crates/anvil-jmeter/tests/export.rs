@@ -1341,6 +1341,55 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     let (id_es2, c_es2) = step(ext_step2);
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_es1, c_es1, "ext1"), (id_es2, c_es2, "ext2")], None)), ["header"]);
 
+    // Explicit `SensitiveValue::Secret` values containing `{{variable}}` are
+    // expanded in the request's scope (matching `http_exec::resolve_auth`) and
+    // validated against the ASCII header-value rule when `include_secrets` is true.
+    struct TemplateVault;
+    impl anvil_engine::context::SecretResolver for TemplateVault {
+        fn validate_context(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn resolve(&self, _reference: &anvil_domain::secret::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
+            Ok(zeroize::Zeroizing::new("prefix-{{bad_var}}".into()))
+        }
+    }
+    let tv_ref = anvil_domain::secret::SecretRef { id: anvil_domain::Id::new(), label: "tmpl-vault".into() };
+    let mut tv_req = RequestSpec::http("GET", "http://example.test/items");
+    tv_req.auth =
+        AuthConfig::ApiKey { name: "X-Api-Key".into(), value: SensitiveValue::Secret { secret: tv_ref }, location: KeyLocation::Header };
+    tv_req.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_tv, mut c_tv) = step(tv_req);
+    c_tv.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry { name: "bad_var".into(), value: "val\r\nBad: 1".into(), secret: false, literal: true }],
+    }];
+    c_tv.secrets = std::sync::Arc::new(TemplateVault);
+    let fx_tv = Fx::new(iterations(1, 1), vec![(id_tv, c_tv, "tmpl-vault-hdr")], None);
+    let err_tv = refused(fx_tv.export(&ExportOptions { include_secrets: true, ..ExportOptions::default() }));
+    assert_eq!(err_tv.reasons.iter().map(|r| r.code).collect::<Vec<_>>(), ["auth"]);
+    assert!(
+        err_tv.reasons.iter().all(|r| !r.message.contains("Bad: 1")),
+        "expanded vault secret must never leak into diagnostics: {:?}",
+        err_tv.reasons
+    );
+
+    // Basic auth username colon/ASCII checks still fire when combined with
+    // interpolation markers or dataset columns.
+    let mut basic_colon = RequestSpec::http("GET", "http://example.test/items");
+    basic_colon.auth = AuthConfig::Basic { username: "{{$guid}}:evil".into(), password: SensitiveValue::template("pw") };
+    basic_colon.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_bc, c_bc) = step(basic_colon);
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_bc, c_bc, "basic-colon")], None)), ["auth"]);
+
+    let mut basic_ds_colon = RequestSpec::http("GET", "http://example.test/items");
+    basic_ds_colon.auth = AuthConfig::Basic { username: "{{user}}".into(), password: SensitiveValue::template("pw") };
+    basic_ds_colon.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_bdc, c_bdc) = step(basic_ds_colon);
+    assert_eq!(
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_bdc, c_bdc, "basic-ds-colon")], Some(dataset("user\nalice:bob\n")))),
+        ["auth"]
+    );
+
     // Dataset column names containing line breaks are refused because JMeter's
     // CSV Data Set skips a single physical line for the header.
     let mut ml_col_req = RequestSpec::http("GET", "http://example.test/items");
