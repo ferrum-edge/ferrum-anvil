@@ -487,6 +487,7 @@ struct Translator<'a> {
     basic_user_checks: Vec<(String, String)>,
     path_secret_checks: Vec<(String, String)>,
     overwritten_header_secrets: Vec<(String, usize)>,
+    body_size_checks: Vec<(String, Tmpl, u64)>,
 }
 
 impl Translator<'_> {
@@ -595,6 +596,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         basic_user_checks: Vec::new(),
         path_secret_checks: Vec::new(),
         overwritten_header_secrets: Vec::new(),
+        body_size_checks: Vec::new(),
     };
     // Markers must be ours alone.
     for (id, ctx) in steps.iter().zip(&contexts) {
@@ -1083,6 +1085,94 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                 Some(rq_name),
                 "url_path",
                 "a secret or dataset value in the request URL path introduces a query ('?') or fragment ('#') delimiter (which Anvil parses before sending) or produces an empty ('//') segment (which Anvil sends verbatim whereas JMeter's HttpClient 4 sampler collapses)",
+            ));
+        }
+    }
+    let (max_iter_digits, max_vu_digits): (u64, u64) = match &plan.workload {
+        Workload::Iterations { iterations, concurrency } => {
+            (iterations.saturating_sub(1).to_string().len() as u64, concurrency.saturating_sub(1).to_string().len() as u64)
+        }
+        _ => (20, 20),
+    };
+    let form_encoded_len = |s: &str| -> u64 {
+        s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'*' | b'-' | b'.' | b'_' | b' ') { 1u64 } else { 3u64 }).sum()
+    };
+    for (rq_name, body_tmpl, max_bytes) in &t.body_size_checks {
+        let row_body_len = |row: Option<&[Option<String>]>| -> u64 {
+            let mut total = 0u64;
+            for (s, encoded) in &body_tmpl.0 {
+                for part in t.markers.split(s) {
+                    let add = match part {
+                        Part::Lit(lit) => lit.len() as u64,
+                        Part::Mark(mi) => match &t.markers.list[mi] {
+                            Mark::Secret(idx) => match secret_value_for_check(*idx) {
+                                Some(val) => {
+                                    if *encoded {
+                                        form_encoded_len(&val)
+                                    } else {
+                                        val.len() as u64
+                                    }
+                                }
+                                // Deferred vault secret when `include_secrets` is false:
+                                // bounded by Resolver's 8 MiB MAX_OUTPUT (x3 if form-encoded).
+                                None => {
+                                    if *encoded {
+                                        24 * 1024 * 1024
+                                    } else {
+                                        8 * 1024 * 1024
+                                    }
+                                }
+                            },
+                            Mark::Var(v) | Mark::SensitiveVar(v) if v.starts_with("anvil_ds_") => {
+                                if let Some(ci) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
+                                    && let Some(Some(cell)) = row.and_then(|r| r.get(ci))
+                                {
+                                    if *encoded { form_encoded_len(cell) } else { cell.len() as u64 }
+                                } else {
+                                    0
+                                }
+                            }
+                            Mark::Var(v) if v == ITERATION_VAR => max_iter_digits,
+                            Mark::Vu => max_vu_digits,
+                            Mark::Helper(expr) => {
+                                if expr == "${__UUID()}" {
+                                    36
+                                } else if let Some(inner) = expr.strip_prefix("${__Random(").and_then(|r| r.strip_suffix(",)}")) {
+                                    let mut bounds = inner.split(',');
+                                    let lo = bounds.next().map(str::len).unwrap_or(1);
+                                    let hi = bounds.next().map(str::len).unwrap_or(1);
+                                    lo.max(hi) as u64
+                                } else {
+                                    20
+                                }
+                            }
+                            // Response extraction: bounded by Resolver's 8 MiB MAX_OUTPUT (x3 if form-encoded).
+                            Mark::Var(_) | Mark::SensitiveVar(_) => {
+                                if *encoded {
+                                    24 * 1024 * 1024
+                                } else {
+                                    8 * 1024 * 1024
+                                }
+                            }
+                            Mark::Unsupported { .. } => 0,
+                        },
+                    };
+                    total = total.saturating_add(add);
+                }
+            }
+            total
+        };
+        let worst_len = match dataset {
+            Some(d) if !d.rows.is_empty() => d.rows.iter().map(|r| row_body_len(Some(r))).max().unwrap_or(0),
+            _ => row_body_len(None),
+        };
+        if worst_len > *max_bytes {
+            post_reasons.push(reason(
+                Some(rq_name),
+                "body",
+                format!(
+                    "the request body can exceed Anvil's local max_request_body_bytes limit ({max_bytes} bytes); Anvil would reject it locally, whereas JMeter sends it without enforcing that limit"
+                ),
             ));
         }
     }
@@ -1735,7 +1825,14 @@ fn translate_step(
         _ => {}
     }
     let schemes = anvil_load::protocol::send_schemes(Protocol::Http);
-    let prepared = match anvil_engine::prepare::prepare_http(&spec, &prepare_resolver, &*ctx.attachments, &settings, true, schemes) {
+    // Defer `max_request_body_bytes` until after preparation so 15-byte marker
+    // stand-ins neither cause false rejections on shorter runtime values nor
+    // mask larger secrets; static and marked bodies are checked against the
+    // real limit below.
+    let mut prepare_settings = settings.clone();
+    prepare_settings.limits.max_request_body_bytes = u64::MAX;
+    let prepared = match anvil_engine::prepare::prepare_http(&spec, &prepare_resolver, &*ctx.attachments, &prepare_settings, true, schemes)
+    {
         Ok(p) => p,
         Err(_) => {
             rs.push(reason(
@@ -1842,6 +1939,21 @@ fn translate_step(
         }
     };
     let marked_body = body.as_ref().is_some_and(|b| b.0.iter().any(|(s, _)| t.markers.has_marks(s)));
+    if !marked_body {
+        if prepared.body.len() as u64 > settings.limits.max_request_body_bytes {
+            rs.push(reason(
+                rq,
+                "does_not_prepare",
+                format!(
+                    "the request body is {} bytes, above Anvil's local limit of {} bytes",
+                    prepared.body.len(),
+                    settings.limits.max_request_body_bytes
+                ),
+            ));
+        }
+    } else if let Some(b) = &body {
+        t.body_size_checks.push((name.to_string(), b.clone(), settings.limits.max_request_body_bytes));
+    }
     let linted = matches!(ctx.spec.body, Body::Json { .. } | Body::Xml { .. }) && ctx.spec.lint_policy != LintSendPolicy::Off;
     if linted && ctx.spec.lint_policy == LintSendPolicy::Block && marked_body {
         // Anvil lints the body after each iteration's values are filled in
