@@ -532,6 +532,24 @@ enum Field {
     Url,
 }
 
+impl Field {
+    fn tag_name(self) -> &'static str {
+        match self {
+            Field::Name => "name",
+            Field::Failure => "failure",
+            Field::Error => "error",
+            Field::Url => "java.net.URL",
+        }
+    }
+
+    fn depth(self) -> usize {
+        match self {
+            Field::Url => 3,
+            Field::Name | Field::Failure | Field::Error => 4,
+        }
+    }
+}
+
 fn xml_samples<R: Read>(
     r: R,
     limits: &JtlLimits,
@@ -693,7 +711,9 @@ fn xml_samples<R: Read>(
                     if depth == d {
                         sub_depth = None;
                     }
-                } else if let Some((which, text)) = field.take() {
+                } else if field.as_ref().is_some_and(|(which, _)| depth == which.depth())
+                    && let Some((which, text)) = field.take()
+                {
                     match (which, assertion.as_mut(), current.as_mut()) {
                         (Field::Name, Some(a), _) => a.0 = bounded(&text),
                         (Field::Failure | Field::Error, Some(a), _) => a.1 |= text.trim().eq_ignore_ascii_case("true"),
@@ -823,6 +843,9 @@ fn open(
 ) -> Result<(), JtlError> {
     if sub_depth.is_some() {
         return Ok(());
+    }
+    if let Some((which, _)) = field.as_ref() {
+        return Err(JtlError::Invalid(format!("{at}: unexpected nested element <{}> inside <{}>", bounded(name), which.tag_name())));
     }
     match depth {
         1 => {

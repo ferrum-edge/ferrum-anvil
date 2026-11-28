@@ -351,6 +351,9 @@ pub fn export_jmx(
                                 }
                             }
                             anvil_app::file_grants::PinnedRollback::Failed { backup_name, err: restore_err, quarantine_left } => {
+                                if let Some(ds_note) = dataset_published_note.take() {
+                                    published.retain(|p| p != &ds_note);
+                                }
                                 let backup_path =
                                     ds_path.parent().map(|p| p.join(&backup_name)).unwrap_or_else(|| PathBuf::from(&backup_name));
                                 recovery = format!(
@@ -478,7 +481,6 @@ pub fn export_jmx(
                                     }
                                 }
                                 anvil_app::file_grants::PinnedRollback::Failed { backup_name, err: restore_err, quarantine_left } => {
-                                    published.push(note);
                                     let backup_path =
                                         ds_path.parent().map(|p| p.join(&backup_name)).unwrap_or_else(|| PathBuf::from(&backup_name));
                                     recovery = format!(
@@ -588,6 +590,7 @@ pub fn export_jmx(
                                 }
                             }
                             anvil_app::file_grants::PinnedRollback::Failed { backup_name, err: restore_err, quarantine_left } => {
+                                published.retain(|p| p != &ds_note);
                                 let backup_path =
                                     ds_path.parent().map(|p| p.join(&backup_name)).unwrap_or_else(|| PathBuf::from(&backup_name));
                                 recovery = format!(

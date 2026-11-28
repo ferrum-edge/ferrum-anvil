@@ -1516,6 +1516,7 @@ fn translate_step(
     }
     let resolver = Resolver::new(step_layers(t, pos, ctx, per_run), None);
     let mut basic_user: Option<(String, bool)> = None;
+    let mut basic_user_rs: Vec<Reason> = Vec::new();
     let (_, auth) = ctx.effective_auth();
     match &auth {
         AuthConfig::None | AuthConfig::Inherit | AuthConfig::Bearer { .. } | AuthConfig::ApiKey { .. } => {}
@@ -1523,15 +1524,16 @@ fn translate_step(
             let user = match resolver.resolve(&mask_helpers(username, &mut t.markers), "auth.username") {
                 Ok(u) => u,
                 Err(f) => {
-                    rs.push(reason(rq, "does_not_prepare", f.message));
+                    basic_user_rs.push(reason(rq, "does_not_prepare", f.message));
                     String::new()
                 }
             };
             // Validate all locally verifiable Basic username fragments (literals,
             // dataset cells, and runtime substitution safety) before any early
-            // step return so Basic auth refusals are reported alongside other
-            // step refusals (e.g. proxy or body refusals); defer only
-            // secret-backed username checks to post-resolution validation.
+            // step return so Basic auth refusals are reported alongside early
+            // refusals (e.g. proxy or body), while keeping them separate from
+            // `rs` until after the early-return gate so an invalid Basic
+            // username alone does not suppress later refusals (e.g. redirects).
             let mut has_colon = false;
             let mut non_ascii = false;
             let mut unverifiable = false;
@@ -1563,17 +1565,17 @@ fn translate_step(
                 }
             }
             if has_colon {
-                rs.push(reason(rq, "auth", "the Basic auth user name contains ':', which Anvil refuses on every send"));
+                basic_user_rs.push(reason(rq, "auth", "the Basic auth user name contains ':', which Anvil refuses on every send"));
             }
             if non_ascii {
-                rs.push(reason(
+                basic_user_rs.push(reason(
                     rq,
                     "auth",
                     "the Basic auth user name is not ASCII; JMeter's HttpClient encodes Basic credentials as ASCII",
                 ));
             }
             if unverifiable {
-                rs.push(reason(
+                basic_user_rs.push(reason(
                     rq,
                     "auth",
                     "the Basic auth user name substitutes a runtime value whose colon-free ASCII validity cannot be established at export",
@@ -1591,8 +1593,10 @@ fn translate_step(
         )),
     }
     if !rs.is_empty() {
+        rs.extend(basic_user_rs);
         return Err(rs);
     }
+    rs.extend(basic_user_rs);
 
     // The step's own fields, with dynamic helpers masked and credential
     // fields with literal material replaced by property markers.

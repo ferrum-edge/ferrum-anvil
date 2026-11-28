@@ -969,6 +969,7 @@ impl FileGrants {
                             }
                             #[cfg(any(unix, windows))]
                             crate::no_follow::RollbackOutcome::Failed { backup_name, err: restore_err, quarantine_left } => {
+                                published.retain(|(role, _)| *role != PublishedRole::Dataset);
                                 recovery.push_str(&format!(
                                     "; dataset rollback failed ({restore_err}), previous dataset backup preserved at {}",
                                     display_name(Some(&backup_name))
@@ -991,9 +992,12 @@ impl FileGrants {
                             recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
                         }
                     }
+                    if published.is_empty() && recovery.is_empty() {
+                        return Err(GrantError::Io(format!("cannot verify published dataset file identity: {err} (nothing was written)")));
+                    }
                     if published.is_empty() {
                         return Err(GrantError::Io(format!(
-                            "cannot verify published dataset file identity: {err} (nothing was written{recovery})"
+                            "cannot verify published dataset file identity: {err} (the remaining files were not written{recovery})"
                         )));
                     }
                     return Err(GrantError::Io(format!(
@@ -1082,6 +1086,7 @@ impl FileGrants {
                                 }
                                 #[cfg(any(unix, windows))]
                                 crate::no_follow::RollbackOutcome::Failed { backup_name, err: restore_err, quarantine_left } => {
+                                    published.retain(|(role, _)| *role != PublishedRole::Dataset);
                                     recovery = format!(
                                         "; dataset rollback failed ({restore_err}), previous dataset backup preserved at {}",
                                         display_name(Some(&backup_name))
@@ -1181,6 +1186,7 @@ impl FileGrants {
                             }
                             #[cfg(any(unix, windows))]
                             crate::no_follow::RollbackOutcome::Failed { backup_name, err: restore_err, quarantine_left } => {
+                                published.retain(|(role, _)| *role != PublishedRole::Dataset);
                                 recovery = format!(
                                     "; dataset rollback failed ({restore_err}), previous dataset backup preserved at {}",
                                     display_name(Some(&backup_name))

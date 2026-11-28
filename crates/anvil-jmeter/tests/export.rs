@@ -1397,12 +1397,25 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     // verifiable Basic auth username violations alongside them.
     let mut proxy_basic = RequestSpec::http("GET", "http://example.test/items");
     proxy_basic.settings.proxy_profile_id = Some(anvil_domain::settings::ProxySelection::Profile { id: anvil_domain::Id::new() });
-    proxy_basic.auth = AuthConfig::Basic { username: "alice:bob".into(), password: SensitiveValue::literal("pw") };
+    proxy_basic.auth = AuthConfig::Basic { username: "alice:bob".into(), password: SensitiveValue::template("pw") };
     proxy_basic.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_pb, c_pb) = step(proxy_basic);
     let mut pb_codes = export_codes(&Fx::new(iterations(1, 1), vec![(id_pb, c_pb, "proxy-basic")], None));
     pb_codes.sort();
     assert_eq!(pb_codes, ["auth", "proxy"]);
+
+    // An invalid Basic auth username alone does not suppress later refusals
+    // (such as redirect checks).
+    let mut redir_basic = RequestSpec::http("GET", "http://example.test/items");
+    redir_basic.auth = AuthConfig::Basic { username: "alice:bob".into(), password: SensitiveValue::template("pw") };
+    redir_basic.settings.redirects = Some(RedirectPolicy { follow: true, max: 5, forward_credentials_cross_origin: false });
+    let (id_rb, c_rb) = step(redir_basic);
+    let rb_codes = export_codes(&Fx::new(iterations(1, 1), vec![(id_rb, c_rb, "redir-basic")], None));
+    assert!(rb_codes.contains(&"auth"), "expected auth refusal alongside redirect refusals: {rb_codes:?}");
+    assert!(
+        rb_codes.contains(&"redirect_basic_auth") && rb_codes.contains(&"redirect_destination_policy"),
+        "expected redirect refusals alongside invalid Basic username: {rb_codes:?}"
+    );
 
     // Dataset column names containing line breaks are refused because JMeter's
     // CSV Data Set skips a single physical line for the header.
