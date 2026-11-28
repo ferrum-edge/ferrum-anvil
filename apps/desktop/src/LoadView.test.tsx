@@ -1463,19 +1463,36 @@ describe("LOAD-012 JMeter adapter", () => {
     expect(calls("load_export_jmx")).toEqual([]);
   });
 
-  it("LOAD-012 displays plan save errors inside the JMX export dialog", async () => {
+  it("LOAD-012 displays plan save errors inside the JMX export dialog and clears prior refusals on retry", async () => {
+    let attempt = 0;
+    backend({
+      file_choose: () => [{ token: "fg-jmx", file_name: "plan.jmx" }],
+      load_export_jmx: () => ({
+        written: [],
+        refused: [{ code: "strict_tls", request: "Get", detail: "strict TLS is refused" }],
+        report: null,
+      }),
+    });
     render(
       <JmeterExportDialog
         workspaceId="A"
         planName="Plan A"
         save={async () => {
+          attempt += 1;
+          if (attempt === 1) return loadPlan("pa", "A", "Plan A");
           throw new Error("plan name cannot be blank");
         }}
         onClose={vi.fn()}
       />,
     );
     fireEvent.click(button("Choose file and export…"));
-    expect((await screen.findByRole("alert")).textContent).toContain("plan name cannot be blank");
+    expect((await screen.findByRole("alert")).textContent).toContain("strict TLS is refused");
+    fireEvent.click(button("Choose file and export…"));
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0].textContent).toContain("plan name cannot be blank");
+    });
   });
 });
 

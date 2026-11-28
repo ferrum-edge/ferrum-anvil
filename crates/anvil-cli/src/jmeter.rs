@@ -186,7 +186,7 @@ pub fn export_jmx(
         let (p, pin) = find_pinned("the dataset file");
         let reliable =
             pin.supports_reliable_identity().with_context(|| format!("checking filesystem identity support for {}", p.display()))?;
-        if force && !reliable {
+        if force && !reliable && pin.entry_exists().with_context(|| format!("checking existing dataset file {}", p.display()))? {
             anyhow::bail!(
                 "cannot safely replace an existing dataset file ({}) on a filesystem without reliable file identity or atomic exclusive rename; nothing was written",
                 p.display()
@@ -292,10 +292,10 @@ pub fn export_jmx(
             }
         }
         let effective_no_clobber = if label == "the dataset file" {
-            // If backup moved the original aside (or no original existed),
-            // publish with no-clobber so a file installed in the vacated slot
-            // is never overwritten.
-            no_clobber || dataset_backup.as_ref().is_none_or(|b| b.is_moved())
+            // `backup_existing_regular_guarded` atomically vacates any
+            // existing destination first, so dataset publication always uses
+            // no-clobber and never overwrites a concurrently installed file.
+            true
         } else {
             no_clobber
         };
@@ -395,7 +395,7 @@ pub fn export_jmx(
                 {
                     let backup_path = dest.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
                     recovery = format!(
-                        "; could not restore or safely discard dataset backup ({restore_err}), previous dataset backup preserved at {}",
+                        "; could not restore moved dataset backup ({restore_err}), previous dataset backup preserved at {}",
                         backup_path.display()
                     );
                 }

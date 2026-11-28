@@ -1035,7 +1035,7 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     ds_path.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_dsp, c_dsp) = step(ds_path);
     assert_eq!(
-        export_codes(&Fx::new(iterations(1, 1), vec![(id_dsp, c_dsp.clone(), "ds-dot")], Some(dataset("seg\nok\n..\n")))),
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_dsp, c_dsp.clone(), "ds-empty")], Some(dataset("seg\nok\n\n")))),
         ["url_path"]
     );
     assert_eq!(
@@ -1043,7 +1043,7 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         ["url_path"]
     );
     assert_eq!(
-        export_codes(&Fx::new(iterations(1, 1), vec![(id_dsp, c_dsp.clone(), "ds-query")], Some(dataset("seg\n..?x=1\n")))),
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_dsp, c_dsp.clone(), "ds-query")], Some(dataset("seg\na?x=1\n")))),
         ["url_path"]
     );
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_dsp, c_dsp, "ds-frag")], Some(dataset("seg\na#b\n")))), ["url_path"]);
@@ -1051,14 +1051,26 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     let mut sec_path = RequestSpec::http("GET", "http://example.test/items/{{sec_seg}}/detail");
     sec_path.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_sp, mut c_sp) = step(sec_path.clone());
-    c_sp.var_layers.push(layer("env", &[("sec_seg", "..", true)]));
-    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_sp, c_sp, "sec-dot")], None)), ["url_path"]);
+    c_sp.var_layers.push(layer("env", &[("sec_seg", "", true)]));
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_sp, c_sp, "sec-empty")], None)), ["url_path"]);
     let (id_spq, mut c_spq) = step(sec_path.clone());
-    c_spq.var_layers.push(layer("env", &[("sec_seg", "..?x=1", true)]));
+    c_spq.var_layers.push(layer("env", &[("sec_seg", "a?x=1", true)]));
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_spq, c_spq, "sec-query")], None)), ["url_path"]);
     let (id_spf, mut c_spf) = step(sec_path);
     c_spf.var_layers.push(layer("env", &[("sec_seg", "a#b", true)]));
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_spf, c_spf, "sec-frag")], None)), ["url_path"]);
+
+    // DELETE with a nonempty body is refused because JMeter 5.6.3's HttpDelete
+    // does not attach a request entity; a bodyless DELETE is allowed.
+    let mut del_body = RequestSpec::http("DELETE", "http://example.test/items/1");
+    del_body.body = Body::Raw { text: "payload".into(), content_type: Some("text/plain".into()) };
+    del_body.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_db, c_db) = step(del_body);
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_db, c_db, "del-body")], None)), ["body"]);
+    let mut del_empty = RequestSpec::http("DELETE", "http://example.test/items/1");
+    del_empty.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_de, c_de) = step(del_empty);
+    assert!(Fx::new(iterations(1, 1), vec![(id_de, c_de, "del-empty")], None).export(&export_opts(false)).is_ok());
 
     // Cookie API keys follow RFC 6265 validation just like `anvil-auth` and refuse
     // invalid names, invalid static/secret values, and dynamic values.

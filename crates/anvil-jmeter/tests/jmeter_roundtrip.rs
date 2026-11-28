@@ -523,6 +523,27 @@ async fn load_012_default_export_properties_do_not_write_url_credentials_to_jtl(
     };
     assert!(dbl_err.reasons.iter().any(|r| r.code == "url_path"), "{dbl_err:?}");
 
+    // Wire-level dot-segment parity (redirects off): HttpClient 4's direct-request
+    // URI rewrite collapses empty segments (`//`) only, so both Anvil and JMeter
+    // send `.` and `..` segments verbatim on the wire.
+    for dot_path in ["/echo/./seg", "/echo/a/../b"] {
+        let mut dot_spec = RequestSpec::http("GET", &f.url(dot_path));
+        dot_spec.settings.redirects = Some(RedirectPolicy { follow: false, max: 10, forward_credentials_cross_origin: false });
+        let (dot_id, dot_c) = step(dot_spec);
+        let dot_plan = Fx::new(iterations(1, 1), vec![(dot_id, dot_c, "dot")], None);
+        let dot_out = dot_plan.export(&export_opts(false)).expect("dot-segment path exports");
+        f.log.clear();
+        let _ = native(&dot_plan).await;
+        let anvil_dot = received(&f, "/echo");
+        assert_eq!(anvil_dot.len(), 1, "{anvil_dot:?}");
+        assert_eq!(anvil_dot[0].0, dot_path, "Anvil sends dot-segment path verbatim");
+        f.log.clear();
+        let _ = run_jmeter(&dot_out, "xml", false).await;
+        let jmeter_dot = received(&f, "/echo");
+        assert_eq!(jmeter_dot.len(), 1, "{jmeter_dot:?}");
+        assert_eq!(jmeter_dot[0].0, dot_path, "JMeter sends dot-segment path verbatim with redirects off");
+    }
+
     // Wire-level query encoding note coverage: `*` and `~` in a per-iteration
     // query value are encoded differently by JMeter's __urlencode vs Anvil's
     // RFC 3986 percent-encoding, and the export report documents both.

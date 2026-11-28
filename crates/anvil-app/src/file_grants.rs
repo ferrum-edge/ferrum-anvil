@@ -588,19 +588,35 @@ impl FileGrants {
                 return Err(e);
             }
         };
-        let reliable_identity = match plan_folder.supports_reliable_identity() {
-            Ok(v) => v,
-            Err(e) => {
-                restore_grants(plan_entry, secrets_entry);
-                return Err(io(e));
+        let reliable_identity = if sibling_name.is_some() {
+            match plan_folder.supports_reliable_identity() {
+                Ok(v) => v,
+                Err(e) => {
+                    restore_grants(plan_entry, secrets_entry);
+                    return Err(io(e));
+                }
             }
+        } else {
+            false
         };
-        if replace_dataset && sibling_name.is_some() && !reliable_identity {
-            restore_grants(plan_entry, secrets_entry);
-            return Err(GrantError::Io(
-                "cannot safely replace an existing dataset file on a filesystem without reliable file identity or atomic exclusive rename"
-                    .into(),
-            ));
+        if let Some(ref sibling) = sibling_name
+            && replace_dataset
+            && !reliable_identity
+        {
+            match plan_folder.entry_identity(sibling) {
+                Ok(Some(_)) => {
+                    restore_grants(plan_entry, secrets_entry);
+                    return Err(GrantError::Io(
+                        "cannot safely replace an existing dataset file on a filesystem without reliable file identity or atomic exclusive rename"
+                            .into(),
+                    ));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    restore_grants(plan_entry, secrets_entry);
+                    return Err(io(e));
+                }
+            }
         }
         if let Err(e) = refuse_directory(&plan_dir.join(plan_name)) {
             restore_grants(plan_entry, secrets_entry);
@@ -817,22 +833,17 @@ impl FileGrants {
                 match plan_folder.backup_existing_regular(sibling) {
                     Ok(backup) => {
                         ds_backup = backup;
-                        // If backup moved the original aside (or no original
-                        // existed), publish with no-clobber so a concurrent
-                        // file installed in the vacated slot is never
-                        // overwritten.
-                        let use_no_clobber = ds_backup.as_ref().is_none_or(|b| b.is_moved());
-                        let r = if use_no_clobber {
-                            plan_folder.publish_staged_no_clobber(&tmp, sibling)
-                        } else {
-                            plan_folder.rename_staged(&tmp, sibling)
-                        };
+                        // `backup_existing_regular` atomically vacates any
+                        // existing destination first, so always publish with
+                        // no-clobber to ensure a concurrently installed file is
+                        // never overwritten.
+                        let r = plan_folder.publish_staged_no_clobber(&tmp, sibling);
                         if r.is_err()
                             && let Some(backup) = ds_backup.take()
                             && let Err((backup_name, restore_err)) = plan_folder.abort_backup(backup, sibling)
                         {
                             abort_recovery = format!(
-                                "; could not restore or safely discard dataset backup ({restore_err}), previous dataset backup preserved at {}",
+                                "; could not restore moved dataset backup ({restore_err}), previous dataset backup preserved at {}",
                                 display_name(Some(&backup_name))
                             );
                         }
@@ -1453,7 +1464,7 @@ impl PinnedOutput {
             let meta = f.metadata()?;
             let id = file_id(&f, &meta)?;
             if keep_live {
-                let live = self.dir.into_staged_keepalive(&tmp, f)?;
+                let live = self.dir.staged_keepalive(&tmp, f)?;
                 Ok((id, Some(live)))
             } else {
                 drop(f);
@@ -1467,6 +1478,12 @@ impl PinnedOutput {
                 Err(err)
             }
         }
+    }
+
+    /// Whether this pinned destination currently has any entry (file, link, or
+    /// folder) inside its pinned directory, checked without following links.
+    pub fn entry_exists(&self) -> std::io::Result<bool> {
+        Ok(self.dir.entry_identity(&self.name)?.is_some())
     }
 
     /// Whether this pinned destination's directory sits on a filesystem with
@@ -1556,21 +1573,14 @@ pub struct PinnedBackup<'a> {
 }
 
 impl PinnedBackup<'_> {
-    /// Whether this backup moved the original file aside (leaving the
-    /// destination slot empty so publication must use no-clobber).
-    pub fn is_moved(&self) -> bool {
-        self.backup.as_ref().is_some_and(crate::no_follow::ExistingBackup::is_moved)
-    }
-
     /// Record that the replacement file has landed at the destination.
     pub fn mark_replaced(&mut self) {
         self.replaced = true;
     }
 
-    /// Abort the backup before replacement landed. When the original entry was
-    /// moved aside, restores it with atomic no-clobber rename; when hard-linked,
-    /// removes the backup only if the destination still names the original file.
-    /// Returns the preserved backup filename on failure.
+    /// Abort the moved backup before replacement landed, restoring it via
+    /// atomic no-clobber rename and returning the preserved backup filename on
+    /// failure.
     pub fn abort(mut self) -> std::result::Result<(), (OsString, std::io::Error)> {
         if let Some(backup) = self.backup.take() {
             self.output.dir.abort_backup(backup, &self.output.name)?;
@@ -1761,7 +1771,7 @@ fn stage_in(
         let meta = file.metadata()?;
         let id = file_id(&file, &meta)?;
         if keep_live {
-            let live = folder.into_staged_keepalive(&tmp, file)?;
+            let live = folder.staged_keepalive(&tmp, file)?;
             Ok((id, Some(live)))
         } else {
             drop(file);

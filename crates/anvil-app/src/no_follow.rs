@@ -74,12 +74,11 @@ pub(crate) enum StagedFile {
 /// Reserved advisory lock filename inside an export output directory.
 pub(crate) const EXPORT_LOCK_NAME: &str = ".anvil-export.lock";
 
-/// A backup of a pre-existing regular file inside a [`Dir`], used to roll back
-/// a sidecar replacement if the companion test plan fails to publish.
+/// A backup of a pre-existing regular file atomically moved aside inside a
+/// [`Dir`], used to roll back a sidecar replacement if the companion test plan
+/// fails to publish.
 pub(crate) struct ExistingBackup {
     name: OsString,
-    moved: bool,
-    original_id: FileId,
 }
 
 impl ExistingBackup {
@@ -89,10 +88,6 @@ impl ExistingBackup {
 
     pub(crate) fn into_name(self) -> OsString {
         self.name
-    }
-
-    pub(crate) fn is_moved(&self) -> bool {
-        self.moved
     }
 }
 
@@ -373,8 +368,10 @@ impl Dir {
     }
 
     /// Whether this directory sits on a filesystem with stable file identities
-    /// across renames and atomic exclusive rename (`RENAME_NOREPLACE` /
-    /// `RENAME_EXCL`), required for safe dataset replacement and rollback.
+    /// across renames and verified live support for atomic exclusive rename
+    /// (`RENAME_NOREPLACE` / `RENAME_EXCL`), required for safe dataset
+    /// replacement and rollback (rejecting FAT/exFAT and filesystems such as
+    /// Linux NFS that reject `RENAME_NOREPLACE`).
     pub(crate) fn supports_reliable_identity(&self) -> io::Result<bool> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
@@ -383,25 +380,51 @@ impl Dir {
             let fs_type = st.f_type as u64;
             // FAT (MSDOS_SUPER_MAGIC = 0x4d44) and exFAT (EXFAT_SUPER_MAGIC = 0x2011_bab0)
             // derive inode numbers from directory entries, which can change on rename.
-            Ok(!matches!(fs_type, 0x4d44 | 0x2011_bab0))
+            if matches!(fs_type, 0x4d44 | 0x2011_bab0) {
+                return Ok(false);
+            }
         }
         #[cfg(target_vendor = "apple")]
         {
             let st = rustix::fs::fstatfs(&self.fd)?;
             let bytes: Vec<u8> = st.f_fstypename.iter().map(|&c| c as u8).take_while(|&b| b != 0).collect();
             let fs_name = std::str::from_utf8(&bytes).unwrap_or("");
-            Ok(!(fs_name.eq_ignore_ascii_case("msdos") || fs_name.eq_ignore_ascii_case("exfat") || fs_name.eq_ignore_ascii_case("fat")))
+            if fs_name.eq_ignore_ascii_case("msdos") || fs_name.eq_ignore_ascii_case("exfat") || fs_name.eq_ignore_ascii_case("fat") {
+                return Ok(false);
+            }
         }
         #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
         {
-            Ok(false)
+            return Ok(false);
+        }
+        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+        {
+            let probe_src = OsString::from(format!(".anvil-probe-{}.partial", uuid::Uuid::new_v4().simple()));
+            let probe_dst = OsString::from(format!(".anvil-probe-{}.partial", uuid::Uuid::new_v4().simple()));
+            let file = self.create_new(&probe_src, false)?;
+            drop(file);
+            match self.rename_no_clobber_atomic(&probe_src, &probe_dst) {
+                Ok(()) => {
+                    let _ = self.remove_file(&probe_dst);
+                    Ok(true)
+                }
+                Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+                    let _ = self.remove_file(&probe_src);
+                    Ok(false)
+                }
+                Err(err) => {
+                    let _ = self.remove_file(&probe_src);
+                    let _ = self.remove_file(&probe_dst);
+                    Err(err)
+                }
+            }
         }
     }
 
     /// Return a live keep-alive handle to a freshly staged file whose open
     /// descriptor pins the OS file object against identity reuse through
     /// settlement. On Unix the staged descriptor itself serves as that handle.
-    pub(crate) fn into_staged_keepalive(&self, _staged: &StagedFile, file: File) -> io::Result<File> {
+    pub(crate) fn staged_keepalive(&self, _staged: &StagedFile, file: File) -> io::Result<File> {
         Ok(file)
     }
 
@@ -604,11 +627,14 @@ impl Dir {
     }
 
     /// Back up an existing regular file `name` inside this folder without
-    /// following symlinks so a subsequent companion-file failure can restore
-    /// it. Refuses replacement up front on filesystems without reliable file
-    /// identity or atomic exclusive rename. Prefers an atomic hard link (zero
-    /// gap while `name` stays live) and falls back to an atomic exclusive
-    /// rename on filesystems without hard links.
+    /// following symlinks by atomically moving it aside (`rename_no_clobber_atomic`)
+    /// and verifying it still matches the inspected regular file's OS identity.
+    /// Refuses replacement up front on filesystems without reliable file
+    /// identity or atomic exclusive rename. Because `name` is atomically
+    /// vacated, the caller always publishes the replacement via no-clobber so a
+    /// concurrently installed file can never be overwritten. If post-move
+    /// verification fails, attempts a no-clobber restore and includes the
+    /// preserved backup filename and error if restoration fails.
     pub(crate) fn backup_existing_regular(&self, name: &OsStr) -> io::Result<Option<ExistingBackup>> {
         use rustix::fs::{AtFlags, FileType, statat};
         use rustix::io::Errno;
@@ -626,6 +652,8 @@ impl Dir {
                 if ft != FileType::RegularFile {
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, "destination is not a regular file"));
                 }
+                #[allow(clippy::unnecessary_cast)]
+                let expected_id: FileId = (st.st_dev as u64, st.st_ino as u64);
                 if !self.supports_reliable_identity()? {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
@@ -633,54 +661,34 @@ impl Dir {
                     ));
                 }
                 let backup = OsString::from(format!(".anvil-backup-{}.partial", uuid::Uuid::new_v4().simple()));
-                match rustix::fs::linkat(&self.fd, name, &self.fd, &backup, AtFlags::empty()) {
-                    Ok(()) => {
-                        let Some((false, original_id)) = self.entry_identity(&backup)? else {
-                            let _ = self.remove_file(&backup);
-                            return Err(io::Error::other("cannot verify backed-up dataset identity"));
-                        };
-                        Ok(Some(ExistingBackup { name: backup, moved: false, original_id }))
-                    }
-                    Err(e)
-                        if matches!(e, Errno::PERM | Errno::NOSYS | Errno::INVAL | Errno::XDEV | Errno::MLINK)
-                            || e == Errno::OPNOTSUPP
-                            || e == Errno::NOTSUP =>
-                    {
-                        self.rename_no_clobber_atomic(name, &backup)?;
-                        let Some((false, original_id)) = self.entry_identity(&backup)? else {
-                            return Err(io::Error::other("cannot verify moved dataset backup identity"));
-                        };
-                        Ok(Some(ExistingBackup { name: backup, moved: true, original_id }))
-                    }
-                    Err(e) => Err(e.into()),
+                self.rename_no_clobber_atomic(name, &backup)?;
+                let verify = match self.entry_identity(&backup) {
+                    Ok(Some((false, actual_id))) if actual_id == expected_id => Ok(()),
+                    Ok(Some((true, _))) => Err("moved entry is a symbolic link".to_string()),
+                    Ok(Some((false, _))) => Err("destination changed concurrently before backup move".to_string()),
+                    Ok(None) => Err("moved backup disappeared during verification".to_string()),
+                    Err(err) => Err(err.to_string()),
+                };
+                if let Err(reason) = verify {
+                    return match self.rename_no_clobber_atomic(&backup, name) {
+                        Ok(()) => Err(io::Error::other(format!("cannot verify moved dataset backup ({reason}); original entry restored"))),
+                        Err(restore_err) => Err(io::Error::other(format!(
+                            "cannot verify moved dataset backup ({reason}) and could not restore it ({restore_err}); moved entry preserved at {}",
+                            backup.to_string_lossy()
+                        ))),
+                    };
                 }
+                Ok(Some(ExistingBackup { name: backup }))
             }
         }
     }
 
-    /// Abort a backup before replacement landed. When the backup moved the
-    /// original entry aside, restores it with no-clobber rename so a concurrent
-    /// entry is never overwritten. When the backup is a hard link, removes the
-    /// backup ONLY after verifying `target` still names the original inode;
-    /// otherwise preserves the backup and returns its filename alongside the
-    /// error.
+    /// Abort a moved backup before replacement landed, restoring it via atomic
+    /// no-clobber rename so a concurrent entry is never overwritten, and
+    /// returning the preserved backup filename alongside the error on failure.
     pub(crate) fn abort_backup(&self, backup: ExistingBackup, target: &OsStr) -> std::result::Result<(), (OsString, io::Error)> {
-        if backup.moved {
-            if let Err(err) = self.publish_no_clobber(&backup.name, target) {
-                return Err((backup.name, err));
-            }
-        } else {
-            let same_original = matches!(
-                (self.entry_identity(&backup.name), self.entry_identity(target)),
-                (Ok(Some((false, bid))), Ok(Some((false, tid)))) if bid == backup.original_id && tid == backup.original_id
-            );
-            if !same_original {
-                return Err((
-                    backup.name,
-                    io::Error::other("destination changed before publication completed; preserving original backup"),
-                ));
-            }
-            let _ = self.remove_file(&backup.name);
+        if let Err(err) = self.publish_no_clobber(&backup.name, target) {
+            return Err((backup.name, err));
         }
         Ok(())
     }
@@ -973,9 +981,10 @@ impl Dir {
         std::fs::OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_ALL).open(self.path.join(name))
     }
 
-    /// Whether this held folder sits on NTFS or ReFS, where Windows file IDs
-    /// remain stable across renames and `MoveFileExW` supports atomic no-clobber
-    /// rename while an attribute-only handle is open (unlike FAT/FAT32/exFAT).
+    /// Whether this held folder sits on NTFS, where 64-bit
+    /// `BY_HANDLE_FILE_INFORMATION` file IDs remain unique and stable across
+    /// renames while a handle is open (excluding FAT/exFAT and ReFS, whose
+    /// 128-bit IDs can collide when truncated to 64 bits).
     #[allow(unsafe_code)]
     pub(crate) fn supports_reliable_identity(&self) -> io::Result<bool> {
         use std::os::windows::io::AsRawHandle;
@@ -1015,14 +1024,14 @@ impl Dir {
         }
         let len = fs_name_buf.iter().position(|&c| c == 0).unwrap_or(fs_name_buf.len());
         let fs_name = String::from_utf16_lossy(&fs_name_buf[..len]);
-        Ok(fs_name.eq_ignore_ascii_case("NTFS") || fs_name.eq_ignore_ascii_case("ReFS"))
+        Ok(fs_name.eq_ignore_ascii_case("NTFS"))
     }
 
     /// Open a lightweight attribute-only keep-alive handle to a freshly staged
     /// file while its write handle is still open (zero gap), verify both point
     /// to the same file object, then drop the write handle so the file is
-    /// closed for writing while its NTFS/ReFS file identity stays pinned.
-    pub(crate) fn into_staged_keepalive(&self, staged: &StagedFile, write_file: File) -> io::Result<File> {
+    /// closed for writing while its NTFS file identity stays pinned.
+    pub(crate) fn staged_keepalive(&self, staged: &StagedFile, write_file: File) -> io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_READ_ATTRIBUTES: u32 = 0x0080;
         const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
@@ -1181,7 +1190,6 @@ impl Dir {
             Err(e) => return Err(e),
         };
         let meta = file.metadata()?;
-        drop(file);
         if meta.file_type().is_symlink() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1191,6 +1199,7 @@ impl Dir {
         if !meta.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "destination is not a regular file"));
         }
+        let expected_id = file_id(&file, &meta)?;
         if !self.supports_reliable_identity()? {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -1198,38 +1207,32 @@ impl Dir {
             ));
         }
         let backup = OsString::from(format!(".anvil-backup-{}.partial", uuid::Uuid::new_v4().simple()));
-        if std::fs::hard_link(&path, self.path.join(&backup)).is_ok() {
-            let Some((false, original_id)) = self.entry_identity(&backup)? else {
-                let _ = self.remove_file(&backup);
-                return Err(io::Error::other("cannot verify backed-up dataset identity"));
+        // Keep `file` open with FILE_SHARE_ALL across the atomic move so NTFS
+        // cannot recycle `expected_id` while we verify the moved entry.
+        self.rename_no_clobber_atomic(name, &backup)?;
+        let verify = match self.entry_identity(&backup) {
+            Ok(Some((false, actual_id))) if actual_id == expected_id => Ok(()),
+            Ok(Some((true, _))) => Err("moved entry is a symbolic link".to_string()),
+            Ok(Some((false, _))) => Err("destination changed concurrently before backup move".to_string()),
+            Ok(None) => Err("moved backup disappeared during verification".to_string()),
+            Err(err) => Err(err.to_string()),
+        };
+        drop(file);
+        if let Err(reason) = verify {
+            return match self.rename_no_clobber_atomic(&backup, name) {
+                Ok(()) => Err(io::Error::other(format!("cannot verify moved dataset backup ({reason}); original entry restored"))),
+                Err(restore_err) => Err(io::Error::other(format!(
+                    "cannot verify moved dataset backup ({reason}) and could not restore it ({restore_err}); moved entry preserved at {}",
+                    backup.to_string_lossy()
+                ))),
             };
-            Ok(Some(ExistingBackup { name: backup, moved: false, original_id }))
-        } else {
-            self.rename_no_clobber_atomic(name, &backup)?;
-            let Some((false, original_id)) = self.entry_identity(&backup)? else {
-                return Err(io::Error::other("cannot verify moved dataset backup identity"));
-            };
-            Ok(Some(ExistingBackup { name: backup, moved: true, original_id }))
         }
+        Ok(Some(ExistingBackup { name: backup }))
     }
 
     pub(crate) fn abort_backup(&self, backup: ExistingBackup, target: &OsStr) -> std::result::Result<(), (OsString, io::Error)> {
-        if backup.moved {
-            if let Err(err) = self.publish_no_clobber(&backup.name, target) {
-                return Err((backup.name, err));
-            }
-        } else {
-            let same_original = matches!(
-                (self.entry_identity(&backup.name), self.entry_identity(target)),
-                (Ok(Some((false, bid))), Ok(Some((false, tid)))) if bid == backup.original_id && tid == backup.original_id
-            );
-            if !same_original {
-                return Err((
-                    backup.name,
-                    io::Error::other("destination changed before publication completed; preserving original backup"),
-                ));
-            }
-            let _ = self.remove_file(&backup.name);
+        if let Err(err) = self.publish_no_clobber(&backup.name, target) {
+            return Err((backup.name, err));
         }
         Ok(())
     }
@@ -1395,7 +1398,7 @@ impl Dir {
         Ok(false)
     }
 
-    pub(crate) fn into_staged_keepalive(&self, _staged: &StagedFile, file: File) -> io::Result<File> {
+    pub(crate) fn staged_keepalive(&self, _staged: &StagedFile, file: File) -> io::Result<File> {
         Ok(file)
     }
 
@@ -1426,14 +1429,10 @@ impl Dir {
     }
 
     pub(crate) fn abort_backup(&self, backup: ExistingBackup, target: &OsStr) -> std::result::Result<(), (OsString, io::Error)> {
-        if backup.moved {
-            if let Err(err) = self.publish_no_clobber(&backup.name, target) {
-                return Err((backup.name, err));
-            }
-            Ok(())
-        } else {
-            Err((backup.name, io::Error::other("cannot verify original dataset identity on this platform; preserving backup")))
+        if let Err(err) = self.publish_no_clobber(&backup.name, target) {
+            return Err((backup.name, err));
         }
+        Ok(())
     }
 
     pub(crate) fn rollback_owned(&self, _target: &OsStr, _live_handle: File, backup: Option<ExistingBackup>) -> RollbackOutcome {

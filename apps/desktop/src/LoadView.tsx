@@ -1223,6 +1223,7 @@ export function JmeterExportDialog(props: { workspaceId?: string; planName: stri
   const run = async () => {
     const op = ++opRef.current;
     setErr(null);
+    setOutcome(null);
     setBusy(true);
     try {
       const saved = await props.save();

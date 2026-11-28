@@ -76,7 +76,10 @@ const METHODS: &[&str] = &[
     "SEARCH",
 ];
 /// Methods that may carry a request body in the exported sampler.
-const BODY_METHODS: &[&str] = &["POST", "PUT", "PATCH", "DELETE"];
+/// Methods for which JMeter 5.6.3's HttpClient 4 sampler attaches a request
+/// entity (`HTTPHC4Impl` constructs `HttpDelete` for `DELETE`, which is not an
+/// `HttpEntityEnclosingRequest`, so bodies on `DELETE` are silently dropped).
+const BODY_METHODS: &[&str] = &["POST", "PUT", "PATCH"];
 
 /// JMeter variable holding the previous chain step's 3-digit status (or
 /// `none` after a transport failure or timeout).
@@ -923,7 +926,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             post_reasons.push(reason(
                 Some(rq_name),
                 "url_path",
-                "a URL path segment is backed by a vault secret whose shape (query '?' or fragment '#' delimiters that Anvil parses before sending, or empty '//' and dot segments that JMeter's HttpClient 4 rewrites) cannot be verified without reading the secret; export with secrets included or move the credential out of the path",
+                "a URL path segment is backed by a vault secret whose shape (query '?' or fragment '#' delimiters that Anvil parses before sending, or empty '//' segments that JMeter's HttpClient 4 collapses) cannot be verified without reading the secret; export with secrets included or move the credential out of the path",
             ));
             continue;
         }
@@ -961,7 +964,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             post_reasons.push(reason(
                 Some(rq_name),
                 "url_path",
-                "a secret or dataset value in the request URL path introduces a query ('?') or fragment ('#') delimiter (which Anvil parses before sending) or produces an empty ('//') or dot segment (which Anvil sends verbatim whereas JMeter's HttpClient 4 sampler rewrites)",
+                "a secret or dataset value in the request URL path introduces a query ('?') or fragment ('#') delimiter (which Anvil parses before sending) or produces an empty ('//') segment (which Anvil sends verbatim whereas JMeter's HttpClient 4 sampler collapses)",
             ));
         }
     }
@@ -1537,9 +1540,7 @@ fn translate_step(
                     rs.push(reason(
                         rq,
                         "body",
-                        format!(
-                            "the request sends a body with {method}; the exported sampler sends a body only with POST, PUT, PATCH or DELETE"
-                        ),
+                        format!("the request sends a body with {method}; the exported sampler sends a body only with POST, PUT or PATCH"),
                     ));
                 }
                 let encoded = matches!(spec.body, Body::FormUrlEncoded { .. });
@@ -1590,7 +1591,7 @@ fn translate_step(
         rs.push(reason(
             rq,
             "url_path",
-            "the request URL path contains a query ('?') or fragment ('#') delimiter (which Anvil parses before sending) or an empty ('//') or dot segment (which Anvil sends verbatim whereas JMeter's HttpClient 4 sampler rewrites)",
+            "the request URL path contains a query ('?') or fragment ('#') delimiter (which Anvil parses before sending) or an empty ('//') segment (which Anvil sends verbatim whereas JMeter's HttpClient 4 sampler collapses)",
         ));
     } else if t.markers.has_marks(&target.path) {
         let parts = t.markers.split(&target.path);
@@ -1613,7 +1614,7 @@ fn translate_step(
             rs.push(reason(
                 rq,
                 "url_path",
-                "the request URL path substitutes a runtime value whose shape cannot be verified against query ('?') or fragment ('#') delimiters (which Anvil parses before sending) or empty ('//') and dot segments that JMeter's HttpClient 4 sampler rewrites",
+                "the request URL path substitutes a runtime value whose shape cannot be verified against query ('?') or fragment ('#') delimiters (which Anvil parses before sending) or empty ('//') segments that JMeter's HttpClient 4 sampler collapses",
             ));
         } else if has_secret_mark {
             t.path_secret_checks.push((name.to_string(), target.path.clone()));
@@ -1642,7 +1643,7 @@ fn translate_step(
             rs.push(reason(
                 rq,
                 "url_path",
-                "a dataset row introduces a query ('?') or fragment ('#') delimiter (which Anvil parses before sending) or produces an empty ('//') or dot segment in the request URL path (which Anvil sends verbatim whereas JMeter's HttpClient 4 sampler rewrites)",
+                "a dataset row introduces a query ('?') or fragment ('#') delimiter (which Anvil parses before sending) or produces an empty ('//') segment in the request URL path (which Anvil sends verbatim whereas JMeter's HttpClient 4 sampler collapses)",
             ));
         }
     }
@@ -3017,7 +3018,7 @@ fn validate_static_secret_template(
 }
 
 fn path_has_httpclient4_rewrite(path: &str) -> bool {
-    path.contains(['?', '#']) || path.contains("//") || path.split('/').any(|seg| seg == "." || seg == "..")
+    path.contains(['?', '#']) || path.contains("//")
 }
 
 /// Resolve a secret source without touching the vault (used for export-time
