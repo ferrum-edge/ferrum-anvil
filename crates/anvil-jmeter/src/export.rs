@@ -1087,6 +1087,13 @@ fn plan_checks(t: &mut Translator<'_>, contexts: &[&ExecutionContext]) {
                 ),
             ));
         }
+        if d.columns.iter().any(|c| c.contains(['\r', '\n'])) {
+            t.reasons.push(reason(
+                None,
+                "dataset",
+                "a dataset column name contains a line break, which JMeter's CSV Data Set splits across header lines",
+            ));
+        }
         if d.rows.iter().flatten().flatten().any(|v| v.contains(['\r', '\n'])) {
             t.reasons.push(reason(
                 None,
@@ -1815,8 +1822,12 @@ fn translate_step(
             let key = resolver.resolve(&mask_helpers(key, &mut t.markers), "auth.name").unwrap_or_default();
             if key.trim().is_empty() || t.markers.has_marks(&key) {
                 rs.push(reason(rq, "auth", "the API key name is empty or comes from a per-iteration value or a secret"));
-            } else if matches!(location, KeyLocation::Header) && key.trim().eq_ignore_ascii_case("accept-encoding") {
-                rs.push(reason(rq, "accept_encoding", "the Accept-Encoding header comes from a per-iteration value or a secret"));
+            } else if matches!(location, KeyLocation::Header) {
+                if !is_valid_http_header_name(&key) {
+                    rs.push(reason(rq, "auth", format!("the API key header name '{key}' is not a valid HTTP header name")));
+                } else if key.eq_ignore_ascii_case("accept-encoding") {
+                    rs.push(reason(rq, "accept_encoding", "the Accept-Encoding header comes from a per-iteration value or a secret"));
+                }
             }
             match sensitive_value(t, pos, ctx, &resolver, name, value, "auth.api_key", format!("auth.{request_slug}.api_key")) {
                 Ok(v) => match location {
@@ -3145,6 +3156,16 @@ fn host_header_rewritten_by_hc4(raw: &str, scheme: &str, target_port: u16) -> bo
         None => target_port != default_port,
         Some(p) => p == default_port,
     }
+}
+
+/// RFC 9110 / RFC 7230 HTTP header field-name (`tchar` token), matching
+/// `http::HeaderName::from_bytes` used by `anvil-engine`.
+fn is_valid_http_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
+        })
 }
 
 /// The dataset as CSV: a header row of the column names, every cell quoted.

@@ -829,7 +829,7 @@ impl FileGrants {
             let mut abort_recovery = String::new();
             let res = if let Some(err) = target_blocked {
                 Err(err)
-            } else if replace_dataset {
+            } else if replace_dataset && reliable_identity {
                 match plan_folder.backup_existing_regular(sibling) {
                     Ok(backup) => {
                         ds_backup = backup;

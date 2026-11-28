@@ -1126,6 +1126,23 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     let (id_dcv, c_dcv) = step(dyn_ck_val);
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_dcv, c_dcv, "dyn-ck-val")], Some(dataset("tok\nabc\n")))), ["auth"]);
 
+    // Header API key names follow native HTTP header-name validation (RFC 9110 tchar).
+    let mut bad_hdr_key = RequestSpec::http("GET", "http://example.test/items");
+    bad_hdr_key.auth =
+        AuthConfig::ApiKey { name: "X Key".into(), value: SensitiveValue::template("secret"), location: KeyLocation::Header };
+    bad_hdr_key.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_bhk, c_bhk) = step(bad_hdr_key);
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_bhk, c_bhk, "bad-hdr-key")], None)), ["auth"]);
+
+    // Dataset column names containing line breaks are refused because JMeter's
+    // CSV Data Set skips a single physical line for the header.
+    let mut ml_col_req = RequestSpec::http("GET", "http://example.test/items");
+    ml_col_req.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_mlc, c_mlc) = step(ml_col_req);
+    let mut bad_ds = dataset("col\nval\n");
+    bad_ds.columns = vec!["col\nname".into()];
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_mlc, c_mlc, "ml-col")], Some(bad_ds))), ["dataset"]);
+
     // JSONPath `NotExists` is refused because JMeter's inverted JSONPathAssertion
     // passes on malformed non-JSON responses where Anvil fails.
     let mut jp_not_exists = RequestSpec::http("GET", "http://example.test/items");

@@ -624,10 +624,7 @@ fn xml_samples<R: Read>(
                 ));
             }
             Event::Decl(d) => {
-                let version = d.version().map_err(|e| JtlError::Invalid(format!("{at}: malformed XML declaration: {e}")))?;
-                if version.trim().is_empty() {
-                    return Err(JtlError::Invalid(format!("{at}: malformed XML declaration: missing version")));
-                }
+                validate_xml_decl(&d).map_err(|reason| JtlError::Invalid(format!("{at}: malformed XML declaration: {reason}")))?;
             }
             Event::Comment(_) => {}
             Event::PI(pi) => {
@@ -1252,6 +1249,75 @@ fn assemble(
     };
     anvil_load::report::seal(&mut report);
     report
+}
+
+/// Validate the body between `<?` and `?>` against XML 1.0 `[23] XMLDecl`:
+/// `'xml' VersionInfo EncodingDecl? SDDecl? S?`.
+fn validate_xml_decl(raw: &str) -> Result<(), &'static str> {
+    let mut s = raw.strip_prefix("xml").ok_or("expected 'xml' declaration")?;
+
+    let eat_ws = |input: &str| -> (&str, bool) {
+        let rest = input.trim_start_matches([' ', '\t', '\r', '\n']);
+        (rest, rest.len() < input.len())
+    };
+    let parse_attr = |input: &str, name: &str| -> Result<(&str, &str), &'static str> {
+        let rest = input.strip_prefix(name).ok_or("missing expected attribute")?;
+        let (rest, _) = eat_ws(rest);
+        let rest = rest.strip_prefix('=').ok_or("expected '=' after attribute name")?;
+        let (rest, _) = eat_ws(rest);
+        let quote = rest.as_bytes().first().copied().filter(|&b| b == b'"' || b == b'\'').ok_or("expected quoted attribute value")?;
+        let after_open = &rest[1..];
+        let end = after_open.find(quote as char).ok_or("unterminated attribute value")?;
+        Ok((&after_open[..end], &after_open[end + 1..]))
+    };
+
+    // Mandatory `VersionInfo ::= S 'version' Eq ("'" VersionNum "'" | '"' VersionNum '"')`
+    let (rest, had_ws) = eat_ws(s);
+    if !had_ws {
+        return Err("missing whitespace before version");
+    }
+    let (version, rest) = parse_attr(rest, "version").map_err(|_| "missing or invalid version attribute")?;
+    let minor = version.strip_prefix("1.").ok_or("unsupported XML version")?;
+    if minor.is_empty() || !minor.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid XML version number");
+    }
+    s = rest;
+
+    // Optional `EncodingDecl ::= S 'encoding' Eq ('"' EncName '"' | "'" EncName "'")`
+    let (rest, had_ws) = eat_ws(s);
+    if rest.starts_with("encoding") {
+        if !had_ws {
+            return Err("missing whitespace before encoding");
+        }
+        let (enc, after) = parse_attr(rest, "encoding").map_err(|_| "invalid encoding attribute")?;
+        let mut bytes = enc.bytes();
+        let valid_enc = bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+            && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        if !valid_enc {
+            return Err("invalid XML encoding name");
+        }
+        s = after;
+    }
+
+    // Optional `SDDecl ::= S 'standalone' Eq (("'" ('yes' | 'no') "'") | ('"' ('yes' | 'no') '"'))`
+    let (rest, had_ws) = eat_ws(s);
+    if rest.starts_with("standalone") {
+        if !had_ws {
+            return Err("missing whitespace before standalone");
+        }
+        let (standalone, after) = parse_attr(rest, "standalone").map_err(|_| "invalid standalone attribute")?;
+        if !matches!(standalone, "yes" | "no") {
+            return Err("standalone must be 'yes' or 'no'");
+        }
+        s = after;
+    }
+
+    // Optional trailing `S?` — reject any extra, duplicate, out-of-order, or unknown attributes.
+    let (rest, _) = eat_ws(s);
+    if !rest.is_empty() {
+        return Err("unexpected content in XML declaration");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

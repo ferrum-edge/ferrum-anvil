@@ -57,15 +57,18 @@ pub(crate) struct Dir {
     held: Vec<File>,
 }
 
-/// A staged temporary file inside a [`Dir`]. On macOS, owner-only files are
-/// created inside a freshly created `0o700` ACL-cleared private staging
-/// directory so the file is born with mode `0o600` and zero ACL entries
-/// (eliminating any inheritance TOCTOU window before publish).
+/// A staged temporary file inside a [`Dir`]. On Unix, when the output folder
+/// is shared/unprotected (or on macOS for owner-only files to strip inherited
+/// ACLs before creation), the file is staged inside a freshly created `0o700`
+/// private directory under a verified deletion-protected same-filesystem
+/// parent so no other writer can swap the staged file before publish.
 pub(crate) enum StagedFile {
     Direct(OsString),
-    #[cfg(target_vendor = "apple")]
-    ApplePrivateDir {
+    #[cfg(unix)]
+    PrivateDir {
+        parent: Option<File>,
         dir_name: OsString,
+        dir_id: FileId,
         dir_fd: File,
         file_name: OsString,
     },
@@ -260,63 +263,168 @@ impl Dir {
         Ok(rustix::fs::unlinkat(&self.fd, name, rustix::fs::AtFlags::empty())?)
     }
 
-    /// Stage a new temporary file inside this folder. On macOS, when
-    /// `owner_only` is true, creates an empty `0o700` private subdirectory,
-    /// strips and verifies zero extended ACL entries on that empty directory,
-    /// and creates the `0o600` file inside it so the file never inherits a
-    /// parent ACL even momentarily before `publish_staged_no_clobber` or
-    /// `rename_staged`.
+    /// Stage a new temporary file on the same filesystem as this folder inside
+    /// a verified deletion-protected parent so no other writer can swap the
+    /// staged file before `publish_staged_no_clobber` or `rename_staged`.
+    /// When `&self.fd` is itself a verified protected parent (caller-owned with
+    /// no group/other write bits, or root-owned sticky, ACL-free on macOS),
+    /// stages directly inside it (using a `0o700` private subdir in root-owned
+    /// sticky dirs and on macOS for owner-only files). When `&self.fd` is a
+    /// shared/unprotected directory, stages in a private `0o700` directory
+    /// under a verified same-filesystem protected parent (`temp_dir()`,
+    /// `/tmp`), failing closed if none is available.
     pub(crate) fn stage_new(&self, owner_only: bool) -> io::Result<(File, StagedFile)> {
-        #[cfg(target_vendor = "apple")]
-        if owner_only {
-            use rustix::fs::{AtFlags, Mode, OFlags};
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, statat};
+        use std::os::unix::fs::MetadataExt;
+
+        let my_uid = current_euid();
+        let self_meta = self.fd.metadata()?;
+        let self_protected = is_protected_unix_parent(&self.fd, &self_meta, my_uid);
+
+        let stage_in_private_dir = |parent_ref: &File| -> io::Result<(File, StagedFile)> {
             let dir_name = OsString::from(format!(".anvil-stage-{}", uuid::Uuid::new_v4().simple()));
-            rustix::fs::mkdirat(&self.fd, &dir_name, Mode::from_raw_mode(0o700))?;
+            rustix::fs::mkdirat(parent_ref, &dir_name, Mode::from_raw_mode(0o700))?;
+            let cleanup_dir_by_uid = || {
+                if let Ok(st) = statat(parent_ref, &dir_name, AtFlags::SYMLINK_NOFOLLOW)
+                    && FileType::from_raw_mode(st.st_mode) == FileType::Directory
+                    && {
+                        #[allow(clippy::unnecessary_cast)]
+                        let uid = st.st_uid as u32;
+                        uid == my_uid
+                    }
+                {
+                    let _ = rustix::fs::unlinkat(parent_ref, &dir_name, AtFlags::REMOVEDIR);
+                }
+            };
             let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let dir_fd = match rustix::fs::openat(&self.fd, &dir_name, dir_flags, Mode::empty()) {
+            let dir_fd = match rustix::fs::openat(parent_ref, &dir_name, dir_flags, Mode::empty()) {
                 Ok(fd) => File::from(fd),
                 Err(err) => {
-                    let _ = rustix::fs::unlinkat(&self.fd, &dir_name, AtFlags::REMOVEDIR);
+                    cleanup_dir_by_uid();
                     return Err(err.into());
                 }
             };
+            let dir_meta = match dir_fd.metadata() {
+                Ok(meta) => meta,
+                Err(err) => {
+                    drop(dir_fd);
+                    cleanup_dir_by_uid();
+                    return Err(err);
+                }
+            };
+            if dir_meta.uid() != my_uid {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "cannot verify ownership of private staging directory"));
+            }
+            let dir_id = match file_id(&dir_fd, &dir_meta) {
+                Ok(id) => id,
+                Err(err) => {
+                    drop(dir_fd);
+                    cleanup_dir_by_uid();
+                    return Err(err);
+                }
+            };
+            let remove_stage_dir = |fd: File| {
+                let same_dir = matches!(
+                    statat(parent_ref, &dir_name, AtFlags::SYMLINK_NOFOLLOW),
+                    Ok(st)
+                        if FileType::from_raw_mode(st.st_mode) == FileType::Directory
+                            && ({
+                                #[allow(clippy::unnecessary_cast)]
+                                let id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                                id == dir_id
+                            })
+                );
+                drop(fd);
+                if same_dir {
+                    let _ = rustix::fs::unlinkat(parent_ref, &dir_name, AtFlags::REMOVEDIR);
+                }
+            };
             if let Err(err) = enforce_owner_only_mode(&dir_fd, 0o700) {
-                drop(dir_fd);
-                let _ = rustix::fs::unlinkat(&self.fd, &dir_name, AtFlags::REMOVEDIR);
+                remove_stage_dir(dir_fd);
                 return Err(err);
             }
             let file_name = OsString::from("staged");
             let file_flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let file = match rustix::fs::openat(&dir_fd, &file_name, file_flags, Mode::from_raw_mode(0o600)) {
+            let file_mode = Mode::from_raw_mode(if owner_only { 0o600 } else { 0o666 });
+            let file = match rustix::fs::openat(&dir_fd, &file_name, file_flags, file_mode) {
                 Ok(fd) => File::from(fd),
                 Err(err) => {
-                    drop(dir_fd);
-                    let _ = rustix::fs::unlinkat(&self.fd, &dir_name, AtFlags::REMOVEDIR);
+                    remove_stage_dir(dir_fd);
                     return Err(err.into());
                 }
             };
-            if let Err(err) = enforce_owner_only_mode(&file, 0o600) {
+            if owner_only && let Err(err) = enforce_owner_only_mode(&file, 0o600) {
                 drop(file);
                 let _ = rustix::fs::unlinkat(&dir_fd, &file_name, AtFlags::empty());
-                drop(dir_fd);
-                let _ = rustix::fs::unlinkat(&self.fd, &dir_name, AtFlags::REMOVEDIR);
+                remove_stage_dir(dir_fd);
                 return Err(err);
             }
-            return Ok((file, StagedFile::ApplePrivateDir { dir_name, dir_fd, file_name }));
+            Ok((file, StagedFile::PrivateDir { parent: None, dir_name, dir_id, dir_fd, file_name }))
+        };
+
+        if self_protected {
+            if self_meta.uid() != my_uid {
+                return stage_in_private_dir(&self.fd);
+            }
+            #[cfg(target_vendor = "apple")]
+            if owner_only {
+                return stage_in_private_dir(&self.fd);
+            }
+            let tmp = OsString::from(format!(".anvil-{}.partial", uuid::Uuid::new_v4().simple()));
+            let file = self.create_new(&tmp, owner_only)?;
+            return Ok((file, StagedFile::Direct(tmp)));
         }
-        let tmp = OsString::from(format!(".anvil-{}.partial", uuid::Uuid::new_v4().simple()));
-        let file = self.create_new(&tmp, owner_only)?;
-        Ok((file, StagedFile::Direct(tmp)))
+
+        // `&self.fd` is not deletion-protected (shared non-sticky folder or
+        // macOS ACL-bearing folder): stage inside a private `0o700` directory
+        // under a verified same-filesystem deletion-protected parent so no
+        // other writer can swap the staged file before publish.
+        for candidate in [std::env::temp_dir(), std::path::PathBuf::from("/tmp")] {
+            let Some(tmp) = std::fs::canonicalize(&candidate).ok().and_then(|p| Dir::open(&p).ok().flatten()) else {
+                continue;
+            };
+            let Ok(tmp_meta) = tmp.fd.metadata() else {
+                continue;
+            };
+            if tmp_meta.dev() != self_meta.dev() || !is_protected_unix_parent(&tmp.fd, &tmp_meta, my_uid) {
+                continue;
+            }
+            let parent_fd = tmp.fd;
+            match stage_in_private_dir(&parent_fd) {
+                Ok((file, StagedFile::PrivateDir { dir_name, dir_id, dir_fd, file_name, .. })) => {
+                    return Ok((file, StagedFile::PrivateDir { parent: Some(parent_fd), dir_name, dir_id, dir_fd, file_name }));
+                }
+                Ok(_) => unreachable!(),
+                Err(err) if matches!(err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cannot safely stage output in a shared directory without a verified same-filesystem private staging parent",
+        ))
+    }
+
+    fn remove_private_stage_dir(&self, parent: Option<&File>, dir_name: &OsStr, dir_id: FileId) {
+        use rustix::fs::{AtFlags, FileType, statat};
+        let parent_ref = parent.unwrap_or(&self.fd);
+        if let Ok(st) = statat(parent_ref, dir_name, AtFlags::SYMLINK_NOFOLLOW)
+            && FileType::from_raw_mode(st.st_mode) == FileType::Directory
+        {
+            #[allow(clippy::unnecessary_cast)]
+            let id: FileId = (st.st_dev as u64, st.st_ino as u64);
+            if id == dir_id {
+                let _ = rustix::fs::unlinkat(parent_ref, dir_name, AtFlags::REMOVEDIR);
+            }
+        }
     }
 
     pub(crate) fn publish_staged_no_clobber(&self, staged: &StagedFile, to: &OsStr) -> io::Result<()> {
         match staged {
             StagedFile::Direct(from) => self.publish_no_clobber(from, to),
-            #[cfg(target_vendor = "apple")]
-            StagedFile::ApplePrivateDir { dir_name, dir_fd, file_name } => {
-                use rustix::fs::AtFlags;
+            StagedFile::PrivateDir { parent, dir_name, dir_id, dir_fd, file_name } => {
                 rename_no_clobber(dir_fd, file_name, &self.fd, to)?;
-                let _ = rustix::fs::unlinkat(&self.fd, dir_name, AtFlags::REMOVEDIR);
+                self.remove_private_stage_dir(parent.as_ref(), dir_name, *dir_id);
                 Ok(())
             }
         }
@@ -325,11 +433,9 @@ impl Dir {
     pub(crate) fn rename_staged(&self, staged: &StagedFile, to: &OsStr) -> io::Result<()> {
         match staged {
             StagedFile::Direct(from) => self.rename(from, to),
-            #[cfg(target_vendor = "apple")]
-            StagedFile::ApplePrivateDir { dir_name, dir_fd, file_name } => {
-                use rustix::fs::AtFlags;
+            StagedFile::PrivateDir { parent, dir_name, dir_id, dir_fd, file_name } => {
                 rustix::fs::renameat(dir_fd, file_name, &self.fd, to)?;
-                let _ = rustix::fs::unlinkat(&self.fd, dir_name, AtFlags::REMOVEDIR);
+                self.remove_private_stage_dir(parent.as_ref(), dir_name, *dir_id);
                 Ok(())
             }
         }
@@ -340,11 +446,10 @@ impl Dir {
             StagedFile::Direct(name) => {
                 let _ = self.remove_file(name);
             }
-            #[cfg(target_vendor = "apple")]
-            StagedFile::ApplePrivateDir { dir_name, dir_fd, file_name } => {
+            StagedFile::PrivateDir { parent, dir_name, dir_id, dir_fd, file_name } => {
                 use rustix::fs::AtFlags;
                 let _ = rustix::fs::unlinkat(dir_fd, file_name, AtFlags::empty());
-                let _ = rustix::fs::unlinkat(&self.fd, dir_name, AtFlags::REMOVEDIR);
+                self.remove_private_stage_dir(parent.as_ref(), dir_name, *dir_id);
             }
         }
     }
@@ -400,31 +505,10 @@ impl Dir {
         #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
         {
             use rustix::fs::{AtFlags, FileType, Mode, OFlags, statat};
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            use std::os::unix::fs::MetadataExt;
 
             let my_uid = current_euid();
             let self_meta = self.fd.metadata()?;
-            // Only a caller-owned private parent (0700 or stricter, zero group/other
-            // bits) or a root-owned system sticky parent (uid 0 + sticky bit, e.g.
-            // `/tmp`) prevents another non-root user from unlinking or replacing our
-            // probe directory by name. On macOS, also verify zero extended ACLs so an
-            // ACL cannot grant delete/write rights despite restrictive mode bits.
-            let is_protected_probe_parent = |fd: &File, meta: &Metadata| -> bool {
-                let mode = meta.permissions().mode();
-                let posix_safe = (meta.uid() == 0 && (mode & 0o1000) != 0) || (meta.uid() == my_uid && (mode & 0o077) == 0);
-                if !posix_safe {
-                    return false;
-                }
-                #[cfg(target_vendor = "apple")]
-                {
-                    has_no_macos_acl(fd)
-                }
-                #[cfg(not(target_vendor = "apple"))]
-                {
-                    let _ = fd;
-                    true
-                }
-            };
 
             let is_probe_unavail = |e: &io::Error| matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem);
             let run_probe_in = |probe_parent: &File| -> io::Result<Option<bool>> {
@@ -439,23 +523,26 @@ impl Dir {
                         return Err(io_err);
                     }
                 }
+                let cleanup_dir_by_uid = || {
+                    // Clean up the newly created scratch directory if we can
+                    // verify (without following symlinks) under the verified
+                    // parent that it is a directory owned by us.
+                    if let Ok(st) = statat(probe_parent, &probe_dir, AtFlags::SYMLINK_NOFOLLOW)
+                        && FileType::from_raw_mode(st.st_mode) == FileType::Directory
+                        && {
+                            #[allow(clippy::unnecessary_cast)]
+                            let uid = st.st_uid as u32;
+                            uid == my_uid
+                        }
+                    {
+                        let _ = rustix::fs::unlinkat(probe_parent, &probe_dir, AtFlags::REMOVEDIR);
+                    }
+                };
                 let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
                 let probe_fd = match rustix::fs::openat(probe_parent, &probe_dir, dir_flags, Mode::empty()) {
                     Ok(fd) => File::from(fd),
                     Err(e) => {
-                        // Clean up the newly created scratch directory if we can
-                        // verify (without following symlinks) under the verified
-                        // parent that it is a directory owned by us.
-                        if let Ok(st) = statat(probe_parent, &probe_dir, AtFlags::SYMLINK_NOFOLLOW)
-                            && FileType::from_raw_mode(st.st_mode) == FileType::Directory
-                            && {
-                                #[allow(clippy::unnecessary_cast)]
-                                let uid = st.st_uid as u32;
-                                uid == my_uid
-                            }
-                        {
-                            let _ = rustix::fs::unlinkat(probe_parent, &probe_dir, AtFlags::REMOVEDIR);
-                        }
+                        cleanup_dir_by_uid();
                         let io_err: io::Error = e.into();
                         if is_probe_unavail(&io_err) {
                             return Ok(None);
@@ -466,11 +553,31 @@ impl Dir {
                 // Verify ownership BEFORE mutating permissions/ACLs or cleaning up
                 // so we can never chmod, clear ACLs on, or remove another writer's
                 // directory.
-                let dir_meta = probe_fd.metadata()?;
+                let dir_meta = match probe_fd.metadata() {
+                    Ok(meta) => meta,
+                    Err(err) => {
+                        drop(probe_fd);
+                        cleanup_dir_by_uid();
+                        if is_probe_unavail(&err) {
+                            return Ok(None);
+                        }
+                        return Err(err);
+                    }
+                };
                 if dir_meta.uid() != my_uid {
                     return Ok(None);
                 }
-                let probe_dir_id = file_id(&probe_fd, &dir_meta)?;
+                let probe_dir_id = match file_id(&probe_fd, &dir_meta) {
+                    Ok(id) => id,
+                    Err(err) => {
+                        drop(probe_fd);
+                        cleanup_dir_by_uid();
+                        if is_probe_unavail(&err) {
+                            return Ok(None);
+                        }
+                        return Err(err);
+                    }
+                };
                 let cleanup_dir = |fd: File| {
                     let same_dir = matches!(
                         statat(probe_parent, &probe_dir, AtFlags::SYMLINK_NOFOLLOW),
@@ -511,8 +618,21 @@ impl Dir {
                 let src_id = match file.metadata().and_then(|m| file_id(&file, &m)) {
                     Ok(id) => id,
                     Err(err) => {
+                        if let Ok(st) = statat(&probe_fd, src, AtFlags::SYMLINK_NOFOLLOW)
+                            && FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
+                            && {
+                                #[allow(clippy::unnecessary_cast)]
+                                let uid = st.st_uid as u32;
+                                uid == my_uid
+                            }
+                        {
+                            let _ = rustix::fs::unlinkat(&probe_fd, src, AtFlags::empty());
+                        }
                         drop(file);
                         cleanup_dir(probe_fd);
+                        if is_probe_unavail(&err) {
+                            return Ok(None);
+                        }
                         return Err(err);
                     }
                 };
@@ -538,11 +658,19 @@ impl Dir {
                                 let _ = rustix::fs::unlinkat(&probe_fd, dst, AtFlags::empty());
                                 Ok(Some(true))
                             } else {
+                                unlink_if_owned(src);
                                 Ok(Some(false))
                             }
                         }
-                        Ok(_) => Ok(Some(false)),
-                        Err(err) => Err(err.into()),
+                        Ok(_) => {
+                            unlink_if_owned(src);
+                            Ok(Some(false))
+                        }
+                        Err(err) => {
+                            unlink_if_owned(src);
+                            let io_err: io::Error = err.into();
+                            if is_probe_unavail(&io_err) { Ok(None) } else { Err(io_err) }
+                        }
                     },
                     Err(err) if err.kind() == io::ErrorKind::Unsupported => {
                         unlink_if_owned(src);
@@ -568,7 +696,7 @@ impl Dir {
             // fallback parents (`temp_dir()`, `/tmp`). If no protected parent on
             // this filesystem can run the probe, return `Ok(false)` so fresh
             // no-clobber exports proceed while existing-file replacement fails closed.
-            if is_protected_probe_parent(&self.fd, &self_meta)
+            if is_protected_unix_parent(&self.fd, &self_meta, my_uid)
                 && let Some(supported) = run_probe_in(&self.fd)?
             {
                 return Ok(supported);
@@ -580,7 +708,7 @@ impl Dir {
                 let Ok(tmp_meta) = tmp.fd.metadata() else {
                     continue;
                 };
-                if tmp_meta.dev() != self_meta.dev() || !is_protected_probe_parent(&tmp.fd, &tmp_meta) {
+                if tmp_meta.dev() != self_meta.dev() || !is_protected_unix_parent(&tmp.fd, &tmp_meta, my_uid) {
                     continue;
                 }
                 if let Some(supported) = run_probe_in(&tmp.fd)? {
@@ -1051,7 +1179,7 @@ fn rename_no_clobber(from_dir: &File, from: &OsStr, to_dir: &File, to: &OsStr) -
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+#[cfg(unix)]
 #[allow(unsafe_code)]
 fn current_euid() -> u32 {
     unsafe extern "C" {
@@ -1059,6 +1187,32 @@ fn current_euid() -> u32 {
     }
     // SAFETY: POSIX `geteuid()` takes no pointers, cannot fail, and returns `uid_t` (`u32`).
     unsafe { geteuid() }
+}
+
+/// Only a caller-owned directory with zero group/other write bits
+/// (`(mode & 0o022) == 0`, which on Linux also forces any POSIX `ACL_MASK`
+/// write bit to zero) or a root-owned system sticky parent (`uid == 0` +
+/// sticky bit `0o1000`, e.g. `/tmp`) prevents another non-root user from
+/// unlinking or replacing our entries by name. On macOS, also verify zero
+/// extended ACL entries so an ACL cannot grant delete/write rights despite
+/// restrictive mode bits.
+#[cfg(unix)]
+fn is_protected_unix_parent(fd: &File, meta: &Metadata, my_uid: u32) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mode = meta.permissions().mode();
+    let posix_safe = (meta.uid() == 0 && (mode & 0o1000) != 0) || (meta.uid() == my_uid && (mode & 0o022) == 0);
+    if !posix_safe {
+        return false;
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        has_no_macos_acl(fd)
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let _ = fd;
+        true
+    }
 }
 
 /// Enforce owner-only permissions on a newly created open file descriptor

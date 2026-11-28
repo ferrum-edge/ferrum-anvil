@@ -259,7 +259,7 @@ pub fn export_jmx(
     let mut dataset_live_handle: Option<std::fs::File> = None;
     for (label, dest, item, no_clobber) in staged {
         let note = format!("{label} ({})", dest.display());
-        if label == "the dataset file" && !no_clobber {
+        if label == "the dataset file" && !no_clobber && dataset_reliable_id {
             let (_, ds_pin) = find_pinned("the dataset file");
             match ds_pin.backup_existing_regular_guarded(&protected) {
                 Ok(backup) => dataset_backup = backup,
