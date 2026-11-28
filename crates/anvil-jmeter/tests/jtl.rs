@@ -671,19 +671,23 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
         "expected redacted Invalid for undeclared entity in sample attribute, got {err_entity_attr:?}"
     );
 
-    // An underlying read error during XML parsing surfaces as `JtlError::Io`,
-    // not as `JtlError::Invalid("...malformed XML")`.
+    // An underlying read error during XML parsing (armed only after the second
+    // rewind to 0 so format detection completes cleanly) surfaces as
+    // `JtlError::Io`, not as `JtlError::Invalid("...malformed XML")`.
     struct FailingXmlReader {
         prefix: Vec<u8>,
         pos: usize,
+        seeks_to_zero: usize,
         fail_after: usize,
+        failed_in_xml_pass: bool,
     }
     impl std::io::Read for FailingXmlReader {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.pos >= self.fail_after {
+            if self.seeks_to_zero >= 2 && self.pos >= self.fail_after {
+                self.failed_in_xml_pass = true;
                 return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "simulated read error"));
             }
-            let end = self.fail_after.min(self.prefix.len());
+            let end = if self.seeks_to_zero >= 2 { self.fail_after.min(self.prefix.len()) } else { self.prefix.len() };
             let avail = &self.prefix[self.pos..end];
             let n = avail.len().min(buf.len());
             buf[..n].copy_from_slice(&avail[..n]);
@@ -695,7 +699,12 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
         fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
             let len = self.prefix.len() as i64;
             let next = match from {
-                std::io::SeekFrom::Start(o) => o as i64,
+                std::io::SeekFrom::Start(o) => {
+                    if o == 0 {
+                        self.seeks_to_zero += 1;
+                    }
+                    o as i64
+                }
                 std::io::SeekFrom::End(o) => len + o,
                 std::io::SeekFrom::Current(o) => self.pos as i64 + o,
             };
@@ -707,8 +716,10 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
         }
     }
     let valid_xml = r#"<?xml version="1.0" encoding="UTF-8"?><testResults version="1.2"><httpSample t="12" ts="1700000000000" s="true" lb="get" rc="200"/></testResults>"#;
-    let failing = FailingXmlReader { prefix: valid_xml.as_bytes().to_vec(), pos: 0, fail_after: 64 };
-    let err_io = anvil_jmeter::import_jtl(failing, &opts()).unwrap_err();
+    let mut failing =
+        FailingXmlReader { prefix: valid_xml.as_bytes().to_vec(), pos: 0, seeks_to_zero: 0, fail_after: 64, failed_in_xml_pass: false };
+    let err_io = anvil_jmeter::import_jtl(&mut failing, &opts()).unwrap_err();
+    assert!(failing.failed_in_xml_pass, "read failure must fire inside XML parsing after detect()");
     assert!(
         matches!(err_io, JtlError::Io(ref e) if e.kind() == std::io::ErrorKind::BrokenPipe),
         "expected JtlError::Io(BrokenPipe) for underlying XML read failure, got {err_io:?}"
