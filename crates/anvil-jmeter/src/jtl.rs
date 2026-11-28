@@ -299,13 +299,13 @@ impl<R: Read> Read for Guard<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let before = self.total;
         let mut n = self.inner.read(buf)?;
-        // `csv-core` only strips a leading UTF-8 BOM when all three bytes
-        // arrive in the first buffer, and returns EOF if only the 3 BOM bytes
-        // are present in that buffer. Top up short initial reads matching the
-        // BOM prefix to at least 4 bytes (BOM + first CSV byte) so `Guard` and
-        // `csv-core` agree even on short-reading streams.
+        // Both `csv-core` and `quick-xml` only strip a leading UTF-8 BOM when
+        // all three BOM bytes arrive in the initial buffer (and `csv-core`
+        // treats a 3-byte BOM-only read as EOF). Top up short initial reads
+        // matching the BOM prefix to at least 4 bytes for both CSV and XML so
+        // split-BOM streams parse identically to contiguous ones.
         const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
-        if self.track_csv_records && before == 0 && n > 0 && n < 4 && buf.len() >= 4 {
+        if before == 0 && n > 0 && n < 4 && buf.len() >= 4 {
             while n < 4 && buf[..n.min(3)] == BOM[..n.min(3)] {
                 match self.inner.read(&mut buf[n..4]) {
                     Ok(0) => break,
@@ -623,7 +623,14 @@ fn xml_samples<R: Read>(
                     "the file has a DOCTYPE: JMeter result files never have one, and document type definitions (and their entities) are refused".into(),
                 ));
             }
-            Event::Decl(_) | Event::Comment(_) | Event::PI(_) => {}
+            Event::Decl(_) | Event::Comment(_) => {}
+            Event::PI(pi) => {
+                let raw: &str = &pi;
+                let target = raw.split(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n')).next().unwrap_or("");
+                if target.eq_ignore_ascii_case("xml") {
+                    return Err(JtlError::Invalid(format!("{at}: reserved XML processing instruction target")));
+                }
+            }
             Event::Start(e) => {
                 depth += 1;
                 if depth > limits.max_depth {

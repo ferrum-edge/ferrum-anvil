@@ -404,124 +404,172 @@ impl Dir {
 
             let my_uid = current_euid();
             let self_meta = self.fd.metadata()?;
-            let is_entry_deletion_protected = |meta: &Metadata| -> bool {
+            // Only a caller-owned private parent (0700 or stricter, zero group/other
+            // bits) or a root-owned system sticky parent (uid 0 + sticky bit, e.g.
+            // `/tmp`) prevents another non-root user from unlinking or replacing our
+            // probe directory by name. On macOS, also verify zero extended ACLs so an
+            // ACL cannot grant delete/write rights despite restrictive mode bits.
+            let is_protected_probe_parent = |fd: &File, meta: &Metadata| -> bool {
                 let mode = meta.permissions().mode();
-                (mode & 0o1000 != 0) || (meta.uid() == my_uid && (mode & 0o022) == 0)
+                let posix_safe = (meta.uid() == 0 && (mode & 0o1000) != 0) || (meta.uid() == my_uid && (mode & 0o077) == 0);
+                if !posix_safe {
+                    return false;
+                }
+                #[cfg(target_vendor = "apple")]
+                {
+                    has_no_macos_acl(fd)
+                }
+                #[cfg(not(target_vendor = "apple"))]
+                {
+                    let _ = fd;
+                    true
+                }
             };
 
-            // Run the live `RENAME_NOREPLACE`/`RENAME_EXCL` probe under a
-            // same-filesystem parent whose entries cannot be unlinked or
-            // replaced by other writers. If `&self.fd` is itself a shared,
-            // non-sticky directory, fall back to the OS temp directory when it
-            // sits on the same filesystem and is entry-deletion protected;
-            // otherwise fail closed (`Ok(false)`) rather than probing inside an
-            // unprotected shared folder.
-            let same_fs_temp: Option<Dir> = if is_entry_deletion_protected(&self_meta) {
-                None
-            } else {
-                match std::fs::canonicalize(std::env::temp_dir()).ok().and_then(|p| Dir::open(&p).ok().flatten()) {
-                    Some(tmp) => match tmp.fd.metadata() {
-                        Ok(tmp_meta) if tmp_meta.dev() == self_meta.dev() && is_entry_deletion_protected(&tmp_meta) => Some(tmp),
-                        _ => return Ok(false),
-                    },
-                    None => return Ok(false),
+            let run_probe_in = |probe_parent: &File| -> io::Result<Option<bool>> {
+                let probe_dir = OsString::from(format!(".anvil-probe-{}", uuid::Uuid::new_v4().simple()));
+                match rustix::fs::mkdirat(probe_parent, &probe_dir, Mode::from_raw_mode(0o700)) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        let io_err: io::Error = e.into();
+                        if matches!(io_err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) {
+                            return Ok(None);
+                        }
+                        return Err(io_err);
+                    }
                 }
-            };
-            let probe_parent: &File = same_fs_temp.as_ref().map_or(&self.fd, |d| &d.fd);
-
-            let probe_dir = OsString::from(format!(".anvil-probe-{}", uuid::Uuid::new_v4().simple()));
-            rustix::fs::mkdirat(probe_parent, &probe_dir, Mode::from_raw_mode(0o700))?;
-            let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let probe_fd = File::from(rustix::fs::openat(probe_parent, &probe_dir, dir_flags, Mode::empty())?);
-            // Verify ownership BEFORE mutating permissions/ACLs or cleaning up
-            // so we can never chmod, clear ACLs on, or remove another writer's
-            // directory.
-            let dir_meta = probe_fd.metadata()?;
-            if dir_meta.uid() != my_uid {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "cannot verify ownership of private rename-probe scratch directory",
-                ));
-            }
-            let probe_dir_id = file_id(&probe_fd, &dir_meta)?;
-            let cleanup_dir = |fd: File| {
-                let same_dir = matches!(
-                    statat(probe_parent, &probe_dir, AtFlags::SYMLINK_NOFOLLOW),
-                    Ok(st)
-                        if FileType::from_raw_mode(st.st_mode) == FileType::Directory
-                            && ({
-                                #[allow(clippy::unnecessary_cast)]
-                                let id: FileId = (st.st_dev as u64, st.st_ino as u64);
-                                id == probe_dir_id
-                            })
-                );
-                drop(fd);
-                if same_dir {
-                    let _ = rustix::fs::unlinkat(probe_parent, &probe_dir, AtFlags::REMOVEDIR);
+                let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                let probe_fd = match rustix::fs::openat(probe_parent, &probe_dir, dir_flags, Mode::empty()) {
+                    Ok(fd) => File::from(fd),
+                    Err(e) => {
+                        let io_err: io::Error = e.into();
+                        if io_err.kind() == io::ErrorKind::PermissionDenied {
+                            return Ok(None);
+                        }
+                        return Err(io_err);
+                    }
+                };
+                // Verify ownership BEFORE mutating permissions/ACLs or cleaning up
+                // so we can never chmod, clear ACLs on, or remove another writer's
+                // directory.
+                let dir_meta = probe_fd.metadata()?;
+                if dir_meta.uid() != my_uid {
+                    return Ok(None);
                 }
-            };
-            if let Err(err) = enforce_owner_only_mode(&probe_fd, 0o700) {
-                cleanup_dir(probe_fd);
-                return Err(err);
-            }
-            let src = OsStr::new("src");
-            let dst = OsStr::new("dst");
-            let file_flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let file = match rustix::fs::openat(&probe_fd, src, file_flags, Mode::from_raw_mode(0o600)) {
-                Ok(fd) => File::from(fd),
-                Err(err) => {
+                let probe_dir_id = file_id(&probe_fd, &dir_meta)?;
+                let cleanup_dir = |fd: File| {
+                    let same_dir = matches!(
+                        statat(probe_parent, &probe_dir, AtFlags::SYMLINK_NOFOLLOW),
+                        Ok(st)
+                            if FileType::from_raw_mode(st.st_mode) == FileType::Directory
+                                && ({
+                                    #[allow(clippy::unnecessary_cast)]
+                                    let id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                                    id == probe_dir_id
+                                })
+                    );
+                    drop(fd);
+                    if same_dir {
+                        let _ = rustix::fs::unlinkat(probe_parent, &probe_dir, AtFlags::REMOVEDIR);
+                    }
+                };
+                if let Err(err) = enforce_owner_only_mode(&probe_fd, 0o700) {
                     cleanup_dir(probe_fd);
-                    return Err(err.into());
-                }
-            };
-            let src_id = match file.metadata().and_then(|m| file_id(&file, &m)) {
-                Ok(id) => id,
-                Err(err) => {
-                    drop(file);
-                    cleanup_dir(probe_fd);
+                    if err.kind() == io::ErrorKind::PermissionDenied {
+                        return Ok(None);
+                    }
                     return Err(err);
                 }
-            };
-            // Keep `file` open across the rename and cleanup identity check so
-            // `src_id` cannot be recycled and cleanup unlinks only our entry.
-            let unlink_if_owned = |name: &OsStr| {
-                if let Ok(st) = statat(&probe_fd, name, AtFlags::SYMLINK_NOFOLLOW)
-                    && FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
-                {
-                    #[allow(clippy::unnecessary_cast)]
-                    let id: FileId = (st.st_dev as u64, st.st_ino as u64);
-                    if id == src_id {
-                        let _ = rustix::fs::unlinkat(&probe_fd, name, AtFlags::empty());
+                let src = OsStr::new("src");
+                let dst = OsStr::new("dst");
+                let file_flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                let file = match rustix::fs::openat(&probe_fd, src, file_flags, Mode::from_raw_mode(0o600)) {
+                    Ok(fd) => File::from(fd),
+                    Err(err) => {
+                        cleanup_dir(probe_fd);
+                        let io_err: io::Error = err.into();
+                        if matches!(io_err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) {
+                            return Ok(None);
+                        }
+                        return Err(io_err);
                     }
-                }
-            };
-            let res = match rename_no_clobber_atomic(&probe_fd, src, &probe_fd, dst) {
-                Ok(()) => match statat(&probe_fd, dst, AtFlags::SYMLINK_NOFOLLOW) {
-                    Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
+                };
+                let src_id = match file.metadata().and_then(|m| file_id(&file, &m)) {
+                    Ok(id) => id,
+                    Err(err) => {
+                        drop(file);
+                        cleanup_dir(probe_fd);
+                        return Err(err);
+                    }
+                };
+                // Keep `file` open across the rename and cleanup identity check so
+                // `src_id` cannot be recycled and cleanup unlinks only our entry.
+                let unlink_if_owned = |name: &OsStr| {
+                    if let Ok(st) = statat(&probe_fd, name, AtFlags::SYMLINK_NOFOLLOW)
+                        && FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
+                    {
                         #[allow(clippy::unnecessary_cast)]
-                        let dst_id: FileId = (st.st_dev as u64, st.st_ino as u64);
-                        if dst_id == src_id {
-                            let _ = rustix::fs::unlinkat(&probe_fd, dst, AtFlags::empty());
-                            Ok(true)
-                        } else {
-                            Ok(false)
+                        let id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                        if id == src_id {
+                            let _ = rustix::fs::unlinkat(&probe_fd, name, AtFlags::empty());
                         }
                     }
-                    Ok(_) => Ok(false),
-                    Err(err) => Err(err.into()),
-                },
-                Err(err) if err.kind() == io::ErrorKind::Unsupported => {
-                    unlink_if_owned(src);
-                    Ok(false)
-                }
-                Err(err) => {
-                    unlink_if_owned(src);
-                    Err(err)
-                }
+                };
+                let res = match rename_no_clobber_atomic(&probe_fd, src, &probe_fd, dst) {
+                    Ok(()) => match statat(&probe_fd, dst, AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
+                            #[allow(clippy::unnecessary_cast)]
+                            let dst_id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                            if dst_id == src_id {
+                                let _ = rustix::fs::unlinkat(&probe_fd, dst, AtFlags::empty());
+                                Ok(Some(true))
+                            } else {
+                                Ok(Some(false))
+                            }
+                        }
+                        Ok(_) => Ok(Some(false)),
+                        Err(err) => Err(err.into()),
+                    },
+                    Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+                        unlink_if_owned(src);
+                        Ok(Some(false))
+                    }
+                    Err(err) => {
+                        unlink_if_owned(src);
+                        Err(err)
+                    }
+                };
+                drop(file);
+                cleanup_dir(probe_fd);
+                res
             };
-            drop(file);
-            cleanup_dir(probe_fd);
-            res
+
+            // Try `&self.fd` first when it is itself a verified protected parent;
+            // otherwise (or if subdirectory creation is denied there, e.g. by a
+            // macOS ACL allowing file creation only), try verified same-filesystem
+            // fallback parents (`temp_dir()`, `/tmp`). If no protected parent on
+            // this filesystem can run the probe, return `Ok(false)` so fresh
+            // no-clobber exports proceed while existing-file replacement fails closed.
+            if is_protected_probe_parent(&self.fd, &self_meta)
+                && let Some(supported) = run_probe_in(&self.fd)?
+            {
+                return Ok(supported);
+            }
+            for candidate in [std::env::temp_dir(), std::path::PathBuf::from("/tmp")] {
+                let Some(tmp) = std::fs::canonicalize(&candidate).ok().and_then(|p| Dir::open(&p).ok().flatten()) else {
+                    continue;
+                };
+                let Ok(tmp_meta) = tmp.fd.metadata() else {
+                    continue;
+                };
+                if tmp_meta.dev() != self_meta.dev() || !is_protected_probe_parent(&tmp.fd, &tmp_meta) {
+                    continue;
+                }
+                if let Some(supported) = run_probe_in(&tmp.fd)? {
+                    return Ok(supported);
+                }
+            }
+            Ok(false)
         }
     }
 
@@ -1086,6 +1134,41 @@ fn clear_and_verify_macos_acl(file: &File) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "cannot clear inherited ACL on owner-only file"));
     }
     Ok(())
+}
+
+/// Return `true` only when `file` is confirmed to carry zero extended macOS
+/// ACL entries (or when extended ACLs are unsupported on the filesystem).
+/// Fails closed (`false`) if an ACL is present or cannot be inspected.
+#[cfg(target_vendor = "apple")]
+#[allow(unsafe_code)]
+fn has_no_macos_acl(file: &File) -> bool {
+    use std::ffi::{c_int, c_void};
+    use std::os::fd::AsRawFd;
+
+    const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+    const ACL_FIRST_ENTRY: c_int = 0;
+    const ENOENT: i32 = 2;
+    const ENOTSUP: i32 = 45;
+
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: c_int, acl_type: c_int) -> *mut c_void;
+        fn acl_get_entry(acl: *mut c_void, entry_id: c_int, entry_p: *mut *mut c_void) -> c_int;
+        fn acl_free(obj_p: *mut c_void) -> c_int;
+    }
+
+    // SAFETY: `file` is an open descriptor; a non-NULL `acl` is freed below.
+    let current = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
+    if current.is_null() {
+        let err = io::Error::last_os_error();
+        return matches!(err.raw_os_error(), Some(ENOENT | ENOTSUP));
+    }
+    let mut entry: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `current` is a valid `acl_t` returned by `acl_get_fd_np`.
+    let has_entry = unsafe { acl_get_entry(current, ACL_FIRST_ENTRY, &mut entry) == 0 };
+    unsafe {
+        acl_free(current);
+    }
+    !has_entry
 }
 
 /// The file just opened without following a link, if it is a regular file;

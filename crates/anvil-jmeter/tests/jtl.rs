@@ -537,19 +537,37 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
     assert!(err_mut.contains("changed while it was imported"), "{err_mut}");
 
     // Trailing or leading CDATA, character/entity references outside
-    // `<testResults>`, a second XML declaration after `</testResults>`, and
-    // non-XML Unicode whitespace (U+00A0) between samples are all rejected.
+    // `<testResults>`, a second XML declaration (or mixed-case `<?XML ...?>`
+    // PI) after `</testResults>`, and non-XML Unicode whitespace (U+00A0)
+    // between samples are all rejected.
     let sample = format!(r#"<httpSample t="5" ts="{T0}" s="true" lb="a" rc="200" rm="OK" tn="t" dt="text" by="1" sby="1" ng="1" na="1"/>"#);
-    for bad_xml in [
-        format!(r#"<testResults version="1.2">{sample}</testResults><![CDATA[trailing]]>"#),
-        format!(r#"<![CDATA[leading]]><testResults version="1.2">{sample}</testResults>"#),
-        format!(r#"<testResults version="1.2">{sample}</testResults>&#65;"#),
-        format!(r#"<testResults version="1.2">{sample}</testResults>&amp;"#),
-        format!(r#"<testResults version="1.2">{sample}<![CDATA[stray]]></testResults>"#),
-        format!(r#"<?xml version="1.0"?><testResults version="1.2">{sample}</testResults><?xml version="1.0"?>"#),
-        format!(r#"<testResults version="1.2">{sample}\u{{00A0}}{sample}</testResults>"#),
+    for (bad_xml, expected_substr) in [
+        (format!(r#"<testResults version="1.2">{sample}</testResults><![CDATA[trailing]]>"#), "CDATA outside"),
+        (format!(r#"<![CDATA[leading]]><testResults version="1.2">{sample}</testResults>"#), "CDATA outside"),
+        (format!(r#"<testResults version="1.2">{sample}</testResults>&#65;"#), "character reference outside"),
+        (format!(r#"<testResults version="1.2">{sample}</testResults>&amp;"#), "character reference outside"),
+        (format!(r#"<testResults version="1.2">{sample}<![CDATA[stray]]></testResults>"#), "text outside the samples"),
+        (
+            format!(r#"<?xml version="1.0"?><testResults version="1.2">{sample}</testResults><?xml version="1.0"?>"#),
+            "XML declaration is only allowed at the start",
+        ),
+        (
+            format!(r#"<?xml version="1.0"?><testResults version="1.2">{sample}</testResults><?XML version="1.0"?>"#),
+            "reserved XML processing instruction",
+        ),
+        (format!("<testResults version=\"1.2\">{sample}\u{00A0}{sample}</testResults>"), "text outside the samples"),
     ] {
         let err = anvil_jmeter::import_jtl(Cursor::new(bad_xml.as_bytes()), &opts()).unwrap_err();
-        assert!(matches!(err, JtlError::Invalid(_)), "expected Invalid for {bad_xml:?}, got {err:?}");
+        let msg = err.to_string();
+        assert!(matches!(err, JtlError::Invalid(_)) && msg.contains(expected_substr), "for {bad_xml:?} got {msg:?}");
     }
+
+    // Split-BOM short-reading XML stream also succeeds via Guard's BOM top-up.
+    let mut xml_bom_bytes = vec![0xEF, 0xBB, 0xBF];
+    xml_bom_bytes.extend_from_slice(format!(r#"<testResults version="1.2">{sample}</testResults>"#).as_bytes());
+    let mut xml_bom_reader =
+        BomInterruptedReader { data: xml_bom_bytes, pos: 0, seeks_to_zero: 0, interrupted_detect: false, interrupted_guard_bom: false };
+    let r_xml_bom = anvil_jmeter::import_jtl(&mut xml_bom_reader, &opts()).unwrap();
+    assert_eq!(r_xml_bom.requests.started, 1);
+    assert!(xml_bom_reader.interrupted_guard_bom, "must exercise EINTR retry inside Guard::read BOM top-up for XML");
 }
