@@ -890,7 +890,18 @@ impl FileGrants {
             ds_pending_meta = tmp.take_pending_metadata();
             published.push((PublishedRole::Dataset, display_name(Some(sibling))));
             protected.push(staged_id);
-            match plan_folder.entry_identity(sibling) {
+            let identity_res = {
+                let mut attempt = 0;
+                loop {
+                    match plan_folder.entry_identity(sibling) {
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted && attempt < 3 => {
+                            attempt += 1;
+                        }
+                        res => break res,
+                    }
+                }
+            };
+            match identity_res {
                 Ok(Some((false, Some(pub_id)))) => {
                     let live_matches =
                         ds_live.as_ref().and_then(|h| h.metadata().and_then(|m| file_id(h, &m)).ok()).is_some_and(|lid| lid == pub_id);
@@ -923,16 +934,67 @@ impl FileGrants {
                     )));
                 }
                 Err(err) => {
-                    drop(ds_live);
                     cleanup_remaining(jmx_t.as_ref(), None, None);
-                    let mut recovery = ds_backup
-                        .take()
-                        .map(|b| format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))))
-                        .unwrap_or_default();
-                    if let Some(meta) = ds_pending_meta.take()
-                        && let Err(merr) = plan_folder.finalize_metadata(meta)
-                    {
-                        recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                    let mut recovery = String::new();
+                    if let Some(live_handle) = ds_live {
+                        match plan_folder.rollback_owned(sibling, live_handle, ds_backup.take()) {
+                            #[cfg(any(unix, windows))]
+                            crate::no_follow::RollbackOutcome::Restored { quarantine_left } => {
+                                published.retain(|(role, _)| *role != PublishedRole::Dataset);
+                                if let Some((q_name, q_err)) = quarantine_left {
+                                    recovery.push_str(&format!(
+                                        "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                        display_name(Some(&q_name))
+                                    ));
+                                }
+                            }
+                            crate::no_follow::RollbackOutcome::Skipped { backup_name, quarantine_left } => {
+                                if let Some(name) = backup_name {
+                                    recovery.push_str(&format!(
+                                        "; rollback was skipped, previous dataset backup preserved at {}",
+                                        display_name(Some(&name))
+                                    ));
+                                }
+                                if let Some((q_name, q_err)) = quarantine_left {
+                                    recovery.push_str(&format!(
+                                        "; concurrent dataset entry could not be returned from quarantine ({q_err}), preserved at {}",
+                                        display_name(Some(&q_name))
+                                    ));
+                                }
+                                if let Some(meta) = ds_pending_meta.take()
+                                    && let Err(merr) = plan_folder.finalize_metadata(meta)
+                                {
+                                    recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                                }
+                            }
+                            #[cfg(any(unix, windows))]
+                            crate::no_follow::RollbackOutcome::Failed { backup_name, err: restore_err, quarantine_left } => {
+                                recovery.push_str(&format!(
+                                    "; dataset rollback failed ({restore_err}), previous dataset backup preserved at {}",
+                                    display_name(Some(&backup_name))
+                                ));
+                                if let Some((q_name, q_err)) = quarantine_left {
+                                    recovery.push_str(&format!(
+                                        "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                        display_name(Some(&q_name))
+                                    ));
+                                }
+                            }
+                        }
+                    } else {
+                        if let Some(b) = ds_backup.take() {
+                            recovery.push_str(&format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))));
+                        }
+                        if let Some(meta) = ds_pending_meta.take()
+                            && let Err(merr) = plan_folder.finalize_metadata(meta)
+                        {
+                            recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                        }
+                    }
+                    if published.is_empty() {
+                        return Err(GrantError::Io(format!(
+                            "cannot verify published dataset file identity: {err} (nothing was written{recovery})"
+                        )));
                     }
                     return Err(GrantError::Io(format!(
                         "cannot verify published dataset file identity: {err} (already written: {}; the remaining files were not written{recovery})",
@@ -1842,10 +1904,38 @@ impl Drop for StagedPinnedOutput<'_> {
 /// Error returned by [`StagedPinnedOutput::publish_guarded`], indicating
 /// whether the staged file already landed at the destination before a
 /// post-publish verification step failed.
-#[derive(Debug)]
 pub struct PublishError {
     pub published: bool,
     pub source: std::io::Error,
+    live_handle: Option<File>,
+    pending_meta: Option<PendingOutputMetadata>,
+}
+
+impl std::fmt::Debug for PublishError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PublishError")
+            .field("published", &self.published)
+            .field("source", &self.source)
+            .field("has_live_handle", &self.live_handle.is_some())
+            .field("has_pending_meta", &self.pending_meta.is_some())
+            .finish()
+    }
+}
+
+impl PublishError {
+    /// Take the retained live file handle when post-publish verification failed
+    /// after the staged file already landed, so callers can attempt guarded
+    /// rollback via [`PinnedOutput::rollback_owned`].
+    pub fn take_live_handle(&mut self) -> Option<File> {
+        self.live_handle.take()
+    }
+
+    /// Take any deferred non-secret mode/ACL metadata retained after a
+    /// post-publish verification failure so callers can settle permissions if
+    /// the published file remains in place.
+    pub fn take_pending_metadata(&mut self) -> Option<PendingOutputMetadata> {
+        self.pending_meta.take()
+    }
 }
 
 impl std::fmt::Display for PublishError {
@@ -1873,10 +1963,29 @@ impl StagedPinnedOutput<'_> {
     /// lookup error other than `NotFound` fails closed without publishing.
     pub fn publish_guarded(self, no_clobber: bool, protected: &[PinnedFileId]) -> Result<PinnedFileId, PublishError> {
         let output = self.output;
-        let (id, live, pending_meta) = self.publish_guarded_owned(no_clobber, protected)?;
+        let (id, live, pending_meta) = match self.publish_guarded_owned(no_clobber, protected) {
+            Ok(ok) => ok,
+            Err(mut err) => {
+                drop(err.take_live_handle());
+                if let Some(meta) = err.take_pending_metadata()
+                    && let Err(merr) = output.finalize_metadata(meta)
+                {
+                    err.source = std::io::Error::new(
+                        err.source.kind(),
+                        format!("{}; additionally failed to apply final permissions/ACL: {merr}", err.source),
+                    );
+                }
+                return Err(err);
+            }
+        };
         drop(live);
         if let Some(meta) = pending_meta {
-            output.finalize_metadata(meta).map_err(|source| PublishError { published: true, source })?;
+            output.finalize_metadata(meta).map_err(|source| PublishError {
+                published: true,
+                source,
+                live_handle: None,
+                pending_meta: None,
+            })?;
         }
         Ok(id)
     }
@@ -1891,7 +2000,7 @@ impl StagedPinnedOutput<'_> {
         no_clobber: bool,
         protected: &[PinnedFileId],
     ) -> Result<(PinnedFileId, Option<File>, Option<PendingOutputMetadata>), PublishError> {
-        let pre = |source| PublishError { published: false, source };
+        let pre = |source| PublishError { published: false, source, live_handle: None, pending_meta: None };
         if self.output.dir.entry_aliases_export_lock(&self.output.name).map_err(pre)? {
             return Err(pre(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1930,22 +2039,22 @@ impl StagedPinnedOutput<'_> {
         let live_handle = self.live_handle.take();
         // Re-read the published entry's file identity so filesystems where
         // rename changes FileId (e.g. FAT32/exFAT) still protect the published
-        // sibling from subsequent aliasing writes; fail closed if identity
-        // verification fails rather than falling back to a potentially stale ID,
-        // while still settling any deferred mode/ACL metadata through the
-        // retained descriptor and reporting any finalization error as well.
-        let finalize_on_post_err = |output: &PinnedOutput, pending: Option<PendingOutputMetadata>, err: std::io::Error| -> PublishError {
-            if let Some(meta) = pending
-                && let Err(merr) = output.finalize_metadata(meta)
-            {
-                return PublishError {
-                    published: true,
-                    source: std::io::Error::new(err.kind(), format!("{err}; additionally failed to apply final permissions/ACL: {merr}")),
-                };
+        // sibling from subsequent aliasing writes; retry transient EINTR and,
+        // on failure, return the retained live handle and deferred metadata so
+        // multi-file callers can attempt guarded rollback BEFORE finalizing
+        // permissions/ACLs.
+        let identity_res = {
+            let mut attempt = 0;
+            loop {
+                match self.output.dir.entry_identity(&self.output.name) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted && attempt < 3 => {
+                        attempt += 1;
+                    }
+                    res => break res,
+                }
             }
-            PublishError { published: true, source: err }
         };
-        match self.output.dir.entry_identity(&self.output.name) {
+        match identity_res {
             Ok(Some((false, Some(id)))) => {
                 let verified_live = live_handle.and_then(|h| {
                     let lid = h.metadata().and_then(|m| file_id(&h, &m)).ok()?;
@@ -1953,8 +2062,13 @@ impl StagedPinnedOutput<'_> {
                 });
                 Ok((PinnedFileId(id), verified_live, pending_meta))
             }
-            Ok(_) => Err(finalize_on_post_err(self.output, pending_meta, std::io::Error::other("cannot verify published file identity"))),
-            Err(err) => Err(finalize_on_post_err(self.output, pending_meta, err)),
+            Ok(_) => Err(PublishError {
+                published: true,
+                source: std::io::Error::other("cannot verify published file identity"),
+                live_handle: None,
+                pending_meta,
+            }),
+            Err(err) => Err(PublishError { published: true, source: err, live_handle, pending_meta }),
         }
     }
 }

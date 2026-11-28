@@ -1514,9 +1514,73 @@ fn translate_step(
             "the body uses stored or linked files; the export writes no attachment out of Anvil's encrypted storage",
         )),
     }
+    let resolver = Resolver::new(step_layers(t, pos, ctx, per_run), None);
+    let mut basic_user: Option<(String, bool)> = None;
     let (_, auth) = ctx.effective_auth();
     match &auth {
-        AuthConfig::None | AuthConfig::Inherit | AuthConfig::Basic { .. } | AuthConfig::Bearer { .. } | AuthConfig::ApiKey { .. } => {}
+        AuthConfig::None | AuthConfig::Inherit | AuthConfig::Bearer { .. } | AuthConfig::ApiKey { .. } => {}
+        AuthConfig::Basic { username, .. } => {
+            let user = match resolver.resolve(&mask_helpers(username, &mut t.markers), "auth.username") {
+                Ok(u) => u,
+                Err(f) => {
+                    rs.push(reason(rq, "does_not_prepare", f.message));
+                    String::new()
+                }
+            };
+            // Validate all locally verifiable Basic username fragments (literals,
+            // dataset cells, and runtime substitution safety) before any early
+            // step return so Basic auth refusals are reported alongside other
+            // step refusals (e.g. proxy or body refusals); defer only
+            // secret-backed username checks to post-resolution validation.
+            let mut has_colon = false;
+            let mut non_ascii = false;
+            let mut unverifiable = false;
+            let mut has_secret_mark = false;
+            for part in t.markers.split(&user) {
+                match part {
+                    Part::Lit(lit) => {
+                        has_colon |= lit.contains(':');
+                        non_ascii |= !lit.is_ascii();
+                    }
+                    Part::Mark(mi) => match &t.markers.list[mi] {
+                        Mark::Vu => {}
+                        Mark::Var(v) if v == ITERATION_VAR => {}
+                        Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {
+                        }
+                        Mark::Var(v) | Mark::SensitiveVar(v) if v.starts_with("anvil_ds_") => {
+                            if let Some(col_idx) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
+                                && let Some(ds) = t.input.job.dataset.as_ref()
+                            {
+                                for cell in ds.rows.iter().filter_map(|row| row.get(col_idx).and_then(|c| c.as_deref())) {
+                                    has_colon |= cell.contains(':');
+                                    non_ascii |= !cell.is_ascii();
+                                }
+                            }
+                        }
+                        Mark::Secret(_) => has_secret_mark = true,
+                        _ => unverifiable = true,
+                    },
+                }
+            }
+            if has_colon {
+                rs.push(reason(rq, "auth", "the Basic auth user name contains ':', which Anvil refuses on every send"));
+            }
+            if non_ascii {
+                rs.push(reason(
+                    rq,
+                    "auth",
+                    "the Basic auth user name is not ASCII; JMeter's HttpClient encodes Basic credentials as ASCII",
+                ));
+            }
+            if unverifiable {
+                rs.push(reason(
+                    rq,
+                    "auth",
+                    "the Basic auth user name substitutes a runtime value whose colon-free ASCII validity cannot be established at export",
+                ));
+            }
+            basic_user = Some((user, has_secret_mark));
+        }
         other => rs.push(reason(
             rq,
             "auth",
@@ -1530,7 +1594,6 @@ fn translate_step(
         return Err(rs);
     }
 
-    let resolver = Resolver::new(step_layers(t, pos, ctx, per_run), None);
     // The step's own fields, with dynamic helpers masked and credential
     // fields with literal material replaced by property markers.
     let mut spec = ctx.spec.clone();
@@ -1876,65 +1939,8 @@ fn translate_step(
     let mut encoded_query_value = false;
     let mut auth_header_override: Option<(String, Option<String>)> = None;
     match &auth {
-        AuthConfig::Basic { username, password } => {
-            let user = match resolver.resolve(&mask_helpers(username, &mut t.markers), "auth.username") {
-                Ok(u) => u,
-                Err(f) => {
-                    rs.push(reason(rq, "does_not_prepare", f.message));
-                    String::new()
-                }
-            };
-            // Validate all locally verifiable Basic username fragments (literals,
-            // dataset cells, and runtime substitution safety) immediately so
-            // they are reported alongside any other step refusals; defer only
-            // secret-backed username checks to post-resolution validation.
-            let mut has_colon = false;
-            let mut non_ascii = false;
-            let mut unverifiable = false;
-            let mut has_secret_mark = false;
-            for part in t.markers.split(&user) {
-                match part {
-                    Part::Lit(lit) => {
-                        has_colon |= lit.contains(':');
-                        non_ascii |= !lit.is_ascii();
-                    }
-                    Part::Mark(mi) => match &t.markers.list[mi] {
-                        Mark::Vu => {}
-                        Mark::Var(v) if v == ITERATION_VAR => {}
-                        Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {
-                        }
-                        Mark::Var(v) | Mark::SensitiveVar(v) if v.starts_with("anvil_ds_") => {
-                            if let Some(col_idx) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
-                                && let Some(ds) = t.input.job.dataset.as_ref()
-                            {
-                                for cell in ds.rows.iter().filter_map(|row| row.get(col_idx).and_then(|c| c.as_deref())) {
-                                    has_colon |= cell.contains(':');
-                                    non_ascii |= !cell.is_ascii();
-                                }
-                            }
-                        }
-                        Mark::Secret(_) => has_secret_mark = true,
-                        _ => unverifiable = true,
-                    },
-                }
-            }
-            if has_colon {
-                rs.push(reason(rq, "auth", "the Basic auth user name contains ':', which Anvil refuses on every send"));
-            }
-            if non_ascii {
-                rs.push(reason(
-                    rq,
-                    "auth",
-                    "the Basic auth user name is not ASCII; JMeter's HttpClient encodes Basic credentials as ASCII",
-                ));
-            }
-            if unverifiable {
-                rs.push(reason(
-                    rq,
-                    "auth",
-                    "the Basic auth user name substitutes a runtime value whose colon-free ASCII validity cannot be established at export",
-                ));
-            }
+        AuthConfig::Basic { password, .. } => {
+            let (user, has_secret_mark) = basic_user.take().unwrap_or_default();
             if has_secret_mark {
                 t.basic_user_checks.push((name.to_string(), user.clone()));
             }
@@ -2696,7 +2702,7 @@ fn thread_groups(t: &mut Translator<'_>) -> Vec<Group> {
             if *think_time_ms > 0 {
                 t.map("think time", "Flow Control Action (pause) at the end of each iteration");
             }
-            t.note("End of schedule: Anvil lets in-flight iterations finish for up to 5 s and then cancels them; JMeter's scheduler stops each thread at its end time.");
+            t.note("End of schedule: Anvil lets in-flight iterations finish for up to 5 s and then cancels them; JMeter's scheduler checks the end time after each sampler completes rather than cancelling mid-request, so a slow in-flight response can extend past Anvil's 5 s drain window.");
             groups
         }
         Workload::Iterations { iterations, concurrency } => {

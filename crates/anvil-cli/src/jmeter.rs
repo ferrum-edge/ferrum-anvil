@@ -435,23 +435,86 @@ pub fn export_jmx(
                     }
                 }
             }
-            Err(err) => {
+            Err(mut err) => {
                 let mut recovery = String::new();
                 if err.published {
                     if label == "the dataset file" {
                         if let Some(backup) = dataset_backup.as_mut() {
                             backup.mark_replaced();
                         }
-                        // Post-publish identity verification failed, so ownership
-                        // cannot be established; preserve any backup instead of
-                        // modifying the dataset entry.
-                        if let Some(backup) = dataset_backup.take()
-                            && let Some(name) = backup.preserve()
-                        {
-                            let backup_path = dest.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
-                            recovery = format!("; previous dataset backup preserved at {}", backup_path.display());
+                        let mut ds_pending = err.take_pending_metadata();
+                        let (ds_path, ds_pin) = find_pinned("the dataset file");
+                        if let Some(live_handle) = err.take_live_handle() {
+                            match ds_pin.rollback_owned(live_handle, dataset_backup.take()) {
+                                anvil_app::file_grants::PinnedRollback::Restored { quarantine_left } => {
+                                    if let Some((q_name, q_err)) = quarantine_left {
+                                        let q_path = ds_path.parent().map(|p| p.join(&q_name)).unwrap_or_else(|| PathBuf::from(&q_name));
+                                        recovery.push_str(&format!(
+                                            "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                            q_path.display()
+                                        ));
+                                    }
+                                }
+                                anvil_app::file_grants::PinnedRollback::Skipped { backup_name, quarantine_left } => {
+                                    published.push(note);
+                                    if let Some(name) = backup_name {
+                                        let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
+                                        recovery.push_str(&format!(
+                                            "; rollback was skipped, previous dataset backup preserved at {}",
+                                            backup_path.display()
+                                        ));
+                                    }
+                                    if let Some((q_name, q_err)) = quarantine_left {
+                                        let q_path = ds_path.parent().map(|p| p.join(&q_name)).unwrap_or_else(|| PathBuf::from(&q_name));
+                                        recovery.push_str(&format!(
+                                            "; concurrent dataset entry could not be returned from quarantine ({q_err}), preserved at {}",
+                                            q_path.display()
+                                        ));
+                                    }
+                                    if let Some(meta) = ds_pending.take()
+                                        && let Err(merr) = ds_pin.finalize_metadata(meta)
+                                    {
+                                        recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                                    }
+                                }
+                                anvil_app::file_grants::PinnedRollback::Failed { backup_name, err: restore_err, quarantine_left } => {
+                                    published.push(note);
+                                    let backup_path =
+                                        ds_path.parent().map(|p| p.join(&backup_name)).unwrap_or_else(|| PathBuf::from(&backup_name));
+                                    recovery = format!(
+                                        "; dataset rollback failed ({restore_err}), previous dataset backup preserved at {}",
+                                        backup_path.display()
+                                    );
+                                    if let Some((q_name, q_err)) = quarantine_left {
+                                        let q_path = ds_path.parent().map(|p| p.join(&q_name)).unwrap_or_else(|| PathBuf::from(&q_name));
+                                        recovery.push_str(&format!(
+                                            "; quarantined dataset copy could not be removed ({q_err}), left at {}",
+                                            q_path.display()
+                                        ));
+                                    }
+                                }
+                            }
+                        } else {
+                            published.push(note);
+                            // Post-publish identity verification could not
+                            // establish ownership (missing or symlinked entry);
+                            // preserve any backup instead of modifying the
+                            // dataset entry and finalize deferred metadata on
+                            // our retained descriptor.
+                            if let Some(backup) = dataset_backup.take()
+                                && let Some(name) = backup.preserve()
+                            {
+                                let backup_path = dest.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
+                                recovery = format!("; previous dataset backup preserved at {}", backup_path.display());
+                            }
+                            if let Some(meta) = ds_pending.take()
+                                && let Err(merr) = ds_pin.finalize_metadata(meta)
+                            {
+                                recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                            }
                         }
                     } else if label == "--out" {
+                        published.push(note);
                         if let Some(backup) = dataset_backup.take()
                             && let Err((name, berr)) = backup.discard()
                         {
@@ -472,8 +535,17 @@ pub fn export_jmx(
                                 ));
                             }
                         }
+                        drop(err.take_live_handle());
+                        if let Some(meta) = err.take_pending_metadata() {
+                            let (_, out_pin) = find_pinned("--out");
+                            if let Err(merr) = out_pin.finalize_metadata(meta) {
+                                recovery
+                                    .push_str(&format!("; could not apply final permissions/ACL to --out ({}): {merr}", dest.display()));
+                            }
+                        }
+                    } else {
+                        published.push(note);
                     }
-                    published.push(note);
                 } else if label == "--out"
                     && let Some(ds_note) = dataset_published_note.take()
                 {

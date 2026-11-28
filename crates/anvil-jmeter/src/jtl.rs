@@ -46,8 +46,11 @@ const MAX_ELAPSED_MS: u64 = 86_400_000;
 const MAX_TIMELINE_BUCKETS: u64 = 3_600;
 const MAX_FIELD_CHARS: usize = 1_024;
 const MAX_SAMPLE_ATTRIBUTES: usize = 64;
-/// Text kept from one captured element (assertion name, URL).
+/// Text kept from one captured non-URL element (assertion name, failure flag).
 const MAX_CAPTURE_BYTES: usize = 8 * 1024;
+/// Maximum length of a captured XML `<java.net.URL>` element before refusing
+/// the record rather than silently truncating and parsing a cut URL.
+const MAX_URL_BYTES: usize = 64 * 1024;
 
 /// Bounds on what one import reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -554,9 +557,10 @@ fn xml_samples<R: Read>(
     // Inside the current sample: an assertion result (name, failed), a
     // field being read, and the depth of a skipped sub-result subtree.
     let mut assertion: Option<(String, bool)> = None;
-    // `(field, captured_text, truncated)`
-    let mut field: Option<(Field, String, bool)> = None;
+    // `(field, captured_text)`
+    let mut field: Option<(Field, String)> = None;
     let mut sub_depth: Option<usize> = None;
+    let url_limit = (MAX_URL_BYTES as u64).min(limits.max_record_bytes) as usize;
 
     fn attrs(e: &BytesStart<'_>, at: &str) -> Result<Sample, JtlError> {
         let mut s = Sample::default();
@@ -689,15 +693,13 @@ fn xml_samples<R: Read>(
                     if depth == d {
                         sub_depth = None;
                     }
-                } else if let Some((which, text, truncated)) = field.take() {
+                } else if let Some((which, text)) = field.take() {
                     match (which, assertion.as_mut(), current.as_mut()) {
                         (Field::Name, Some(a), _) => a.0 = bounded(&text),
                         (Field::Failure | Field::Error, Some(a), _) => a.1 |= text.trim().eq_ignore_ascii_case("true"),
                         (Field::Url, _, Some(s)) => {
                             check_http(&text, &at)?;
-                            // Never derive a destination from a truncated URL
-                            // (a long userinfo prefix could lose its '@' separator).
-                            s.destination = if truncated { None } else { origin(&text) };
+                            s.destination = origin(&text);
                         }
                         _ => {}
                     }
@@ -715,16 +717,16 @@ fn xml_samples<R: Read>(
             }
             Event::Text(t) => {
                 let raw: &str = &t;
-                if let Some((_, text, truncated)) = field.as_mut() {
-                    *truncated |= capture(text, raw);
+                if let Some((which, text)) = field.as_mut() {
+                    capture_field(*which, text, raw, url_limit, pos)?;
                 } else if depth <= 1 && !is_xml_ws(raw) {
                     return Err(JtlError::Invalid(format!("{at}: text outside the samples")));
                 }
             }
             Event::CData(t) => {
                 let raw: &str = &t;
-                if let Some((_, text, truncated)) = field.as_mut() {
-                    *truncated |= capture(text, raw);
+                if let Some((which, text)) = field.as_mut() {
+                    capture_field(*which, text, raw, url_limit, pos)?;
                 } else if depth == 0 {
                     return Err(JtlError::Invalid(format!("{at}: CDATA outside <testResults>")));
                 } else if depth == 1 && !is_xml_ws(raw) {
@@ -749,8 +751,8 @@ fn xml_samples<R: Read>(
                         }
                     }
                 };
-                if let Some((_, text, truncated)) = field.as_mut() {
-                    *truncated |= capture(text, &resolved);
+                if let Some((which, text)) = field.as_mut() {
+                    capture_field(*which, text, &resolved, url_limit, pos)?;
                 } else if depth == 0 {
                     return Err(JtlError::Invalid(format!("{at}: character reference outside <testResults>")));
                 } else if depth == 1 && !is_xml_ws(&resolved) {
@@ -772,11 +774,29 @@ fn xml_samples<R: Read>(
     Ok((stats, reader.get_ref().get_ref().digest()))
 }
 
-/// Append captured text, keeping at most [`MAX_CAPTURE_BYTES`]. Returns `true`
+/// Append captured text for an XML field: `<java.net.URL>` uses its dedicated
+/// bound and fails explicitly on overflow rather than truncating before URL
+/// validation; other fields (assertion name, failure flags) cap at
+/// [`MAX_CAPTURE_BYTES`].
+fn capture_field(which: Field, text: &mut String, more: &str, url_limit: usize, position: u64) -> Result<(), JtlError> {
+    match which {
+        Field::Url => {
+            if capture_bounded(text, more, url_limit) {
+                return Err(JtlError::RecordTooLong { what: "a sample <java.net.URL>", limit: url_limit as u64, position });
+            }
+        }
+        _ => {
+            let _ = capture_bounded(text, more, MAX_CAPTURE_BYTES);
+        }
+    }
+    Ok(())
+}
+
+/// Append captured text, keeping at most `limit` bytes. Returns `true`
 /// if any input had to be truncated.
-fn capture(text: &mut String, more: &str) -> bool {
+fn capture_bounded(text: &mut String, more: &str, limit: usize) -> bool {
     for c in more.chars() {
-        if text.len() + c.len_utf8() > MAX_CAPTURE_BYTES {
+        if text.len() + c.len_utf8() > limit {
             return true;
         }
         text.push(c);
@@ -795,7 +815,7 @@ fn open(
     root: &mut bool,
     current: &mut Option<Sample>,
     assertion: &mut Option<(String, bool)>,
-    field: &mut Option<(Field, String, bool)>,
+    field: &mut Option<(Field, String)>,
     sub_depth: &mut Option<usize>,
     stats: &mut Stats,
     f: &mut dyn FnMut(Sample) -> Result<(), JtlError>,
@@ -836,14 +856,14 @@ fn open(
                 }
             }
             "assertionResult" if !empty => *assertion = Some((String::new(), false)),
-            "java.net.URL" if !empty => *field = Some((Field::Url, String::new(), false)),
+            "java.net.URL" if !empty => *field = Some((Field::Url, String::new())),
             _ => {}
         },
         4 if assertion.is_some() && !empty => {
             *field = match name {
-                "name" => Some((Field::Name, String::new(), false)),
-                "failure" => Some((Field::Failure, String::new(), false)),
-                "error" => Some((Field::Error, String::new(), false)),
+                "name" => Some((Field::Name, String::new())),
+                "failure" => Some((Field::Failure, String::new())),
+                "error" => Some((Field::Error, String::new())),
                 _ => None,
             };
         }

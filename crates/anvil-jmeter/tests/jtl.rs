@@ -610,4 +610,27 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
         matches!(err_bare, JtlError::Invalid(ref msg) if msg.contains("not an HTTP URL")),
         "expected invalid HTTP URL error for bare http://, got {err_bare:?}"
     );
+
+    // An XML `<java.net.URL>` with userinfo exceeding the 8 KiB general text
+    // capture cap (but within the 64 KiB URL bound) is validated in full,
+    // succeeds, and retains only the parsed origin without credentials.
+    let long_pass = "p".repeat(10_000);
+    let long_url_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><testResults version="1.2"><httpSample t="12" ts="1700000000000" s="true" lb="get" rc="200"><java.net.URL>http://user:{long_pass}@example.test/api</java.net.URL></httpSample></testResults>"#
+    );
+    let r_long_url = anvil_jmeter::import_jtl(Cursor::new(long_url_xml.as_bytes()), &opts()).unwrap();
+    assert_eq!(r_long_url.requests.started, 1);
+    assert_eq!(r_long_url.destination_summary, vec!["http://example.test".to_string()]);
+
+    // An XML `<java.net.URL>` exceeding the 64 KiB URL bound fails explicitly
+    // instead of silently truncating before validation.
+    let huge_path = "a".repeat(70_000);
+    let huge_url_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><testResults version="1.2"><httpSample t="12" ts="1700000000000" s="true" lb="get" rc="200"><java.net.URL>http://example.test/{huge_path}</java.net.URL></httpSample></testResults>"#
+    );
+    let err_huge_url = anvil_jmeter::import_jtl(Cursor::new(huge_url_xml.as_bytes()), &opts()).unwrap_err();
+    assert!(
+        matches!(err_huge_url, JtlError::RecordTooLong { what: "a sample <java.net.URL>", .. }),
+        "expected RecordTooLong for >64 KiB XML <java.net.URL>, got {err_huge_url:?}"
+    );
 }
