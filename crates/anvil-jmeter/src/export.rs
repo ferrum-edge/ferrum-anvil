@@ -234,8 +234,10 @@ enum Mark {
     Vu,
     /// A dynamic helper JMeter cannot reproduce; refused where it is used.
     /// `anvil_refuses` is true when Anvil itself refuses every send (unknown
-    /// helper or empty `$randomInt` range).
-    Unsupported { message: String, anvil_refuses: bool },
+    /// helper, empty `$randomInt` range, or empty `$randomFrom` choices);
+    /// `header_unsafe` is true when a choice cannot be a valid HTTP header
+    /// value.
+    Unsupported { message: String, anvil_refuses: bool, header_unsafe: bool },
 }
 
 #[derive(Default)]
@@ -382,7 +384,7 @@ fn mask_helpers(input: &str, markers: &mut Markers) -> String {
             Some(helper) => {
                 let mark = match helper_expr(helper) {
                     Ok(e) => Mark::Helper(e),
-                    Err((message, anvil_refuses)) => Mark::Unsupported { message, anvil_refuses },
+                    Err((message, anvil_refuses, header_unsafe)) => Mark::Unsupported { message, anvil_refuses, header_unsafe },
                 };
                 out.push_str(&markers.add(mark));
             }
@@ -394,8 +396,9 @@ fn mask_helpers(input: &str, markers: &mut Markers) -> String {
     out
 }
 
-/// The JMeter function for an Anvil dynamic helper, or `(reason, anvil_refuses)`.
-fn helper_expr(helper: &str) -> Result<String, (String, bool)> {
+/// The JMeter function for an Anvil dynamic helper, or
+/// `(reason, anvil_refuses, header_unsafe)`.
+fn helper_expr(helper: &str) -> Result<String, (String, bool, bool)> {
     let mut parts = helper.split_whitespace();
     let name = parts.next().unwrap_or("");
     let args: Vec<&str> = parts.collect();
@@ -409,7 +412,7 @@ fn helper_expr(helper: &str) -> Result<String, (String, bool)> {
                 _ => (0, 1000),
             };
             if hi < lo {
-                return Err(("a {{$randomInt}} dynamic helper has an empty range, so Anvil refuses every send".into(), true));
+                return Err(("a {{$randomInt}} dynamic helper has an empty range, so Anvil refuses every send".into(), true, false));
             }
             if hi == i64::MAX {
                 return Err((
@@ -418,16 +421,25 @@ fn helper_expr(helper: &str) -> Result<String, (String, bool)> {
                         i64::MAX
                     ),
                     false,
+                    false,
                 ));
             }
             format!("${{__Random({lo},{hi},)}}")
         }
         "isoTimestamp" => {
-            return Err(("{{$isoTimestamp}} is UTC in Anvil; JMeter's __time formats in the JVM's local time zone".into(), false));
+            return Err(("{{$isoTimestamp}} is UTC in Anvil; JMeter's __time formats in the JVM's local time zone".into(), false, false));
         }
-        "counter" => return Err(("{{$counter}} restarts for every Anvil send; JMeter has no per-send counter".into(), false)),
-        "randomFrom" => return Err(("{{$randomFrom}} has no JMeter core function that picks from literal choices".into(), false)),
-        _ => return Err(("an unknown dynamic helper is used, which Anvil refuses on every send".into(), true)),
+        "counter" => return Err(("{{$counter}} restarts for every Anvil send; JMeter has no per-send counter".into(), false, false)),
+        "randomFrom" => {
+            let joined = args.join(" ");
+            let choices: Vec<&str> = joined.split('|').filter(|s| !s.is_empty()).take(1000).collect();
+            if choices.is_empty() {
+                return Err(("a {{$randomFrom}} dynamic helper has no choices, so Anvil refuses every send".into(), true, true));
+            }
+            let header_unsafe = choices.iter().any(|c| http::HeaderValue::from_str(c).is_err());
+            return Err(("{{$randomFrom}} has no JMeter core function that picks from literal choices".into(), false, header_unsafe));
+        }
+        _ => return Err(("an unknown dynamic helper is used, which Anvil refuses on every send".into(), true, false)),
     })
 }
 
@@ -1659,13 +1671,21 @@ fn translate_step(
             }
         }
     }
-    let auth_overrides_authorization = matches!(auth, AuthConfig::Basic { .. } | AuthConfig::Bearer { .. });
+    let auth_overridden_header: Option<String> = match &auth {
+        AuthConfig::Basic { .. } | AuthConfig::Bearer { .. } => Some("authorization".into()),
+        AuthConfig::ApiKey { name: key, location: KeyLocation::Header, .. } => fresh_resolver()
+            .resolve(&mask_helpers(key, &mut t.markers), "auth.name")
+            .ok()
+            .filter(|k| !k.trim().is_empty() && !t.markers.has_marks(k)),
+        _ => None,
+    };
     for (i, h) in spec.headers.iter_mut().enumerate().filter(|(_, h)| h.enabled) {
         let original = h.value.clone();
         h.name = mask_helpers(&h.name, &mut t.markers);
         h.value = mask_helpers(&h.value, &mut t.markers);
-        let overridden_auth = auth_overrides_authorization
-            && fresh_resolver().resolve(h.name.trim(), "header").is_ok_and(|n| n.eq_ignore_ascii_case("authorization"));
+        let overridden_auth = auth_overridden_header
+            .as_deref()
+            .is_some_and(|overridden| fresh_resolver().resolve(h.name.trim(), "header").is_ok_and(|n| n.eq_ignore_ascii_case(overridden)));
         if !overridden_auth {
             match credential_field(t, pos, ctx, &layers, name, "header", i, &h.name, &h.value, &original, h.sensitive) {
                 Ok(Some(m)) => {
@@ -2438,8 +2458,19 @@ fn translate_step(
                     }
                 }
                 Part::Mark(i) => match &t.markers.list[i] {
-                    Mark::Unsupported { message, anvil_refuses: true } => {
+                    Mark::Vu => {}
+                    Mark::Var(var) if var == ITERATION_VAR => {}
+                    Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {}
+                    Mark::Unsupported { message, anvil_refuses: true, .. } => {
                         rs.push(reason(rq, "does_not_prepare", message.clone()));
+                    }
+                    Mark::Unsupported { anvil_refuses: false, header_unsafe: false, .. } => {}
+                    Mark::Unsupported { header_unsafe: true, .. } => {
+                        rs.push(reason(
+                            rq,
+                            "header",
+                            "an overwritten request header uses a dynamic helper whose choices include invalid HTTP header bytes; Anvil validates the header before auth replaces it",
+                        ));
                     }
                     Mark::Secret(s) => {
                         let entry = (name.to_string(), *s);
@@ -2463,7 +2494,13 @@ fn translate_step(
                             ));
                         }
                     }
-                    _ => {}
+                    _ => {
+                        rs.push(reason(
+                            rq,
+                            "header",
+                            "an overwritten request header substitutes a runtime value (such as a response extraction) whose HTTP header-value validity cannot be established at export; Anvil validates the header before auth replaces it",
+                        ));
+                    }
                 },
             }
         }
@@ -2491,6 +2528,17 @@ fn translate_step(
         }
     }
     if !rs.is_empty() {
+        return Err(rs);
+    }
+    // Verify native preparation and auth expansion budget on the unmodified
+    // request with non-literal secrets expanded (vault entries remain deferred
+    // stand-ins), matching Anvil's single per-send 16,384-reference budget.
+    if !native_preparation_budget_ok(ctx, &auth, &settings, schemes, per_run) {
+        rs.push(reason(
+            rq,
+            "does_not_prepare",
+            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+        ));
         return Err(rs);
     }
     if t.markers.list.iter().any(|m| matches!(m, Mark::Helper(_))) {
@@ -3503,8 +3551,20 @@ fn validate_overwritten_header_secret(
                         }
                     }
                     Part::Mark(mi) => match &probe_markers.list[*mi] {
-                        Mark::Unsupported { message, anvil_refuses: true } => {
+                        Mark::Vu => {}
+                        Mark::Var(var) if var == ITERATION_VAR => {}
+                        Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {
+                        }
+                        Mark::Unsupported { message, anvil_refuses: true, .. } => {
                             return Err(reason(Some(rq_name), "does_not_prepare", message.clone()));
+                        }
+                        Mark::Unsupported { anvil_refuses: false, header_unsafe: false, .. } => {}
+                        Mark::Unsupported { header_unsafe: true, .. } => {
+                            return Err(reason(
+                                Some(rq_name),
+                                "header",
+                                "an overwritten request header uses a dynamic helper whose choices include invalid HTTP header bytes; Anvil validates the header before auth replaces it",
+                            ));
                         }
                         Mark::Var(var) | Mark::SensitiveVar(var) if var.starts_with("anvil_ds_") => {
                             if let Some(col_idx) = var.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
@@ -3538,7 +3598,14 @@ fn validate_overwritten_header_secret(
                                 }
                             }
                         }
-                        _ => {}
+                        Mark::Secret(_) => {}
+                        _ => {
+                            return Err(reason(
+                                Some(rq_name),
+                                "header",
+                                "an overwritten request header substitutes a runtime value (such as a response extraction) whose HTTP header-value validity cannot be established at export; Anvil validates the header before auth replaces it",
+                            ));
+                        }
                     },
                 }
             }
@@ -3597,6 +3664,70 @@ fn validate_overwritten_header_secret(
             }
         }
     }
+}
+
+fn native_preparation_budget_ok(
+    ctx: &ExecutionContext,
+    auth: &AuthConfig,
+    settings: &anvil_domain::settings::EffectiveSettings,
+    schemes: &[&str],
+    per_run: &PerRun<'_>,
+) -> bool {
+    let mut layers = Vec::with_capacity(ctx.var_layers.len() + 3);
+    for (li, l) in ctx.var_layers.iter().enumerate() {
+        let mut vars = Vec::with_capacity(l.vars.len());
+        for (vi, e) in l.vars.iter().enumerate() {
+            if ctx.secrets.variable_secret(li, vi).is_some() || e.value == DEFERRED_SECRET_VALUE {
+                vars.push(VarEntry { name: e.name.clone(), value: "1".into(), secret: false, literal: true });
+            } else {
+                vars.push(e.clone());
+            }
+        }
+        layers.push(VarLayer { label: l.label.clone(), vars });
+    }
+    let stand_in = |name: &str| VarEntry { name: name.into(), value: "1".into(), secret: false, literal: true };
+    layers.push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration"), stand_in("anvil.vu")] });
+    if per_run.with_dataset {
+        layers.push(VarLayer { label: "dataset".into(), vars: per_run.dataset_columns.iter().map(|c| stand_in(c)).collect() });
+    }
+    if !per_run.extracted.is_empty() {
+        layers.push(VarLayer { label: "iteration (extracted)".into(), vars: per_run.extracted.iter().map(|(n, _)| stand_in(n)).collect() });
+    }
+    let resolver = Resolver::new(layers, Some(0));
+    if anvil_engine::prepare::prepare_http(&ctx.spec, &resolver, &*ctx.attachments, settings, true, schemes).is_err() {
+        return false;
+    }
+    match auth {
+        AuthConfig::Basic { username, password } => {
+            if resolver.resolve(username, "auth.username").is_err() {
+                return false;
+            }
+            if let SensitiveValue::Template { value } = password
+                && resolver.resolve(value, "auth.password").is_err()
+            {
+                return false;
+            }
+        }
+        AuthConfig::Bearer { token, .. } => {
+            if let SensitiveValue::Template { value } = token
+                && resolver.resolve(value, "auth.token").is_err()
+            {
+                return false;
+            }
+        }
+        AuthConfig::ApiKey { name, value, .. } => {
+            if resolver.resolve(name, "auth.name").is_err() {
+                return false;
+            }
+            if let SensitiveValue::Template { value } = value
+                && resolver.resolve(value, "auth.api_key").is_err()
+            {
+                return false;
+            }
+        }
+        _ => {}
+    }
+    true
 }
 
 fn path_has_httpclient4_rewrite(path: &str) -> bool {
