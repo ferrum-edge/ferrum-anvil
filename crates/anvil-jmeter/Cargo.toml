@@ -18,6 +18,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 csv.workspace = true
 hdrhistogram.workspace = true
+http.workspace = true
 # Streaming (pull) XML reader for XML JTL files, which can be gigabytes: the
 # workspace's DOM parser (roxmltree) needs the whole document in memory.
 # Already in the dependency graph (through plist); no default features.

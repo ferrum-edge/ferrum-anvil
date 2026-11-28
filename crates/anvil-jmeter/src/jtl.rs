@@ -1254,13 +1254,11 @@ fn assemble(
 /// Validate the body between `<?` and `?>` against XML 1.0 `[23] XMLDecl`:
 /// `'xml' VersionInfo EncodingDecl? SDDecl? S?`.
 fn validate_xml_decl(raw: &str) -> Result<(), &'static str> {
-    let mut s = raw.strip_prefix("xml").ok_or("expected 'xml' declaration")?;
-
-    let eat_ws = |input: &str| -> (&str, bool) {
+    fn eat_ws(input: &str) -> (&str, bool) {
         let rest = input.trim_start_matches([' ', '\t', '\r', '\n']);
         (rest, rest.len() < input.len())
-    };
-    let parse_attr = |input: &str, name: &str| -> Result<(&str, &str), &'static str> {
+    }
+    fn parse_attr<'a>(input: &'a str, name: &str) -> Result<(&'a str, &'a str), &'static str> {
         let rest = input.strip_prefix(name).ok_or("missing expected attribute")?;
         let (rest, _) = eat_ws(rest);
         let rest = rest.strip_prefix('=').ok_or("expected '=' after attribute name")?;
@@ -1269,7 +1267,9 @@ fn validate_xml_decl(raw: &str) -> Result<(), &'static str> {
         let after_open = &rest[1..];
         let end = after_open.find(quote as char).ok_or("unterminated attribute value")?;
         Ok((&after_open[..end], &after_open[end + 1..]))
-    };
+    }
+
+    let mut s = raw.strip_prefix("xml").ok_or("expected 'xml' declaration")?;
 
     // Mandatory `VersionInfo ::= S 'version' Eq ("'" VersionNum "'" | '"' VersionNum '"')`
     let (rest, had_ws) = eat_ws(s);
@@ -1295,6 +1295,12 @@ fn validate_xml_decl(raw: &str) -> Result<(), &'static str> {
             && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
         if !valid_enc {
             return Err("invalid XML encoding name");
+        }
+        // The streaming XML reader decodes UTF-8 only; refuse any declared
+        // encoding it cannot honor so non-UTF-8 files never silently decode
+        // with wrong characters.
+        if !enc.eq_ignore_ascii_case("utf-8") {
+            return Err("unsupported XML encoding (only UTF-8 is supported)");
         }
         s = after;
     }

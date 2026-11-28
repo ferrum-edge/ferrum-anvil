@@ -38,9 +38,7 @@ use std::fs::{File, Metadata};
 use std::io;
 #[cfg(any(unix, windows))]
 use std::path::Component;
-use std::path::Path;
-#[cfg(not(unix))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A folder reached from the root without following a link.
 pub(crate) struct Dir {
@@ -77,11 +75,60 @@ pub(crate) enum StagedFile {
 /// Reserved advisory lock filename inside an export output directory.
 pub(crate) const EXPORT_LOCK_NAME: &str = ".anvil-export.lock";
 
+/// A verified owner-only (`0o700`, ACL-free on macOS) scratch directory
+/// pinned by an open descriptor inside a verified deletion-protected,
+/// same-mount parent (`&self.fd` or a canonical fallback temp directory).
+#[cfg(unix)]
+struct PrivateScratchDir {
+    parent: Option<File>,
+    parent_path: Option<PathBuf>,
+    dir_name: OsString,
+    dir_id: FileId,
+    dir_fd: File,
+}
+
+#[cfg(unix)]
+impl PrivateScratchDir {
+    fn display_entry(&self, entry: &OsStr) -> OsString {
+        let mut p = self.parent_path.clone().unwrap_or_default();
+        p.push(&self.dir_name);
+        p.push(entry);
+        p.into_os_string()
+    }
+
+    fn remove_empty_dir(self, fallback_parent: &File) {
+        use rustix::fs::{AtFlags, FileType, statat};
+        let parent_ref = self.parent.as_ref().unwrap_or(fallback_parent);
+        let same_dir = matches!(
+            statat(parent_ref, &self.dir_name, AtFlags::SYMLINK_NOFOLLOW),
+            Ok(st)
+                if FileType::from_raw_mode(st.st_mode) == FileType::Directory
+                    && ({
+                        #[allow(clippy::unnecessary_cast)]
+                        let id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                        id == self.dir_id
+                    })
+        );
+        drop(self.dir_fd);
+        if same_dir {
+            let _ = rustix::fs::unlinkat(parent_ref, &self.dir_name, AtFlags::REMOVEDIR);
+        }
+    }
+}
+
 /// A backup of a pre-existing regular file atomically moved aside inside a
-/// [`Dir`], used to roll back a sidecar replacement if the companion test plan
-/// fails to publish.
+/// pinned private directory (Unix) or this [`Dir`] (Windows/fallback), used to
+/// roll back a sidecar replacement if the companion test plan fails to publish.
 pub(crate) struct ExistingBackup {
     name: OsString,
+    #[cfg(unix)]
+    scratch: PrivateScratchDir,
+    #[cfg(unix)]
+    entry_name: OsString,
+    #[cfg(unix)]
+    expected_id: FileId,
+    #[cfg(unix)]
+    orig_fd: File,
 }
 
 impl ExistingBackup {
@@ -263,25 +310,118 @@ impl Dir {
         Ok(rustix::fs::unlinkat(&self.fd, name, rustix::fs::AtFlags::empty())?)
     }
 
-    /// Stage a new temporary file on the same filesystem as this folder inside
-    /// a verified deletion-protected parent so no other writer can swap the
-    /// staged file before `publish_staged_no_clobber` or `rename_staged`.
-    /// When `&self.fd` is itself a verified protected parent (caller-owned with
-    /// no group/other write bits, or root-owned sticky, ACL-free on macOS),
-    /// stages directly inside it (using a `0o700` private subdir in root-owned
-    /// sticky dirs and on macOS for owner-only files). When `&self.fd` is a
-    /// shared/unprotected directory, stages in a private `0o700` directory
-    /// under a verified same-filesystem protected parent (`temp_dir()`,
-    /// `/tmp`), failing closed if none is available.
-    pub(crate) fn stage_new(&self, owner_only: bool) -> io::Result<(File, StagedFile)> {
+    /// Create a verified owner-only (`0o700`, ACL-free on macOS) scratch
+    /// directory pinned by an open descriptor inside a verified
+    /// deletion-protected, same-mount parent (`&self.fd` when protected, else
+    /// a canonical `temp_dir()` / `/tmp` fallback on the same mount). Fails
+    /// closed before moving any file if no protected storage is available.
+    fn create_private_scratch_dir(&self, prefix: &str) -> io::Result<PrivateScratchDir> {
         use rustix::fs::{AtFlags, FileType, Mode, OFlags, statat};
         use std::os::unix::fs::MetadataExt;
 
         let my_uid = current_euid();
         let self_meta = self.fd.metadata()?;
+
+        let create_in = |parent_ref: &File, parent_path: Option<PathBuf>| -> io::Result<PrivateScratchDir> {
+            let dir_name = OsString::from(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
+            rustix::fs::mkdirat(parent_ref, &dir_name, Mode::from_raw_mode(0o700))?;
+            let cleanup_dir_by_uid = || {
+                if let Ok(st) = statat(parent_ref, &dir_name, AtFlags::SYMLINK_NOFOLLOW)
+                    && FileType::from_raw_mode(st.st_mode) == FileType::Directory
+                    && {
+                        #[allow(clippy::unnecessary_cast)]
+                        let uid = st.st_uid as u32;
+                        uid == my_uid
+                    }
+                {
+                    let _ = rustix::fs::unlinkat(parent_ref, &dir_name, AtFlags::REMOVEDIR);
+                }
+            };
+            let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let dir_fd = match rustix::fs::openat(parent_ref, &dir_name, dir_flags, Mode::empty()) {
+                Ok(fd) => File::from(fd),
+                Err(err) => {
+                    cleanup_dir_by_uid();
+                    return Err(err.into());
+                }
+            };
+            let dir_meta = match dir_fd.metadata() {
+                Ok(meta) => meta,
+                Err(err) => {
+                    drop(dir_fd);
+                    cleanup_dir_by_uid();
+                    return Err(err);
+                }
+            };
+            if dir_meta.uid() != my_uid {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "cannot verify ownership of private scratch directory"));
+            }
+            let dir_id = match file_id(&dir_fd, &dir_meta) {
+                Ok(id) => id,
+                Err(err) => {
+                    drop(dir_fd);
+                    cleanup_dir_by_uid();
+                    return Err(err);
+                }
+            };
+            if let Err(err) = enforce_owner_only_mode(&dir_fd, 0o700) {
+                let scratch = PrivateScratchDir { parent: None, parent_path, dir_name, dir_id, dir_fd };
+                scratch.remove_empty_dir(parent_ref);
+                return Err(err);
+            }
+            Ok(PrivateScratchDir { parent: None, parent_path, dir_name, dir_id, dir_fd })
+        };
+
+        if is_protected_unix_parent(&self.fd, &self_meta, my_uid) {
+            match create_in(&self.fd, None) {
+                Ok(scratch) => return Ok(scratch),
+                Err(err) if matches!(err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        for candidate in [std::env::temp_dir(), std::path::PathBuf::from("/tmp")] {
+            let Ok(canon) = std::fs::canonicalize(&candidate) else {
+                continue;
+            };
+            let Some(tmp) = Dir::open(&canon).ok().flatten() else {
+                continue;
+            };
+            let Ok(tmp_meta) = tmp.fd.metadata() else {
+                continue;
+            };
+            if !same_mount(&self.fd, &self_meta, &tmp.fd, &tmp_meta) || !is_protected_unix_parent(&tmp.fd, &tmp_meta, my_uid) {
+                continue;
+            }
+            let parent_fd = tmp.fd;
+            match create_in(&parent_fd, Some(canon)) {
+                Ok(mut scratch) => {
+                    scratch.parent = Some(parent_fd);
+                    return Ok(scratch);
+                }
+                Err(err) if matches!(err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cannot safely isolate backup or quarantine without a verified same-mount private parent",
+        ))
+    }
+
+    /// Stage a new temporary file on the same mount as this folder inside a
+    /// verified private directory so no other writer can swap the staged file
+    /// before `publish_staged_no_clobber` or `rename_staged`, while preserving
+    /// the destination directory's file-creation group and default/inheritable
+    /// ACL for non-secret outputs.
+    pub(crate) fn stage_new(&self, owner_only: bool) -> io::Result<(File, StagedFile)> {
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, statat};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let my_uid = current_euid();
+        let self_meta = self.fd.metadata()?;
         let self_protected = is_protected_unix_parent(&self.fd, &self_meta, my_uid);
 
-        let stage_in_private_dir = |parent_ref: &File| -> io::Result<(File, StagedFile)> {
+        let stage_in_private_dir = |parent_ref: &File, preserve_dest_setgid: bool| -> io::Result<(File, StagedFile)> {
             let dir_name = OsString::from(format!(".anvil-stage-{}", uuid::Uuid::new_v4().simple()));
             rustix::fs::mkdirat(parent_ref, &dir_name, Mode::from_raw_mode(0o700))?;
             let cleanup_dir_by_uid = || {
@@ -339,7 +479,13 @@ impl Dir {
                     let _ = rustix::fs::unlinkat(parent_ref, &dir_name, AtFlags::REMOVEDIR);
                 }
             };
-            if let Err(err) = enforce_owner_only_mode(&dir_fd, 0o700) {
+            // On non-Apple Unix, when preserving destination setgid/default-ACL
+            // inheritance for a non-secret output inside `&self.fd`, keep the
+            // kernel-inherited setgid bit intact whenever `mkdirat(..., 0o700)`
+            // already left zero group/other bits (which also caps Linux access
+            // `ACL_MASK` to 0); otherwise enforce strict `0o700`.
+            let needs_strict_chmod = !preserve_dest_setgid || owner_only || (dir_meta.permissions().mode() & 0o077) != 0;
+            if needs_strict_chmod && let Err(err) = enforce_owner_only_mode(&dir_fd, 0o700) {
                 remove_stage_dir(dir_fd);
                 return Err(err);
             }
@@ -364,21 +510,38 @@ impl Dir {
 
         if self_protected {
             if self_meta.uid() != my_uid {
-                return stage_in_private_dir(&self.fd);
+                return stage_in_private_dir(&self.fd, false);
             }
             #[cfg(target_vendor = "apple")]
             if owner_only {
-                return stage_in_private_dir(&self.fd);
+                return stage_in_private_dir(&self.fd, false);
             }
             let tmp = OsString::from(format!(".anvil-{}.partial", uuid::Uuid::new_v4().simple()));
             let file = self.create_new(&tmp, owner_only)?;
             return Ok((file, StagedFile::Direct(tmp)));
         }
 
-        // `&self.fd` is not deletion-protected (shared non-sticky folder or
-        // macOS ACL-bearing folder): stage inside a private `0o700` directory
-        // under a verified same-filesystem deletion-protected parent so no
-        // other writer can swap the staged file before publish.
+        // For non-secret outputs on non-Apple Unix (e.g. Linux setgid or
+        // default-ACL project directories), stage first inside a private
+        // `0o700` (plus kernel-inherited setgid bit) subdirectory of
+        // `&self.fd`: zero group/other bits force Linux access `ACL_MASK = 0`
+        // so no other user can enter or tamper with `staged`, while the kernel
+        // natively inherits `&self.fd`'s group and POSIX default ACL onto the
+        // new file and avoids any cross-mount rename mismatch.
+        #[cfg(not(target_vendor = "apple"))]
+        if !owner_only {
+            match stage_in_private_dir(&self.fd, true) {
+                Ok(staged) => return Ok(staged),
+                Err(err) if matches!(err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {}
+                Err(err) => return Err(err),
+            }
+        }
+
+        // Fallback for secrets in shared dirs, macOS ACL-bearing/shared dirs,
+        // or dirs where subdirectory creation was denied: stage inside a
+        // private `0o700` directory under a verified same-mount protected
+        // parent (`temp_dir()`, `/tmp`), syncing non-secret destination group
+        // and macOS file-inheritable ACLs onto the staged file before publish.
         for candidate in [std::env::temp_dir(), std::path::PathBuf::from("/tmp")] {
             let Some(tmp) = std::fs::canonicalize(&candidate).ok().and_then(|p| Dir::open(&p).ok().flatten()) else {
                 continue;
@@ -386,22 +549,44 @@ impl Dir {
             let Ok(tmp_meta) = tmp.fd.metadata() else {
                 continue;
             };
-            if tmp_meta.dev() != self_meta.dev() || !is_protected_unix_parent(&tmp.fd, &tmp_meta, my_uid) {
+            if !same_mount(&self.fd, &self_meta, &tmp.fd, &tmp_meta) || !is_protected_unix_parent(&tmp.fd, &tmp_meta, my_uid) {
                 continue;
             }
             let parent_fd = tmp.fd;
-            match stage_in_private_dir(&parent_fd) {
+            match stage_in_private_dir(&parent_fd, false) {
                 Ok((file, StagedFile::PrivateDir { dir_name, dir_id, dir_fd, file_name, .. })) => {
-                    return Ok((file, StagedFile::PrivateDir { parent: Some(parent_fd), dir_name, dir_id, dir_fd, file_name }));
+                    let staged = StagedFile::PrivateDir { parent: Some(parent_fd), dir_name, dir_id, dir_fd, file_name };
+                    if !owner_only && let Err(err) = sync_non_secret_dest_metadata(&self.fd, &self_meta, &file) {
+                        drop(file);
+                        self.cleanup_staged(&staged);
+                        return Err(err);
+                    }
+                    return Ok((file, staged));
                 }
                 Ok(_) => unreachable!(),
                 Err(err) if matches!(err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => continue,
                 Err(err) => return Err(err),
             }
         }
+
+        // On macOS, a shared/ACL-bearing folder on an external volume may have
+        // no same-mount protected temp parent; for non-secret outputs, stage in
+        // a private `0o700` ACL-cleared subdir inside `&self.fd` and restore
+        // destination group and file-inheritable ACL entries onto the file.
+        #[cfg(target_vendor = "apple")]
+        if !owner_only {
+            let (file, staged) = stage_in_private_dir(&self.fd, false)?;
+            if let Err(err) = sync_non_secret_dest_metadata(&self.fd, &self_meta, &file) {
+                drop(file);
+                self.cleanup_staged(&staged);
+                return Err(err);
+            }
+            return Ok((file, staged));
+        }
+
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "cannot safely stage output in a shared directory without a verified same-filesystem private staging parent",
+            "cannot safely stage output in a shared directory without a verified same-mount private staging parent",
         ))
     }
 
@@ -649,6 +834,18 @@ impl Dir {
                         }
                     }
                 };
+                let unlink_owned_by_uid = |name: &OsStr| {
+                    if let Ok(st) = statat(&probe_fd, name, AtFlags::SYMLINK_NOFOLLOW)
+                        && FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
+                        && {
+                            #[allow(clippy::unnecessary_cast)]
+                            let uid = st.st_uid as u32;
+                            uid == my_uid
+                        }
+                    {
+                        let _ = rustix::fs::unlinkat(&probe_fd, name, AtFlags::empty());
+                    }
+                };
                 let res = match rename_no_clobber_atomic(&probe_fd, src, &probe_fd, dst) {
                     Ok(()) => match statat(&probe_fd, dst, AtFlags::SYMLINK_NOFOLLOW) {
                         Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
@@ -658,6 +855,7 @@ impl Dir {
                                 let _ = rustix::fs::unlinkat(&probe_fd, dst, AtFlags::empty());
                                 Ok(Some(true))
                             } else {
+                                unlink_owned_by_uid(dst);
                                 unlink_if_owned(src);
                                 Ok(Some(false))
                             }
@@ -692,9 +890,9 @@ impl Dir {
 
             // Try `&self.fd` first when it is itself a verified protected parent;
             // otherwise (or if subdirectory creation is denied there, e.g. by a
-            // macOS ACL allowing file creation only), try verified same-filesystem
+            // macOS ACL allowing file creation only), try verified same-mount
             // fallback parents (`temp_dir()`, `/tmp`). If no protected parent on
-            // this filesystem can run the probe, return `Ok(false)` so fresh
+            // this mount can run the probe, return `Ok(false)` so fresh
             // no-clobber exports proceed while existing-file replacement fails closed.
             if is_protected_unix_parent(&self.fd, &self_meta, my_uid)
                 && let Some(supported) = run_probe_in(&self.fd)?
@@ -708,7 +906,7 @@ impl Dir {
                 let Ok(tmp_meta) = tmp.fd.metadata() else {
                     continue;
                 };
-                if tmp_meta.dev() != self_meta.dev() || !is_protected_unix_parent(&tmp.fd, &tmp_meta, my_uid) {
+                if !same_mount(&self.fd, &self_meta, &tmp.fd, &tmp_meta) || !is_protected_unix_parent(&tmp.fd, &tmp_meta, my_uid) {
                     continue;
                 }
                 if let Some(supported) = run_probe_in(&tmp.fd)? {
@@ -942,14 +1140,14 @@ impl Dir {
     /// the backup filename (qualified if preservation cannot be verified) and
     /// error if returning it fails.
     pub(crate) fn backup_existing_regular(&self, name: &OsStr) -> io::Result<Option<ExistingBackup>> {
-        use rustix::fs::{FileType, Mode, OFlags, fstat, openat};
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
         use rustix::io::Errno;
 
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let orig_fd = {
             let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
             match openat(&self.fd, name, flags, Mode::empty()) {
-                Ok(fd) => fd,
+                Ok(fd) => File::from(fd),
                 Err(Errno::NOENT) => return Ok(None),
                 Err(e) => return Err(e.into()),
             }
@@ -958,7 +1156,7 @@ impl Dir {
         let orig_fd = {
             let ro_flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
             match openat(&self.fd, name, ro_flags, Mode::empty()) {
-                Ok(fd) => fd,
+                Ok(fd) => File::from(fd),
                 Err(Errno::NOENT) => return Ok(None),
                 Err(Errno::LOOP) => {
                     return Err(io::Error::new(
@@ -970,7 +1168,6 @@ impl Dir {
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, "destination is not a regular file"));
                 }
                 Err(Errno::ACCESS) => {
-                    use rustix::fs::{AtFlags, statat};
                     match statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
                         Err(Errno::NOENT) => return Ok(None),
                         Err(e) => return Err(e.into()),
@@ -989,7 +1186,7 @@ impl Dir {
                     }
                     let wo_flags = OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
                     match openat(&self.fd, name, wo_flags, Mode::empty()) {
-                        Ok(fd) => fd,
+                        Ok(fd) => File::from(fd),
                         Err(Errno::NOENT) => return Ok(None),
                         Err(Errno::LOOP) => {
                             return Err(io::Error::new(
@@ -1032,28 +1229,48 @@ impl Dir {
                 "cannot safely replace an existing dataset file on a filesystem without reliable file identity or atomic exclusive rename",
             ));
         }
-        let backup = OsString::from(format!(".anvil-backup-{}.partial", uuid::Uuid::new_v4().simple()));
-        // Keep `orig_fd` open across the atomic move and identity check so the
-        // kernel cannot recycle `expected_id` while we verify the moved entry.
-        self.rename_no_clobber_atomic(name, &backup)?;
-        let verify = match self.entry_identity(&backup) {
-            Ok(Some((false, actual_id))) if actual_id == expected_id => Ok(()),
-            Ok(Some((true, _))) => Err("moved entry is a symbolic link".to_string()),
-            Ok(Some((false, _))) => Err("destination changed concurrently before backup move".to_string()),
-            Ok(None) => Err("moved backup disappeared during verification".to_string()),
-            Err(err) => Err(err.to_string()),
+        // Create the pinned private backup directory BEFORE moving `name` so
+        // if protected same-mount storage is unavailable we fail closed without
+        // touching the existing dataset.
+        let scratch = self.create_private_scratch_dir(".anvil-backup")?;
+        let entry_name = OsString::from("backup");
+        // Keep `orig_fd` open across the atomic move, verification, and entire
+        // backup lifetime so the kernel cannot recycle `expected_id` and no
+        // other writer can tamper with the backup inside `scratch.dir_fd`.
+        if let Err(err) = rename_no_clobber_atomic(&self.fd, name, &scratch.dir_fd, &entry_name) {
+            scratch.remove_empty_dir(&self.fd);
+            return Err(err);
+        }
+        let verify = match statat(&scratch.dir_fd, &entry_name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => {
+                let moved_ft = FileType::from_raw_mode(st.st_mode);
+                #[allow(clippy::unnecessary_cast)]
+                let actual_id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                if moved_ft == FileType::Symlink {
+                    Err("moved entry is a symbolic link".to_string())
+                } else if moved_ft == FileType::RegularFile && actual_id == expected_id {
+                    Ok(())
+                } else {
+                    Err("destination changed concurrently before backup move".to_string())
+                }
+            }
+            Err(Errno::NOENT) => Err("moved backup disappeared during verification".to_string()),
+            Err(err) => Err(io::Error::from(err).to_string()),
         };
-        drop(orig_fd);
         if let Err(reason) = verify {
-            return match self.rename_no_clobber_atomic(&backup, name) {
+            let restore_res = rename_no_clobber_atomic(&scratch.dir_fd, &entry_name, &self.fd, name);
+            drop(orig_fd);
+            return match restore_res {
                 Ok(()) => {
+                    scratch.remove_empty_dir(&self.fd);
                     Err(io::Error::other(format!("cannot verify moved dataset backup ({reason}); moved entry returned to destination")))
                 }
                 Err(restore_err) => {
-                    let location = if matches!(self.entry_identity(&backup), Ok(Some(_))) {
-                        format!("moved entry preserved at {}", backup.to_string_lossy())
+                    let preserved = scratch.display_entry(&entry_name);
+                    let location = if statat(&scratch.dir_fd, &entry_name, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+                        format!("moved entry preserved at {}", preserved.to_string_lossy())
                     } else {
-                        format!("moved entry preservation at {} could not be verified", backup.to_string_lossy())
+                        format!("moved entry preservation at {} could not be verified", preserved.to_string_lossy())
                     };
                     Err(io::Error::other(format!(
                         "cannot verify moved dataset backup ({reason}) and could not return it to destination ({restore_err}); {location}"
@@ -1061,26 +1278,50 @@ impl Dir {
                 }
             };
         }
-        Ok(Some(ExistingBackup { name: backup }))
+        let display = scratch.display_entry(&entry_name);
+        Ok(Some(ExistingBackup { name: display, scratch, entry_name, expected_id, orig_fd }))
     }
 
-    /// Abort a moved backup before replacement landed, restoring it via atomic
-    /// no-clobber rename so a concurrent entry is never overwritten, and
-    /// returning the preserved backup filename alongside the error on failure.
+    /// Abort a moved backup before replacement landed, verifying it still
+    /// matches the pinned original handle inside its private directory before
+    /// restoring via atomic no-clobber rename so a concurrent entry is never
+    /// overwritten, and returning the preserved backup path alongside the error
+    /// on failure.
     pub(crate) fn abort_backup(&self, backup: ExistingBackup, target: &OsStr) -> std::result::Result<(), (OsString, io::Error)> {
-        if let Err(err) = self.publish_no_clobber(&backup.name, target) {
-            return Err((backup.name, err));
+        use rustix::fs::{AtFlags, FileType, statat};
+        let ExistingBackup { name, scratch, entry_name, expected_id, orig_fd } = backup;
+        let matches = matches!(
+            statat(&scratch.dir_fd, &entry_name, AtFlags::SYMLINK_NOFOLLOW),
+            Ok(st)
+                if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
+                    && ({
+                        #[allow(clippy::unnecessary_cast)]
+                        let id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                        id == expected_id
+                    })
+        );
+        if !matches {
+            drop(orig_fd);
+            return Err((name, io::Error::other("backup entry no longer matches pinned original file")));
         }
+        if let Err(err) = rename_no_clobber_atomic(&scratch.dir_fd, &entry_name, &self.fd, target) {
+            drop(orig_fd);
+            return Err((name, err));
+        }
+        drop(orig_fd);
+        scratch.remove_empty_dir(&self.fd);
         Ok(())
     }
 
     /// Roll back a published `target` only if it still names the live object
     /// pinned by `live_handle`, preserving any concurrently installed entry.
-    /// Quarantines `target` via strictly atomic exclusive rename (never
-    /// `linkat`/`unlinkat`), re-verifies the quarantined entry against the
-    /// live handle before deleting it, and restores `backup` via atomic
-    /// no-clobber rename.
+    /// Quarantines `target` into a pinned `0o700` private directory via
+    /// strictly atomic exclusive rename (never `linkat`/`unlinkat`),
+    /// re-verifies the quarantined entry against the live handle before
+    /// unlinking it inside that private directory, and restores `backup` via
+    /// atomic no-clobber rename.
     pub(crate) fn rollback_owned(&self, target: &OsStr, live_handle: File, backup: Option<ExistingBackup>) -> RollbackOutcome {
+        use rustix::fs::{AtFlags, FileType, statat};
         let live_id_now = |h: &File| -> Option<FileId> { h.metadata().and_then(|m| file_id(h, &m)).ok() };
         let Some(expected_id) = live_id_now(&live_handle) else {
             return RollbackOutcome::Skipped { backup_name: backup.map(ExistingBackup::into_name), quarantine_left: None };
@@ -1088,46 +1329,66 @@ impl Dir {
         if !matches!(self.entry_identity(target), Ok(Some((false, cur))) if cur == expected_id) {
             return RollbackOutcome::Skipped { backup_name: backup.map(ExistingBackup::into_name), quarantine_left: None };
         }
-        let quarantine = OsString::from(format!(".anvil-rollback-{}.partial", uuid::Uuid::new_v4().simple()));
-        if self.rename_no_clobber_atomic(target, &quarantine).is_err() {
+        let Ok(quarantine_dir) = self.create_private_scratch_dir(".anvil-rollback") else {
+            return RollbackOutcome::Skipped { backup_name: backup.map(ExistingBackup::into_name), quarantine_left: None };
+        };
+        let q_entry = OsStr::new("quarantine");
+        if rename_no_clobber_atomic(&self.fd, target, &quarantine_dir.dir_fd, q_entry).is_err() {
+            quarantine_dir.remove_empty_dir(&self.fd);
             return RollbackOutcome::Skipped { backup_name: backup.map(ExistingBackup::into_name), quarantine_left: None };
         }
-        let live_matches = live_id_now(&live_handle)
-            .zip(self.entry_identity(&quarantine).ok().flatten())
-            .is_some_and(|(live_id, (is_sym, q_id))| !is_sym && q_id == live_id);
+        let live_matches = live_id_now(&live_handle).is_some_and(|live_id| {
+            matches!(
+                statat(&quarantine_dir.dir_fd, q_entry, AtFlags::SYMLINK_NOFOLLOW),
+                Ok(st)
+                    if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
+                        && ({
+                            #[allow(clippy::unnecessary_cast)]
+                            let q_id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                            q_id == live_id
+                        })
+            )
+        });
         if !live_matches {
             // A concurrent writer swapped `target` right before quarantine; put
             // their entry back atomically without clobbering anything newer and
             // surface the quarantine path + error if restoration fails.
-            let quarantine_left = match self.rename_no_clobber_atomic(&quarantine, target) {
-                Ok(()) => None,
-                Err(err) => Some((quarantine, err)),
+            let quarantine_left = match rename_no_clobber_atomic(&quarantine_dir.dir_fd, q_entry, &self.fd, target) {
+                Ok(()) => {
+                    quarantine_dir.remove_empty_dir(&self.fd);
+                    None
+                }
+                Err(err) => Some((quarantine_dir.display_entry(q_entry), err)),
             };
             return RollbackOutcome::Skipped { backup_name: backup.map(ExistingBackup::into_name), quarantine_left };
         }
-        match backup {
-            Some(b) => match self.publish_no_clobber(&b.name, target) {
-                Ok(()) => {
-                    let _ = self.remove_file(&quarantine);
-                    drop(live_handle);
-                    RollbackOutcome::Restored
-                }
-                Err(err) => {
-                    let _ = self.remove_file(&quarantine);
-                    drop(live_handle);
-                    RollbackOutcome::Failed { backup_name: b.name, err }
-                }
+        let outcome = match backup {
+            Some(b) => match self.abort_backup(b, target) {
+                Ok(()) => RollbackOutcome::Restored,
+                Err((backup_name, err)) => RollbackOutcome::Failed { backup_name, err },
             },
-            None => {
-                let _ = self.remove_file(&quarantine);
-                drop(live_handle);
-                RollbackOutcome::Restored
-            }
-        }
+            None => RollbackOutcome::Restored,
+        };
+        let _ = rustix::fs::unlinkat(&quarantine_dir.dir_fd, q_entry, AtFlags::empty());
+        drop(live_handle);
+        quarantine_dir.remove_empty_dir(&self.fd);
+        outcome
     }
 
     pub(crate) fn discard_backup(&self, backup: ExistingBackup) {
-        let _ = self.remove_file(&backup.name);
+        use rustix::fs::{AtFlags, FileType, statat};
+        let ExistingBackup { scratch, entry_name, expected_id, orig_fd, .. } = backup;
+        if let Ok(st) = statat(&scratch.dir_fd, &entry_name, AtFlags::SYMLINK_NOFOLLOW)
+            && FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
+        {
+            #[allow(clippy::unnecessary_cast)]
+            let id: FileId = (st.st_dev as u64, st.st_ino as u64);
+            if id == expected_id {
+                let _ = rustix::fs::unlinkat(&scratch.dir_fd, &entry_name, AtFlags::empty());
+            }
+        }
+        drop(orig_fd);
+        scratch.remove_empty_dir(&self.fd);
     }
 }
 
@@ -1187,6 +1448,160 @@ fn current_euid() -> u32 {
     }
     // SAFETY: POSIX `geteuid()` takes no pointers, cannot fail, and returns `uid_t` (`u32`).
     unsafe { geteuid() }
+}
+
+/// Whether two open Unix directory descriptors live on the same mount so
+/// `renameat` between them will not fail with `EXDEV`. On Linux/Android,
+/// distinct bind mounts can share `st_dev`, so `/proc/self/fdinfo/<fd>`
+/// `mnt_id` is also compared (failing closed if mount IDs cannot be read).
+#[cfg(unix)]
+fn same_mount(a: &File, a_meta: &Metadata, b: &File, b_meta: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if a_meta.dev() != b_meta.dev() {
+        return false;
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        let mnt_id = |f: &File| -> Option<u64> {
+            let text = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", f.as_raw_fd())).ok()?;
+            text.lines().find_map(|line| line.strip_prefix("mnt_id:")).and_then(|v| v.trim().parse::<u64>().ok())
+        };
+        match (mnt_id(a), mnt_id(b)) {
+            (Some(ma), Some(mb)) => ma == mb,
+            _ => false,
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (a, b);
+        true
+    }
+}
+
+/// Preserve the destination directory's file-creation group (when setgid on
+/// Unix or always on macOS) and macOS file-inheritable extended ACL entries on
+/// a non-secret file staged outside `&self.fd` (or inside an ACL-cleared subdir
+/// on macOS) before renaming it into the destination folder.
+#[cfg(unix)]
+fn sync_non_secret_dest_metadata(dest_dir: &File, dest_meta: &Metadata, file: &File) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let inherit_group = cfg!(target_vendor = "apple") || (dest_meta.permissions().mode() & 0o2000) != 0;
+    if inherit_group
+        && let Ok(file_meta) = file.metadata()
+        && file_meta.gid() != dest_meta.gid()
+    {
+        let _ = rustix::fs::fchown(file, None, Some(rustix::fs::Gid::from_raw(dest_meta.gid())));
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        inherit_macos_file_acl(dest_dir, file)?;
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let _ = dest_dir;
+    }
+    Ok(())
+}
+
+/// Copy any `ACL_ENTRY_FILE_INHERIT` extended ACL entries from `dest_dir` onto
+/// `file` with Darwin's standard regular-file inheritance flag transform
+/// (`ACL_ENTRY_INHERITED` set; propagation flags cleared).
+#[cfg(target_vendor = "apple")]
+#[allow(unsafe_code)]
+fn inherit_macos_file_acl(dest_dir: &File, file: &File) -> io::Result<()> {
+    use std::ffi::{c_int, c_void};
+    use std::os::fd::AsRawFd;
+
+    const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+    const ACL_FIRST_ENTRY: c_int = 0;
+    const ACL_NEXT_ENTRY: c_int = -1;
+    const ACL_LAST_ENTRY: c_int = -2;
+    const ACL_ENTRY_INHERITED: c_int = 1 << 4;
+    const ACL_ENTRY_FILE_INHERIT: c_int = 1 << 5;
+    const ACL_ENTRY_DIRECTORY_INHERIT: c_int = 1 << 6;
+    const ACL_ENTRY_LIMIT_INHERIT: c_int = 1 << 7;
+    const ACL_ENTRY_ONLY_INHERIT: c_int = 1 << 8;
+    const ENOENT: i32 = 2;
+    const ENOTSUP: i32 = 45;
+
+    unsafe extern "C" {
+        fn acl_init(count: c_int) -> *mut c_void;
+        fn acl_get_fd_np(fd: c_int, acl_type: c_int) -> *mut c_void;
+        fn acl_set_fd_np(fd: c_int, acl: *mut c_void, acl_type: c_int) -> c_int;
+        fn acl_get_entry(acl: *mut c_void, entry_id: c_int, entry_p: *mut *mut c_void) -> c_int;
+        fn acl_create_entry_np(acl_p: *mut *mut c_void, entry_p: *mut *mut c_void, entry_index: c_int) -> c_int;
+        fn acl_copy_entry(dest_d: *mut c_void, src_d: *mut c_void) -> c_int;
+        fn acl_get_flagset_np(obj_p: *mut c_void, flagset_p: *mut *mut c_void) -> c_int;
+        fn acl_get_flag_np(flagset_d: *mut c_void, flag: c_int) -> c_int;
+        fn acl_add_flag_np(flagset_d: *mut c_void, flag: c_int) -> c_int;
+        fn acl_delete_flag_np(flagset_d: *mut c_void, flag: c_int) -> c_int;
+        fn acl_free(obj_p: *mut c_void) -> c_int;
+    }
+
+    // SAFETY: `dest_dir` is an open descriptor; `parent_acl` is freed before return.
+    let parent_acl = unsafe { acl_get_fd_np(dest_dir.as_raw_fd(), ACL_TYPE_EXTENDED) };
+    if parent_acl.is_null() {
+        let err = io::Error::last_os_error();
+        if matches!(err.raw_os_error(), Some(ENOENT | ENOTSUP)) {
+            return Ok(());
+        }
+        return Err(err);
+    }
+    // SAFETY: `acl_init(0)` allocates an empty `acl_t` (or NULL on OOM).
+    let mut out_acl = unsafe { acl_init(0) };
+    if out_acl.is_null() {
+        let err = io::Error::last_os_error();
+        unsafe {
+            acl_free(parent_acl);
+        }
+        return Err(err);
+    }
+
+    let mut entry_id = ACL_FIRST_ENTRY;
+    let mut src_entry: *mut c_void = std::ptr::null_mut();
+    let mut copied = 0usize;
+    let mut res = Ok(());
+    while unsafe { acl_get_entry(parent_acl, entry_id, &mut src_entry) } == 0 {
+        entry_id = ACL_NEXT_ENTRY;
+        let mut src_flags: *mut c_void = std::ptr::null_mut();
+        if unsafe { acl_get_flagset_np(src_entry, &mut src_flags) } != 0 {
+            continue;
+        }
+        if unsafe { acl_get_flag_np(src_flags, ACL_ENTRY_FILE_INHERIT) } != 1 {
+            continue;
+        }
+        let mut dst_entry: *mut c_void = std::ptr::null_mut();
+        if unsafe { acl_create_entry_np(&mut out_acl, &mut dst_entry, ACL_LAST_ENTRY) } != 0
+            || unsafe { acl_copy_entry(dst_entry, src_entry) } != 0
+        {
+            res = Err(io::Error::last_os_error());
+            break;
+        }
+        let mut dst_flags: *mut c_void = std::ptr::null_mut();
+        if unsafe { acl_get_flagset_np(dst_entry, &mut dst_flags) } == 0 {
+            for flag in [ACL_ENTRY_FILE_INHERIT, ACL_ENTRY_DIRECTORY_INHERIT, ACL_ENTRY_LIMIT_INHERIT, ACL_ENTRY_ONLY_INHERIT] {
+                let _ = unsafe { acl_delete_flag_np(dst_flags, flag) };
+            }
+            let _ = unsafe { acl_add_flag_np(dst_flags, ACL_ENTRY_INHERITED) };
+        }
+        copied += 1;
+    }
+
+    if res.is_ok() && copied > 0 {
+        // SAFETY: `file` is open and `out_acl` is a valid `acl_t`.
+        if unsafe { acl_set_fd_np(file.as_raw_fd(), out_acl, ACL_TYPE_EXTENDED) } != 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(ENOTSUP) {
+                res = Err(err);
+            }
+        }
+    }
+    unsafe {
+        acl_free(out_acl);
+        acl_free(parent_acl);
+    }
+    res
 }
 
 /// Only a caller-owned directory with zero group/other write bits

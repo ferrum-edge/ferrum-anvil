@@ -467,6 +467,7 @@ dependencies = [
  "csv",
  "hdrhistogram",
  "hex",
+ "http",
  "quick-xml",
  "roxmltree",
  "serde",

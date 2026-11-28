@@ -562,6 +562,10 @@ fn load_012_jtl_url_credentials_are_never_retained_and_empty_depth_and_overflow_
         (format!(r#"<?xml version="1.0" foo="bar"?><testResults version="1.2">{sample}</testResults>"#), "malformed XML declaration"),
         (format!(r#"<?xml version="1.0" encoding="123"?><testResults version="1.2">{sample}</testResults>"#), "malformed XML declaration"),
         (
+            format!(r#"<?xml version="1.0" encoding="ISO-8859-1"?><testResults version="1.2">{sample}</testResults>"#),
+            "unsupported XML encoding",
+        ),
+        (
             format!(r#"<?xml version="1.0" standalone="maybe"?><testResults version="1.2">{sample}</testResults>"#),
             "malformed XML declaration",
         ),

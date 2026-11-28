@@ -1126,13 +1126,38 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     let (id_dcv, c_dcv) = step(dyn_ck_val);
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_dcv, c_dcv, "dyn-ck-val")], Some(dataset("tok\nabc\n")))), ["auth"]);
 
-    // Header API key names follow native HTTP header-name validation (RFC 9110 tchar).
+    // Header API key names and locally known values follow native `http::HeaderName`
+    // and `http::HeaderValue` validation without leaking credential values in diagnostics.
     let mut bad_hdr_key = RequestSpec::http("GET", "http://example.test/items");
     bad_hdr_key.auth =
         AuthConfig::ApiKey { name: "X Key".into(), value: SensitiveValue::template("secret"), location: KeyLocation::Header };
     bad_hdr_key.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_bhk, c_bhk) = step(bad_hdr_key);
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_bhk, c_bhk, "bad-hdr-key")], None)), ["auth"]);
+
+    let mut long_hdr_key = RequestSpec::http("GET", "http://example.test/items");
+    long_hdr_key.auth =
+        AuthConfig::ApiKey { name: "X".repeat(33_000), value: SensitiveValue::template("secret"), location: KeyLocation::Header };
+    long_hdr_key.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_lhk, c_lhk) = step(long_hdr_key);
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_lhk, c_lhk, "long-hdr-key")], None)), ["auth"]);
+
+    let mut bad_hdr_val = RequestSpec::http("GET", "http://example.test/items");
+    bad_hdr_val.auth = AuthConfig::ApiKey {
+        name: "X-Api-Key".into(),
+        value: SensitiveValue::template("top-secret-token\r\nInjected: 1"),
+        location: KeyLocation::Header,
+    };
+    bad_hdr_val.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_bhv, c_bhv) = step(bad_hdr_val);
+    let fx_bhv = Fx::new(iterations(1, 1), vec![(id_bhv, c_bhv, "bad-hdr-val")], None);
+    let err_bhv = export_jmx(&fx_bhv.plan, &fx_bhv.ctx(), &ExportOptions::default()).unwrap_err();
+    assert_eq!(err_bhv.reasons.iter().map(|r| r.code.as_str()).collect::<Vec<_>>(), ["auth"]);
+    assert!(
+        err_bhv.reasons.iter().all(|r| !r.message.contains("top-secret-token")),
+        "header API key value must never appear in diagnostics: {:?}",
+        err_bhv.reasons
+    );
 
     // Dataset column names containing line breaks are refused because JMeter's
     // CSV Data Set skips a single physical line for the header.

@@ -466,6 +466,7 @@ struct Translator<'a> {
     jmeter_properties: Vec<(String, String)>,
     contexts: Vec<&'a ExecutionContext>,
     cookie_secret_checks: Vec<(String, String, usize)>,
+    header_secret_checks: Vec<(String, String, String)>,
     path_secret_checks: Vec<(String, String)>,
 }
 
@@ -571,6 +572,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         ],
         contexts: contexts.clone(),
         cookie_secret_checks: Vec::new(),
+        header_secret_checks: Vec::new(),
         path_secret_checks: Vec::new(),
     };
     // Markers must be ours alone.
@@ -908,6 +910,38 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                     "the cookie API key '{cookie_name}' is backed by a vault secret whose RFC 6265 cookie-octet validity cannot be verified without reading the secret; export with secrets included or use a header API key"
                 ),
             )),
+        }
+    }
+    for (rq_name, header_name, marked_val) in &t.header_secret_checks {
+        let parts = t.markers.split(marked_val);
+        let mut resolved = Zeroizing::new(String::new());
+        let mut all_local = true;
+        for part in parts {
+            match part {
+                Part::Lit(lit) => resolved.push_str(lit),
+                Part::Mark(mi) => match t.markers.list[mi] {
+                    Mark::Secret(idx) => match secret_value_for_check(idx) {
+                        Some(val) => resolved.push_str(&val),
+                        None => {
+                            all_local = false;
+                            break;
+                        }
+                    },
+                    _ => {
+                        all_local = false;
+                        break;
+                    }
+                },
+            }
+        }
+        if all_local && http::HeaderValue::from_str(&resolved).is_err() {
+            post_reasons.push(reason(
+                Some(rq_name),
+                "auth",
+                format!(
+                    "the API key header '{header_name}' has a value that is not a valid HTTP header value (it holds a line break or control character)"
+                ),
+            ));
         }
     }
     for (rq_name, marked_path) in &t.path_secret_checks {
@@ -1823,7 +1857,7 @@ fn translate_step(
             if key.trim().is_empty() || t.markers.has_marks(&key) {
                 rs.push(reason(rq, "auth", "the API key name is empty or comes from a per-iteration value or a secret"));
             } else if matches!(location, KeyLocation::Header) {
-                if !is_valid_http_header_name(&key) {
+                if http::HeaderName::from_bytes(key.as_bytes()).is_err() {
                     rs.push(reason(rq, "auth", format!("the API key header name '{key}' is not a valid HTTP header name")));
                 } else if key.eq_ignore_ascii_case("accept-encoding") {
                     rs.push(reason(rq, "accept_encoding", "the Accept-Encoding header comes from a per-iteration value or a secret"));
@@ -1832,6 +1866,19 @@ fn translate_step(
             match sensitive_value(t, pos, ctx, &resolver, name, value, "auth.api_key", format!("auth.{request_slug}.api_key")) {
                 Ok(v) => match location {
                     KeyLocation::Header => {
+                        if !t.markers.has_marks(&v) {
+                            if http::HeaderValue::from_str(&v).is_err() {
+                                rs.push(reason(
+                                    rq,
+                                    "auth",
+                                    format!(
+                                        "the API key header '{key}' has a value that is not a valid HTTP header value (it holds a line break or control character)"
+                                    ),
+                                ));
+                            }
+                        } else {
+                            t.header_secret_checks.push((name.to_string(), key.clone(), v.clone()));
+                        }
                         set_header(&mut headers, &key, Tmpl::raw(v));
                         credential_headers = true;
                         t.map("API key in a header", "header in the sampler's HTTP Header Manager");
@@ -3156,16 +3203,6 @@ fn host_header_rewritten_by_hc4(raw: &str, scheme: &str, target_port: u16) -> bo
         None => target_port != default_port,
         Some(p) => p == default_port,
     }
-}
-
-/// RFC 9110 / RFC 7230 HTTP header field-name (`tchar` token), matching
-/// `http::HeaderName::from_bytes` used by `anvil-engine`.
-fn is_valid_http_header_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(b, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
-        })
 }
 
 /// The dataset as CSV: a header row of the column names, every cell quoted.
