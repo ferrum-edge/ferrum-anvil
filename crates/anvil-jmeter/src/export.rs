@@ -755,14 +755,13 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                 if ctx.secrets.variable_secret(*layer, *var).is_none()
                     && !entry.literal
                     && entry.value.contains("{{")
-                    && let Err(r) =
-                        validate_static_secret_template(&t, *step, &entry.value, &p.purpose, entry.secret, dataset, chain, false)
+                    && let Err(r) = validate_static_secret_template(&t, *step, &entry.value, &p.purpose, dataset, chain, false)
                 {
                     template_refusals.push(r);
                 }
             }
             SecretSource::Template { step, template } if template.contains("{{") => {
-                if let Err(r) = validate_static_secret_template(&t, *step, template, &p.purpose, true, dataset, chain, false) {
+                if let Err(r) = validate_static_secret_template(&t, *step, template, &p.purpose, dataset, chain, false) {
                     template_refusals.push(r);
                 }
             }
@@ -1390,7 +1389,9 @@ fn sensitive_value_with_expanded(
         }
         SensitiveValue::Template { value } => {
             let masked = mask_helpers(value, &mut t.markers);
-            let out = resolver.resolve(&masked, field).map_err(|f| reason(Some(request), "does_not_prepare", f.message))?;
+            let out = resolver.resolve(&masked, field).map_err(|_| {
+                reason(Some(request), "does_not_prepare", format!("could not resolve {field}; check the vault and active variables"))
+            })?;
             match needs_property(&t.markers, &out, false) {
                 Ok(false) => Ok((out, None)),
                 Ok(true) => {
@@ -3109,13 +3110,11 @@ fn secrets_guard(props: &[SecretProperty]) -> Node {
 /// vault values during explicit secret export) to verify it depends on no
 /// per-iteration value or dynamic helper before evaluating or exporting it as
 /// a static JMeter property.
-#[allow(clippy::too_many_arguments)]
 fn validate_static_secret_template(
     t: &Translator<'_>,
     step: usize,
     template: &str,
     purpose: &str,
-    redact_errors: bool,
     dataset: Option<&anvil_load::Dataset>,
     chain: bool,
     expand_vault: bool,
@@ -3192,13 +3191,12 @@ fn validate_static_secret_template(
         let probe = Resolver::new(probe_layers.clone(), None);
         let expanded = match probe.resolve(&masked, "variables") {
             Ok(expanded) => expanded,
-            Err(f) => {
-                let msg = if redact_errors {
-                    "could not resolve a secret variable; check the vault and active variables".to_string()
-                } else {
-                    f.message
-                };
-                return Err(reason(None, "does_not_prepare", format!("{purpose}: {msg}")));
+            Err(_) => {
+                return Err(reason(
+                    None,
+                    "does_not_prepare",
+                    format!("{purpose}: could not resolve a secret variable; check the vault and active variables"),
+                ));
             }
         };
         let parts = probe_markers.split(&expanded);
@@ -3485,22 +3483,29 @@ fn resolve_secret(
                 let raw =
                     r.variable_value(*layer, *var).map_err(|f| reason(None, "secret_unavailable", format!("{purpose}: {}", f.message)))?;
                 if raw.contains("{{") {
-                    validate_static_secret_template(t, *step, &raw, purpose, entry.secret, dataset, chain, true)?;
+                    validate_static_secret_template(t, *step, &raw, purpose, dataset, chain, true)?;
                 }
             }
-            r.resolve_entry(*layer, *var, "variables")
-                .map(Zeroizing::new)
-                .map_err(|f| reason(None, "secret_unavailable", format!("{purpose}: {}", f.message)))
+            r.resolve_entry(*layer, *var, "variables").map(Zeroizing::new).map_err(|_| {
+                reason(
+                    None,
+                    "secret_unavailable",
+                    format!("{purpose}: could not resolve a secret value; check the vault and active variables"),
+                )
+            })
         }
         SecretSource::Template { step, template } => {
             let ctx = t.contexts[*step];
             if template.contains("{{") {
-                validate_static_secret_template(t, *step, template, purpose, true, dataset, chain, true)?;
+                validate_static_secret_template(t, *step, template, purpose, dataset, chain, true)?;
             }
-            real(ctx)
-                .resolve(template, "credential")
-                .map(Zeroizing::new)
-                .map_err(|f| reason(None, "secret_unavailable", format!("{purpose}: {}", f.message)))
+            real(ctx).resolve(template, "credential").map(Zeroizing::new).map_err(|_| {
+                reason(
+                    None,
+                    "secret_unavailable",
+                    format!("{purpose}: could not resolve a secret value; check the vault and active variables"),
+                )
+            })
         }
         SecretSource::Vault { step, secret } => {
             let ctx = t.contexts[*step];
@@ -3509,11 +3514,14 @@ fn resolve_secret(
             // resolved `SensitiveValue::Secret` strings as templates in the
             // request's variable scope.
             if raw.contains("{{") {
-                validate_static_secret_template(t, *step, &raw, purpose, true, dataset, chain, true)?;
-                real(ctx)
-                    .resolve(&raw, "credential")
-                    .map(Zeroizing::new)
-                    .map_err(|f| reason(None, "secret_unavailable", format!("{purpose}: {}", f.message)))
+                validate_static_secret_template(t, *step, &raw, purpose, dataset, chain, true)?;
+                real(ctx).resolve(&raw, "credential").map(Zeroizing::new).map_err(|_| {
+                    reason(
+                        None,
+                        "secret_unavailable",
+                        format!("{purpose}: could not resolve a secret value; check the vault and active variables"),
+                    )
+                })
             } else {
                 Ok(raw)
             }

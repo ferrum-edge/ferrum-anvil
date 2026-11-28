@@ -513,16 +513,16 @@ async fn load_012_default_export_properties_do_not_write_url_credentials_to_jtl(
     assert!(output.status.success() && !log.contains("Error in NonGUIDriver"), "JMeter failed: {log}");
     let run = Run { dir, log };
     let raw_jtl = std::fs::read_to_string(run.jtl()).expect("JMeter wrote results.jtl");
-    assert!(!raw_jtl.contains(path_secret), "URL path secret leaked into JTL: {raw_jtl}");
-    assert!(!raw_jtl.contains(query_secret), "query API key leaked into JTL: {raw_jtl}");
-    assert!(!raw_jtl.contains(ds_secret_cell), "sample_variables leaked dataset value into JTL: {raw_jtl}");
-    assert!(!raw_jtl.contains("anvil_ds_0="), "sample_variables attribute leaked into JTL: {raw_jtl}");
-    assert!(!raw_jtl.contains("<assertionResult>"), "assertion result body leaked into JTL: {raw_jtl}");
-    assert!(!raw_jtl.contains("<responseData"), "response body leaked into JTL: {raw_jtl}");
-    assert!(!raw_jtl.contains("<requestHeader"), "request headers leaked into JTL: {raw_jtl}");
-    assert!(!raw_jtl.contains("<responseHeader"), "response headers leaked into JTL: {raw_jtl}");
-    assert!(!raw_jtl.contains("<samplerData"), "samplerData leaked into JTL: {raw_jtl}");
-    assert!(!raw_jtl.contains(" rm="), "response message attribute leaked into JTL: {raw_jtl}");
+    assert!(!raw_jtl.contains(path_secret), "URL path secret leaked into JTL");
+    assert!(!raw_jtl.contains(query_secret), "query API key leaked into JTL");
+    assert!(!raw_jtl.contains(ds_secret_cell), "sample_variables leaked dataset value into JTL");
+    assert!(!raw_jtl.contains("anvil_ds_0="), "sample_variables attribute leaked into JTL");
+    assert!(!raw_jtl.contains("<assertionResult>"), "assertion result body leaked into JTL");
+    assert!(!raw_jtl.contains("<responseData"), "response body leaked into JTL");
+    assert!(!raw_jtl.contains("<requestHeader"), "request headers leaked into JTL");
+    assert!(!raw_jtl.contains("<responseHeader"), "response headers leaked into JTL");
+    assert!(!raw_jtl.contains("<samplerData"), "samplerData leaked into JTL");
+    assert!(!raw_jtl.contains(" rm="), "response message attribute leaked into JTL");
     let report = import(&run, &plan);
     assert_eq!((report.requests.started, report.requests.completed), (3, 3));
     // With `jmeter.save.saveservice.assertions=false`, JMeter omits `<assertionResult>`
@@ -533,7 +533,10 @@ async fn load_012_default_export_properties_do_not_write_url_credentials_to_jtl(
     // Ground truth: JMeter actually sent both resolved secrets to the fixture.
     let got = received(&f, "/echo/");
     assert_eq!(got.len(), 3);
-    assert!(got.iter().all(|(p, _)| p.contains(path_secret) && p.contains(query_secret)), "{got:?}");
+    assert!(
+        got.iter().all(|(p, _)| p.contains(path_secret) && p.contains(query_secret)),
+        "JMeter did not send both resolved secrets to the fixture"
+    );
 
     // Wire-level path fidelity: Anvil sends `/echo//seg` verbatim, whereas
     // JMeter's HttpClient 4 collapses `//`, so export refuses it with `url_path`.
