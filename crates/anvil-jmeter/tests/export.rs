@@ -1137,7 +1137,7 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
 
     let mut long_hdr_key = RequestSpec::http("GET", "http://example.test/items");
     long_hdr_key.auth =
-        AuthConfig::ApiKey { name: "X".repeat(33_000), value: SensitiveValue::template("secret"), location: KeyLocation::Header };
+        AuthConfig::ApiKey { name: "X".repeat(65_536), value: SensitiveValue::template("secret"), location: KeyLocation::Header };
     long_hdr_key.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_lhk, c_lhk) = step(long_hdr_key);
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_lhk, c_lhk, "long-hdr-key")], None)), ["auth"]);
