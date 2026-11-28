@@ -1518,7 +1518,8 @@ fn translate_step(
             "the body uses stored or linked files; the export writes no attachment out of Anvil's encrypted storage",
         )),
     }
-    let resolver = Resolver::new(step_layers(t, pos, ctx, per_run), None);
+    let layers = step_layers(t, pos, ctx, per_run);
+    let resolver = Resolver::new(layers.clone(), None);
     let mut basic_user: Option<(String, bool)> = None;
     let mut basic_user_rs: Vec<Reason> = Vec::new();
     let (_, auth) = ctx.effective_auth();
@@ -1527,8 +1528,12 @@ fn translate_step(
         AuthConfig::Basic { username, .. } => {
             let user = match resolver.resolve(&mask_helpers(username, &mut t.markers), "auth.username") {
                 Ok(u) => u,
-                Err(f) => {
-                    basic_user_rs.push(reason(rq, "does_not_prepare", f.message));
+                Err(_) => {
+                    basic_user_rs.push(reason(
+                        rq,
+                        "does_not_prepare",
+                        "could not resolve auth.username; check the vault and active variables",
+                    ));
                     String::new()
                 }
             };
@@ -1627,16 +1632,7 @@ fn translate_step(
         h.value = mask_helpers(&h.value, &mut t.markers);
         let overridden_auth = auth_overrides_authorization
             && resolver.resolve(h.name.trim(), "header").is_ok_and(|n| n.eq_ignore_ascii_case("authorization"));
-        if overridden_auth {
-            if resolver.resolve(&h.value, "header").is_err() {
-                h.value.clear();
-                rs.push(reason(
-                    rq,
-                    "does_not_prepare",
-                    "could not resolve the header 'Authorization'; check the vault and active variables",
-                ));
-            }
-        } else {
+        if !overridden_auth {
             match credential_field(t, pos, ctx, &resolver, name, "header", i, &h.name, &h.value, &original, h.sensitive) {
                 Ok(Some(m)) => h.value = m,
                 Ok(None) => {}
@@ -1667,13 +1663,14 @@ fn translate_step(
         _ => {}
     }
     let schemes = anvil_load::protocol::send_schemes(Protocol::Http);
-    let prepared = match anvil_engine::prepare::prepare_http(&spec, &resolver, &*ctx.attachments, &settings, true, schemes) {
+    let prepare_resolver = Resolver::new(layers, None);
+    let prepared = match anvil_engine::prepare::prepare_http(&spec, &prepare_resolver, &*ctx.attachments, &settings, true, schemes) {
         Ok(p) => p,
-        Err(f) => {
+        Err(_) => {
             rs.push(reason(
                 rq,
                 "does_not_prepare",
-                format!("Anvil cannot prepare this request ({}), so every send would fail locally", f.message),
+                "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
             ));
             return Err(rs);
         }
@@ -2320,6 +2317,7 @@ fn translate_step(
     // ---- dynamic helpers JMeter cannot reproduce, where used ----
     let mut texts: Vec<&str> = vec![method.as_str()];
     texts.extend(path.0.iter().map(|(s, _)| s.as_str()));
+    texts.extend(prepared.headers.iter().map(|(_, v)| v.as_str()));
     texts.extend(headers.iter().flat_map(|(_, v)| v.0.iter().map(|(s, _)| s.as_str())));
     if let Some(b) = &body {
         texts.extend(b.0.iter().map(|(s, _)| s.as_str()));
@@ -2327,10 +2325,12 @@ fn translate_step(
     if let Some((_, u, p)) = &basic {
         texts.extend(u.0.iter().chain(&p.0).map(|(s, _)| s.as_str()));
     }
+    let mut seen_unsupported = BTreeSet::new();
     for s in texts {
         for p in t.markers.split(s) {
             if let Part::Mark(i) = p
                 && let Mark::Unsupported(why) = &t.markers.list[i]
+                && seen_unsupported.insert(i)
             {
                 rs.push(reason(rq, "dynamic_helper", why.clone()));
             }
