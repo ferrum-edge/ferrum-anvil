@@ -577,17 +577,13 @@ async fn load_012_default_export_properties_do_not_write_url_credentials_to_jtl(
     let mut del_spec = RequestSpec::http("DELETE", &f.url("/echo"));
     del_spec.body = Body::Raw { text: "delete-payload".into(), content_type: Some("text/plain".into()) };
     del_spec.settings.redirects = Some(RedirectPolicy { follow: false, max: 10, forward_credentials_cross_origin: false });
-    del_spec.assertions.push(anvil_domain::assertions::Assertion {
-        id: anvil_domain::Id::new(),
-        enabled: true,
-        kind: AssertionKind::Body { comparison: Comparison::Contains, value: "delete-payload".into() },
-    });
+    del_spec.assertions.push(assertion(AssertionKind::Body { comparison: Comparison::Contains, value: "delete-payload".into() }));
     let (del_id, del_c) = step(del_spec);
     let del_plan = Fx::new(iterations(1, 1), vec![(del_id, del_c, "del")], None);
     let del_out = del_plan.export(&export_opts(false)).expect("DELETE with body exports");
     f.log.clear();
     let anvil_del = native(&del_plan).await;
-    assert_eq!(anvil_del.requests.succeeded, 1, "{anvil_del:?}");
+    assert_eq!(anvil_del.latency_success.count, 1, "{anvil_del:?}");
     let anvil_del_bytes: Vec<u64> = f
         .log
         .entries()
@@ -600,7 +596,7 @@ async fn load_012_default_export_properties_do_not_write_url_credentials_to_jtl(
     assert_eq!(anvil_del_bytes, vec!["delete-payload".len() as u64]);
     f.log.clear();
     let jmeter_del = import(&run_jmeter(&del_out, "xml", false).await, &del_plan);
-    assert_eq!(jmeter_del.requests.succeeded, 1, "{jmeter_del:?}");
+    assert_eq!(jmeter_del.latency_success.count, 1, "{jmeter_del:?}");
     let jmeter_del_bytes: Vec<u64> = f
         .log
         .entries()
@@ -611,6 +607,34 @@ async fn load_012_default_export_properties_do_not_write_url_credentials_to_jtl(
         })
         .collect();
     assert_eq!(jmeter_del_bytes, vec!["delete-payload".len() as u64]);
+
+    // Wire-level empty response body parity: Anvil passes `Body Equals ""` and
+    // `Body Contains ""` on an empty response body, whereas JMeter's Response
+    // Assertion short-circuits empty responses before checking patterns, so
+    // empty expected values are refused while non-empty negated checks agree.
+    for cmp in [Comparison::Equals, Comparison::Contains] {
+        let mut empty_spec = RequestSpec::http("GET", &f.url("/status/200?body="));
+        empty_spec.settings.redirects = Some(RedirectPolicy { follow: false, max: 10, forward_credentials_cross_origin: false });
+        empty_spec.assertions.push(assertion(AssertionKind::Body { comparison: cmp, value: String::new() }));
+        let (eid, ec) = step(empty_spec);
+        let empty_plan = Fx::new(iterations(1, 1), vec![(eid, ec, "empty-body")], None);
+        let Err(err) = empty_plan.export(&export_opts(false)) else {
+            panic!("empty expected body assertion ({cmp:?}) must be refused");
+        };
+        assert!(err.reasons.iter().any(|r| r.code == "assertion"), "{err:?}");
+        let anvil_empty = native(&empty_plan).await;
+        assert_eq!(anvil_empty.latency_success.count, 1, "Anvil passes empty {cmp:?} on empty body: {anvil_empty:?}");
+    }
+    let mut non_empty_on_empty = RequestSpec::http("GET", &f.url("/status/200?body="));
+    non_empty_on_empty.settings.redirects = Some(RedirectPolicy { follow: false, max: 10, forward_credentials_cross_origin: false });
+    non_empty_on_empty.assertions.push(assertion(AssertionKind::Body { comparison: Comparison::NotContains, value: "missing".into() }));
+    let (neid, nec) = step(non_empty_on_empty);
+    let ne_plan = Fx::new(iterations(1, 1), vec![(neid, nec, "empty-resp-negated")], None);
+    let ne_out = ne_plan.export(&export_opts(false)).expect("non-empty body assertion exports");
+    let anvil_ne = native(&ne_plan).await;
+    assert_eq!(anvil_ne.latency_success.count, 1, "{anvil_ne:?}");
+    let jmeter_ne = import(&run_jmeter(&ne_out, "xml", false).await, &ne_plan);
+    assert_eq!(jmeter_ne.latency_success.count, 1, "{jmeter_ne:?}");
 
     // Wire-level query encoding note coverage: `*` and `~` in a per-iteration
     // query value are encoded differently by JMeter's __urlencode vs Anvil's

@@ -738,7 +738,7 @@ contains `$` or `\` is escaped for JMeter's function parser.
 | `proxy`, `dns`, `retries`, `proxy_protocol` | A proxy profile, DNS overrides or a custom resolver or IP preference, automatic retries, a PROXY protocol header. |
 | `body` | GraphQL and SOAP bodies: Anvil judges their outcome from the response body, JMeter judges by status. Multipart and binary bodies, whose attachments stay in encrypted storage. A body on GET, HEAD, OPTIONS or TRACE. |
 | `auth` | JWT, OAuth 2, HMAC, DPoP, WS-Security, JWT-SVID and multi-auth: Anvil generates them per send, which JMeter core cannot do. |
-| `assertion`, `extraction` | Kinds without an equivalent that judges the same way: patterns (Rust vs Perl 5 regular expressions), XPath, JSON Schema, gRPC, message counts, diagnostics, MCP and JSON-RPC. Comparisons outside the table above. A non-simple JSONPath. |
+| `assertion`, `extraction` | Kinds without an equivalent that judges the same way: patterns (Rust vs Perl 5 regular expressions), XPath, JSON Schema, gRPC, message counts, diagnostics, MCP and JSON-RPC. Comparisons outside the table above. Body assertions with an empty expected value (JMeter's Response Assertion short-circuits empty responses before comparing patterns). A non-simple JSONPath. |
 | `dynamic_helper` | `{{$isoTimestamp}}` (JMeter formats in local time), `{{$counter}}`, `{{$randomFrom}}`, where a request uses them. |
 | `workload` | A closed workload whose virtual users decrease (JMeter's core thread groups stop all their threads together) or whose schedule produces zero active virtual users, or an open workload whose stages round down to 0 arrivals in JMeter. |
 | `abort_rule` | An abort rule: JMeter has no equivalent, and dropping it would remove the target's protection. |
@@ -789,7 +789,11 @@ Without it, JMeter stops in the setUp thread group before any traffic. A
 dataset with sensitive columns needs the same explicit path, and its CSV is
 then written owner-only. Secret output is refused on Windows, where a new file
 inherits its folder's access list and could be readable by others; export
-without it there and set the properties another way. The printed run command
+without it there and set the properties another way. Replacing an existing
+dataset file (`--force` / replace dataset) pins the existing file via a live
+descriptor across the atomic move; on macOS and non-Linux Unix, this requires
+read or write permission on the existing file (mode-`000` files return a
+permission error until made readable/writable or removed). The printed run command
 quotes its paths. It names the secrets file by a placeholder; the desktop never
 learns where files were saved, so it shows the command for the plan's folder.
 

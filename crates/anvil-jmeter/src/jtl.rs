@@ -699,9 +699,13 @@ fn xml_samples<R: Read>(
                 }
             }
             Event::CData(t) => {
+                let raw: &str = &t;
                 if let Some((_, text, truncated)) = field.as_mut() {
-                    let raw: &str = &t;
                     *truncated |= capture(text, raw);
+                } else if depth == 0 {
+                    return Err(JtlError::Invalid(format!("{at}: CDATA outside <testResults>")));
+                } else if depth == 1 && !raw.trim().is_empty() {
+                    return Err(JtlError::Invalid(format!("{at}: text outside the samples")));
                 }
             }
             Event::GeneralRef(r) => {
@@ -724,6 +728,10 @@ fn xml_samples<R: Read>(
                 };
                 if let Some((_, text, truncated)) = field.as_mut() {
                     *truncated |= capture(text, &resolved);
+                } else if depth == 0 {
+                    return Err(JtlError::Invalid(format!("{at}: character reference outside <testResults>")));
+                } else if depth == 1 && !resolved.trim().is_empty() {
+                    return Err(JtlError::Invalid(format!("{at}: text outside the samples")));
                 }
             }
         }

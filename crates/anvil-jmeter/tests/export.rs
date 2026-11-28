@@ -1124,6 +1124,17 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     let (id_jpne, c_jpne) = step(jp_not_exists);
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_jpne, c_jpne, "jp-not-exists")], None)), ["assertion"]);
 
+    // Body assertions with empty expected text are refused across all four
+    // mapped comparisons because JMeter's ResponseAssertion short-circuits
+    // empty responses before comparing patterns.
+    for cmp in [Comparison::Equals, Comparison::NotEquals, Comparison::Contains, Comparison::NotContains] {
+        let mut empty_body = RequestSpec::http("GET", "http://example.test/items");
+        empty_body.assertions.push(assertion(AssertionKind::Body { comparison: cmp, value: String::new() }));
+        empty_body.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+        let (id_eb, c_eb) = step(empty_body);
+        assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_eb, c_eb, "empty-body-assertion")], None)), ["assertion"]);
+    }
+
     // Explicit port 0 is refused because JMeter treats port 0 as the scheme's default port.
     let mut port_zero = RequestSpec::http("GET", "http://127.0.0.1:0/items");
     port_zero.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });

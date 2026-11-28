@@ -399,10 +399,13 @@ impl Dir {
         }
         #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
         {
-            use rustix::fs::{AtFlags, Mode, OFlags};
+            use rustix::fs::{AtFlags, FileType, Mode, OFlags, statat};
+            use std::os::unix::fs::MetadataExt;
             // Run the live `RENAME_NOREPLACE`/`RENAME_EXCL` probe inside a
-            // private scratch directory so the probe can never collide with or
-            // unlink any pre-existing file in the user's output folder.
+            // private scratch directory with owner-only mode (and cleared
+            // macOS ACLs) verified before creating probe files, and verify
+            // entry identity before unlinking so cleanup can only ever remove
+            // the probe's own file.
             let probe_dir = OsString::from(format!(".anvil-probe-{}", uuid::Uuid::new_v4().simple()));
             rustix::fs::mkdirat(&self.fd, &probe_dir, Mode::from_raw_mode(0o700))?;
             let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -413,34 +416,75 @@ impl Dir {
                     return Err(err.into());
                 }
             };
+            let cleanup_dir = |fd: File| {
+                drop(fd);
+                let _ = rustix::fs::unlinkat(&self.fd, &probe_dir, AtFlags::REMOVEDIR);
+            };
+            if let Err(err) = enforce_owner_only_mode(&probe_fd, 0o700) {
+                cleanup_dir(probe_fd);
+                return Err(err);
+            }
+            let dir_meta = match probe_fd.metadata() {
+                Ok(m) => m,
+                Err(err) => {
+                    cleanup_dir(probe_fd);
+                    return Err(err);
+                }
+            };
+            if dir_meta.uid() != current_euid() {
+                cleanup_dir(probe_fd);
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "cannot verify ownership of private rename-probe scratch directory",
+                ));
+            }
             let src = OsStr::new("src");
             let dst = OsStr::new("dst");
             let file_flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
             let file = match rustix::fs::openat(&probe_fd, src, file_flags, Mode::from_raw_mode(0o600)) {
                 Ok(fd) => File::from(fd),
                 Err(err) => {
-                    drop(probe_fd);
-                    let _ = rustix::fs::unlinkat(&self.fd, &probe_dir, AtFlags::REMOVEDIR);
+                    cleanup_dir(probe_fd);
                     return Err(err.into());
                 }
             };
-            drop(file);
+            let src_id = match file.metadata().and_then(|m| file_id(&file, &m)) {
+                Ok(id) => id,
+                Err(err) => {
+                    drop(file);
+                    cleanup_dir(probe_fd);
+                    return Err(err);
+                }
+            };
+            // Keep `file` open across the rename and cleanup identity check so
+            // `src_id` cannot be recycled and cleanup unlinks only our entry.
+            let unlink_if_owned = |name: &OsStr| {
+                if let Ok(st) = statat(&probe_fd, name, AtFlags::SYMLINK_NOFOLLOW)
+                    && FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
+                {
+                    #[allow(clippy::unnecessary_cast)]
+                    let id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                    if id == src_id {
+                        let _ = rustix::fs::unlinkat(&probe_fd, name, AtFlags::empty());
+                    }
+                }
+            };
             let res = match rename_no_clobber_atomic(&probe_fd, src, &probe_fd, dst) {
                 Ok(()) => {
-                    let _ = rustix::fs::unlinkat(&probe_fd, dst, AtFlags::empty());
+                    unlink_if_owned(dst);
                     Ok(true)
                 }
                 Err(err) if err.kind() == io::ErrorKind::Unsupported => {
-                    let _ = rustix::fs::unlinkat(&probe_fd, src, AtFlags::empty());
+                    unlink_if_owned(src);
                     Ok(false)
                 }
                 Err(err) => {
-                    let _ = rustix::fs::unlinkat(&probe_fd, src, AtFlags::empty());
+                    unlink_if_owned(src);
                     Err(err)
                 }
             };
-            drop(probe_fd);
-            let _ = rustix::fs::unlinkat(&self.fd, &probe_dir, AtFlags::REMOVEDIR);
+            drop(file);
+            cleanup_dir(probe_fd);
             res
         }
     }
@@ -654,6 +698,11 @@ impl Dir {
     /// following symlinks by holding a live no-follow descriptor across an
     /// atomic exclusive move (`rename_no_clobber_atomic`) and verifying the
     /// moved entry still matches that live file object's OS identity.
+    /// On Linux/Android this uses an `O_PATH` metadata-only descriptor (working
+    /// even on mode-`000` files); on macOS/other Unix it pins the file with a
+    /// read or write descriptor, so replacing an existing dataset file with
+    /// neither read nor write permission (e.g. mode `000`) returns an
+    /// actionable `PermissionDenied` error.
     /// Refuses replacement up front on filesystems without reliable file
     /// identity or atomic exclusive rename. Because `name` is atomically
     /// vacated, the caller always publishes the replacement via no-clobber so a
@@ -719,6 +768,12 @@ impl Dir {
                         }
                         Err(Errno::ISDIR) => {
                             return Err(io::Error::new(io::ErrorKind::InvalidInput, "destination is not a regular file"));
+                        }
+                        Err(Errno::ACCESS) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::PermissionDenied,
+                                "cannot pin existing dataset file for safe replacement without read or write permission on this platform; grant read or write permission on the existing file (for example, chmod u+r) or remove it first",
+                            ));
                         }
                         Err(e) => return Err(e.into()),
                     }
@@ -891,6 +946,16 @@ fn rename_no_clobber(from_dir: &File, from: &OsStr, to_dir: &File, to: &OsStr) -
     rustix::fs::linkat(from_dir, from, to_dir, to, rustix::fs::AtFlags::empty())?;
     let _ = rustix::fs::unlinkat(from_dir, from, rustix::fs::AtFlags::empty());
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+#[allow(unsafe_code)]
+fn current_euid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: POSIX `geteuid()` takes no pointers, cannot fail, and returns `uid_t` (`u32`).
+    unsafe { geteuid() }
 }
 
 /// Enforce owner-only permissions on a newly created open file descriptor

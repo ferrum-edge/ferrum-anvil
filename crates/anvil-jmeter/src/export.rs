@@ -2294,6 +2294,12 @@ fn assertion_node(t: &mut Translator<'_>, a: &anvil_domain::assertions::Assertio
             if !value.is_ascii() {
                 return Err("a body assertion with non-ASCII text depends on how JMeter decodes the response (its default charset), so it is not exported".into());
             }
+            if value.is_empty() {
+                return Err(
+                    "a body assertion with an empty expected value cannot be reproduced faithfully: JMeter's Response Assertion short-circuits empty responses before comparing patterns (failing non-negated assertions and passing negated ones), whereas Anvil compares the empty body directly"
+                        .into(),
+                );
+            }
             let tt = match comparison {
                 Comparison::Contains => RA_SUBSTRING,
                 Comparison::NotContains => RA_NOT | RA_SUBSTRING,
@@ -2565,9 +2571,9 @@ fn thread_groups(t: &mut Translator<'_>) -> Vec<Group> {
                 "Open Model Thread Group: even_arrivals between the stages' rates, one new thread per arrival",
             );
             t.note(format!(
-                "Open workload: the in-flight cap ({max_in_flight}) covers all {total_arrivals} scheduled arrivals, so Anvil never drops an arrival and JMeter's uncapped open model starts the same arrivals (with cookies disabled so Anvil's per-slot cookie jars do not carry state across arrivals)."
+                "Open workload: the in-flight cap ({max_in_flight}) covers all {total_arrivals} scheduled arrivals, so Anvil never drops an arrival due to concurrency limits (with cookies disabled so Anvil's per-slot cookie jars do not carry state across arrivals)."
             ));
-            t.note("Arrival counts: Anvil schedules arrivals on the integral of the rate across stages; JMeter rounds each stage's arrivals down separately, so a multi-stage schedule may differ by one arrival per stage.");
+            t.note("Arrival counts: Anvil schedules arrivals on the integral of the rate across stages; JMeter rounds each stage's arrivals down separately, so per-stage rounding can change the arrival count even for a single stage (and by up to one arrival per stage in multi-stage schedules).");
             vec![Group { kind: GroupKind::Open { schedule }, vu_offset: 0 }]
         }
     }
