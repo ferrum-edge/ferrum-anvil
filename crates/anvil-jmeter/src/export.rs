@@ -448,8 +448,8 @@ struct PerRun<'a> {
     dataset_columns: &'a [String],
     dataset_sensitive: &'a [String],
     with_dataset: bool,
-    /// `(variable_name, sensitive)` for values extracted by earlier chain steps.
-    extracted: Vec<(String, bool)>,
+    /// `(variable_name, sensitive, status_only)` for values extracted by earlier chain steps.
+    extracted: Vec<(String, bool, bool)>,
 }
 
 /// JMeter variable names for extracted values, by Anvil variable name.
@@ -487,7 +487,7 @@ struct Translator<'a> {
     basic_user_checks: Vec<(String, String)>,
     path_secret_checks: Vec<(String, String)>,
     overwritten_header_secrets: Vec<(String, usize)>,
-    body_size_checks: Vec<(String, Tmpl, u64)>,
+    body_size_checks: Vec<(String, Tmpl, u64, BTreeSet<String>)>,
 }
 
 impl Translator<'_> {
@@ -627,16 +627,19 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     for (pos, (id, ctx)) in steps.iter().zip(&contexts).enumerate() {
         let name = name_of(input, Some(id)).unwrap_or_else(|| id.to_string());
         // Values extracted at earlier chain positions of the same scope,
-        // preserving sensitivity metadata for redirect checks.
-        let mut extracted: Vec<(String, bool)> = Vec::new();
+        // preserving sensitivity and status-only metadata for redirect and
+        // body-size checks.
+        let mut extracted: Vec<(String, bool, bool)> = Vec::new();
         if chain {
             for earlier in &contexts[..pos] {
                 if earlier.scope == ctx.scope {
                     for e in &earlier.spec.extractions {
-                        if let Some(existing) = extracted.iter_mut().find(|(n, _)| n == &e.variable) {
+                        let status_only = matches!(e.source, ExtractionSource::Status);
+                        if let Some(existing) = extracted.iter_mut().find(|(n, _, _)| n == &e.variable) {
                             existing.1 = e.sensitive;
+                            existing.2 = status_only;
                         } else {
-                            extracted.push((e.variable.clone(), e.sensitive));
+                            extracted.push((e.variable.clone(), e.sensitive, status_only));
                         }
                     }
                 }
@@ -1090,81 +1093,110 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     }
     let (max_iter_digits, max_vu_digits): (u64, u64) = match &plan.workload {
         Workload::Iterations { iterations, concurrency } => {
-            (iterations.saturating_sub(1).to_string().len() as u64, concurrency.saturating_sub(1).to_string().len() as u64)
+            (iterations.saturating_sub(1).to_string().len() as u64, iterations.min(concurrency).saturating_sub(1).to_string().len() as u64)
         }
-        _ => (20, 20),
+        Workload::ClosedVirtualUsers { stages, .. } => {
+            let max_vus = stages.iter().map(|s| s.target).max().unwrap_or(0);
+            (20, max_vus.saturating_sub(1).to_string().len() as u64)
+        }
+        Workload::OpenArrivalRate { .. } => (20, 20),
     };
+    let active_dataset_rows: Option<&[Vec<Option<String>>]> = dataset.and_then(|d| {
+        if d.rows.is_empty() {
+            return None;
+        }
+        let used = match &plan.workload {
+            Workload::Iterations { iterations, .. } => (*iterations).min(d.rows.len() as u64) as usize,
+            _ => d.rows.len(),
+        };
+        Some(&d.rows[..used])
+    });
     let form_encoded_len = |s: &str| -> u64 {
         s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'*' | b'-' | b'.' | b'_' | b' ') { 1u64 } else { 3u64 }).sum()
     };
-    for (rq_name, body_tmpl, max_bytes) in &t.body_size_checks {
-        let row_body_len = |row: Option<&[Option<String>]>| -> u64 {
-            let mut total = 0u64;
-            for (s, encoded) in &body_tmpl.0 {
-                for part in t.markers.split(s) {
-                    let add = match part {
-                        Part::Lit(lit) => lit.len() as u64,
-                        Part::Mark(mi) => match &t.markers.list[mi] {
-                            Mark::Secret(idx) => match secret_value_for_check(*idx) {
-                                Some(val) => {
-                                    if *encoded {
-                                        form_encoded_len(&val)
-                                    } else {
-                                        val.len() as u64
-                                    }
-                                }
-                                // Deferred vault secret when `include_secrets` is false:
-                                // bounded by Resolver's 8 MiB MAX_OUTPUT (x3 if form-encoded).
-                                None => {
-                                    if *encoded {
-                                        24 * 1024 * 1024
-                                    } else {
-                                        8 * 1024 * 1024
-                                    }
-                                }
-                            },
-                            Mark::Var(v) | Mark::SensitiveVar(v) if v.starts_with("anvil_ds_") => {
-                                if let Some(ci) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
-                                    && let Some(Some(cell)) = row.and_then(|r| r.get(ci))
-                                {
-                                    if *encoded { form_encoded_len(cell) } else { cell.len() as u64 }
+    for (rq_name, body_tmpl, max_bytes, status_only_vars) in &t.body_size_checks {
+        // Parse the body template and resolve non-dataset components once so
+        // large datasets neither rescan static body bytes nor re-resolve secrets.
+        let mut fixed_len = 0u64;
+        let mut ds_refs: Vec<(usize, bool)> = Vec::new();
+        for (s, encoded) in &body_tmpl.0 {
+            for part in t.markers.split(s) {
+                let add = match part {
+                    Part::Lit(lit) => lit.len() as u64,
+                    Part::Mark(mi) => match &t.markers.list[mi] {
+                        Mark::Secret(idx) => match secret_value_for_check(*idx) {
+                            Some(val) => {
+                                if *encoded {
+                                    form_encoded_len(&val)
                                 } else {
-                                    0
+                                    val.len() as u64
                                 }
                             }
-                            Mark::Var(v) if v == ITERATION_VAR => max_iter_digits,
-                            Mark::Vu => max_vu_digits,
-                            Mark::Helper(expr) => {
-                                if expr == "${__UUID()}" {
-                                    36
-                                } else if let Some(inner) = expr.strip_prefix("${__Random(").and_then(|r| r.strip_suffix(",)}")) {
-                                    let mut bounds = inner.split(',');
-                                    let lo = bounds.next().map(str::len).unwrap_or(1);
-                                    let hi = bounds.next().map(str::len).unwrap_or(1);
-                                    lo.max(hi) as u64
-                                } else {
-                                    20
-                                }
-                            }
-                            // Response extraction: bounded by Resolver's 8 MiB MAX_OUTPUT (x3 if form-encoded).
-                            Mark::Var(_) | Mark::SensitiveVar(_) => {
+                            // Deferred vault secret when `include_secrets` is false:
+                            // bounded by Resolver's 8 MiB MAX_OUTPUT (x3 if form-encoded).
+                            None => {
                                 if *encoded {
                                     24 * 1024 * 1024
                                 } else {
                                     8 * 1024 * 1024
                                 }
                             }
-                            Mark::Unsupported { .. } => 0,
                         },
-                    };
-                    total = total.saturating_add(add);
-                }
+                        Mark::Var(v) | Mark::SensitiveVar(v) if v.starts_with("anvil_ds_") => {
+                            if let Some(ci) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok()) {
+                                ds_refs.push((ci, *encoded));
+                            }
+                            0
+                        }
+                        Mark::Var(v) if v == ITERATION_VAR => max_iter_digits,
+                        Mark::Vu => max_vu_digits,
+                        Mark::Helper(expr) => {
+                            if expr == "${__UUID()}" {
+                                36
+                            } else if let Some(inner) = expr.strip_prefix("${__Random(").and_then(|r| r.strip_suffix(",)}")) {
+                                let mut bounds = inner.split(',');
+                                let lo = bounds.next().map(str::len).unwrap_or(1);
+                                let hi = bounds.next().map(str::len).unwrap_or(1);
+                                lo.max(hi) as u64
+                            } else {
+                                20
+                            }
+                        }
+                        // Response extraction: 3 digits for status-only extractions,
+                        // otherwise bounded by Resolver's 8 MiB MAX_OUTPUT (x3 if form-encoded).
+                        Mark::Var(v) | Mark::SensitiveVar(v) => {
+                            if status_only_vars.contains(v) {
+                                3
+                            } else if *encoded {
+                                24 * 1024 * 1024
+                            } else {
+                                8 * 1024 * 1024
+                            }
+                        }
+                        Mark::Unsupported { .. } => 0,
+                    },
+                };
+                fixed_len = fixed_len.saturating_add(add);
             }
-            total
-        };
-        let worst_len = match dataset {
-            Some(d) if !d.rows.is_empty() => d.rows.iter().map(|r| row_body_len(Some(r))).max().unwrap_or(0),
-            _ => row_body_len(None),
+        }
+        let worst_len = if ds_refs.is_empty() {
+            fixed_len
+        } else if let Some(rows) = active_dataset_rows {
+            rows.iter()
+                .map(|row| {
+                    let mut row_len = fixed_len;
+                    for &(ci, encoded) in &ds_refs {
+                        if let Some(Some(cell)) = row.get(ci) {
+                            let cell_len = if encoded { form_encoded_len(cell) } else { cell.len() as u64 };
+                            row_len = row_len.saturating_add(cell_len);
+                        }
+                    }
+                    row_len
+                })
+                .max()
+                .unwrap_or(fixed_len)
+        } else {
+            fixed_len
         };
         if worst_len > *max_bytes {
             post_reasons.push(reason(
@@ -1375,7 +1407,7 @@ fn step_layers(t: &mut Translator<'_>, pos: usize, ctx: &ExecutionContext, per_r
     }
     if !per_run.extracted.is_empty() {
         let mut vars = Vec::new();
-        for (name, sensitive) in &per_run.extracted {
+        for (name, sensitive, _) in &per_run.extracted {
             let var = t.extracted.var(name);
             let mark = if *sensitive { Mark::SensitiveVar(var) } else { Mark::Var(var) };
             vars.push(stand_in(name, t.markers.add(mark)));
@@ -1952,7 +1984,9 @@ fn translate_step(
             ));
         }
     } else if let Some(b) = &body {
-        t.body_size_checks.push((name.to_string(), b.clone(), settings.limits.max_request_body_bytes));
+        let status_only_vars: BTreeSet<String> =
+            per_run.extracted.iter().filter(|(_, _, status_only)| *status_only).map(|(n, _, _)| t.extracted.var(n)).collect();
+        t.body_size_checks.push((name.to_string(), b.clone(), settings.limits.max_request_body_bytes, status_only_vars));
     }
     let linted = matches!(ctx.spec.body, Body::Json { .. } | Body::Xml { .. }) && ctx.spec.lint_policy != LintSendPolicy::Off;
     if linted && ctx.spec.lint_policy == LintSendPolicy::Block && marked_body {
@@ -2642,15 +2676,12 @@ fn translate_step(
     if !rs.is_empty() {
         return Err(rs);
     }
-    // Verify native preparation and auth expansion budget on the unmodified
-    // request with non-literal secrets expanded (vault entries remain deferred
-    // stand-ins), matching Anvil's single per-send 16,384-reference budget.
-    if !native_preparation_budget_ok(ctx, &auth, &settings, schemes, per_run, t.opts.include_secrets) {
-        rs.push(reason(
-            rq,
-            "does_not_prepare",
-            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
-        ));
+    // Verify native preparation, auth expansion budget, and absence of forged
+    // reserved markers on the unmodified request with non-literal secrets
+    // expanded (vault entries remain deferred stand-ins when `!include_secrets`),
+    // matching Anvil's single per-send 16,384-reference budget.
+    if let Err((code, msg)) = verify_native_preparation(ctx, &auth, &settings, schemes, per_run, t.opts.include_secrets) {
+        rs.push(reason(rq, code, msg));
         return Err(rs);
     }
     if t.markers.list.iter().any(|m| matches!(m, Mark::Helper(_))) {
@@ -3780,14 +3811,23 @@ fn validate_overwritten_header_secret(
     }
 }
 
-fn native_preparation_budget_ok(
+fn verify_native_preparation(
     ctx: &ExecutionContext,
     auth: &AuthConfig,
     settings: &anvil_domain::settings::EffectiveSettings,
     schemes: &[&str],
     per_run: &PerRun<'_>,
     include_secrets: bool,
-) -> bool {
+) -> Result<(), (&'static str, String)> {
+    let prepare_err = || {
+        (
+            "does_not_prepare",
+            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables"
+                .to_string(),
+        )
+    };
+    let reserved_err = || ("reserved_text", format!("the request expands to the text '{MARK}', which the export reserves"));
+    let has_reserved = |s: &str| s.to_ascii_uppercase().contains(MARK);
     let mut layers = Vec::with_capacity(ctx.var_layers.len() + 3);
     for (li, l) in ctx.var_layers.iter().enumerate() {
         let mut vars = Vec::with_capacity(l.vars.len());
@@ -3806,48 +3846,64 @@ fn native_preparation_budget_ok(
         layers.push(VarLayer { label: "dataset".into(), vars: per_run.dataset_columns.iter().map(|c| stand_in(c)).collect() });
     }
     if !per_run.extracted.is_empty() {
-        layers.push(VarLayer { label: "iteration (extracted)".into(), vars: per_run.extracted.iter().map(|(n, _)| stand_in(n)).collect() });
+        layers.push(VarLayer {
+            label: "iteration (extracted)".into(),
+            vars: per_run.extracted.iter().map(|(n, _, _)| stand_in(n)).collect(),
+        });
     }
     let resolver =
         if include_secrets { Resolver::new(layers, Some(0)).with_secrets(ctx.secrets.clone()) } else { Resolver::new(layers, Some(0)) };
     let mut budget_settings = settings.clone();
     budget_settings.limits.max_request_body_bytes = u64::MAX;
-    if anvil_engine::prepare::prepare_http(&ctx.spec, &resolver, &*ctx.attachments, &budget_settings, true, schemes).is_err() {
-        return false;
+    let prepared = anvil_engine::prepare::prepare_http(&ctx.spec, &resolver, &*ctx.attachments, &budget_settings, true, schemes)
+        .map_err(|_| prepare_err())?;
+    if has_reserved(&prepared.method)
+        || has_reserved(&prepared.target.host)
+        || has_reserved(&prepared.target.authority)
+        || has_reserved(&prepared.target.path)
+        || has_reserved(&prepared.target.query)
+        || prepared.headers.iter().any(|(n, v)| has_reserved(n) || has_reserved(v))
+        || has_reserved(&String::from_utf8_lossy(&prepared.body))
+    {
+        return Err(reserved_err());
     }
-    let resolve_sensitive = |val: &SensitiveValue, field: &str| -> bool {
-        match val {
-            SensitiveValue::Template { value } => resolver.resolve(value, field).is_ok(),
+    let resolve_sensitive = |val: &SensitiveValue, field: &str| -> Result<(), (&'static str, String)> {
+        let resolved = match val {
+            SensitiveValue::Template { value } => resolver.resolve(value, field).map_err(|_| prepare_err())?,
             SensitiveValue::Secret { secret } => {
                 if !include_secrets {
-                    return true;
+                    return Ok(());
                 }
-                let Ok(raw) = ctx.secrets.resolve(secret) else {
-                    return false;
-                };
-                resolver.resolve(&raw, field).is_ok()
+                let raw = ctx.secrets.resolve(secret).map_err(|_| prepare_err())?;
+                resolver.resolve(&raw, field).map_err(|_| prepare_err())?
             }
+        };
+        if has_reserved(&resolved) {
+            return Err(reserved_err());
         }
+        Ok(())
     };
     match auth {
         AuthConfig::Basic { username, password } => {
-            if resolver.resolve(username, "auth.username").is_err() || !resolve_sensitive(password, "auth.password") {
-                return false;
+            let user = resolver.resolve(username, "auth.username").map_err(|_| prepare_err())?;
+            if has_reserved(&user) {
+                return Err(reserved_err());
             }
+            resolve_sensitive(password, "auth.password")?;
         }
         AuthConfig::Bearer { token, .. } => {
-            if !resolve_sensitive(token, "auth.token") {
-                return false;
-            }
+            resolve_sensitive(token, "auth.token")?;
         }
         AuthConfig::ApiKey { name, value, .. } => {
-            if resolver.resolve(name, "auth.name").is_err() || !resolve_sensitive(value, "auth.api_key") {
-                return false;
+            let key = resolver.resolve(name, "auth.name").map_err(|_| prepare_err())?;
+            if has_reserved(&key) {
+                return Err(reserved_err());
             }
+            resolve_sensitive(value, "auth.api_key")?;
         }
         _ => {}
     }
-    true
+    Ok(())
 }
 
 fn path_has_httpclient4_rewrite(path: &str) -> bool {
