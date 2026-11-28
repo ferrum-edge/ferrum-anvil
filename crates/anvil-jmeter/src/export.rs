@@ -2533,7 +2533,7 @@ fn translate_step(
     // Verify native preparation and auth expansion budget on the unmodified
     // request with non-literal secrets expanded (vault entries remain deferred
     // stand-ins), matching Anvil's single per-send 16,384-reference budget.
-    if !native_preparation_budget_ok(ctx, &auth, &settings, schemes, per_run) {
+    if !native_preparation_budget_ok(ctx, &auth, &settings, schemes, per_run, t.opts.include_secrets) {
         rs.push(reason(
             rq,
             "does_not_prepare",
@@ -3524,10 +3524,12 @@ fn validate_overwritten_header_secret(
         }
         if chain {
             let mut ext_vars = Vec::new();
+            let mut ext_idx = 0usize;
             for earlier in &t.contexts[..step] {
                 if earlier.scope == ctx.scope {
                     for ex in &earlier.spec.extractions {
-                        ext_vars.push(stand_in(&ex.variable, probe_markers.add(Mark::Var(ex.variable.clone()))));
+                        ext_vars.push(stand_in(&ex.variable, probe_markers.add(Mark::Var(format!("anvil_x_{ext_idx}")))));
+                        ext_idx += 1;
                     }
                 }
             }
@@ -3672,12 +3674,13 @@ fn native_preparation_budget_ok(
     settings: &anvil_domain::settings::EffectiveSettings,
     schemes: &[&str],
     per_run: &PerRun<'_>,
+    include_secrets: bool,
 ) -> bool {
     let mut layers = Vec::with_capacity(ctx.var_layers.len() + 3);
     for (li, l) in ctx.var_layers.iter().enumerate() {
         let mut vars = Vec::with_capacity(l.vars.len());
         for (vi, e) in l.vars.iter().enumerate() {
-            if ctx.secrets.variable_secret(li, vi).is_some() || e.value == DEFERRED_SECRET_VALUE {
+            if !include_secrets && (ctx.secrets.variable_secret(li, vi).is_some() || e.value == DEFERRED_SECRET_VALUE) {
                 vars.push(VarEntry { name: e.name.clone(), value: "1".into(), secret: false, literal: true });
             } else {
                 vars.push(e.clone());
@@ -3693,35 +3696,40 @@ fn native_preparation_budget_ok(
     if !per_run.extracted.is_empty() {
         layers.push(VarLayer { label: "iteration (extracted)".into(), vars: per_run.extracted.iter().map(|(n, _)| stand_in(n)).collect() });
     }
-    let resolver = Resolver::new(layers, Some(0));
-    if anvil_engine::prepare::prepare_http(&ctx.spec, &resolver, &*ctx.attachments, settings, true, schemes).is_err() {
+    let resolver =
+        if include_secrets { Resolver::new(layers, Some(0)).with_secrets(ctx.secrets.clone()) } else { Resolver::new(layers, Some(0)) };
+    let mut budget_settings = settings.clone();
+    budget_settings.limits.max_request_body_bytes = u64::MAX;
+    if anvil_engine::prepare::prepare_http(&ctx.spec, &resolver, &*ctx.attachments, &budget_settings, true, schemes).is_err() {
         return false;
     }
+    let resolve_sensitive = |val: &SensitiveValue, field: &str| -> bool {
+        match val {
+            SensitiveValue::Template { value } => resolver.resolve(value, field).is_ok(),
+            SensitiveValue::Secret { secret } => {
+                if !include_secrets {
+                    return true;
+                }
+                let Ok(raw) = ctx.secrets.resolve(secret) else {
+                    return false;
+                };
+                resolver.resolve(&raw, field).is_ok()
+            }
+        }
+    };
     match auth {
         AuthConfig::Basic { username, password } => {
-            if resolver.resolve(username, "auth.username").is_err() {
-                return false;
-            }
-            if let SensitiveValue::Template { value } = password
-                && resolver.resolve(value, "auth.password").is_err()
-            {
+            if resolver.resolve(username, "auth.username").is_err() || !resolve_sensitive(password, "auth.password") {
                 return false;
             }
         }
         AuthConfig::Bearer { token, .. } => {
-            if let SensitiveValue::Template { value } = token
-                && resolver.resolve(value, "auth.token").is_err()
-            {
+            if !resolve_sensitive(token, "auth.token") {
                 return false;
             }
         }
         AuthConfig::ApiKey { name, value, .. } => {
-            if resolver.resolve(name, "auth.name").is_err() {
-                return false;
-            }
-            if let SensitiveValue::Template { value } = value
-                && resolver.resolve(value, "auth.api_key").is_err()
-            {
+            if resolver.resolve(name, "auth.name").is_err() || !resolve_sensitive(value, "auth.api_key") {
                 return false;
             }
         }
