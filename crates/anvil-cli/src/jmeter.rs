@@ -257,6 +257,7 @@ pub fn export_jmx(
     let mut dataset_backup: Option<anvil_app::file_grants::PinnedBackup<'_>> = None;
     let mut dataset_published_note: Option<String> = None;
     let mut dataset_live_handle: Option<std::fs::File> = None;
+    let mut dataset_pending_meta: Option<anvil_app::file_grants::PendingOutputMetadata> = None;
     for (label, dest, item, no_clobber) in staged {
         let note = format!("{label} ({})", dest.display());
         if label == "the dataset file" && !no_clobber && dataset_reliable_id {
@@ -278,6 +279,7 @@ pub fn export_jmx(
             if !still_owned {
                 drop(item);
                 drop(dataset_live_handle);
+                drop(dataset_pending_meta);
                 let mut recovery = String::new();
                 if let Some(backup) = dataset_backup.take()
                     && let Some(name) = backup.preserve()
@@ -300,27 +302,53 @@ pub fn export_jmx(
         } else {
             no_clobber
         };
-        let pub_res = if label == "the dataset file" {
+        let pub_res = if label == "the dataset file" || label == "--out" {
             item.publish_guarded_owned(effective_no_clobber, &protected)
         } else {
-            item.publish_guarded(effective_no_clobber, &protected).map(|id| (id, None))
+            item.publish_guarded(effective_no_clobber, &protected).map(|id| (id, None, None))
         };
         match pub_res {
-            Ok((id, live_opt)) => {
+            Ok((id, live_opt, pending_meta)) => {
+                protected.push(id);
+                published.push(note.clone());
                 if label == "the dataset file" {
                     if let Some(backup) = dataset_backup.as_mut() {
                         backup.mark_replaced();
                     }
-                    dataset_published_note = Some(note.clone());
+                    dataset_published_note = Some(note);
                     dataset_live_handle = live_opt;
+                    dataset_pending_meta = pending_meta;
                 } else if label == "--out" {
-                    if let Some(backup) = dataset_backup.take() {
-                        backup.discard();
+                    // `--out` has landed: settle backup discard and deferred
+                    // non-secret mode/ACL metadata for both dataset and JMX,
+                    // reporting any post-publish failure without rolling back.
+                    let mut post_errors: Vec<String> = Vec::new();
+                    if let Some(backup) = dataset_backup.take()
+                        && let Err((name, berr)) = backup.discard()
+                    {
+                        let (ds_path, _) = find_pinned("the dataset file");
+                        let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
+                        post_errors
+                            .push(format!("could not remove replaced dataset backup ({berr}), backup left at {}", backup_path.display()));
                     }
                     drop(dataset_live_handle.take());
+                    if let Some(meta) = dataset_pending_meta.take() {
+                        let (ds_path, ds_pin) = find_pinned("the dataset file");
+                        if let Err(merr) = ds_pin.finalize_metadata(meta) {
+                            post_errors
+                                .push(format!("could not apply final permissions/ACL to the dataset file ({}): {merr}", ds_path.display()));
+                        }
+                    }
+                    if let Some(meta) = pending_meta {
+                        let (_, out_pin) = find_pinned("--out");
+                        if let Err(merr) = out_pin.finalize_metadata(meta) {
+                            post_errors.push(format!("could not apply final permissions/ACL to --out ({}): {merr}", dest.display()));
+                        }
+                    }
+                    if !post_errors.is_empty() {
+                        return Err(anyhow::anyhow!("{} (already written: {})", post_errors.join("; "), published.join(", ")));
+                    }
                 }
-                protected.push(id);
-                published.push(note);
             }
             Err(err) => {
                 let mut recovery = String::new();
@@ -339,12 +367,26 @@ pub fn export_jmx(
                             recovery = format!("; previous dataset backup preserved at {}", backup_path.display());
                         }
                     } else if label == "--out" {
-                        if let Some(backup) = dataset_backup.take() {
-                            // JMX already landed; keep the paired replacement dataset
-                            // and discard the backup.
-                            backup.discard();
+                        if let Some(backup) = dataset_backup.take()
+                            && let Err((name, berr)) = backup.discard()
+                        {
+                            let (ds_path, _) = find_pinned("the dataset file");
+                            let backup_path = ds_path.parent().map(|p| p.join(&name)).unwrap_or_else(|| PathBuf::from(&name));
+                            recovery.push_str(&format!(
+                                "; could not remove replaced dataset backup ({berr}), backup left at {}",
+                                backup_path.display()
+                            ));
                         }
                         drop(dataset_live_handle.take());
+                        if let Some(meta) = dataset_pending_meta.take() {
+                            let (ds_path, ds_pin) = find_pinned("the dataset file");
+                            if let Err(merr) = ds_pin.finalize_metadata(meta) {
+                                recovery.push_str(&format!(
+                                    "; could not apply final permissions/ACL to the dataset file ({}): {merr}",
+                                    ds_path.display()
+                                ));
+                            }
+                        }
                     }
                     published.push(note);
                 } else if label == "--out"
@@ -404,6 +446,7 @@ pub fn export_jmx(
                             backup_path.display()
                         );
                     }
+                    drop(dataset_pending_meta.take());
                 } else if label == "the dataset file"
                     && let Some(backup) = dataset_backup.take()
                     && let Err((name, restore_err)) = backup.abort()

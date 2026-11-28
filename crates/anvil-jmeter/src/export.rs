@@ -923,17 +923,18 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                         break;
                     }
                 }
-                Part::Mark(mi) => match t.markers.list[mi] {
+                Part::Mark(mi) => match &t.markers.list[mi] {
                     Mark::Secret(idx) => {
-                        if let Some(val) = secret_value_for_check(idx)
+                        if let Some(val) = secret_value_for_check(*idx)
                             && !is_valid_ascii_header_value(&val)
                         {
                             invalid = true;
                             break;
                         }
                     }
-                    Mark::Column(col_idx) => {
-                        if let Some(ds) = dataset
+                    Mark::Var(v) | Mark::SensitiveVar(v) if v.starts_with("anvil_ds_") => {
+                        if let Some(col_idx) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
+                            && let Some(ds) = dataset
                             && ds
                                 .rows
                                 .iter()
@@ -1310,6 +1311,25 @@ fn sensitive_value(
     field: &str,
     base: String,
 ) -> Result<String, Reason> {
+    sensitive_value_with_expanded(t, pos, ctx, resolver, request, value, field, base).map(|(v, _)| v)
+}
+
+/// Like [`sensitive_value`], also returning the pre-collapse resolved template
+/// string when a static template with literal credential material is collapsed
+/// into a single secret property so callers can still validate locally known
+/// fragments even when another reference in the template is a deferred vault
+/// secret.
+#[allow(clippy::too_many_arguments)]
+fn sensitive_value_with_expanded(
+    t: &mut Translator<'_>,
+    pos: usize,
+    ctx: &ExecutionContext,
+    resolver: &Resolver,
+    request: &str,
+    value: &SensitiveValue,
+    field: &str,
+    base: String,
+) -> Result<(String, Option<String>), Reason> {
     match value {
         SensitiveValue::Secret { secret } => {
             let idx = t.secrets.add(
@@ -1318,13 +1338,13 @@ fn sensitive_value(
                 format!("{field} of request '{request}' (vault secret '{}')", secret.label),
                 SecretSource::Vault { step: pos, secret: secret.clone() },
             );
-            Ok(t.markers.add(Mark::Secret(idx)))
+            Ok((t.markers.add(Mark::Secret(idx)), None))
         }
         SensitiveValue::Template { value } => {
             let masked = mask_helpers(value, &mut t.markers);
             let out = resolver.resolve(&masked, field).map_err(|f| reason(Some(request), "does_not_prepare", f.message))?;
             match needs_property(&t.markers, &out, false) {
-                Ok(false) => Ok(out),
+                Ok(false) => Ok((out, None)),
                 Ok(true) => {
                     let key = format!("field:{pos}:{}:{field}", ctx.request_id.map(|i| i.to_string()).unwrap_or_else(|| pos.to_string()));
                     let idx = t.secrets.add(
@@ -1333,7 +1353,7 @@ fn sensitive_value(
                         format!("{field} of request '{request}'"),
                         SecretSource::Template { step: pos, template: value.clone() },
                     );
-                    Ok(t.markers.add(Mark::Secret(idx)))
+                    Ok((t.markers.add(Mark::Secret(idx)), Some(out)))
                 }
                 Err(()) => Err(reason(
                     Some(request),
@@ -1877,9 +1897,13 @@ fn translate_step(
                     rs.push(reason(rq, "accept_encoding", "the Accept-Encoding header comes from a per-iteration value or a secret"));
                 }
             }
-            match sensitive_value(t, pos, ctx, &resolver, name, value, "auth.api_key", format!("auth.{request_slug}.api_key")) {
-                Ok(v) => match location {
+            match sensitive_value_with_expanded(t, pos, ctx, &resolver, name, value, "auth.api_key", format!("auth.{request_slug}.api_key"))
+            {
+                Ok((v, expanded)) => match location {
                     KeyLocation::Header => {
+                        if let Some(exp) = expanded {
+                            t.header_secret_checks.push((name.to_string(), key.clone(), exp));
+                        }
                         if !t.markers.has_marks(&v) {
                             if !is_valid_ascii_header_value(&v) {
                                 rs.push(reason(

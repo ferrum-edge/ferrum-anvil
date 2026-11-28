@@ -807,7 +807,8 @@ impl FileGrants {
 
         let mut ds_backup: Option<crate::no_follow::ExistingBackup> = None;
         let mut ds_owned_handle: Option<File> = None;
-        if let (Some(sibling), Some((tmp, staged_id, ds_live))) = (sibling_name.as_ref(), ds_tmp.take()) {
+        let mut ds_pending_meta: Option<crate::no_follow::PendingMetadata> = None;
+        if let (Some(sibling), Some((mut tmp, staged_id, ds_live))) = (sibling_name.as_ref(), ds_tmp.take()) {
             let target_blocked = match plan_folder.entry_identity(sibling) {
                 Ok(Some((true, _))) => {
                     Some(std::io::Error::new(std::io::ErrorKind::InvalidInput, "dataset destination is a symbolic link"))
@@ -876,6 +877,7 @@ impl FileGrants {
                     format_published(&published)
                 )));
             }
+            ds_pending_meta = tmp.take_pending_metadata();
             published.push((PublishedRole::Dataset, display_name(Some(sibling))));
             protected.push(staged_id);
             match plan_folder.entry_identity(sibling) {
@@ -896,10 +898,15 @@ impl FileGrants {
                     cleanup_remaining(jmx_t.as_ref(), None, None);
                     // Ownership of `sibling` could not be verified, so do not
                     // unlink or overwrite it; preserve any backup for recovery.
-                    let recovery = ds_backup
+                    let mut recovery = ds_backup
                         .take()
                         .map(|b| format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))))
                         .unwrap_or_default();
+                    if let Some(meta) = ds_pending_meta.take()
+                        && let Err(merr) = plan_folder.finalize_metadata(meta)
+                    {
+                        recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                    }
                     return Err(GrantError::Io(format!(
                         "cannot verify published dataset file identity (already written: {}; the remaining files were not written{recovery})",
                         format_published(&published)
@@ -908,10 +915,15 @@ impl FileGrants {
                 Err(err) => {
                     drop(ds_live);
                     cleanup_remaining(jmx_t.as_ref(), None, None);
-                    let recovery = ds_backup
+                    let mut recovery = ds_backup
                         .take()
                         .map(|b| format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))))
                         .unwrap_or_default();
+                    if let Some(meta) = ds_pending_meta.take()
+                        && let Err(merr) = plan_folder.finalize_metadata(meta)
+                    {
+                        recovery.push_str(&format!("; could not finalize dataset permissions/ACL ({merr})"));
+                    }
                     return Err(GrantError::Io(format!(
                         "cannot verify published dataset file identity: {err} (already written: {}; the remaining files were not written{recovery})",
                         format_published(&published)
@@ -920,7 +932,8 @@ impl FileGrants {
             }
         }
 
-        if let Some(tmp) = jmx_t.take() {
+        let mut jmx_pending_meta: Option<crate::no_follow::PendingMetadata> = None;
+        if let Some(mut tmp) = jmx_t.take() {
             // Before committing the JMX, verify the live dataset object we
             // published is still installed at `sibling` (when reliable identity
             // is available) so we never pair our JMX with a concurrently
@@ -931,6 +944,7 @@ impl FileGrants {
             {
                 plan_folder.cleanup_staged(&tmp);
                 drop(ds_owned_handle);
+                drop(ds_pending_meta);
                 let recovery = ds_backup
                     .take()
                     .map(|b| format!("; previous dataset backup preserved at {}", display_name(Some(b.name()))))
@@ -964,7 +978,9 @@ impl FileGrants {
                 // Roll back the companion dataset sidecar ONLY when ownership is
                 // verified against our live staged handle through atomic
                 // quarantine; preserve any backup and report recovery paths
-                // otherwise.
+                // otherwise. Note that `ds_pending_meta` has not yet been
+                // applied so a macOS file-inheritable `DELETE` denial ACE
+                // cannot block rollback.
                 let mut recovery = String::new();
                 if let Some(ref sibling) = sibling_name {
                     if let Some(live_handle) = ds_owned_handle.take() {
@@ -1012,6 +1028,7 @@ impl FileGrants {
                         );
                     }
                 }
+                drop(ds_pending_meta);
                 if published.is_empty() && recovery.is_empty() {
                     restore_grants(plan_entry, secrets_entry);
                     return Err(io(err));
@@ -1024,11 +1041,8 @@ impl FileGrants {
                     format_published(&published)
                 )));
             }
+            jmx_pending_meta = tmp.take_pending_metadata();
         }
-        if let Some(backup) = ds_backup.take() {
-            plan_folder.discard_backup(backup);
-        }
-        drop(ds_owned_handle);
 
         let mut written = vec![display_name(Some(plan_name))];
         if let Some(ref sibling) = sibling_name {
@@ -1036,6 +1050,32 @@ impl FileGrants {
         }
         if let Some((_, sec_name, _)) = &secrets_target {
             written.push(display_name(Some(sec_name)));
+        }
+
+        // Now that JMX has landed, discard any replaced dataset backup and
+        // apply deferred non-secret mode/ACL metadata to the settled outputs.
+        // Never roll back the dataset after JMX publication; surface any
+        // post-publish failure together with all already-written files.
+        let mut post_errors: Vec<String> = Vec::new();
+        if let Some(backup) = ds_backup.take()
+            && let Err((backup_name, err)) = plan_folder.discard_backup(backup)
+        {
+            post_errors
+                .push(format!("could not remove replaced dataset backup ({err}), backup left at {}", display_name(Some(&backup_name))));
+        }
+        drop(ds_owned_handle);
+        if let Some(meta) = ds_pending_meta.take()
+            && let Err(err) = plan_folder.finalize_metadata(meta)
+        {
+            post_errors.push(format!("could not apply final permissions/ACL to {}: {err}", display_name(sibling_name.as_deref())));
+        }
+        if let Some(meta) = jmx_pending_meta.take()
+            && let Err(err) = plan_folder.finalize_metadata(meta)
+        {
+            post_errors.push(format!("could not apply final permissions/ACL to {}: {err}", display_name(Some(plan_name))));
+        }
+        if !post_errors.is_empty() {
+            return Err(GrantError::Io(format!("{} (already written: {})", post_errors.join("; "), written.join(", "))));
         }
         let total = jmx_bytes.len() + dataset.map_or(0, |(csv, _)| csv.len()) + secrets.map_or(0, |(_, s)| s.len());
         Ok((total, written))
@@ -1557,6 +1597,13 @@ impl PinnedOutput {
         Ok(self.dir.backup_existing_regular(&self.name)?.map(|backup| PinnedBackup { output: self, backup: Some(backup), replaced: false }))
     }
 
+    /// Apply deferred non-secret mode/ACL metadata returned by
+    /// [`StagedPinnedOutput::publish_guarded_owned`] after multi-file
+    /// publication has settled.
+    pub fn finalize_metadata(&self, meta: PendingOutputMetadata) -> std::io::Result<()> {
+        self.dir.finalize_metadata(meta.0)
+    }
+
     /// Remove a freshly published file at this destination during rollback.
     pub fn remove_published(&self) -> std::io::Result<()> {
         self.dir.remove_file(&self.name)
@@ -1569,6 +1616,12 @@ impl PinnedOutput {
         self.stage(bytes, false)?.publish_guarded(false, protected).map_err(Into::into)
     }
 }
+
+/// Deferred post-publish mode/ACL metadata for a non-secret output published
+/// via [`StagedPinnedOutput::publish_guarded_owned`]. Apply via
+/// [`PinnedOutput::finalize_metadata`] once companion publication has settled
+/// so a macOS file-inheritable `DELETE` denial ACE cannot block rollback.
+pub struct PendingOutputMetadata(crate::no_follow::PendingMetadata);
 
 /// Outcome of [`PinnedOutput::rollback_owned`].
 pub enum PinnedRollback {
@@ -1609,11 +1662,13 @@ impl PinnedBackup<'_> {
         self.backup.take().map(crate::no_follow::ExistingBackup::into_name)
     }
 
-    /// Discard the backup after the companion output succeeded.
-    pub fn discard(mut self) {
+    /// Discard the backup after the companion output succeeded, returning the
+    /// preserved backup filename and error if removal fails.
+    pub fn discard(mut self) -> std::result::Result<(), (OsString, std::io::Error)> {
         if let Some(backup) = self.backup.take() {
-            self.output.dir.discard_backup(backup);
+            self.output.dir.discard_backup(backup)?;
         }
+        Ok(())
     }
 }
 
@@ -1685,20 +1740,25 @@ impl StagedPinnedOutput<'_> {
     /// is neither a symlink nor any `protected` file identity. Any metadata
     /// lookup error other than `NotFound` fails closed without publishing.
     pub fn publish_guarded(self, no_clobber: bool, protected: &[PinnedFileId]) -> Result<PinnedFileId, PublishError> {
-        let (id, live) = self.publish_guarded_owned(no_clobber, protected)?;
+        let output = self.output;
+        let (id, live, pending_meta) = self.publish_guarded_owned(no_clobber, protected)?;
         drop(live);
+        if let Some(meta) = pending_meta {
+            output.finalize_metadata(meta).map_err(|source| PublishError { published: true, source })?;
+        }
         Ok(id)
     }
 
     /// Like [`StagedPinnedOutput::publish_guarded`], returning the live file
-    /// handle when the published destination still matches that live object so
-    /// callers can verify ownership before committing a companion file or
-    /// rolling back.
+    /// handle (when the published destination still matches that live object)
+    /// and any deferred [`PendingOutputMetadata`] so multi-file callers can
+    /// verify ownership and keep dataset files free of macOS delete-denial
+    /// ACLs until companion publication settles.
     pub fn publish_guarded_owned(
         mut self,
         no_clobber: bool,
         protected: &[PinnedFileId],
-    ) -> Result<(PinnedFileId, Option<File>), PublishError> {
+    ) -> Result<(PinnedFileId, Option<File>, Option<PendingOutputMetadata>), PublishError> {
         let pre = |source| PublishError { published: false, source };
         let post = |source| PublishError { published: true, source };
         if self.output.dir.entry_aliases_export_lock(&self.output.name).map_err(pre)? {
@@ -1729,6 +1789,7 @@ impl StagedPinnedOutput<'_> {
             self.output.dir.rename_staged(&self.tmp, &self.output.name).map_err(pre)?;
         }
         self.published = true;
+        let pending_meta = self.tmp.take_pending_metadata().map(PendingOutputMetadata);
         let live_handle = self.live_handle.take();
         // Re-read the published entry's file identity so filesystems where
         // rename changes FileId (e.g. FAT32/exFAT) still protect the published
@@ -1740,9 +1801,14 @@ impl StagedPinnedOutput<'_> {
                     let lid = h.metadata().and_then(|m| file_id(&h, &m)).ok()?;
                     (lid == id).then_some(h)
                 });
-                Ok((PinnedFileId(id), verified_live))
+                Ok((PinnedFileId(id), verified_live, pending_meta))
             }
-            _ => Err(post(std::io::Error::other("cannot verify published file identity"))),
+            _ => {
+                if let Some(meta) = pending_meta {
+                    let _ = self.output.finalize_metadata(meta);
+                }
+                Err(post(std::io::Error::other("cannot verify published file identity")))
+            }
         }
     }
 }
@@ -1824,9 +1890,10 @@ fn write_in(dir: &Path, id: FileId, name: &OsStr, bytes: &[u8], owner_only: bool
     }
     refuse_directory(&dir.join(name))?;
     // A fresh, exclusively created file (staged inside an owner-only private
-    // directory on macOS when `owner_only` is true): an existing file or link
-    // under the temporary name is never opened or followed.
-    let (file, tmp) = folder.stage_new(owner_only).map_err(io)?;
+    // directory on macOS when `owner_only` is true or in shared/ACL-bearing
+    // folders): an existing file or link under the temporary name is never
+    // opened or followed.
+    let (file, mut tmp) = folder.stage_new(owner_only).map_err(io)?;
     if let Err(err) = write_synced(file, bytes) {
         folder.cleanup_staged(&tmp);
         return Err(io(err));
@@ -1849,7 +1916,17 @@ fn write_in(dir: &Path, id: FileId, name: &OsStr, bytes: &[u8], owner_only: bool
     // replaces the destination entry itself; a link there is replaced, not
     // followed.
     match folder.rename_staged(&tmp, name) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            if let Some(pending) = tmp.take_pending_metadata()
+                && let Err(err) = folder.finalize_metadata(pending)
+            {
+                return Err(GrantError::Io(format!(
+                    "could not apply final permissions/ACL after writing {}: {err}",
+                    display_name(Some(name))
+                )));
+            }
+            Ok(())
+        }
         Err(err) => {
             folder.cleanup_staged(&tmp);
             Err(io(err))

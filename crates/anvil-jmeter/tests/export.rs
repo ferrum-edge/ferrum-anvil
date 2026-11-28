@@ -1178,21 +1178,60 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     // Runtime markers must not suppress validation of adjacent literal fragments
     // or dataset cells in the same header API key value.
     let mut runtime_lit_hdr = RequestSpec::http("GET", "http://example.test/items");
-    runtime_lit_hdr.auth = AuthConfig::ApiKey {
-        name: "X-Api-Key".into(),
-        value: SensitiveValue::template("{{$guid}}\r\nInjected: 1"),
-        location: KeyLocation::Header,
-    };
+    runtime_lit_hdr.auth =
+        AuthConfig::ApiKey { name: "X-Api-Key".into(), value: SensitiveValue::template("{{$guid}}\r\n"), location: KeyLocation::Header };
     runtime_lit_hdr.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_rlh, c_rlh) = step(runtime_lit_hdr);
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_rlh, c_rlh, "runtime-lit-hdr")], None)), ["auth"]);
 
     let mut ds_non_ascii_hdr = RequestSpec::http("GET", "http://example.test/items");
     ds_non_ascii_hdr.auth =
-        AuthConfig::ApiKey { name: "X-Api-Key".into(), value: SensitiveValue::template("prefix-{{tok}}"), location: KeyLocation::Header };
+        AuthConfig::ApiKey { name: "X-Api-Key".into(), value: SensitiveValue::template("{{tok}}"), location: KeyLocation::Header };
     ds_non_ascii_hdr.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_dnh, c_dnh) = step(ds_non_ascii_hdr);
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_dnh, c_dnh, "ds-non-ascii-hdr")], Some(dataset("tok\ncafé\n")))), ["auth"]);
+
+    // A whole-field template mixing a deferred vault secret with an invalid
+    // literal fragment is still refused without touching the vault or leaking
+    // the credential text.
+    struct DeferredVault(anvil_domain::SecretRef);
+    impl anvil_engine::context::SecretResolver for DeferredVault {
+        fn validate_context(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn variable_secret(&self, layer: usize, variable: usize) -> Option<anvil_domain::SecretRef> {
+            ((layer, variable) == (0, 0)).then(|| self.0.clone())
+        }
+        fn resolve(&self, _reference: &anvil_domain::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
+            panic!("vault must not be read when include_secrets is false")
+        }
+    }
+    let mut deferred_vault_hdr = RequestSpec::http("GET", "http://example.test/items");
+    deferred_vault_hdr.auth = AuthConfig::ApiKey {
+        name: "X-Api-Key".into(),
+        value: SensitiveValue::template("{{vault_tok}}\r\nInjected: 1"),
+        location: KeyLocation::Header,
+    };
+    deferred_vault_hdr.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_dvh, mut c_dvh) = step(deferred_vault_hdr);
+    c_dvh.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry {
+            name: "vault_tok".into(),
+            value: anvil_engine::vars::DEFERRED_SECRET_VALUE.into(),
+            secret: true,
+            literal: false,
+        }],
+    }];
+    c_dvh.secrets = std::sync::Arc::new(DeferredVault(anvil_domain::SecretRef { id: Id::new(), label: "api-vault".into() }));
+    let fx_dvh = Fx::new(iterations(1, 1), vec![(id_dvh, c_dvh, "deferred-vault-hdr")], None);
+    let err_dvh = fx_dvh.export(&ExportOptions { include_secrets: false, ..ExportOptions::default() }).unwrap_err();
+    assert_eq!(err_dvh.reasons.iter().map(|r| r.code).collect::<Vec<_>>(), ["auth"]);
+    assert!(
+        err_dvh.reasons.iter().all(|r| !r.message.contains("Injected")),
+        "header API key fragment must never appear in diagnostics: {:?}",
+        err_dvh.reasons
+    );
 
     // Dataset column names containing line breaks are refused because JMeter's
     // CSV Data Set skips a single physical line for the header.

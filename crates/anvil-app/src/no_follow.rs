@@ -55,26 +55,52 @@ pub(crate) struct Dir {
     held: Vec<File>,
 }
 
+/// Deferred post-publish mode/ACL metadata for a non-secret output file that
+/// stays owner-only (`0o600`, ACL-free) through publication (and, for dataset
+/// sidecars, through companion JMX settlement so a macOS file-inheritable
+/// `DELETE` denial ACE cannot block rollback).
+pub(crate) struct PendingMetadata {
+    #[cfg(unix)]
+    file: File,
+    #[cfg(unix)]
+    desired_mode: u32,
+}
+
 /// A staged temporary file inside a [`Dir`]. On Unix, when the output folder
 /// is shared/unprotected (or on macOS for owner-only files to strip inherited
 /// ACLs before creation), the file is staged inside a freshly created `0o700`
-/// private directory under a verified deletion-protected same-filesystem
-/// parent so no other writer can swap the staged file before publish.
+/// private directory under a verified deletion-protected same-mount parent so
+/// no other writer can swap the staged file before publish. On Windows, a
+/// `DELETE`-capable handle is duplicated from exclusive creation and used for
+/// both publication and cleanup.
 pub(crate) enum StagedFile {
+    #[cfg(not(windows))]
     Direct(OsString),
+    #[cfg(windows)]
+    Direct { handle: File },
     #[cfg(unix)]
     PrivateDir {
         parent: Option<File>,
-        parent_protected: bool,
         dir_name: OsString,
         dir_id: FileId,
         dir_fd: File,
         file_name: OsString,
         /// Retained staged descriptor + umask-applied mode for non-secret
         /// outputs that stay owner-only (`0o600`, ACL-free) through `renameat`
-        /// and receive final mode/ACL metadata immediately after publication.
+        /// and receive final mode/ACL metadata at settlement.
         post_publish_meta: Option<(File, u32)>,
     },
+}
+
+impl StagedFile {
+    #[allow(clippy::needless_pass_by_ref_mut)]
+    pub(crate) fn take_pending_metadata(&mut self) -> Option<PendingMetadata> {
+        #[cfg(unix)]
+        if let StagedFile::PrivateDir { post_publish_meta, .. } = self {
+            return post_publish_meta.take().map(|(file, desired_mode)| PendingMetadata { file, desired_mode });
+        }
+        None
+    }
 }
 
 /// Reserved advisory lock filename inside an export output directory.
@@ -431,45 +457,27 @@ impl Dir {
         let self_meta = self.fd.metadata()?;
         let self_protected = is_protected_unix_parent(&self.fd, &self_meta, my_uid);
 
+        // Every caller passes a verified deletion-protected parent (`&self.fd`
+        // when `self_protected` is true, or a same-mount verified protected
+        // temp parent), so private staging dirs are never created inside an
+        // unprotected shared directory where another user could swap or unlink
+        // them before open or cleanup.
         let stage_in_private_dir = |parent_ref: &File,
-                                    parent_protected: bool,
                                     preserve_dest_setgid: bool,
                                     defer_non_secret_meta: bool|
          -> io::Result<(File, StagedFile)> {
             let dir_name = OsString::from(format!(".anvil-stage-{}", uuid::Uuid::new_v4().simple()));
             rustix::fs::mkdirat(parent_ref, &dir_name, Mode::from_raw_mode(0o700))?;
             let cleanup_dir_by_uid = || {
-                if parent_protected {
-                    if let Ok(st) = statat(parent_ref, &dir_name, AtFlags::SYMLINK_NOFOLLOW)
-                        && FileType::from_raw_mode(st.st_mode) == FileType::Directory
-                        && {
-                            #[allow(clippy::unnecessary_cast)]
-                            let uid = st.st_uid as u32;
-                            uid == my_uid
-                        }
-                    {
-                        let _ = rustix::fs::unlinkat(parent_ref, &dir_name, AtFlags::REMOVEDIR);
+                if let Ok(st) = statat(parent_ref, &dir_name, AtFlags::SYMLINK_NOFOLLOW)
+                    && FileType::from_raw_mode(st.st_mode) == FileType::Directory
+                    && {
+                        #[allow(clippy::unnecessary_cast)]
+                        let uid = st.st_uid as u32;
+                        uid == my_uid
                     }
-                } else if let Ok(trash) = self.create_private_scratch_dir(".anvil-rmdir") {
-                    let entry = OsStr::new("dir");
-                    if rename_no_clobber_atomic(parent_ref, &dir_name, &trash.dir_fd, entry).is_ok() {
-                        let owned = matches!(
-                            statat(&trash.dir_fd, entry, AtFlags::SYMLINK_NOFOLLOW),
-                            Ok(st)
-                                if FileType::from_raw_mode(st.st_mode) == FileType::Directory
-                                    && ({
-                                        #[allow(clippy::unnecessary_cast)]
-                                        let uid = st.st_uid as u32;
-                                        uid == my_uid
-                                    })
-                        );
-                        if owned {
-                            let _ = rustix::fs::unlinkat(&trash.dir_fd, entry, AtFlags::REMOVEDIR);
-                        } else {
-                            let _ = rename_no_clobber_atomic(&trash.dir_fd, entry, parent_ref, &dir_name);
-                        }
-                    }
-                    trash.remove_empty_dir(&self.fd);
+                {
+                    let _ = rustix::fs::unlinkat(parent_ref, &dir_name, AtFlags::REMOVEDIR);
                 }
             };
             let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -501,12 +509,7 @@ impl Dir {
             };
             let remove_stage_dir = |fd: File| {
                 drop(fd);
-                self.remove_private_stage_dir(
-                    if parent_protected && std::ptr::eq(parent_ref, &self.fd) { None } else { Some(parent_ref) },
-                    parent_protected,
-                    &dir_name,
-                    dir_id,
-                );
+                self.remove_private_stage_dir(if std::ptr::eq(parent_ref, &self.fd) { None } else { Some(parent_ref) }, &dir_name, dir_id);
             };
             // On non-Apple Unix, when preserving destination setgid/default-ACL
             // inheritance for a non-secret output inside `&self.fd`, keep the
@@ -515,6 +518,18 @@ impl Dir {
             // `ACL_MASK` to 0); otherwise enforce strict `0o700`.
             let needs_strict_chmod = !preserve_dest_setgid || owner_only || (dir_meta.permissions().mode() & 0o077) != 0;
             if needs_strict_chmod && let Err(err) = enforce_owner_only_mode(&dir_fd, 0o700) {
+                remove_stage_dir(dir_fd);
+                return Err(err);
+            }
+            // On Linux, strip any default POSIX ACL inherited from an external
+            // temp parent BEFORE creating `"staged"` so `openat(..., 0o666)`
+            // applies the process umask cleanly instead of widening
+            // `created_mode` via the temp parent's default ACL.
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if !preserve_dest_setgid
+                && !owner_only
+                && let Err(err) = clear_linux_posix_xattr(&dir_fd, c"system.posix_acl_default")
+            {
                 remove_stage_dir(dir_fd);
                 return Err(err);
             }
@@ -536,10 +551,11 @@ impl Dir {
             }
             let post_publish_meta = if !owner_only && defer_non_secret_meta {
                 // Capture the umask-applied creation mode, keep the staged
-                // file owner-only (`0o600`, ACL-free) through `renameat` so
-                // an inherited macOS delete-denial ACE cannot block rename,
-                // and apply final mode/ACL via the cloned descriptor right
-                // after publication.
+                // file owner-only (`0o600`, ACL-free) through publication
+                // (and dataset settlement) so an inherited macOS
+                // delete-denial ACE cannot block rename or rollback, and
+                // let the caller finalize mode/ACL via `finalize_metadata`
+                // once publication has settled.
                 let created_mode = match file.metadata() {
                     Ok(m) => m.permissions().mode() & 0o777,
                     Err(err) => {
@@ -567,44 +583,28 @@ impl Dir {
             } else {
                 None
             };
-            Ok((file, StagedFile::PrivateDir { parent: None, parent_protected, dir_name, dir_id, dir_fd, file_name, post_publish_meta }))
+            Ok((file, StagedFile::PrivateDir { parent: None, dir_name, dir_id, dir_fd, file_name, post_publish_meta }))
         };
 
         if self_protected {
             if self_meta.uid() != my_uid {
-                return stage_in_private_dir(&self.fd, true, !cfg!(target_vendor = "apple"), false);
+                return stage_in_private_dir(&self.fd, !cfg!(target_vendor = "apple"), false);
             }
             #[cfg(target_vendor = "apple")]
             if owner_only {
-                return stage_in_private_dir(&self.fd, true, false, false);
+                return stage_in_private_dir(&self.fd, false, false);
             }
             let tmp = OsString::from(format!(".anvil-{}.partial", uuid::Uuid::new_v4().simple()));
             let file = self.create_new(&tmp, owner_only)?;
             return Ok((file, StagedFile::Direct(tmp)));
         }
 
-        // For non-secret outputs on non-Apple Unix (e.g. Linux setgid or
-        // default-ACL project directories), stage first inside a private
-        // `0o700` (plus kernel-inherited setgid bit) subdirectory of
-        // `&self.fd`: zero group/other bits force Linux access `ACL_MASK = 0`
-        // so no other user can enter or tamper with `staged`, while the kernel
-        // natively inherits `&self.fd`'s group and POSIX default ACL onto the
-        // new file and avoids any cross-mount rename mismatch.
-        #[cfg(not(target_vendor = "apple"))]
-        if !owner_only {
-            match stage_in_private_dir(&self.fd, false, true, false) {
-                Ok(staged) => return Ok(staged),
-                Err(err) if matches!(err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {}
-                Err(err) => return Err(err),
-            }
-        }
-
-        // Fallback for secrets in shared dirs, macOS ACL-bearing/shared dirs,
-        // or dirs where subdirectory creation was denied: stage inside a
-        // private `0o700` directory under a verified same-mount protected
+        // For shared, unprotected, or macOS ACL-bearing destination folders,
+        // never create staging subdirectories inside `&self.fd`. Stage inside
+        // a private `0o700` directory under a verified same-mount protected
         // parent (`temp_dir()`, `/tmp`), validating destination group and
-        // non-secret ACL compatibility before publication and applying final
-        // mode/macOS ACL via retained descriptor immediately after rename.
+        // non-secret ACL compatibility before publication and deferring final
+        // mode/macOS ACL application to `finalize_metadata` after settlement.
         for candidate in [std::env::temp_dir(), std::path::PathBuf::from("/tmp")] {
             let Some(tmp) = std::fs::canonicalize(&candidate).ok().and_then(|p| Dir::open(&p).ok().flatten()) else {
                 continue;
@@ -616,17 +616,9 @@ impl Dir {
                 continue;
             }
             let parent_fd = tmp.fd;
-            match stage_in_private_dir(&parent_fd, true, false, !owner_only) {
+            match stage_in_private_dir(&parent_fd, false, !owner_only) {
                 Ok((file, StagedFile::PrivateDir { dir_name, dir_id, dir_fd, file_name, post_publish_meta, .. })) => {
-                    let staged = StagedFile::PrivateDir {
-                        parent: Some(parent_fd),
-                        parent_protected: true,
-                        dir_name,
-                        dir_id,
-                        dir_fd,
-                        file_name,
-                        post_publish_meta,
-                    };
+                    let staged = StagedFile::PrivateDir { parent: Some(parent_fd), dir_name, dir_id, dir_fd, file_name, post_publish_meta };
                     if !owner_only && let Err(err) = prepare_external_non_secret_metadata(&self.fd, &self_meta, &file) {
                         drop(file);
                         self.cleanup_staged(&staged);
@@ -640,79 +632,32 @@ impl Dir {
             }
         }
 
-        // On macOS, a shared/ACL-bearing folder on an external volume may have
-        // no same-mount protected temp parent; for non-secret outputs, stage in
-        // a private `0o700` ACL-cleared subdir inside `&self.fd`, keeping the
-        // file owner-only through rename and applying destination mode/ACL
-        // immediately after publication.
-        #[cfg(target_vendor = "apple")]
-        if !owner_only {
-            let (file, staged) = stage_in_private_dir(&self.fd, false, false, true)?;
-            if let Err(err) = prepare_external_non_secret_metadata(&self.fd, &self_meta, &file) {
-                drop(file);
-                self.cleanup_staged(&staged);
-                return Err(err);
-            }
-            return Ok((file, staged));
-        }
-
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "cannot safely stage output in a shared directory without a verified same-mount private staging parent",
         ))
     }
 
-    fn remove_private_stage_dir(&self, parent: Option<&File>, parent_protected: bool, dir_name: &OsStr, dir_id: FileId) {
+    fn remove_private_stage_dir(&self, parent: Option<&File>, dir_name: &OsStr, dir_id: FileId) {
         use rustix::fs::{AtFlags, FileType, statat};
         let parent_ref = parent.unwrap_or(&self.fd);
-        if parent_protected {
-            if let Ok(st) = statat(parent_ref, dir_name, AtFlags::SYMLINK_NOFOLLOW)
-                && FileType::from_raw_mode(st.st_mode) == FileType::Directory
-            {
-                #[allow(clippy::unnecessary_cast)]
-                let id: FileId = (st.st_dev as u64, st.st_ino as u64);
-                if id == dir_id {
-                    let _ = rustix::fs::unlinkat(parent_ref, dir_name, AtFlags::REMOVEDIR);
-                }
+        if let Ok(st) = statat(parent_ref, dir_name, AtFlags::SYMLINK_NOFOLLOW)
+            && FileType::from_raw_mode(st.st_mode) == FileType::Directory
+        {
+            #[allow(clippy::unnecessary_cast)]
+            let id: FileId = (st.st_dev as u64, st.st_ino as u64);
+            if id == dir_id {
+                let _ = rustix::fs::unlinkat(parent_ref, dir_name, AtFlags::REMOVEDIR);
             }
-            return;
-        }
-        // In an unprotected/shared parent, never unlink `dir_name` directly by
-        // name: move it into a protected same-mount private scratch dir first,
-        // re-verify `dir_id` there, and only then remove it (returning any
-        // concurrently swapped entry intact).
-        if let Ok(trash) = self.create_private_scratch_dir(".anvil-rmdir") {
-            let entry = OsStr::new("dir");
-            if rename_no_clobber_atomic(parent_ref, dir_name, &trash.dir_fd, entry).is_ok() {
-                let same_dir = matches!(
-                    statat(&trash.dir_fd, entry, AtFlags::SYMLINK_NOFOLLOW),
-                    Ok(st)
-                        if FileType::from_raw_mode(st.st_mode) == FileType::Directory
-                            && ({
-                                #[allow(clippy::unnecessary_cast)]
-                                let id: FileId = (st.st_dev as u64, st.st_ino as u64);
-                                id == dir_id
-                            })
-                );
-                if same_dir {
-                    let _ = rustix::fs::unlinkat(&trash.dir_fd, entry, AtFlags::REMOVEDIR);
-                } else {
-                    let _ = rename_no_clobber_atomic(&trash.dir_fd, entry, parent_ref, dir_name);
-                }
-            }
-            trash.remove_empty_dir(&self.fd);
         }
     }
 
     pub(crate) fn publish_staged_no_clobber(&self, staged: &StagedFile, to: &OsStr) -> io::Result<()> {
         match staged {
             StagedFile::Direct(from) => self.publish_no_clobber(from, to),
-            StagedFile::PrivateDir { parent, parent_protected, dir_name, dir_id, dir_fd, file_name, post_publish_meta } => {
+            StagedFile::PrivateDir { parent, dir_name, dir_id, dir_fd, file_name, .. } => {
                 rename_no_clobber(dir_fd, file_name, &self.fd, to)?;
-                self.remove_private_stage_dir(parent.as_ref(), *parent_protected, dir_name, *dir_id);
-                if let Some((meta_fd, desired_mode)) = post_publish_meta {
-                    finalize_non_secret_metadata(&self.fd, meta_fd, *desired_mode)?;
-                }
+                self.remove_private_stage_dir(parent.as_ref(), dir_name, *dir_id);
                 Ok(())
             }
         }
@@ -721,15 +666,16 @@ impl Dir {
     pub(crate) fn rename_staged(&self, staged: &StagedFile, to: &OsStr) -> io::Result<()> {
         match staged {
             StagedFile::Direct(from) => self.rename(from, to),
-            StagedFile::PrivateDir { parent, parent_protected, dir_name, dir_id, dir_fd, file_name, post_publish_meta } => {
+            StagedFile::PrivateDir { parent, dir_name, dir_id, dir_fd, file_name, .. } => {
                 rustix::fs::renameat(dir_fd, file_name, &self.fd, to)?;
-                self.remove_private_stage_dir(parent.as_ref(), *parent_protected, dir_name, *dir_id);
-                if let Some((meta_fd, desired_mode)) = post_publish_meta {
-                    finalize_non_secret_metadata(&self.fd, meta_fd, *desired_mode)?;
-                }
+                self.remove_private_stage_dir(parent.as_ref(), dir_name, *dir_id);
                 Ok(())
             }
         }
+    }
+
+    pub(crate) fn finalize_metadata(&self, meta: PendingMetadata) -> io::Result<()> {
+        finalize_non_secret_metadata(&self.fd, &meta.file, meta.desired_mode)
     }
 
     pub(crate) fn cleanup_staged(&self, staged: &StagedFile) {
@@ -737,10 +683,10 @@ impl Dir {
             StagedFile::Direct(name) => {
                 let _ = self.remove_file(name);
             }
-            StagedFile::PrivateDir { parent, parent_protected, dir_name, dir_id, dir_fd, file_name, .. } => {
+            StagedFile::PrivateDir { parent, dir_name, dir_id, dir_fd, file_name, .. } => {
                 use rustix::fs::AtFlags;
                 let _ = rustix::fs::unlinkat(dir_fd, file_name, AtFlags::empty());
-                self.remove_private_stage_dir(parent.as_ref(), *parent_protected, dir_name, *dir_id);
+                self.remove_private_stage_dir(parent.as_ref(), dir_name, *dir_id);
             }
         }
     }
@@ -1484,20 +1430,30 @@ impl Dir {
         }
     }
 
-    pub(crate) fn discard_backup(&self, backup: ExistingBackup) {
+    pub(crate) fn discard_backup(&self, backup: ExistingBackup) -> std::result::Result<(), (OsString, io::Error)> {
         use rustix::fs::{AtFlags, FileType, statat};
-        let ExistingBackup { scratch, entry_name, expected_id, orig_fd, .. } = backup;
-        if let Ok(st) = statat(&scratch.dir_fd, &entry_name, AtFlags::SYMLINK_NOFOLLOW)
-            && FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
-        {
-            #[allow(clippy::unnecessary_cast)]
-            let id: FileId = (st.st_dev as u64, st.st_ino as u64);
-            if id == expected_id {
-                let _ = rustix::fs::unlinkat(&scratch.dir_fd, &entry_name, AtFlags::empty());
-            }
+        let ExistingBackup { name, scratch, entry_name, expected_id, orig_fd } = backup;
+        let matches = matches!(
+            statat(&scratch.dir_fd, &entry_name, AtFlags::SYMLINK_NOFOLLOW),
+            Ok(st)
+                if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile
+                    && ({
+                        #[allow(clippy::unnecessary_cast)]
+                        let id: FileId = (st.st_dev as u64, st.st_ino as u64);
+                        id == expected_id
+                    })
+        );
+        if !matches {
+            drop(orig_fd);
+            return Err((name, io::Error::other("backup entry no longer matches pinned original file")));
+        }
+        if let Err(err) = rustix::fs::unlinkat(&scratch.dir_fd, &entry_name, AtFlags::empty()) {
+            drop(orig_fd);
+            return Err((name, err.into()));
         }
         drop(orig_fd);
         scratch.remove_empty_dir(&self.fd);
+        Ok(())
     }
 }
 
@@ -1600,13 +1556,13 @@ fn prepare_external_non_secret_metadata(dest_dir: &File, dest_meta: &Metadata, f
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        if has_linux_posix_acl(dest_dir, c"system.posix_acl_default")? {
+        if has_linux_posix_acl_via_procfs(dest_dir, c"system.posix_acl_default")? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "cannot preserve destination default POSIX ACL when staging outside the destination directory",
             ));
         }
-        clear_linux_posix_access_acl(file)?;
+        clear_linux_posix_xattr(file, c"system.posix_acl_access")?;
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
@@ -1659,22 +1615,28 @@ fn finalize_non_secret_metadata(dest_dir: &File, file: &File, desired_mode: u32)
     Ok(())
 }
 
+/// Query a POSIX ACL extended attribute on a pinned Linux directory descriptor
+/// that may have been opened with `O_PATH` (where `fgetxattr` returns `EBADF`)
+/// by addressing `/proc/self/fd/<fd>` directly on the kernel's pinned dentry.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[allow(unsafe_code)]
-fn has_linux_posix_acl(fd_file: &File, attr_name: &std::ffi::CStr) -> io::Result<bool> {
-    use std::ffi::{c_char, c_int, c_void};
+fn has_linux_posix_acl_via_procfs(fd_file: &File, attr_name: &std::ffi::CStr) -> io::Result<bool> {
+    use std::ffi::{CString, c_char, c_void};
     use std::os::fd::AsRawFd;
 
     const ENODATA: i32 = 61;
     const ENOTSUP: i32 = 95;
 
     unsafe extern "C" {
-        fn fgetxattr(fd: c_int, name: *const c_char, value: *mut c_void, size: usize) -> isize;
+        fn getxattr(path: *const c_char, name: *const c_char, value: *mut c_void, size: usize) -> isize;
     }
 
-    // SAFETY: `fd_file` is an open descriptor and `attr_name` is a valid NUL-terminated CStr;
-    // passing NULL/0 queries the attribute size without writing memory.
-    let rc = unsafe { fgetxattr(fd_file.as_raw_fd(), attr_name.as_ptr(), std::ptr::null_mut(), 0) };
+    let proc_path = CString::new(format!("/proc/self/fd/{}", fd_file.as_raw_fd()))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid procfs fd path"))?;
+    // SAFETY: `proc_path` and `attr_name` are valid NUL-terminated C strings;
+    // passing NULL/0 queries the attribute size on the kernel's pinned dentry
+    // without writing memory.
+    let rc = unsafe { getxattr(proc_path.as_ptr(), attr_name.as_ptr(), std::ptr::null_mut(), 0) };
     if rc >= 0 {
         return Ok(rc > 0);
     }
@@ -1687,7 +1649,7 @@ fn has_linux_posix_acl(fd_file: &File, attr_name: &std::ffi::CStr) -> io::Result
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[allow(unsafe_code)]
-fn clear_linux_posix_access_acl(file: &File) -> io::Result<()> {
+fn clear_linux_posix_xattr(file: &File, attr_name: &std::ffi::CStr) -> io::Result<()> {
     use std::ffi::{c_char, c_int};
     use std::os::fd::AsRawFd;
 
@@ -1698,8 +1660,8 @@ fn clear_linux_posix_access_acl(file: &File) -> io::Result<()> {
         fn fremovexattr(fd: c_int, name: *const c_char) -> c_int;
     }
 
-    // SAFETY: `file` is open and `c"system.posix_acl_access"` is a static NUL-terminated CStr.
-    let rc = unsafe { fremovexattr(file.as_raw_fd(), c"system.posix_acl_access".as_ptr()) };
+    // SAFETY: `file` is open and `attr_name` is a valid NUL-terminated CStr.
+    let rc = unsafe { fremovexattr(file.as_raw_fd(), attr_name.as_ptr()) };
     if rc == 0 {
         return Ok(());
     }
@@ -2061,9 +2023,16 @@ impl Dir {
     /// or followed.
     pub(crate) fn create_new(&self, name: &OsStr, owner_only: bool) -> io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_READ_ATTRIBUTES: u32 = 0x0080;
         const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
         let _ = owner_only;
-        std::fs::OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_ALL).open(self.path.join(name))
+        std::fs::OpenOptions::new()
+            .access_mode(GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES)
+            .create_new(true)
+            .share_mode(FILE_SHARE_ALL)
+            .open(self.path.join(name))
     }
 
     /// Whether this held folder sits on NTFS, where 64-bit
@@ -2112,28 +2081,13 @@ impl Dir {
         Ok(fs_name.eq_ignore_ascii_case("NTFS"))
     }
 
-    /// Open a lightweight attribute-only keep-alive handle to a freshly staged
-    /// file while its write handle is still open (zero gap), verify both point
-    /// to the same file object, then drop the write handle so the file is
-    /// closed for writing while its NTFS file identity stays pinned.
+    /// Return a `DELETE`-capable keep-alive handle duplicated directly from
+    /// the exclusively created staged handle (zero pathname re-open gap), then
+    /// drop `write_file`.
     pub(crate) fn staged_keepalive(&self, staged: &StagedFile, write_file: File) -> io::Result<File> {
-        use std::os::windows::fs::OpenOptionsExt;
-        const DELETE: u32 = 0x0001_0000;
-        const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-        const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        let StagedFile::Direct(name) = staged;
-        let expected = file_id(&write_file, &write_file.metadata()?)?;
-        let live = std::fs::OpenOptions::new()
-            .access_mode(DELETE | FILE_READ_ATTRIBUTES)
-            .share_mode(FILE_SHARE_ALL)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(self.path.join(name))?;
-        let actual = file_id(&live, &live.metadata()?)?;
+        let StagedFile::Direct { handle } = staged;
+        let live = handle.try_clone()?;
         drop(write_file);
-        if actual != expected {
-            return Err(io::Error::other("staged file changed while opening keep-alive handle"));
-        }
         Ok(live)
     }
 
@@ -2145,35 +2099,6 @@ impl Dir {
         Ok(matches!(self.entry_identity(name)?, Some((false, cur)) if cur == live_id))
     }
 
-    /// Rename `from` to `to` within this folder. A link at `to` is replaced,
-    /// not followed.
-    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
-        std::fs::rename(self.path.join(from), self.path.join(to))
-    }
-
-    /// Atomically publish `from` at `to` within this folder only if `to` does
-    /// not already exist. Uses a same-volume `MoveFileExW` without
-    /// `MOVEFILE_REPLACE_EXISTING` so it works on NTFS, ReFS, exFAT, and FAT32
-    /// (unlike `hard_link`, which fails on exFAT/FAT32).
-    #[allow(unsafe_code)]
-    pub(crate) fn publish_no_clobber(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
-        use std::os::windows::ffi::OsStrExt;
-
-        unsafe extern "system" {
-            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-        }
-
-        let src: Vec<u16> = self.path.join(from).as_os_str().encode_wide().chain(Some(0)).collect();
-        let dst: Vec<u16> = self.path.join(to).as_os_str().encode_wide().chain(Some(0)).collect();
-        // SAFETY: `src` and `dst` are valid NUL-terminated UTF-16 paths; flags=0
-        // requests a same-volume rename that fails with ERROR_ALREADY_EXISTS if
-        // `dst` already exists.
-        if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
     pub(crate) fn remove_file(&self, name: &OsStr) -> io::Result<()> {
         std::fs::remove_file(self.path.join(name))
     }
@@ -2181,27 +2106,34 @@ impl Dir {
     pub(crate) fn stage_new(&self, owner_only: bool) -> io::Result<(File, StagedFile)> {
         let tmp = OsString::from(format!(".anvil-{}.partial", uuid::Uuid::new_v4().simple()));
         let file = self.create_new(&tmp, owner_only)?;
-        Ok((file, StagedFile::Direct(tmp)))
+        let handle = match file.try_clone() {
+            Ok(h) => h,
+            Err(err) => {
+                let _ = delete_by_handle(&file);
+                drop(file);
+                return Err(err);
+            }
+        };
+        Ok((file, StagedFile::Direct { handle }))
     }
 
     pub(crate) fn publish_staged_no_clobber(&self, staged: &StagedFile, to: &OsStr) -> io::Result<()> {
-        match staged {
-            StagedFile::Direct(from) => self.publish_no_clobber(from, to),
-        }
+        let StagedFile::Direct { handle } = staged;
+        rename_handle_no_clobber(handle, &self.path.join(to))
     }
 
     pub(crate) fn rename_staged(&self, staged: &StagedFile, to: &OsStr) -> io::Result<()> {
-        match staged {
-            StagedFile::Direct(from) => self.rename(from, to),
-        }
+        let StagedFile::Direct { handle } = staged;
+        rename_handle_replace(handle, &self.path.join(to))
+    }
+
+    pub(crate) fn finalize_metadata(&self, _meta: PendingMetadata) -> io::Result<()> {
+        Ok(())
     }
 
     pub(crate) fn cleanup_staged(&self, staged: &StagedFile) {
-        match staged {
-            StagedFile::Direct(name) => {
-                let _ = self.remove_file(name);
-            }
-        }
+        let StagedFile::Direct { handle } = staged;
+        let _ = delete_by_handle(handle);
     }
 
     /// No-follow metadata lookup of `name` inside this held folder using
@@ -2362,18 +2294,34 @@ impl Dir {
         }
     }
 
-    pub(crate) fn discard_backup(&self, backup: ExistingBackup) {
-        let ExistingBackup { handle, .. } = backup;
-        let _ = delete_by_handle(&handle);
+    pub(crate) fn discard_backup(&self, backup: ExistingBackup) -> std::result::Result<(), (OsString, io::Error)> {
+        let ExistingBackup { name, handle } = backup;
+        if let Err(err) = delete_by_handle(&handle) {
+            drop(handle);
+            return Err((name, err));
+        }
         drop(handle);
+        Ok(())
     }
 }
 
 /// Atomically rename the exact file object pinned by `handle` to `dest_path`
 /// only when `dest_path` does not already exist (`ReplaceIfExists = FALSE`).
 #[cfg(windows)]
-#[allow(unsafe_code)]
 fn rename_handle_no_clobber(handle: &File, dest_path: &Path) -> io::Result<()> {
+    rename_handle_with_replace(handle, dest_path, false)
+}
+
+/// Atomically rename the exact file object pinned by `handle` to `dest_path`,
+/// replacing any existing entry at `dest_path` (`ReplaceIfExists = TRUE`).
+#[cfg(windows)]
+fn rename_handle_replace(handle: &File, dest_path: &Path) -> io::Result<()> {
+    rename_handle_with_replace(handle, dest_path, true)
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn rename_handle_with_replace(handle: &File, dest_path: &Path, replace_if_exists: bool) -> io::Result<()> {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;
@@ -2416,7 +2364,7 @@ fn rename_handle_no_clobber(handle: &File, dest_path: &Path) -> io::Result<()> {
     // units plus NUL terminator starting at `header_offset`.
     unsafe {
         let info = base.cast::<FileRenameInfo>();
-        (*info).replace_if_exists_or_flags = 0;
+        (*info).replace_if_exists_or_flags = u32::from(replace_if_exists);
         (*info).root_directory = std::ptr::null_mut();
         (*info).file_name_length = name_bytes;
         std::ptr::copy_nonoverlapping(wide.as_ptr(), base.add(header_offset).cast::<u16>(), wide.len());
@@ -2429,8 +2377,10 @@ fn rename_handle_no_clobber(handle: &File, dest_path: &Path) -> io::Result<()> {
 }
 
 /// Mark the exact file object pinned by `handle` for deletion on handle close
-/// (`FileDispositionInfo`) so concurrent directory swaps can never redirect
-/// deletion to another file.
+/// so concurrent directory swaps can never redirect deletion to another file.
+/// Prefers `FileDispositionInfoEx` with `IGNORE_READONLY_ATTRIBUTE` (so
+/// read-only backups are removed cleanly) and falls back to
+/// `FileDispositionInfo` on filesystems that do not support the extended class.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn delete_by_handle(handle: &File) -> io::Result<()> {
@@ -2438,6 +2388,18 @@ fn delete_by_handle(handle: &File) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
 
     const FILE_DISPOSITION_INFO_CLASS: u32 = 4;
+    const FILE_DISPOSITION_INFO_EX_CLASS: u32 = 21;
+    const FILE_DISPOSITION_FLAG_DELETE: u32 = 0x0000_0001;
+    const FILE_DISPOSITION_FLAG_POSIX_SEMANTICS: u32 = 0x0000_0002;
+    const FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE: u32 = 0x0000_0010;
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+
+    #[repr(C)]
+    struct FileDispositionInfoEx {
+        flags: u32,
+    }
 
     #[repr(C)]
     struct FileDispositionInfo {
@@ -2453,11 +2415,35 @@ fn delete_by_handle(handle: &File) -> io::Result<()> {
         ) -> i32;
     }
 
+    let raw = handle.as_raw_handle();
+    for flags in [
+        FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    ] {
+        let info_ex = FileDispositionInfoEx { flags };
+        // SAFETY: `handle` is open with `DELETE` access and `info_ex` matches Win32 `FILE_DISPOSITION_INFO_EX`.
+        if unsafe {
+            SetFileInformationByHandle(
+                raw,
+                FILE_DISPOSITION_INFO_EX_CLASS,
+                (&raw const info_ex).cast::<c_void>(),
+                std::mem::size_of::<FileDispositionInfoEx>() as u32,
+            )
+        } != 0
+        {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if !matches!(err.raw_os_error(), Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)) {
+            return Err(err);
+        }
+    }
+
     let info = FileDispositionInfo { delete_file: 1 };
     // SAFETY: `handle` is open with `DELETE` access and `info` matches Win32 `FILE_DISPOSITION_INFO`.
     if unsafe {
         SetFileInformationByHandle(
-            handle.as_raw_handle(),
+            raw,
             FILE_DISPOSITION_INFO_CLASS,
             (&raw const info).cast::<c_void>(),
             std::mem::size_of::<FileDispositionInfo>() as u32,
@@ -2550,6 +2536,10 @@ impl Dir {
         }
     }
 
+    pub(crate) fn finalize_metadata(&self, _meta: PendingMetadata) -> io::Result<()> {
+        Ok(())
+    }
+
     pub(crate) fn cleanup_staged(&self, staged: &StagedFile) {
         match staged {
             StagedFile::Direct(name) => {
@@ -2624,8 +2614,11 @@ impl Dir {
         RollbackOutcome::Skipped { backup_name: backup.map(ExistingBackup::into_name), quarantine_left: None }
     }
 
-    pub(crate) fn discard_backup(&self, backup: ExistingBackup) {
-        let _ = self.remove_file(&backup.name);
+    pub(crate) fn discard_backup(&self, backup: ExistingBackup) -> std::result::Result<(), (OsString, io::Error)> {
+        if let Err(err) = self.remove_file(&backup.name) {
+            return Err((backup.name, err));
+        }
+        Ok(())
     }
 }
 
