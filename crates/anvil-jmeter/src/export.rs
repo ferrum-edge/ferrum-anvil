@@ -469,6 +469,7 @@ struct Translator<'a> {
     header_secret_checks: Vec<(String, String, &'static str, String, Option<String>)>,
     basic_user_checks: Vec<(String, String)>,
     path_secret_checks: Vec<(String, String)>,
+    prepared_secrets: BTreeSet<usize>,
 }
 
 impl Translator<'_> {
@@ -576,6 +577,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         header_secret_checks: Vec::new(),
         basic_user_checks: Vec::new(),
         path_secret_checks: Vec::new(),
+        prepared_secrets: BTreeSet::new(),
     };
     // Markers must be ours alone.
     for (id, ctx) in steps.iter().zip(&contexts) {
@@ -746,7 +748,8 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     // variables too) so no static JMeter property can silently freeze a
     // per-iteration value or dynamic helper.
     let mut template_refusals = Vec::new();
-    for i in &used_secrets {
+    let secrets_to_validate: BTreeSet<usize> = used_secrets.iter().copied().chain(t.prepared_secrets.iter().copied()).collect();
+    for i in &secrets_to_validate {
         let p = &t.secrets.props[*i];
         match &p.source {
             SecretSource::VariableEntry { step, layer, var } => {
@@ -1422,7 +1425,7 @@ fn credential_field(
     t: &mut Translator<'_>,
     pos: usize,
     ctx: &ExecutionContext,
-    resolver: &Resolver,
+    layers: &[VarLayer],
     request: &str,
     kind: &str,
     index: usize,
@@ -1431,14 +1434,20 @@ fn credential_field(
     original_value: &str,
     sensitive: bool,
 ) -> Result<Option<String>, Reason> {
-    let Ok(resolved_name) = resolver.resolve(name.trim(), kind) else { return Ok(None) };
+    let Ok(resolved_name) = Resolver::new(layers.to_vec(), None).resolve(name.trim(), kind) else {
+        return Err(reason(
+            Some(request),
+            "does_not_prepare",
+            format!("could not resolve a {kind} name; check the vault and active variables"),
+        ));
+    };
     let name_is_dynamic = t.markers.has_marks(&resolved_name);
     if !(sensitive || name_is_dynamic || anvil_domain::credential_names::is_export_secret_name(&resolved_name, &ctx.redaction_names)) {
         return Ok(None);
     }
     let allow_auth_scheme = !name_is_dynamic && kind == "header" && resolved_name.eq_ignore_ascii_case("authorization");
     let display_name = if name_is_dynamic { name.trim() } else { resolved_name.as_str() };
-    let Ok(out) = resolver.resolve(masked_value, kind) else {
+    let Ok(out) = Resolver::new(layers.to_vec(), None).resolve(masked_value, kind) else {
         let label = if name_is_dynamic { format!("a {kind} field") } else { format!("the {kind} '{display_name}'") };
         return Err(reason(Some(request), "does_not_prepare", format!("could not resolve {label}; check the vault and active variables")));
     };
@@ -1519,14 +1528,16 @@ fn translate_step(
         )),
     }
     let layers = step_layers(t, pos, ctx, per_run);
-    let resolver = Resolver::new(layers.clone(), None);
+    let fresh_resolver = || Resolver::new(layers.clone(), None);
     let mut basic_user: Option<(String, bool)> = None;
+    let mut basic_user_masked: Option<String> = None;
     let mut basic_user_rs: Vec<Reason> = Vec::new();
     let (_, auth) = ctx.effective_auth();
     match &auth {
         AuthConfig::None | AuthConfig::Inherit | AuthConfig::Bearer { .. } | AuthConfig::ApiKey { .. } => {}
         AuthConfig::Basic { username, .. } => {
-            let user = match resolver.resolve(&mask_helpers(username, &mut t.markers), "auth.username") {
+            let masked_user = mask_helpers(username, &mut t.markers);
+            let user = match fresh_resolver().resolve(&masked_user, "auth.username") {
                 Ok(u) => u,
                 Err(_) => {
                     basic_user_rs.push(reason(
@@ -1537,6 +1548,7 @@ fn translate_step(
                     String::new()
                 }
             };
+            basic_user_masked = Some(masked_user);
             // Validate all locally verifiable Basic username fragments (literals,
             // dataset cells, and runtime substitution safety) before any early
             // step return so Basic auth refusals are reported alongside early
@@ -1616,7 +1628,7 @@ fn translate_step(
         let original = p.value.clone();
         p.name = mask_helpers(&p.name, &mut t.markers);
         p.value = mask_helpers(&p.value, &mut t.markers);
-        match credential_field(t, pos, ctx, &resolver, name, "query", i, &p.name, &p.value, &original, p.sensitive) {
+        match credential_field(t, pos, ctx, &layers, name, "query", i, &p.name, &p.value, &original, p.sensitive) {
             Ok(Some(m)) => p.value = m,
             Ok(None) => {}
             Err(r) => {
@@ -1631,9 +1643,9 @@ fn translate_step(
         h.name = mask_helpers(&h.name, &mut t.markers);
         h.value = mask_helpers(&h.value, &mut t.markers);
         let overridden_auth = auth_overrides_authorization
-            && resolver.resolve(h.name.trim(), "header").is_ok_and(|n| n.eq_ignore_ascii_case("authorization"));
+            && fresh_resolver().resolve(h.name.trim(), "header").is_ok_and(|n| n.eq_ignore_ascii_case("authorization"));
         if !overridden_auth {
-            match credential_field(t, pos, ctx, &resolver, name, "header", i, &h.name, &h.value, &original, h.sensitive) {
+            match credential_field(t, pos, ctx, &layers, name, "header", i, &h.name, &h.value, &original, h.sensitive) {
                 Ok(Some(m)) => h.value = m,
                 Ok(None) => {}
                 Err(r) => {
@@ -1650,7 +1662,7 @@ fn translate_step(
                 let original = f.value.clone();
                 f.name = mask_helpers(&f.name, &mut t.markers);
                 f.value = mask_helpers(&f.value, &mut t.markers);
-                match credential_field(t, pos, ctx, &resolver, name, "form", i, &f.name, &f.value, &original, f.sensitive) {
+                match credential_field(t, pos, ctx, &layers, name, "form", i, &f.name, &f.value, &original, f.sensitive) {
                     Ok(Some(m)) => f.value = m,
                     Ok(None) => {}
                     Err(r) => {
@@ -1663,7 +1675,7 @@ fn translate_step(
         _ => {}
     }
     let schemes = anvil_load::protocol::send_schemes(Protocol::Http);
-    let prepare_resolver = Resolver::new(layers, None);
+    let prepare_resolver = fresh_resolver();
     let prepared = match anvil_engine::prepare::prepare_http(&spec, &prepare_resolver, &*ctx.attachments, &settings, true, schemes) {
         Ok(p) => p,
         Err(_) => {
@@ -1791,7 +1803,14 @@ fn translate_step(
     }
 
     // ---- URL ----
-    let resolved_url = resolver.resolve(&spec.url, "url").unwrap_or_default();
+    let Ok(resolved_url) = fresh_resolver().resolve(&spec.url, "url") else {
+        rs.push(reason(
+            rq,
+            "does_not_prepare",
+            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+        ));
+        return Err(rs);
+    };
     let base_query = anvil_engine::prepare::parse_target(&resolved_url, schemes, &mut Vec::new()).map(|b| b.query.len()).unwrap_or(0);
     // JMeter 5.6.3's HttpClient 4 sampler rewrites direct request paths via
     // `URIUtils.rewriteURI` with `DROP_FRAGMENT_AND_NORMALIZE`, collapsing
@@ -1923,7 +1942,7 @@ fn translate_step(
         .headers
         .iter()
         .filter(|h| h.enabled)
-        .any(|h| resolver.resolve(h.name.trim(), "header").is_ok_and(|n| n.trim().eq_ignore_ascii_case("accept-encoding")));
+        .any(|h| fresh_resolver().resolve(h.name.trim(), "header").is_ok_and(|n| n.trim().eq_ignore_ascii_case("accept-encoding")));
     if !settings.decompress {
         rs.push(reason(
             rq,
@@ -1966,10 +1985,17 @@ fn translate_step(
     match &auth {
         AuthConfig::Basic { password, .. } => {
             let (user, has_secret_mark) = basic_user.take().unwrap_or_default();
+            if let Some(masked_user) = basic_user_masked.take()
+                && prepare_resolver.resolve(&masked_user, "auth.username").is_err()
+                && !rs.iter().any(|r| r.code == "does_not_prepare")
+            {
+                rs.push(reason(rq, "does_not_prepare", "could not resolve auth.username; check the vault and active variables"));
+            }
             if has_secret_mark {
                 t.basic_user_checks.push((name.to_string(), user.clone()));
             }
-            match sensitive_value(t, pos, ctx, &resolver, name, password, "auth.password", format!("auth.{request_slug}.password")) {
+            match sensitive_value(t, pos, ctx, &prepare_resolver, name, password, "auth.password", format!("auth.{request_slug}.password"))
+            {
                 Ok(pass) => {
                     let host = if target.host.contains(':') { format!("[{}]", target.host) } else { target.host.clone() };
                     let default = (target.scheme == "https" && target.port == 443) || (target.scheme == "http" && target.port == 80);
@@ -1987,7 +2013,16 @@ fn translate_step(
             }
         }
         AuthConfig::Bearer { token, prefix } => {
-            match sensitive_value_with_expanded(t, pos, ctx, &resolver, name, token, "auth.token", format!("auth.{request_slug}.token")) {
+            match sensitive_value_with_expanded(
+                t,
+                pos,
+                ctx,
+                &prepare_resolver,
+                name,
+                token,
+                "auth.token",
+                format!("auth.{request_slug}.token"),
+            ) {
                 Ok((tok, expanded)) => {
                     let v = if prefix.is_empty() {
                         tok
@@ -2013,18 +2048,38 @@ fn translate_step(
             }
         }
         AuthConfig::ApiKey { name: key, value, location } => {
-            let key = resolver.resolve(&mask_helpers(key, &mut t.markers), "auth.name").unwrap_or_default();
-            if key.trim().is_empty() || t.markers.has_marks(&key) {
-                rs.push(reason(rq, "auth", "the API key name is empty or comes from a per-iteration value or a secret"));
-            } else if matches!(location, KeyLocation::Header) {
-                if http::HeaderName::from_bytes(key.as_bytes()).is_err() {
-                    rs.push(reason(rq, "auth", format!("the API key header name '{key}' is not a valid HTTP header name")));
-                } else if key.eq_ignore_ascii_case("accept-encoding") {
-                    rs.push(reason(rq, "accept_encoding", "the Accept-Encoding header comes from a per-iteration value or a secret"));
+            let key = match prepare_resolver.resolve(&mask_helpers(key, &mut t.markers), "auth.name") {
+                Ok(key) => {
+                    if key.trim().is_empty() || t.markers.has_marks(&key) {
+                        rs.push(reason(rq, "auth", "the API key name is empty or comes from a per-iteration value or a secret"));
+                    } else if matches!(location, KeyLocation::Header) {
+                        if http::HeaderName::from_bytes(key.as_bytes()).is_err() {
+                            rs.push(reason(rq, "auth", format!("the API key header name '{key}' is not a valid HTTP header name")));
+                        } else if key.eq_ignore_ascii_case("accept-encoding") {
+                            rs.push(reason(
+                                rq,
+                                "accept_encoding",
+                                "the Accept-Encoding header comes from a per-iteration value or a secret",
+                            ));
+                        }
+                    }
+                    key
                 }
-            }
-            match sensitive_value_with_expanded(t, pos, ctx, &resolver, name, value, "auth.api_key", format!("auth.{request_slug}.api_key"))
-            {
+                Err(_) => {
+                    rs.push(reason(rq, "does_not_prepare", "could not resolve auth.name; check the vault and active variables"));
+                    String::new()
+                }
+            };
+            match sensitive_value_with_expanded(
+                t,
+                pos,
+                ctx,
+                &prepare_resolver,
+                name,
+                value,
+                "auth.api_key",
+                format!("auth.{request_slug}.api_key"),
+            ) {
                 Ok((v, expanded)) => match location {
                     KeyLocation::Header => {
                         auth_header_override = Some((key.clone(), expanded));
@@ -2312,6 +2367,20 @@ fn translate_step(
     }
     if reads_body {
         t.note("Anvil evaluates body assertions and extractions in a load run only when the body fits its 1 MiB capture (larger bodies are not evaluated); JMeter evaluates the whole body.");
+    }
+
+    // Record any secret variables referenced in prepared headers (even those
+    // later overwritten by Basic/Bearer/ApiKey auth) so non-literal secret
+    // templates with invalid helpers or unresolved expressions are still
+    // validated.
+    for (_, v) in &prepared.headers {
+        for p in t.markers.split(v) {
+            if let Part::Mark(i) = p
+                && let Mark::Secret(s) = t.markers.list[i]
+            {
+                t.prepared_secrets.insert(s);
+            }
+        }
     }
 
     // ---- dynamic helpers JMeter cannot reproduce, where used ----
