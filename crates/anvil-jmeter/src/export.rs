@@ -3663,14 +3663,10 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
     }
 
     fn exceeds_max_output(&self, frame: &FrameSize) -> bool {
-        self.exceeds_max_output_with_fixed(frame, frame.fixed)
-    }
-
-    fn exceeds_max_output_with_fixed(&self, frame: &FrameSize, fixed: usize) -> bool {
         if matches!(self.mode, SecretWalkMode::CountCounters) {
             return false;
         }
-        if fixed > Self::MAX_OUTPUT {
+        if frame.fixed > Self::MAX_OUTPUT {
             return true;
         }
         if frame.ds_cols.is_empty() && frame.iter_refs == 0 {
@@ -3680,7 +3676,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
             return false;
         };
         let max_upper =
-            frame.ds_cols.iter().fold(fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)), |acc, (&ci, &cnt)| {
+            frame.ds_cols.iter().fold(frame.fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)), |acc, (&ci, &cnt)| {
                 let col_max = col_max_lens.get(ci).copied().unwrap_or(0);
                 acc.saturating_add(col_max.saturating_mul(cnt))
             });
@@ -3691,7 +3687,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
             return true;
         }
         let Some(rows) = active_rows else {
-            return fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)) > Self::MAX_OUTPUT;
+            return frame.fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)) > Self::MAX_OUTPUT;
         };
         #[cfg(test)]
         OVERWRITTEN_ROW_SCANS.with(|c| c.set(c.get() + 1));
@@ -3704,7 +3700,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 }
                 _ => max_iter_digits,
             };
-            let base = fixed.saturating_add(row_iter_digits.saturating_mul(frame.iter_refs));
+            let base = frame.fixed.saturating_add(row_iter_digits.saturating_mul(frame.iter_refs));
             let total = frame.ds_cols.iter().fold(base, |acc, (&ci, &cnt)| {
                 let cell_len = row.get(ci).and_then(|c| c.as_deref()).map_or(0, str::len);
                 acc.saturating_add(cell_len.saturating_mul(cnt))
@@ -3768,8 +3764,6 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 // `Resolver::resolve_inner`).
                 break;
             };
-            let prev_fixed = frame.fixed;
-            let prev_had_sub = had_substitution;
             let lit = &rest[..open];
             self.check_header_lit(lit)?;
             frame.add_fixed(lit.len());
@@ -3803,7 +3797,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                         }
                         Err((msg, true, _)) => return Err(reason(Some(rq_name), "does_not_prepare", msg)),
                         Err((_, false, true)) => {
-                            if prev_had_sub && self.exceeds_max_output_with_fixed(&frame, prev_fixed) {
+                            if self.exceeds_max_output(&frame) {
                                 return Err(self.fail_prepare());
                             }
                             return Err(reason(
@@ -3842,7 +3836,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                             ));
                         }
                         SecretWalkMode::OverwrittenHeader { rq_name, .. } => {
-                            if prev_had_sub && self.exceeds_max_output_with_fixed(&frame, prev_fixed) {
+                            if self.exceeds_max_output(&frame) {
                                 return Err(self.fail_prepare());
                             }
                             return Err(reason(
@@ -3917,10 +3911,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 match res {
                                     Ok(child) => frame.merge(child),
                                     Err(err) => {
-                                        if err.code != "does_not_prepare"
-                                            && prev_had_sub
-                                            && self.exceeds_max_output_with_fixed(&frame, prev_fixed)
-                                        {
+                                        if err.code != "does_not_prepare" && self.exceeds_max_output(&frame) {
                                             return Err(self.fail_prepare());
                                         }
                                         return Err(err);
@@ -3942,8 +3933,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                         match res {
                             Ok(child) => frame.merge(child),
                             Err(err) => {
-                                if err.code != "does_not_prepare" && prev_had_sub && self.exceeds_max_output_with_fixed(&frame, prev_fixed)
-                                {
+                                if err.code != "does_not_prepare" && self.exceeds_max_output(&frame) {
                                     return Err(self.fail_prepare());
                                 }
                                 return Err(err);

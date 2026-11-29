@@ -1947,9 +1947,33 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     assert_eq!(
         export_codes(&Fx::new(
             iterations(1, 1),
-            vec![(id_pof0, c_pof0, "pof-s0"), (id_pof1, c_pof1, "pof-s1")],
+            vec![(id_pof0, c_pof0.clone(), "pof-s0"), (id_pof1, c_pof1, "pof-s1")],
             Some(dataset("col\nabc\n")),
         )),
+        ["does_not_prepare"]
+    );
+
+    // 18. A literal segment right before a runtime extraction that pushes the
+    //     accumulated output past 8 MiB (`{{pad}}{{col}}x{{tok}}` with 8 MiB-3
+    //     pad + 3-byte `col` + 1-byte `x`) must also report `does_not_prepare`.
+    let mut ovw_lit_ext = RequestSpec::http("GET", "http://example.test/items");
+    ovw_lit_ext.headers.push(KeyValue::new("Authorization", "{{pad}}{{col}}x{{tok}}"));
+    ovw_lit_ext.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_lit_ext.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_ole, mut c_ole) = step(ovw_lit_ext);
+    c_ole.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry {
+            name: "pad".into(),
+            value: "a".repeat(8 * 1024 * 1024 - 3),
+            secret: true,
+            literal: true,
+        }],
+    }];
+    assert_eq!(
+        export_codes(
+            &Fx::new(iterations(1, 1), vec![(id_pof0, c_pof0, "ole-s0"), (id_ole, c_ole, "ole-s1")], Some(dataset("col\nabc\n")),)
+        ),
         ["does_not_prepare"]
     );
 }
