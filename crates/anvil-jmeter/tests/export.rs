@@ -1843,4 +1843,65 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         export_codes(&Fx::new(iterations(12, 1), vec![(id_oir, c_oir, "ovw-iter-12")], Some(dataset(&ds_11)))),
         ["does_not_prepare"]
     );
+
+    // 14. A deferred non-literal vault variable in an earlier overwritten header
+    //     can hide `$counter` calls when `include_secrets` is false, so later
+    //     `$counter` uses near the 8 MiB boundary fail closed in both modes.
+    let mut ovw_vcnt = RequestSpec::http("GET", "http://example.test/items");
+    ovw_vcnt.headers.push(KeyValue::new("Authorization", "{{hidden_cnt}}"));
+    ovw_vcnt.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    ovw_vcnt.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_vcnt.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_ovc, mut c_ovc) = step(ovw_vcnt);
+    c_ovc.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry {
+                name: "hidden_cnt".into(),
+                value: anvil_engine::vars::DEFERRED_SECRET_VALUE.into(),
+                secret: true,
+                literal: false,
+            },
+            anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 3), secret: false, literal: true },
+            anvil_engine::vars::VarEntry { name: "outer".into(), value: "{{pad}}{{col}}{{$counter}}".into(), secret: true, literal: false },
+        ],
+    }];
+    c_ovc.secrets = std::sync::Arc::new(CountingVault {
+        secret: anvil_domain::secret::SecretRef { id: anvil_domain::Id::new(), label: "hidden-cnt-vault".into() },
+        var_pos: (0, 0),
+        value: "{{$counter}}{{$counter}}{{$counter}}{{$counter}}{{$counter}}{{$counter}}{{$counter}}{{$counter}}{{$counter}}",
+        calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    });
+    let fx_ovc = Fx::new(iterations(1, 1), vec![(id_ovc, c_ovc, "ovw-vault-cnt")], Some(dataset("col\nab\n")));
+    assert_eq!(export_codes(&fx_ovc), ["does_not_prepare"]);
+    let err_ovc_sec = refused(fx_ovc.export(&ExportOptions { include_secrets: true, ..ExportOptions::default() }));
+    assert_eq!(err_ovc_sec.reasons.iter().map(|r| r.code).collect::<Vec<_>>(), ["does_not_prepare"]);
+
+    // 15. Many empty literal references after a near-boundary per-row dataset +
+    //     iteration header evaluate once per frame without rescanning rows.
+    let mut ovw_empty_refs = RequestSpec::http("GET", "http://example.test/items");
+    ovw_empty_refs.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    ovw_empty_refs.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_empty_refs.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_oer, mut c_oer) = step(ovw_empty_refs);
+    c_oer.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 8), secret: false, literal: true },
+            anvil_engine::vars::VarEntry { name: "empty".into(), value: String::new(), secret: false, literal: true },
+            anvil_engine::vars::VarEntry {
+                name: "outer".into(),
+                value: format!("{{{{pad}}}}{{{{col}}}}{{{{anvil.iteration}}}}{}", "{{empty}}".repeat(200)),
+                secret: true,
+                literal: false,
+            },
+        ],
+    }];
+    let ds_1000 = format!("col\n1234567\n{}", "ab\n".repeat(999));
+    assert!(
+        Fx::new(iterations(1000, 1), vec![(id_oer, c_oer, "ovw-empty-refs")], Some(dataset(&ds_1000)))
+            .export(&ExportOptions::default())
+            .is_ok(),
+        "empty literal references after near-boundary dataset + iteration must succeed"
+    );
 }

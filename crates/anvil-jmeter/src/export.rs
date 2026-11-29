@@ -3596,6 +3596,7 @@ struct SecretWalker<'a, 'ctx> {
     mode: SecretWalkMode<'a>,
     expansions: usize,
     counter: u64,
+    saw_unexpanded_nonliteral_vault: bool,
 }
 
 impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
@@ -3611,7 +3612,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         vault_resolver: Option<&'a Resolver>,
         mode: SecretWalkMode<'a>,
     ) -> Self {
-        Self { t, step, dataset, chain, vault_resolver, mode, expansions: 0, counter: 0 }
+        Self { t, step, dataset, chain, vault_resolver, mode, expansions: 0, counter: 0, saw_unexpanded_nonliteral_vault: false }
     }
 
     fn header_prepare_err(rq_name: &str) -> Reason {
@@ -3751,6 +3752,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         }
         let ctx = self.t.contexts[self.step];
         let mut frame = FrameSize::default();
+        let mut had_substitution = false;
         let mut rest = input;
         while let Some(open) = rest.find("{{") {
             let lit = &rest[..open];
@@ -3765,6 +3767,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 rest = "";
                 break;
             };
+            had_substitution = true;
             let expr = after[..close].trim();
             rest = &after[close + 2..];
             if let Some(dynamic) = expr.strip_prefix('$') {
@@ -3783,11 +3786,20 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                     }
                     SecretWalkMode::OverwrittenHeader { rq_name, .. } => match helper_expr(dynamic) {
                         Ok(_) | Err((_, false, false)) => {
-                            let w = helper_max_len(dynamic, &mut self.counter);
+                            let w = if dynamic.split_whitespace().next() == Some("counter") && self.saw_unexpanded_nonliteral_vault {
+                                // A preceding non-literal vault entry was not expanded, so
+                                // `$counter` may have advanced arbitrarily; bound by u64::MAX width.
+                                20
+                            } else {
+                                helper_max_len(dynamic, &mut self.counter)
+                            };
                             frame.add_fixed(w);
                         }
                         Err((msg, true, _)) => return Err(reason(Some(rq_name), "does_not_prepare", msg)),
                         Err((_, false, true)) => {
+                            if self.exceeds_max_output(&frame) {
+                                return Err(self.fail_prepare());
+                            }
                             return Err(reason(
                                 Some(rq_name),
                                 "header",
@@ -3824,6 +3836,9 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                             ));
                         }
                         SecretWalkMode::OverwrittenHeader { rq_name, .. } => {
+                            if self.exceeds_max_output(&frame) {
+                                return Err(self.fail_prepare());
+                            }
                             return Err(reason(
                                 Some(rq_name),
                                 "header",
@@ -3846,11 +3861,13 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 ),
                             ));
                         }
-                        SecretWalkMode::OverwrittenHeader { col_header_ok, .. } => {
+                        SecretWalkMode::OverwrittenHeader { col_max_lens, col_header_ok, .. } => {
                             if !col_header_ok.get(col_idx).copied().unwrap_or(true) {
                                 return Err(self.fail_prepare());
                             }
-                            frame.add_ds_col(col_idx);
+                            if col_max_lens.get(col_idx).copied().unwrap_or(0) > 0 {
+                                frame.add_ds_col(col_idx);
+                            }
                         }
                         SecretWalkMode::CountCounters => {}
                     }
@@ -3893,6 +3910,8 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 stack.pop();
                                 frame.merge(res?);
                             }
+                        } else if !entry.literal {
+                            self.saw_unexpanded_nonliteral_vault = true;
                         }
                     } else if entry.value == DEFERRED_SECRET_VALUE {
                         return Err(self.fail_prepare());
@@ -3909,9 +3928,16 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                     return Err(self.fail_prepare());
                 }
             }
-            if self.exceeds_max_output(&frame) {
+            if !matches!(self.mode, SecretWalkMode::CountCounters) && frame.fixed > Self::MAX_OUTPUT {
                 return Err(self.fail_prepare());
             }
+        }
+        // Frame sizes are monotonically non-decreasing across substitutions, so
+        // one per-frame `exceeds_max_output` check after the last substitution
+        // (before trailing `rest`) matches `Resolver::resolve_inner` without
+        // rescanning dataset rows on every intermediate substitution.
+        if had_substitution && self.exceeds_max_output(&frame) {
+            return Err(self.fail_prepare());
         }
         self.check_header_lit(rest)?;
         frame.add_fixed(rest.len());
