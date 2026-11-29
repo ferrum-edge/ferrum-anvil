@@ -24,6 +24,9 @@
 // are always written. The bare `{os}-{arch}` key is written only for macOS,
 // whose sole updater format is the .app archive: on Linux it would hand the
 // AppImage to .deb/.rpm installs, on Windows the NSIS installer to MSI installs.
+// With any signed artifact the manifest must list exactly RELEASE_PLATFORMS
+// (all seven keys); a release missing an updater file (say the MSI) exits 1
+// and writes nothing, so no install format is left without an update.
 //
 // The manifest is served from releases/latest/download/latest.json, which
 // resolves only once the owner publishes the draft release.
@@ -92,7 +95,12 @@ export function verifyTrustedComment(sigFileText, pubkey) {
   return parseSignature(sigFileText, pubkey).trusted;
 }
 
-/** The platform keys every Anvil release's latest.json carries (see UPDATER_RULES). */
+/**
+ * The platform keys every Anvil release's latest.json carries: both macOS
+ * architectures (installer key and bare key), the AppImage, and both Windows
+ * installers (see UPDATER_RULES). A release signed with the owner's updater key
+ * must list exactly these, so no install format is left without an update target.
+ */
 export const PUBLISHED_PLATFORMS = [
   "darwin-aarch64",
   "darwin-aarch64-app",
@@ -102,6 +110,19 @@ export const PUBLISHED_PLATFORMS = [
   "windows-x86_64-msi",
   "windows-x86_64-nsis",
 ];
+export const RELEASE_PLATFORMS = PUBLISHED_PLATFORMS;
+
+/** Problems with a manifest's platform keys: anything other than exactly RELEASE_PLATFORMS. */
+export function platformSetProblems(keys) {
+  const got = new Set(keys);
+  const missing = RELEASE_PLATFORMS.filter((k) => !got.has(k));
+  const extra = [...got].filter((k) => !RELEASE_PLATFORMS.includes(k)).sort();
+  const problems = [];
+  if (missing.length) problems.push(`latest.json has no entry for ${missing.join(", ")} (every release lists ${RELEASE_PLATFORMS.join(", ")})`);
+  if (extra.length) problems.push(`latest.json lists unexpected platforms ${extra.join(", ")}`);
+  return problems;
+}
+
 const ASSET_FOR = { app: /\.app\.tar\.gz$/, appimage: /\.AppImage$/, nsis: /-setup\.exe$/, msi: /\.msi$/ };
 const ARCH_FOR = {
   "darwin-aarch64": /(?:_|-)aarch64\./,
@@ -362,6 +383,7 @@ function main() {
     return;
   }
   if (count > 0 && !pubkey) errors.push("updater signatures present but no build recorded the updater public key; cannot verify them");
+  if (count > 0) errors.push(...platformSetProblems(Object.keys(platforms)));
   if (errors.length) {
     console.error("updater manifest not written:\n  " + errors.join("\n  "));
     process.exit(1);
