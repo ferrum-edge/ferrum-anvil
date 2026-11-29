@@ -471,6 +471,7 @@ fn helper_expr(helper: &str) -> Result<String, (String, bool, bool)> {
 struct PerRun<'a> {
     dataset_columns: &'a [String],
     dataset_sensitive: &'a [String],
+    dataset_row0: Option<&'a [Option<String>]>,
     with_dataset: bool,
     /// `(variable_name, sensitive, status_only)` for values extracted by earlier chain steps.
     extracted: Vec<(String, bool, bool)>,
@@ -669,10 +670,12 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                 }
             }
         }
+        let with_dataset = dataset.is_some() && ctx.scope.is_none();
         let per_run = PerRun {
             dataset_columns: dataset.map(|d| d.columns.as_slice()).unwrap_or(&[]),
             dataset_sensitive: dataset.map(|d| d.sensitive_columns.as_slice()).unwrap_or(&[]),
-            with_dataset: dataset.is_some() && ctx.scope.is_none(),
+            dataset_row0: if with_dataset { dataset.and_then(|d| d.rows.first().map(Vec::as_slice)) } else { None },
+            with_dataset,
             extracted,
         };
         let label = if chain { format!("{}. {}", pos + 1, safe_name(&name)) } else { safe_name(&name) };
@@ -1867,7 +1870,7 @@ fn translate_step(
                     rs.push(reason(
                         rq,
                         "does_not_prepare",
-                        "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+                        "Anvil cannot prepare this request cleanly for every send; check the URL, headers, body, dataset, and active variables",
                     ));
                 }
                 p.value = m;
@@ -1901,7 +1904,7 @@ fn translate_step(
                         rs.push(reason(
                             rq,
                             "does_not_prepare",
-                            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+                            "Anvil cannot prepare this request cleanly for every send; check the URL, headers, body, dataset, and active variables",
                         ));
                     }
                     h.value = m;
@@ -1927,7 +1930,7 @@ fn translate_step(
                             rs.push(reason(
                                 rq,
                                 "does_not_prepare",
-                                "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+                                "Anvil cannot prepare this request cleanly for every send; check the URL, headers, body, dataset, and active variables",
                             ));
                         }
                         f.value = m;
@@ -1956,7 +1959,7 @@ fn translate_step(
             rs.push(reason(
                 rq,
                 "does_not_prepare",
-                "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+                "Anvil cannot prepare this request cleanly for every send; check the URL, headers, body, dataset, and active variables",
             ));
             return Err(rs);
         }
@@ -2098,7 +2101,7 @@ fn translate_step(
         rs.push(reason(
             rq,
             "does_not_prepare",
-            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+            "Anvil cannot prepare this request cleanly for every send; check the URL, headers, body, dataset, and active variables",
         ));
         return Err(rs);
     };
@@ -4117,7 +4120,21 @@ fn verify_native_preparation(
     }
     layers.push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration"), stand_in("anvil.vu")] });
     if per_run.with_dataset {
-        layers.push(VarLayer { label: "dataset".into(), vars: per_run.dataset_columns.iter().map(|c| stand_in(c)).collect() });
+        let vars = per_run
+            .dataset_columns
+            .iter()
+            .enumerate()
+            .map(|(ci, c)| match per_run.dataset_row0 {
+                Some(row0) => VarEntry {
+                    name: c.clone(),
+                    value: row0.get(ci).and_then(|v| v.as_deref()).unwrap_or("").to_string(),
+                    secret: false,
+                    literal: true,
+                },
+                None => stand_in(c),
+            })
+            .collect();
+        layers.push(VarLayer { label: "dataset".into(), vars });
     }
     if !per_run.extracted.is_empty() {
         layers.push(VarLayer {
