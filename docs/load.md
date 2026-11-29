@@ -4,7 +4,8 @@ The load engine runs open, closed and iteration workloads in a separate worker
 process, through the same engine as a manual Send. It counts one **load unit**
 per send, keeps balanced ledgers, merges HDR histograms, and writes JSON, CSV
 and HTML reports. Test coverage per failure-matrix case (LOAD-001…LOAD-014) is
-listed at the [end of this page](#matrix-coverage).
+listed at the [end of this page](#matrix-coverage). The optional Apache JMeter
+adapter is described in [JMeter adapter](#jmeter-adapter-load-012).
 
 ## Parity with manual Send
 
@@ -65,6 +66,7 @@ on the request's protocol (`anvil_load::protocol`):
 | `websocket_session` | WebSocket (HTTP/1.1 Upgrade, HTTP/2 or HTTP/3 extended CONNECT) | one session: handshake, scripted messages, close | handshake answered and the session ended without a failure (close by either side, `expect_messages`, idle close); a rejected handshake completes as an application failure | accepted handshake, close 1000/1001/none, assertions pass | session duration (connect … close) | opened, handshake rejected, not opened, closed cleanly, messages sent/received, close codes by who closed, **round-trip time only when `expect_messages` is set** |
 | `tcp_exchange` | raw TCP / TLS | one connection carrying the request's frames | connected, frames sent, reading stopped on a stop condition (expected frames, max bytes, read-idle, peer close) without a failure | completed, the expected frames arrived (when `expect_frames` is set with a framing preset), assertions pass; fewer frames = application failure | exchange duration (connect … end of reading; includes the read-idle wait when the exchange ends on idle) | connections, frames sent/received, payload bytes, partial trailing frames, peer closes, expectation met/short |
 | `udp_exchange` / `dtls_exchange` | UDP / DTLS, direct or through a MASQUE (CONNECT-UDP) or HBONE datagram tunnel | the request's datagrams, then its response window (DTLS: after a handshake; tunneled: after the exchange's own tunnel opened) | the window elapsed (or `max_datagrams` arrived) without a local failure — says nothing about delivery | at least one datagram received and assertions pass; **a completed exchange with nothing received is "no response observed": neither success nor failure, and it has no latency** | time to first response (first datagram sent → first received in the same exchange; not attributed to a specific datagram) | datagrams sent, datagrams received (separate counts), exchanges with a response / with no response observed, repeated payloads, echoed / other payloads, ICMP-unreachable exchanges, DTLS handshakes (attempted, completed, failed, timed out, duration), **tunnels** (attempted, established, refused by the proxy, failed, timed out, canceled, setup time) |
+| `mcp_session` | MCP over Streamable HTTP | one session: `initialize`, `notifications/initialized`, the operation, the `DELETE` that ends it | the session's exchanges completed at the transport level through its last exchange (the closing `DELETE` when session closing is on, else the operation, or `initialize` when the handshake failed), each receiving a complete response (any status); an event stream Anvil stopped reading once the JSON-RPC response arrived is complete | the operation was sent and its JSON-RPC response read with no JSON-RPC error and no tool result marked `isError` (a notification: accepted with a 2xx), and assertions pass; an operation not sent, ending on a redirect, or an answer that could not be judged (no JSON-RPC response, missing or ambiguous batch replies, or one over 256 KiB), is an application failure | session duration (start of `initialize` … end of the last exchange), as the step measured it | none of its own: sessions, statuses and latency are the plan's counts; bytes and connections count every exchange of the session; the persistent mode pools each virtual user's connections across its sessions, the fresh mode opens one per exchange |
 
 **SOAP and GraphQL outcomes need the whole body.** A SOAP fault or a GraphQL
 `errors` array arrives with an HTTP 2xx, so the application outcome of a
@@ -100,10 +102,9 @@ with a `RefusalCode`; the editor shows it and cannot start the run):
 | `grpc_unsupported_combination` | A gRPC call the engine refuses before every send, found by the engine's own check with the request's wire, call mode, HTTP version, URL scheme and proxy route: gRPC-Web with client or bidirectional streaming (gRPC-Web has no client stream), native gRPC over HTTP/1.1-only, HTTP/3 without TLS or through a proxy, and so on. The refusal quotes the engine's reason. |
 | `masque_through_proxy` | UDP or DTLS through a MASQUE proxy while a proxy profile routes the request (its `NO_PROXY` list does not bypass the target): the MASQUE proxy is reached over QUIC, which HTTP CONNECT, SOCKS5 and HBONE tunnels do not carry, so every exchange would be refused. |
 | `sse_reconnect` | Automatic reconnection turns one stream into several connections with server-chosen delays. |
-| `hbone_persistent` | HTTP or gRPC through a mesh HBONE proxy in persistent mode: tunnels carry one execution's identity and are never pooled, so persistent mode could not be honoured. Fresh mode is allowed (it is what would happen). A target the profile's `NO_PROXY` list bypasses is sent directly and is not refused. |
+| `hbone_persistent` | HTTP, gRPC or MCP through a mesh HBONE proxy in persistent mode: tunnels carry one execution's identity and are never pooled, so persistent mode could not be honoured. Fresh mode is allowed (it is what would happen). A target the profile's `NO_PROXY` list bypasses is sent directly and is not refused. |
 | `early_data` | The request enables 0-RTT early data: handshakes that share session tickets are serialized (their evidence is per connection) and the report has no early-data denominators. |
-| `incomplete_request` | A gRPC request without a service, method or schema. |
-| `mcp_unsupported` | An MCP request: one execution is a whole session (initialize, notifications/initialized, the operation, DELETE), and there is no MCP load unit to count it as yet. |
+| `incomplete_request` | A gRPC request without a service, method or schema, or an MCP request without its MCP settings. |
 
 Interactive sessions (`Engine::open_session`) are never used by a load run:
 each unit runs the automation path, so the request's script, stop conditions,
@@ -426,8 +427,10 @@ live progress and in a crash report rebuilt from the last snapshot.
 The worker samples its own process: peak CPU (user+system time over wall
 time; 100 % = one core), peak RSS (`getrusage(RUSAGE_SELF)`), peak open
 descriptors (`/dev/fd`, `/proc/self/fd` on Linux), and start-lag p99/max
-(open workloads). On non-Unix platforms these are `None` and the report says
-the measurement is unavailable.
+(open workloads). On Windows the same three come from `GetProcessTimes`
+(user+kernel time), `K32GetProcessMemoryInfo` (peak working set) and
+`GetProcessHandleCount`. On any other platform they are `None` and the report
+says the measurement is unavailable.
 
 For open workloads `target_not_achieved` is set, with the reasons, when any
 of these hold:
@@ -593,7 +596,14 @@ anvil load preflight <workspace> <plan>   # destinations and planned load; nothi
 anvil load run <workspace> <plan> --i-am-authorized [--json FILE] [--html FILE] [--csv FILE]
 anvil load list <workspace>
 anvil load reports <workspace>
+anvil load export-jmx <workspace> <plan> --out plan.jmx [--secrets-file FILE] [--report FILE] [--force]
+anvil load import-jtl <workspace> --file results.jtl [--plan <plan>] [--jmeter-version V] [--warmup SECS] [--json FILE] [--html FILE]
 ```
+
+`export-jmx` and `import-jtl` are the [JMeter adapter](#jmeter-adapter-load-012):
+`export-jmx` exits 3 when the plan is refused, and nothing is written then. It
+also writes nothing when two destinations name the same file, or when
+`<name>.dataset.csv` already exists beside `--out` (`--force` replaces it).
 
 `--vus` and `--rate` hold the target for `--duration` (default 30 s) from the
 start, with no ramp: the plan is a zero-duration step to the target followed by
@@ -665,9 +675,208 @@ Observations that shaped the implementation:
 | Job size / controller message size | 256 MiB / 64 MiB |
 | Drain windows | graceful stop 5 s, cancel drain 2 s, hard-cancel grace 2 s, controller kill margin 5 s |
 
+## JMeter adapter (LOAD-012)
+
+`anvil-jmeter` exports a plan to Apache JMeter and imports JMeter's results.
+The native engine stays the default. The adapter exports a declared subset
+for teams that run JMeter, and every setting outside that subset is refused
+or listed.
+
+### Export (`anvil load export-jmx`; desktop: **Export to JMeter…** in the plan editor)
+
+The export writes a JMeter 5.x test plan (`.jmx`, targeted and tested with
+Apache JMeter 5.6.3) for `jmeter -n`. Each step is prepared the way a load run
+prepares it: `anvil_engine::prepare::prepare_http` with the step's frozen
+context. So the method, the URL with its query encoding, the headers
+(including the inferred `Content-Type`, `User-Agent: Ferrum-Anvil/…`,
+`Accept` and `Accept-Encoding`) and the body bytes come from Anvil. One
+change: the inferred `Accept-Encoding` drops `zstd`, which JMeter 5.6.3 cannot
+decode (it offers `gzip, deflate, br`), and the report says so. Some values
+change on every iteration: dataset cells, values extracted by an earlier chain
+step, `{{anvil.iteration}}`, `{{anvil.vu}}` and dynamic helpers. Those values,
+and secrets, are replaced by alphanumeric markers before preparation (no
+encoder changes them). In the prepared request each marker becomes a JMeter
+expression. Inside a query parameter or a form body the expression is wrapped
+in `${__urlencode(…)}`, because Anvil encodes values there. Literal text that
+contains `$` or `\` is escaped for JMeter's function parser.
+
+| Anvil | JMeter element |
+|---|---|
+| HTTP request (HTTP/1.1) | HTTP Request sampler (HttpClient4): method, protocol, host, port, path with query, raw body |
+| headers (configured and inferred) | HTTP Header Manager under the sampler |
+| Basic auth | HTTP Authorization Manager under the sampler (scoped to its origin; JMeter sends Basic preemptively) |
+| Bearer auth, header or cookie API key | the header in the sampler's Header Manager |
+| query API key | a query parameter in the sampler's path (`${__urlencode()}`) |
+| closed workload (virtual users, stages) | one Thread Group per increase of virtual users: its threads, ramp-up, start delay and duration to the end of the schedule |
+| think time | Flow Control Action (pause) at the end of each iteration |
+| open workload (arrival rate, stages), fresh connections, an in-flight cap that never binds | Open Model Thread Group: `rate(0/s)`, then `even_arrivals(D s) rate(R/s)` per stage, then `pause(5 s)` (Anvil's graceful stop) |
+| iteration workload | Thread Group with min(concurrency, iterations) threads and loops; a shared Counter gate stops the iterations beyond the count |
+| sequential chain | samplers in order. Each later sampler sits in an If Controller that runs only when the previous sample got an HTTP status (Anvil stops a chain at a transport failure or timeout) |
+| weighted mix | Random Variable (1 to the total weight, per iteration, seeded with the plan seed) and one If Controller per request |
+| dataset | CSV Data Set Config (`<name>.dataset.csv` next to the plan, every cell quoted, shared by all threads, recycled) |
+| `{{anvil.iteration}}` / `{{anvil.vu}}` | a Counter shared by all threads, from 0 / `${__intSum(${__threadNum},offset)}` |
+| `{{$uuid}}`, `{{$timestamp}}`, `{{$timestampMs}}`, `{{$randomInt a b}}` | `${__UUID()}`, `${__time(/1000,)}`, `${__time(,)}`, `${__Random(a,b,)}` |
+| status assertions (equals, not equals, in) | Response Assertion on the response code |
+| header assertions (exists, not exists, equals, contains) | Response Assertion on the response headers (a pattern; header names case-insensitive) |
+| body assertions (contains, not contains, equals, not equals; ASCII) | Response Assertion on the response text (substring or equality) |
+| JSONPath assertions (exists, equals) on a simple path (`$` with `.name`, `['name']`, `[index]`) | JSON Assertion |
+| latency assertion | Duration Assertion |
+| JSONPath (simple path), header and status extractions | JSON Extractor; Regular Expression Extractor on the headers or the response code |
+| cookie jar per virtual user | HTTP Cookie Manager per thread, kept across iterations |
+| timeouts | the sampler's connect timeout, and its response timeout set to the larger of Anvil's response-headers and body-idle timeouts |
+| secrets | `${__P(anvil.secret.<name>,)}` properties; a setUp thread group stops the test before any traffic when one is not set (`__isPropDefined`, so a value is never read into an expression) |
+
+**Refused**: the export lists every reason, writes nothing and exits 3.
+
+| Code | Why |
+|---|---|
+| `strict_tls` | An `https` request that Anvil sends with certificate and host-name verification (the default, or a TLS profile that verifies). JMeter's HTTP samplers accept any certificate, trusted or not. A JMeter run would silently accept an untrusted certificate that Anvil refuses. Only a TLS profile that already turns verification off (the same behaviour) is exported, and the export report says so. The hosted round trip demonstrates both halves. |
+| `tls_setting` | A client certificate (JMeter has a JVM-wide keystore only), TLS 1.3 minimum, a server-name override or a SPIFFE identity. |
+| `http_version` | HTTP/2, h2c or HTTP/3, and the automatic policy over `https` (it negotiates HTTP/2). JMeter's HttpClient 4 speaks HTTP/1.1 only. |
+| `unsupported_protocol` | WebSocket, gRPC, SSE, TCP, UDP/DTLS and MCP units. JMeter's core samplers have no equivalent. |
+| `load_refusal` | Any plan a native run refuses (LOAD-013 refusals such as early data). |
+| `proxy`, `dns`, `retries`, `proxy_protocol` | A proxy profile, DNS overrides or a custom resolver or IP preference, automatic retries, a PROXY protocol header. |
+| `body` | GraphQL and SOAP bodies: Anvil judges their outcome from the response body, JMeter judges by status. Multipart and binary bodies, whose attachments stay in encrypted storage. A body on GET, HEAD, OPTIONS or TRACE. |
+| `auth` | JWT, OAuth 2, HMAC, DPoP, WS-Security, JWT-SVID and multi-auth (Anvil generates them per send, which JMeter core cannot do); invalid Basic auth user names (containing `:`, non-ASCII characters, or unverifiable runtime substitutions); invalid Cookie API key names/values; or Bearer / header API key values that are not valid ASCII HTTP header values or substitute runtime values whose ASCII validity cannot be established at export. |
+| `header` | A header whose name comes from a per-iteration value or secret, or whose value holds a line break, control character, non-ASCII character (JMeter's HttpClient 4 alters non-ASCII header bytes on the wire), or a runtime substitution (such as a response extraction) whose ASCII validity cannot be verified at export. (A configured header with a literal CR/LF value may fail native request preparation first as `does_not_prepare`.) |
+| `assertion`, `extraction` | Kinds without an equivalent that judges the same way: patterns (Rust vs Perl 5 regular expressions), XPath, JSON Schema, gRPC, message counts, diagnostics, MCP and JSON-RPC. Comparisons outside the table above. Body assertions with an empty expected value (JMeter's Response Assertion short-circuits empty responses before comparing patterns). A non-simple JSONPath. |
+| `dynamic_helper` | `{{$isoTimestamp}}` (JMeter formats in local time), `{{$counter}}`, `{{$randomFrom}}`, where a request uses them. |
+| `workload` | A closed workload whose virtual users decrease (JMeter's core thread groups stop all their threads together) or whose schedule produces zero active virtual users, or an open workload whose stages round down to 0 arrivals in JMeter. |
+| `abort_rule` | An abort rule: JMeter has no equivalent, and dropping it would remove the target's protection. |
+| `destination_policy` | An unspecified, multicast, or reserved IP literal that Anvil's destination network-zone policy refuses. |
+| `redirect_destination_policy` | A request that follows redirects. Anvil enforces its per-hop destination network-zone policy on every redirect hop (blocking redirects into private, loopback, or other unapproved network zones), whereas JMeter follows redirects to any host without network-zone enforcement. Turn off following redirects for the request. |
+| `redirect_tls` | Additional diagnostic on a cleartext redirect-following request (every redirect-following request is already refused by `redirect_destination_policy`), emitted unless the request uses the HTTP/1.1-only version and a TLS profile with verification off and no client identity, TLS 1.3 minimum, server-name override, or SPIFFE identity: a redirect can lead to an `https` URL where Anvil enforces those TLS/HTTP settings, whereas JMeter accepts any certificate over HTTP/1.1. Turn off following redirects for the request. The hosted round trip shows the redirect refused, and both engines recording the 302 alike with following off. |
+| `redirect_method` | A request with a method other than GET or HEAD that follows redirects. JMeter re-sends a redirected request as GET without its body; Anvil keeps a 307's or 308's method and body. |
+| `content_length_header`, `transfer_encoding_header` | An explicit `Content-Length` or `Transfer-Encoding` header that JMeter's HttpClient 4 sampler discards, rejects, or rewrites. |
+| `host_header` | An explicit `Host` header whose wire form JMeter's HttpClient 4 sampler would rewrite (appending a non-default sampler port to a portless `Host`, stripping an explicit default port, normalizing non-canonical port text, or resolving a dynamic template). |
+| `url_credential` | A credential-named query value written into the URL itself with literal text (`?access_token=…`), or a dynamic raw URL query name paired with a literal value (`?{{param}}=…`). The test plan would hold it; move it to the request's query parameters or an API key auth, where it becomes a property. A secret variable there becomes a property. |
+| `url_path` | A URL path with an empty (`//`) segment (which Anvil sends verbatim whereas JMeter's HttpClient 4 sampler collapses), or a dataset/secret/unverified dynamic path substitution that could introduce `?` or `#` delimiters (which Anvil parses as query/fragment delimiters before sending) or `//` segments. |
+| `url_port` | A request URL targeting explicit port `0`, which JMeter interprets as the scheme's default port (`80` or `443`). |
+| `timeout` | A mapped connect, response-headers, or body-idle timeout outside JMeter's positive 32-bit millisecond range (`1..=2147483647` ms; JMeter treats `0` as no timeout). |
+| `open_cap`, `open_connections` | An open workload whose in-flight cap could bind: JMeter's open model has no cap and its socket read timeout does not bound a slow-streaming response, so JMeter would start arrivals Anvil drops. The cap must be at least the schedule's total possible arrivals. In the persistent connection mode Anvil reuses connections across arrivals, which JMeter's per-arrival threads cannot; choose the fresh mode. |
+| `accept_encoding` | An explicit `Accept-Encoding` offering a coding JMeter 5.6.3 cannot decode (anything but gzip, deflate, br and identity), or automatic decompression turned off (Anvil keeps compressed responses encoded, whereas JMeter's HttpClient 4 sampler automatically decompresses them regardless of the request's `Accept-Encoding` header). |
+| `redirect_credentials` | A request that follows redirects while it carries credentials in headers or its body. JMeter's Header Manager sends them to every redirect target, and Anvil never forwards them to another origin. Turn off following redirects for the request. |
+| `cookies` | Requests that differ in cookie handling, a manual `Cookie` header while cookies are on, or an open workload with cookies enabled (Anvil reuses each slot's cookie jar across arrivals even in fresh mode, whereas JMeter starts a new cookie jar per arrival). |
+| `dataset`, `dataset_secret`, `scope` | A dataset row without a value for a column, a cell with a line break, sensitive columns without the secret path, or steps of an unopened import root. |
+| `secret_mixed` | A credential field that mixes literal text with a per-iteration value, or a secret variable whose template depends on a per-iteration value or dynamic helper. |
+| `lint` | A JSON or XML body that takes per-iteration values or secrets under a blocking lint policy: Anvil lints every iteration's body and does not send an invalid one, JMeter cannot. Set the lint policy to warn or off. Also a body that fails lint under a blocking policy (Anvil never sends it). |
+
+**Listed** in the export report (`--report FILE`, and printed): dataset row
+order, ramp timing (JMeter starts a ramp's first thread at its start), the
+open model's per-stage rounding, weighted-mix
+randomness, DNS resolution without Anvil's destination network-zone checks,
+redirect responses without `Location` (301, 302, 303, 308, and
+307 on GET/HEAD: Anvil keeps the completed response, whereas JMeter records a
+transport failure and skips later chain steps even with Follow Redirects off),
+`Connection: close` in fresh mode, timeouts and response limits
+JMeter does not enforce, header assertions (any line vs Anvil's first value),
+body evaluation beyond Anvil's 1 MiB load capture and response charset decoding
+(Anvil evaluates body assertions on UTF-8 bytes whereas JMeter decodes using
+the response's declared charset), the encoding of
+per-iteration values in queries (JMeter's `__urlencode` uses form encoding:
+spaces become `+`, `*` stays literal, and `~` becomes `%7E`, whereas Anvil's
+RFC 3986 percent-encoding encodes spaces as `%20`, `*` as `%2A`, and leaves
+`~` literal), Basic credential
+encoding, empty values for extractions that match nothing, the inferred
+`Accept-Encoding` without `zstd`, and warmup (JMeter records it, and the import
+excludes it again).
+
+**Secrets.** No secret value is written to the `.jmx`. Vault values, secret
+variables, credential-named variables and fields, and auth credentials become
+`anvil.secret.*` properties, which the report lists by name and purpose,
+never by value. Only `--secrets-file FILE` (desktop: the export dialog's
+secrets option, then a second save dialog) writes their values: a new
+owner-only (0600) properties file for `jmeter -q FILE` (the CLI never writes
+over an existing file). Credentials then never appear in JMeter's command line.
+Without it, JMeter stops in the setUp thread group before any traffic. A
+dataset with sensitive columns needs the same explicit path, and its CSV is
+then written owner-only. Secret output is refused on Windows, where a new file
+inherits its folder's access list and could be readable by others; export
+without it there and set the properties another way. Replacing an existing
+dataset file (`--force` / replace dataset) pins the existing file via a live
+descriptor across the atomic move on Linux, Android, macOS, and Windows NTFS;
+on macOS this requires read or write permission on the existing file (mode-`000`
+files return a permission error until made readable/writable or removed). On
+other Unix targets or filesystems without reliable file identity and atomic
+exclusive rename (such as FAT/exFAT, ReFS, or Linux NFS), existing-file
+replacement is refused while fresh exports to an unoccupied destination still
+succeed. The printed run command
+quotes its paths. It names the secrets file by a placeholder; the desktop never
+learns where files were saved, so it shows the command for the plan's folder.
+
+### Import (`anvil load import-jtl`; desktop: **Import** under Reports)
+
+A JMeter result file, CSV (with field names, JMeter's default) or XML JTL,
+becomes a saved `LoadReport`. Its engine is `apache-jmeter`, and its engine
+version is `jmeter/<version>+jtl-<format>`. Each top-level sample is one HTTP
+request unit, classified by the unit ledger's rules: a 3-digit status is a
+complete response; 400 or above is an application failure; a failed assertion
+is an assertion failure when JTL includes assertion detail (`failureMessage` in
+CSV, or `<assertionResult>` in XML when `jmeter.save.saveservice.assertions=true`).
+Because the default exported run command sets
+`-Jjmeter.save.saveservice.assertions=false` to keep response data out of XML
+JTL files, a failed assertion on a 2xx/3xx status under that default command is
+recorded without assertion detail and imported as an application failure. `Non HTTP response code: …` is a transport failure,
+or a censored timeout for socket and connect timeouts. Redirect and embedded
+sub-results are not counted. The report has the usual HDR histograms,
+statuses, bounded failure categories and a timeline. Failure examples carry
+only the label, the status or exception class and the assertion name, never a
+failure message (those can quote response bodies). JMeter latencies are whole
+milliseconds; there is no setup time, generator health or connection
+evidence, and the report says so. A result file holds samples, not
+iterations, so the iteration ledger repeats the request ledger. With `--plan`
+the report carries that plan (and excludes its warmup). Comparing it with an
+Anvil run of the plan lists the engine as a blocking difference and withholds
+latency deltas: the two engines' metrics are not automatically comparable as
+identical.
+
+The file is untrusted input. It is streamed twice, never loaded whole, and
+memory stays bounded: histograms, at most 3,600 timeline buckets with a small
+millisecond histogram each, about 30 MiB at most. The limits are 4 GiB,
+50 million samples, 1 MiB per CSV record or XML event (enforced while reading)
+and an XML depth of 32. XML is read with a pull parser that processes no DTD.
+A `DOCTYPE` is refused, only the predefined entities and character references
+are decoded, and any other entity reference is an error. Entity expansion and
+external entities are therefore impossible. Timestamps must be sample-start
+millisecond epochs (`sampleresult.timestamp.start=true` and
+`jmeter.save.saveservice.timestamp_format=ms`, which Anvil's exported run
+commands pin automatically; external JTL files recorded with end timestamps
+shift warmup cutoffs and duration), and non-HTTP samples are refused. A CSV file names no sampler type
+(a JDBC sample also writes status 200), so every CSV sample needs its HTTP URL
+(the `URL` column, `jmeter.save.saveservice.url=true`); otherwise import the
+XML file, which names each sample's type. An XML file must end with its closing
+`</testResults>`: a truncated file (an interrupted run) is refused rather than
+imported as a completed run. The record limit is exact: the reader's
+read-ahead allowance only bounds memory, and each record's or event's own byte
+span is checked against the limit.
+
+### Hosted round trip
+
+`.github/workflows/jmeter.yml` downloads Apache JMeter 5.6.3 from
+`archive.apache.org`, verifies its SHA-512 against the pin, and runs
+`crates/anvil-jmeter/tests/jmeter_roundtrip.rs` against the loopback fixture
+server:
+
+* `load_012_jmeter_runs_the_exported_chain_and_the_import_matches_anvil`: a
+  two-step chain (dataset, secret bearer token from `-q`, assertions, an
+  extraction feeding step 2, a 404 every other iteration). JMeter's CSV and
+  XML results import as 20 requests (15 × 200, 5 × 404). The fixture received
+  exactly what Anvil prepares (headers, query, the secret, the extracted
+  value), and the native engine counts the same units.
+* `load_012_jmeter_without_the_secret_properties_stops_before_any_traffic`.
+* `load_012_jmeter_accepts_an_untrusted_certificate_so_strict_tls_is_refused`:
+  the native engine refuses the lab CA's certificate, the export refuses the
+  strict plan, and with verification turned off JMeter completes every request
+  against the same untrusted certificate.
+* `load_012_jmeter_runs_closed_open_and_mixed_workloads`.
+* `load_012_jmeter_redirect_to_an_untrusted_https_target_is_refused_or_matches`:
+  a cleartext request redirected to the untrusted https fixture fails in the
+  native engine and is refused by the export; with following off, JMeter and
+  the native engine both record the 302 and nothing reaches the https target.
+
 ## Limitations
 
-* **LOAD-012** (optional JMeter adapter) is not implemented.
+* The JMeter adapter exports HTTP request plans only and refuses the settings listed in [JMeter adapter](#jmeter-adapter-load-012).
 * **Refused protocol combinations**: see the table above. Native
   client-streaming and bidirectional gRPC are supported load units
   (`grpc_client_stream`, `grpc_bidi_stream`). There is no "long-lived
@@ -701,7 +910,8 @@ Observations that shaped the implementation:
   that lands after its bucket was finalized updates counts but not
   percentiles.
 * Peak CPU is sampled at the progress cadence (≥ 250 ms), so short bursts are
-  averaged. Generator health is unavailable on non-Unix platforms.
+  averaged. On Windows the descriptor count is the process handle count
+  (handles of every kind), not only sockets and files.
 
 ## Matrix coverage
 
@@ -718,7 +928,7 @@ Observations that shaped the implementation:
 | LOAD-009 | `load_009_worker_crash_…`, `load_009_cancel_through_controller_…`, `load_009_stdin_eof_cancels_worker_…` |
 | LOAD-010 | `load_010_bounded_samples_under_sustained_failures_and_large_bodies`, `metrics::tests::load_010_…` |
 | LOAD-011 | `load_011_report_roundtrip_and_html_escape_response_content`, `report::tests::load_011_…`, `html::tests::load_011_…` |
-| LOAD-012 | not implemented |
+| LOAD-012 | `crates/anvil-jmeter/tests/export.rs` (`load_012_*`: strict TLS refused, unverified TLS listed, unsupported protocols and settings refused with every reason, element mapping, secrets as properties, workloads), `tests/jtl.rs` (`load_012_jtl_*`: CSV/XML import, warmup, DOCTYPE and entities refused, limits), `crates/anvil-cli/tests/cli_jmeter.rs`; hosted round trip with Apache JMeter 5.6.3 (`tests/jmeter_roundtrip.rs`, `.github/workflows/jmeter.yml`) |
 | LOAD-013 | `load_013_udp_sends_more_than_it_receives_and_never_claims_delivery` (lossy, silent, duplicating and closed-port UDP: sent and received separate, silence neither success nor failure, no latency without a response); `load_protocols.rs` (HTTP/3 forced and fallback, unary gRPC codes/missing status/channel reuse over HTTP/2, HTTP/3 and gRPC-Web HTTP/1.1, server streams and deadlines, client-streaming and bidirectional calls (messages sent, codes, channel reuse, deadlines), SSE stop conditions, WebSocket sessions/RTT/rejections/abnormal ends, TCP expectations/partial frames/peer closes, DTLS handshakes, UDP and DTLS through HBONE and UDP through MASQUE (one counted tunnel per exchange, proxy refusals incomplete and nothing reaching the target), typed refusals (incl. mixed tunnels, gRPC calls the engine refuses on every send, MASQUE through a proxy profile), acknowledgement and lock-stops-run through the worker for every protocol, cross-protocol comparison refused, integrity over protocol metrics); `cli_load.rs` (CLI parity); `specs_load.rs::load_plan_check_…` (app preflight), `specs_load.rs::load_preflight_warns_…`, `specs_load.rs::load_preflight_uses_transport_dns_overrides_for_loopback_judgments`, `specs_load.rs::load_preflight_checks_oauth_urls_with_per_run_values` and `specs_load.rs::load_preflight_judges_every_proxy_profile_after_no_proxy` and `load_preflight_security.rs` (fixed-address locality, changing and silent DNS, escaped raw hosts, connector proxy spelling, recording HTTP/SOCKS5/HBONE target and OAuth routes, NO_PROXY, proxy-received HTTP/1.1/h2c authority, cleartext session CONNECT targets, canonical/custom/dataset MASQUE routing with recorded UDP/DTLS CONNECT-UDP paths, and zero token requests for nested OAuth conflicts); `LoadView.test.tsx` (renderer); lab `LOAD-013-grpc`, `LOAD-013-ws`, `LOAD-013-udp` (streams profile, real gateway) |
 | LOAD-014 | `compare::tests::load_014_incompatible_runs_withhold_latency_deltas` |
 
