@@ -1772,4 +1772,75 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     );
     fx_ovu.plan.connection_mode = ConnectionMode::Fresh;
     assert!(fx_ovu.export(&ExportOptions::default()).is_ok(), "open workload max_in_flight=1 must bound anvil.vu to 1 digit");
+
+    // 11. `$counter` calls in a discarded URL `#fragment` advance the per-send
+    //     counter before overwritten headers are prepared.
+    let mut ovw_frag_cnt = RequestSpec::http("GET", &format!("http://example.test/items#{}", "{{$counter}}".repeat(9)));
+    ovw_frag_cnt.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    ovw_frag_cnt.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_frag_cnt.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_ofc, mut c_ofc) = step(ovw_frag_cnt);
+    c_ofc.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 3), secret: false, literal: true },
+            anvil_engine::vars::VarEntry { name: "outer".into(), value: "{{pad}}{{col}}{{$counter}}".into(), secret: true, literal: false },
+        ],
+    }];
+    assert_eq!(
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_ofc, c_ofc, "ovw-frag-cnt")], Some(dataset("col\nab\n")))),
+        ["does_not_prepare"]
+    );
+
+    // 12. `$counter` carries across multiple overwritten headers on the same request.
+    let mut ovw_multi_cnt = RequestSpec::http("GET", "http://example.test/items");
+    ovw_multi_cnt.headers.push(KeyValue::new("Authorization", "{{$counter}}".repeat(9)));
+    ovw_multi_cnt.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    ovw_multi_cnt.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_multi_cnt.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_omc, mut c_omc) = step(ovw_multi_cnt);
+    c_omc.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 3), secret: false, literal: true },
+            anvil_engine::vars::VarEntry { name: "outer".into(), value: "{{pad}}{{col}}{{$counter}}".into(), secret: true, literal: false },
+        ],
+    }];
+    assert_eq!(
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_omc, c_omc, "ovw-multi-cnt")], Some(dataset("col\nab\n")))),
+        ["does_not_prepare"]
+    );
+
+    // 13. Per-row `anvil.iteration` width pairs each row with its maximum
+    //     iteration index (`row = iter % rows`): 11 iterations over 10 two-byte
+    //     rows (iters 0..=9) + 1 one-byte row (iter 10) fit exact 8 MiB, while
+    //     12 iterations recycle row 0 at iter 11 ("11" + "ab") and overflow.
+    let mut ovw_iter_row = RequestSpec::http("GET", "http://example.test/items");
+    ovw_iter_row.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    ovw_iter_row.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_iter_row.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_oir, mut c_oir) = step(ovw_iter_row);
+    c_oir.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 3), secret: false, literal: true },
+            anvil_engine::vars::VarEntry {
+                name: "outer".into(),
+                value: "{{pad}}{{col}}{{anvil.iteration}}".into(),
+                secret: true,
+                literal: false,
+            },
+        ],
+    }];
+    let ds_11 = format!("col\n{}a\n", "ab\n".repeat(10));
+    assert!(
+        Fx::new(iterations(11, 1), vec![(id_oir, c_oir.clone(), "ovw-iter-11")], Some(dataset(&ds_11)))
+            .export(&ExportOptions::default())
+            .is_ok(),
+        "11 iterations pairing single-digit iters with 2-byte cells and iter 10 with 1-byte cell must fit 8 MiB"
+    );
+    assert_eq!(
+        export_codes(&Fx::new(iterations(12, 1), vec![(id_oir, c_oir, "ovw-iter-12")], Some(dataset(&ds_11)))),
+        ["does_not_prepare"]
+    );
 }
