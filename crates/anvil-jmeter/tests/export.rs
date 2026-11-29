@@ -1971,9 +1971,23 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         }],
     }];
     assert_eq!(
-        export_codes(
-            &Fx::new(iterations(1, 1), vec![(id_pof0, c_pof0, "ole-s0"), (id_ole, c_ole, "ole-s1")], Some(dataset("col\nabc\n")),)
-        ),
+        export_codes(&Fx::new(
+            iterations(1, 1),
+            vec![(id_pof0, c_pof0.clone(), "ole-s0"), (id_ole, c_ole.clone(), "ole-s1")],
+            Some(dataset("col\nabc\n")),
+        )),
         ["does_not_prepare"]
+    );
+    // Mixed active rows (`a` fits at 8 MiB, `abc` overflows): refused as
+    // `does_not_prepare` without falsely claiming every send fails locally.
+    let err_ole_mixed = refused(
+        Fx::new(iterations(2, 1), vec![(id_pof0, c_pof0, "ole-m0"), (id_ole, c_ole, "ole-m1")], Some(dataset("col\na\nabc\n")))
+            .export(&ExportOptions::default()),
+    );
+    assert_eq!(codes(&err_ole_mixed), ["does_not_prepare"]);
+    assert!(
+        err_ole_mixed.reasons.iter().all(|r| !r.message.contains("every send would fail locally")),
+        "mixed-row overflow must not claim every send fails locally: {:?}",
+        err_ole_mixed.reasons
     );
 }
