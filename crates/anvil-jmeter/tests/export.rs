@@ -2075,7 +2075,7 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
             literal: true,
         }],
     }];
-    let ds_frag = format!("col\n\n{}\n", "x".repeat(128));
+    let ds_frag = format!("col\n\"\"\n{}\n", "x".repeat(128));
     assert_eq!(
         export_codes(&Fx::new(iterations(2, 1), vec![(id_ufo, c_ufo, "url-frag-ovf")], Some(dataset(&ds_frag)))),
         ["does_not_prepare"]
@@ -2083,21 +2083,72 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
 
     // 22. Complementary dataset rows with only 1 byte of headroom (`8 MiB - 1`
     //     pad + `{{c1}}{{c2}}` with rows `("x", "")` and `("", "x")`) fit on
-    //     every active row and must not be rejected by the native probe.
-    let mut ovw_1b = RequestSpec::http("GET", "http://example.test/items");
-    ovw_1b.headers.push(KeyValue::new("Authorization", "{{pad}}{{c1}}{{c2}}"));
-    ovw_1b.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
-    ovw_1b.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
-    let (id_o1b, mut c_o1b) = step(ovw_1b);
-    c_o1b.var_layers = vec![anvil_engine::vars::VarLayer {
+    //     every active row and must succeed for both secret and non-secret pads.
+    for pad_secret in [true, false] {
+        let mut ovw_1b = RequestSpec::http("GET", "http://example.test/items");
+        ovw_1b.headers.push(KeyValue::new("Authorization", "{{pad}}{{c1}}{{c2}}"));
+        ovw_1b.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+        ovw_1b.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+        let (id_o1b, mut c_o1b) = step(ovw_1b);
+        c_o1b.var_layers = vec![anvil_engine::vars::VarLayer {
+            label: "workspace".into(),
+            vars: vec![anvil_engine::vars::VarEntry {
+                name: "pad".into(),
+                value: "a".repeat(8 * 1024 * 1024 - 1),
+                secret: pad_secret,
+                literal: true,
+            }],
+        }];
+        let fx_o1b = Fx::new(iterations(2, 1), vec![(id_o1b, c_o1b, "ovw-1b-headroom")], Some(dataset("c1,c2\nx,\n,x\n")));
+        assert!(fx_o1b.export(&ExportOptions::default()).is_ok(), "complementary 1-byte-headroom rows must succeed");
+    }
+
+    // 23. A 3-digit `ExtractionSource::Status` variable appended to an exact
+    //     8 MiB URL fragment overflows `MAX_OUTPUT` and must be refused.
+    let mut st_s0 = RequestSpec::http("GET", "http://example.test/login");
+    st_s0.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    st_s0.extractions.push(Extraction { variable: "status".into(), source: ExtractionSource::Status, sensitive: false });
+    let (id_st0, c_st0) = step(st_s0);
+    let url_prefix = "http://example.test/items#";
+    let mut st_s1 = RequestSpec::http("GET", &format!("{url_prefix}{{{{pad}}}}{{{{status}}}}"));
+    st_s1.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_st1, mut c_st1) = step(st_s1);
+    c_st1.var_layers = vec![anvil_engine::vars::VarLayer {
         label: "workspace".into(),
         vars: vec![anvil_engine::vars::VarEntry {
             name: "pad".into(),
-            value: "a".repeat(8 * 1024 * 1024 - 1),
+            value: "a".repeat(8 * 1024 * 1024 - url_prefix.len()),
             secret: true,
             literal: true,
         }],
     }];
-    let fx_o1b = Fx::new(iterations(2, 1), vec![(id_o1b, c_o1b, "ovw-1b-headroom")], Some(dataset("c1,c2\nx,\n,x\n")));
-    assert!(fx_o1b.export(&ExportOptions::default()).is_ok(), "complementary 1-byte-headroom rows must succeed");
+    assert_eq!(
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_st0, c_st0, "st-s0"), (id_st1, c_st1, "st-s1")], None)),
+        ["does_not_prepare"]
+    );
+
+    // 24. A closed workload with 1 VU, 1s duration, and 2000 ms think time can
+    //     only execute iteration `0` (1 digit), so an 8 MiB - 1 byte URL
+    //     fragment plus `{{anvil.iteration}}` fits cleanly.
+    let mut cl_iter = RequestSpec::http("GET", &format!("{url_prefix}{{{{pad}}}}{{{{anvil.iteration}}}}"));
+    cl_iter.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_ci, mut c_ci) = step(cl_iter);
+    c_ci.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry {
+            name: "pad".into(),
+            value: "a".repeat(8 * 1024 * 1024 - url_prefix.len() - 1),
+            secret: true,
+            literal: true,
+        }],
+    }];
+    let fx_ci = Fx::new(
+        Workload::ClosedVirtualUsers {
+            stages: vec![Stage { duration_secs: 0, target: 1 }, Stage { duration_secs: 1, target: 1 }],
+            think_time_ms: 2_000,
+        },
+        vec![(id_ci, c_ci, "closed-iter-1digit")],
+        None,
+    );
+    assert!(fx_ci.export(&ExportOptions::default()).is_ok(), "closed workload with 1 VU / 1s / 2s think time only runs iteration 0");
 }

@@ -655,7 +655,10 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         let used = match &plan.workload {
             Workload::Iterations { iterations, .. } => (*iterations).min(d.rows.len() as u64) as usize,
             Workload::OpenArrivalRate { stages, .. } => open_total_arrivals(stages).min(d.rows.len() as u128) as usize,
-            _ => d.rows.len(),
+            Workload::ClosedVirtualUsers { stages, think_time_ms } => match closed_max_iterations(stages, *think_time_ms) {
+                Some(cap) => cap.min(d.rows.len() as u64) as usize,
+                None => d.rows.len(),
+            },
         };
         (used > 0).then_some(&d.rows[..used])
     });
@@ -1046,7 +1049,10 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     let max_iter_digits: u64 = match &plan.workload {
         Workload::Iterations { iterations, .. } => iterations.saturating_sub(1).to_string().len() as u64,
         Workload::OpenArrivalRate { stages, .. } => open_total_arrivals(stages).saturating_sub(1).to_string().len() as u64,
-        _ => 20,
+        Workload::ClosedVirtualUsers { stages, think_time_ms } => match closed_max_iterations(stages, *think_time_ms) {
+            Some(cap) => cap.saturating_sub(1).to_string().len() as u64,
+            None => 20,
+        },
     };
     let max_vu_digits: u64 = match &plan.workload {
         Workload::OpenArrivalRate { stages, max_in_flight } => {
@@ -1068,7 +1074,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     let total_iterations: Option<u64> = match &plan.workload {
         Workload::Iterations { iterations, .. } => Some(*iterations),
         Workload::OpenArrivalRate { stages, .. } => u64::try_from(open_total_arrivals(stages)).ok(),
-        _ => None,
+        Workload::ClosedVirtualUsers { stages, think_time_ms } => closed_max_iterations(stages, *think_time_ms),
     };
     for (step, (id, ctx)) in steps.iter().zip(&contexts).enumerate() {
         let rq_name = name_of(input, Some(id)).unwrap_or_else(|| id.to_string());
@@ -1909,6 +1915,7 @@ fn translate_step(
             .resolve(&mask_helpers(key, &mut t.markers), "auth.name")
             .ok()
             .filter(|k| !k.trim().is_empty() && !t.markers.has_marks(k)),
+        AuthConfig::ApiKey { location: KeyLocation::Cookie, .. } => Some("cookie".into()),
         _ => None,
     };
     for (i, h) in spec.headers.iter_mut().enumerate().filter(|(_, h)| h.enabled) {
@@ -1918,7 +1925,13 @@ fn translate_step(
         let overridden_auth = auth_overridden_header
             .as_deref()
             .is_some_and(|overridden| fresh_resolver().resolve(h.name.trim(), "header").is_ok_and(|n| n.eq_ignore_ascii_case(overridden)));
-        if !overridden_auth {
+        if overridden_auth {
+            // Auth replaces this header and both `verify_native_preparation` and
+            // `SecretWalker` validate the unmodified `ctx.spec.headers[i].value`,
+            // so clear the marker-substituted copy to avoid false 15-byte marker
+            // overflow during `prepare_http`.
+            h.value.clear();
+        } else {
             match credential_field(t, pos, ctx, &layers, name, "header", i, &h.name, &h.value, &original, h.sensitive) {
                 Ok(Some(m)) => {
                     if prepare_resolver.resolve(&h.value, "header").is_err() {
@@ -3841,11 +3854,14 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 }
                 // Precedence matches `step_layers` / `anvil_load::executor::run_iteration`:
                 // 1. iteration (extracted)  2. dataset  3. load  4. ctx.var_layers (top-down)
-                let is_extracted = self.chain
-                    && self.t.contexts[..self.step]
-                        .iter()
-                        .any(|earlier| earlier.scope == ctx.scope && earlier.spec.extractions.iter().any(|ex| ex.variable == expr));
-                if is_extracted {
+                let latest_extracted = if self.chain {
+                    self.t.contexts[..self.step].iter().rev().find_map(|earlier| {
+                        (earlier.scope == ctx.scope).then(|| earlier.spec.extractions.iter().rev().find(|ex| ex.variable == expr)).flatten()
+                    })
+                } else {
+                    None
+                };
+                if let Some(ex) = latest_extracted {
                     self.bump_expansions()?;
                     match self.mode {
                         SecretWalkMode::StaticProperty { purpose } => {
@@ -3867,7 +3883,11 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 "an overwritten request header substitutes a runtime value (such as a response extraction) whose HTTP header-value validity cannot be established at export; Anvil validates the header before auth replaces it",
                             ));
                         }
-                        SecretWalkMode::RequestField { check_header: false, .. } => {}
+                        SecretWalkMode::RequestField { check_header: false, .. } => {
+                            if matches!(ex.source, ExtractionSource::Status) {
+                                frame.add_fixed(3);
+                            }
+                        }
                     }
                 } else if let Some(ds) = self.dataset.filter(|_| ctx.scope.is_none())
                     && let Some(col_idx) = ds.columns.iter().rposition(|c| c == expr)
@@ -4127,7 +4147,7 @@ fn verify_native_preparation(
             let mut vars = Vec::with_capacity(l.vars.len());
             for (vi, e) in l.vars.iter().enumerate() {
                 if !include_secrets && ctx.secrets.variable_secret(li, vi).is_some() {
-                    vars.push(optional_stand_in(&e.name));
+                    vars.push(stand_in(&e.name));
                 } else {
                     vars.push(e.clone());
                 }
@@ -4155,7 +4175,17 @@ fn verify_native_preparation(
         if !per_run.extracted.is_empty() {
             layers.push(VarLayer {
                 label: "iteration (extracted)".into(),
-                vars: per_run.extracted.iter().map(|(n, _, _)| optional_stand_in(n)).collect(),
+                vars: per_run
+                    .extracted
+                    .iter()
+                    .map(|(n, _, status_only)| {
+                        if *status_only {
+                            VarEntry { name: n.into(), value: "200".into(), secret: false, literal: true }
+                        } else {
+                            optional_stand_in(n)
+                        }
+                    })
+                    .collect(),
             });
         }
         let resolver =
@@ -4484,6 +4514,24 @@ fn host_header_rewritten_by_hc4(raw: &str, scheme: &str, target_port: u16) -> bo
 /// HttpClient 4 header serializer truncates non-ASCII `char`s to low bytes.
 fn is_valid_ascii_header_value(s: &str) -> bool {
     s.is_ascii() && http::HeaderValue::from_str(s).is_ok()
+}
+
+fn closed_max_iterations(stages: &[anvil_domain::load::Stage], think_time_ms: u64) -> Option<u64> {
+    if think_time_ms == 0 {
+        return None;
+    }
+    let total_secs: u128 = stages.iter().map(|s| u128::from(s.duration_secs)).sum();
+    let (mut cur, mut time, mut max_iters) = (0u64, 0u128, 0u128);
+    for s in stages {
+        if s.target > cur && total_secs > time {
+            let active_ms = total_secs.saturating_sub(time).saturating_mul(1000);
+            let per_vu = active_ms.div_ceil(u128::from(think_time_ms));
+            max_iters = max_iters.saturating_add(u128::from(s.target - cur).saturating_mul(per_vu));
+            cur = s.target;
+        }
+        time = time.saturating_add(u128::from(s.duration_secs));
+    }
+    u64::try_from(max_iters).ok()
 }
 
 fn open_total_arrivals(stages: &[anvil_domain::load::Stage]) -> u128 {
