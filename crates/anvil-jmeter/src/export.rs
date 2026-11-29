@@ -3663,10 +3663,14 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
     }
 
     fn exceeds_max_output(&self, frame: &FrameSize) -> bool {
+        self.exceeds_max_output_with_fixed(frame, frame.fixed)
+    }
+
+    fn exceeds_max_output_with_fixed(&self, frame: &FrameSize, fixed: usize) -> bool {
         if matches!(self.mode, SecretWalkMode::CountCounters) {
             return false;
         }
-        if frame.fixed > Self::MAX_OUTPUT {
+        if fixed > Self::MAX_OUTPUT {
             return true;
         }
         if frame.ds_cols.is_empty() && frame.iter_refs == 0 {
@@ -3676,7 +3680,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
             return false;
         };
         let max_upper =
-            frame.ds_cols.iter().fold(frame.fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)), |acc, (&ci, &cnt)| {
+            frame.ds_cols.iter().fold(fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)), |acc, (&ci, &cnt)| {
                 let col_max = col_max_lens.get(ci).copied().unwrap_or(0);
                 acc.saturating_add(col_max.saturating_mul(cnt))
             });
@@ -3687,8 +3691,10 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
             return true;
         }
         let Some(rows) = active_rows else {
-            return frame.fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)) > Self::MAX_OUTPUT;
+            return fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)) > Self::MAX_OUTPUT;
         };
+        #[cfg(test)]
+        OVERWRITTEN_ROW_SCANS.with(|c| c.set(c.get() + 1));
         let n = rows.len() as u64;
         rows.iter().enumerate().any(|(r, row)| {
             let row_iter_digits = match total_iterations {
@@ -3698,7 +3704,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 }
                 _ => max_iter_digits,
             };
-            let base = frame.fixed.saturating_add(row_iter_digits.saturating_mul(frame.iter_refs));
+            let base = fixed.saturating_add(row_iter_digits.saturating_mul(frame.iter_refs));
             let total = frame.ds_cols.iter().fold(base, |acc, (&ci, &cnt)| {
                 let cell_len = row.get(ci).and_then(|c| c.as_deref()).map_or(0, str::len);
                 acc.saturating_add(cell_len.saturating_mul(cnt))
@@ -3755,18 +3761,18 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         let mut had_substitution = false;
         let mut rest = input;
         while let Some(open) = rest.find("{{") {
+            let after = &rest[open + 2..];
+            let Some(close) = after.find("}}") else {
+                // Unterminated braces are trailing literal text appended without
+                // re-triggering the per-substitution `MAX_OUTPUT` check (matching
+                // `Resolver::resolve_inner`).
+                break;
+            };
+            let prev_fixed = frame.fixed;
+            let prev_had_sub = had_substitution;
             let lit = &rest[..open];
             self.check_header_lit(lit)?;
             frame.add_fixed(lit.len());
-            let after = &rest[open + 2..];
-            let Some(close) = after.find("}}") else {
-                // Unterminated braces are literal text (matching Resolver::resolve_inner).
-                let tail = &rest[open..];
-                self.check_header_lit(tail)?;
-                frame.add_fixed(tail.len());
-                rest = "";
-                break;
-            };
             had_substitution = true;
             let expr = after[..close].trim();
             rest = &after[close + 2..];
@@ -3797,7 +3803,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                         }
                         Err((msg, true, _)) => return Err(reason(Some(rq_name), "does_not_prepare", msg)),
                         Err((_, false, true)) => {
-                            if self.exceeds_max_output(&frame) {
+                            if prev_had_sub && self.exceeds_max_output_with_fixed(&frame, prev_fixed) {
                                 return Err(self.fail_prepare());
                             }
                             return Err(reason(
@@ -3836,7 +3842,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                             ));
                         }
                         SecretWalkMode::OverwrittenHeader { rq_name, .. } => {
-                            if self.exceeds_max_output(&frame) {
+                            if prev_had_sub && self.exceeds_max_output_with_fixed(&frame, prev_fixed) {
                                 return Err(self.fail_prepare());
                             }
                             return Err(reason(
@@ -3908,7 +3914,18 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 stack.push(expr.to_string());
                                 let res = self.walk_inner(&raw, stack, depth + 1);
                                 stack.pop();
-                                frame.merge(res?);
+                                match res {
+                                    Ok(child) => frame.merge(child),
+                                    Err(err) => {
+                                        if err.code != "does_not_prepare"
+                                            && prev_had_sub
+                                            && self.exceeds_max_output_with_fixed(&frame, prev_fixed)
+                                        {
+                                            return Err(self.fail_prepare());
+                                        }
+                                        return Err(err);
+                                    }
+                                }
                             }
                         } else if !entry.literal {
                             self.saw_unexpanded_nonliteral_vault = true;
@@ -3922,7 +3939,16 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                         stack.push(expr.to_string());
                         let res = self.walk_inner(&entry.value, stack, depth + 1);
                         stack.pop();
-                        frame.merge(res?);
+                        match res {
+                            Ok(child) => frame.merge(child),
+                            Err(err) => {
+                                if err.code != "does_not_prepare" && prev_had_sub && self.exceeds_max_output_with_fixed(&frame, prev_fixed)
+                                {
+                                    return Err(self.fail_prepare());
+                                }
+                                return Err(err);
+                            }
+                        }
                     }
                 } else {
                     return Err(self.fail_prepare());
@@ -3934,8 +3960,8 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         }
         // Frame sizes are monotonically non-decreasing across substitutions, so
         // one per-frame `exceeds_max_output` check after the last substitution
-        // (before trailing `rest`) matches `Resolver::resolve_inner` without
-        // rescanning dataset rows on every intermediate substitution.
+        // (before trailing literal text or unterminated `{{`) matches
+        // `Resolver::resolve_inner` without rescanning dataset rows per token.
         if had_substitution && self.exceeds_max_output(&frame) {
             return Err(self.fail_prepare());
         }
@@ -4429,4 +4455,75 @@ fn dataset_to_csv(d: &anvil_load::Dataset) -> Vec<u8> {
         out.push('\n');
     }
     out.into_bytes()
+}
+
+#[cfg(test)]
+thread_local! {
+    static OVERWRITTEN_ROW_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod secret_walker_tests {
+    use super::*;
+    use anvil_domain::Timestamp;
+    use anvil_domain::request::{KeyValue, RequestSpec};
+    use anvil_domain::settings::RedirectPolicy;
+    use anvil_load::{Dataset, DatasetFormat};
+
+    #[test]
+    fn overwritten_header_per_row_fallback_runs_once_per_frame_with_empty_refs_and_zero_width_columns() {
+        let mut spec = RequestSpec::http("GET", "http://example.test/items");
+        spec.headers.push(KeyValue::new(
+            "Authorization",
+            format!("{{{{pad}}}}{{{{col}}}}{{{{anvil.iteration}}}}{}{}", "{{empty}}".repeat(200), "{{empty_col}}".repeat(200)),
+        ));
+        spec.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+        spec.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+
+        let id = Id::new();
+        let mut ctx = ExecutionContext::standalone(spec);
+        ctx.request_id = Some(id);
+        ctx.isolation = "ws-unit-test".into();
+        ctx.var_layers = vec![VarLayer {
+            label: "workspace".into(),
+            vars: vec![
+                VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 8), secret: true, literal: true },
+                VarEntry { name: "empty".into(), value: String::new(), secret: false, literal: true },
+            ],
+        }];
+
+        let csv = format!("col,empty_col\n1234567,\n{}", "ab,\n".repeat(999));
+        let ds = Dataset::parse(DatasetFormat::Csv, csv.as_bytes().to_vec()).expect("valid dataset");
+        let plan = LoadPlan {
+            id: Id::new(),
+            workspace_id: Id::new(),
+            name: "row-scan-plan".into(),
+            workload: Workload::Iterations { iterations: 1000, concurrency: 1 },
+            chain: vec![id],
+            mix: vec![],
+            dataset_id: None,
+            environment_id: None,
+            connection_mode: ConnectionMode::Persistent,
+            warmup_secs: 0,
+            abort: None,
+            seed: 1,
+            trusted: true,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        };
+        let mut requests = HashMap::new();
+        requests.insert(id, ctx);
+        let mut request_names = HashMap::new();
+        request_names.insert(id, "row-scan".into());
+        let job = LoadJob { requests, dataset: Some(ds) };
+
+        OVERWRITTEN_ROW_SCANS.with(|c| c.set(0));
+        let res = export(&ExportInput { plan: &plan, job: &job, request_names: &request_names }, &ExportOptions::default());
+        assert!(res.is_ok(), "near-boundary overwritten header with empty refs and zero-width column must succeed");
+        assert_eq!(
+            OVERWRITTEN_ROW_SCANS.with(|c| c.get()),
+            1,
+            "per-row fallback must run exactly once for the frame rather than per substitution"
+        );
+    }
 }

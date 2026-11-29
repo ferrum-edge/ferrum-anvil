@@ -1877,8 +1877,8 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     let err_ovc_sec = refused(fx_ovc.export(&ExportOptions { include_secrets: true, ..ExportOptions::default() }));
     assert_eq!(err_ovc_sec.reasons.iter().map(|r| r.code).collect::<Vec<_>>(), ["does_not_prepare"]);
 
-    // 15. Many empty literal references after a near-boundary per-row dataset +
-    //     iteration header evaluate once per frame without rescanning rows.
+    // 15. Many empty literal and zero-width dataset column references after a
+    //     near-boundary per-row dataset + iteration header evaluate cleanly.
     let mut ovw_empty_refs = RequestSpec::http("GET", "http://example.test/items");
     ovw_empty_refs.headers.push(KeyValue::new("Authorization", "{{outer}}"));
     ovw_empty_refs.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
@@ -1891,17 +1891,65 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
             anvil_engine::vars::VarEntry { name: "empty".into(), value: String::new(), secret: false, literal: true },
             anvil_engine::vars::VarEntry {
                 name: "outer".into(),
-                value: format!("{{{{pad}}}}{{{{col}}}}{{{{anvil.iteration}}}}{}", "{{empty}}".repeat(200)),
+                value: format!("{{{{pad}}}}{{{{col}}}}{{{{anvil.iteration}}}}{}{}", "{{empty}}".repeat(200), "{{empty_col}}".repeat(200)),
                 secret: true,
                 literal: false,
             },
         ],
     }];
-    let ds_1000 = format!("col\n1234567\n{}", "ab\n".repeat(999));
+    let ds_1000 = format!("col,empty_col\n1234567,\n{}", "ab,\n".repeat(999));
     assert!(
         Fx::new(iterations(1000, 1), vec![(id_oer, c_oer, "ovw-empty-refs")], Some(dataset(&ds_1000)))
             .export(&ExportOptions::default())
             .is_ok(),
-        "empty literal references after near-boundary dataset + iteration must succeed"
+        "empty literal and zero-width dataset column references after near-boundary dataset + iteration must succeed"
+    );
+
+    // 16. Unterminated `{{` after an exact 8 MiB substitution is trailing
+    //     literal text in `Resolver::resolve_inner` and must not fail export.
+    let mut ovw_unterm = RequestSpec::http("GET", "http://example.test/items");
+    ovw_unterm.headers.push(KeyValue::new("Authorization", "{{pad}}{{"));
+    ovw_unterm.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_unterm.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_ou, mut c_ou) = step(ovw_unterm);
+    c_ou.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024), secret: true, literal: true }],
+    }];
+    assert!(
+        Fx::new(iterations(1, 1), vec![(id_ou, c_ou, "ovw-unterm")], None).export(&ExportOptions::default()).is_ok(),
+        "unterminated '{{' after exact 8 MiB substitution must match Resolver::resolve_inner"
+    );
+
+    // 17. An earlier parent-frame 8 MiB overflow from a dataset substitution
+    //     must take precedence over a subsequent nested extraction `header`
+    //     refusal (`does_not_prepare`, not `header`).
+    let mut ovw_pof_s0 = RequestSpec::http("GET", "http://example.test/login");
+    ovw_pof_s0.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    ovw_pof_s0.extractions.push(Extraction {
+        variable: "tok".into(),
+        source: ExtractionSource::Header { name: "X-Next-Token".into() },
+        sensitive: false,
+    });
+    let (id_pof0, c_pof0) = step(ovw_pof_s0);
+    let mut ovw_pof_s1 = RequestSpec::http("GET", "http://example.test/items");
+    ovw_pof_s1.headers.push(KeyValue::new("Authorization", "{{pad}}{{col}}{{child}}"));
+    ovw_pof_s1.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_pof_s1.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_pof1, mut c_pof1) = step(ovw_pof_s1);
+    c_pof1.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 2), secret: true, literal: true },
+            anvil_engine::vars::VarEntry { name: "child".into(), value: "{{tok}}".into(), secret: false, literal: false },
+        ],
+    }];
+    assert_eq!(
+        export_codes(&Fx::new(
+            iterations(1, 1),
+            vec![(id_pof0, c_pof0, "pof-s0"), (id_pof1, c_pof1, "pof-s1")],
+            Some(dataset("col\nabc\n")),
+        )),
+        ["does_not_prepare"]
     );
 }
