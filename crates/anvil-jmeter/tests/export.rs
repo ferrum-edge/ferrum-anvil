@@ -1684,4 +1684,92 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         }],
     }];
     assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_uo, c_uo, "unbound-ovw")], None)), ["does_not_prepare"]);
+
+    // 7. Tenth `$counter` call emits two digits ("10") and overflows 8 MiB in an
+    //    overwritten header alongside an 8 MiB - 12 byte pad and 2-byte dataset cell.
+    let mut ovw_cnt = RequestSpec::http("GET", "http://example.test/items");
+    ovw_cnt.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    ovw_cnt.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_cnt.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_oc, mut c_oc) = step(ovw_cnt);
+    c_oc.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 12), secret: false, literal: true },
+            anvil_engine::vars::VarEntry {
+                name: "outer".into(),
+                value: format!("{}{{{{pad}}}}{{{{col}}}}{{{{$counter}}}}", "{{$counter}}".repeat(9)),
+                secret: true,
+                literal: false,
+            },
+        ],
+    }];
+    assert_eq!(
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_oc, c_oc, "ovw-cnt-overflow")], Some(dataset("col\nab\n")))),
+        ["does_not_prepare"]
+    );
+
+    // 8. Combined width across sibling substitutions (`{{outer}}{{col}}`) in the
+    //    same overwritten header overflows 8 MiB and must be refused.
+    let mut ovw_sib = RequestSpec::http("GET", "http://example.test/items");
+    ovw_sib.headers.push(KeyValue::new("Authorization", "{{outer}}{{col}}"));
+    ovw_sib.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_sib.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_os, mut c_os) = step(ovw_sib);
+    c_os.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry {
+            name: "outer".into(),
+            value: "a".repeat(8 * 1024 * 1024 - 1),
+            secret: true,
+            literal: true,
+        }],
+    }];
+    assert_eq!(
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_os, c_os, "ovw-sib-overflow")], Some(dataset("col\nab\n")))),
+        ["does_not_prepare"]
+    );
+
+    // 9. Exact per-row dataset width over active rows allows complementary rows
+    //    that each fit within 8 MiB while ignoring rows beyond the iteration count.
+    let mut ovw_two_col = RequestSpec::http("GET", "http://example.test/items");
+    ovw_two_col.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    ovw_two_col.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_two_col.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_otc, mut c_otc) = step(ovw_two_col);
+    c_otc.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 4), secret: false, literal: true },
+            anvil_engine::vars::VarEntry { name: "outer".into(), value: "{{pad}}{{c1}}{{c2}}".into(), secret: true, literal: false },
+        ],
+    }];
+    let fx_otc = Fx::new(iterations(2, 1), vec![(id_otc, c_otc, "ovw-two-col")], Some(dataset("c1,c2\nabc,d\na,bcd\nabcd,abcd\n")));
+    assert!(fx_otc.export(&ExportOptions::default()).is_ok(), "complementary active dataset rows within 8 MiB must succeed");
+
+    // 10. Open workload with `max_in_flight = 1` bounds `anvil.vu` to 1 digit
+    //     ("0"), so an 8 MiB - 1 byte pad + `{{anvil.vu}}` fits cleanly.
+    let mut open_vu = RequestSpec::http("GET", "http://example.test/items");
+    open_vu.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    open_vu.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    open_vu.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    open_vu.settings.cookies = Some(false);
+    let (id_ovu, mut c_ovu) = step(open_vu);
+    c_ovu.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 1), secret: false, literal: true },
+            anvil_engine::vars::VarEntry { name: "outer".into(), value: "{{pad}}{{anvil.vu}}".into(), secret: true, literal: false },
+        ],
+    }];
+    let mut fx_ovu = Fx::new(
+        Workload::OpenArrivalRate {
+            stages: vec![Stage { duration_secs: 0, target: 1 }, Stage { duration_secs: 1, target: 1 }],
+            max_in_flight: 1,
+        },
+        vec![(id_ovu, c_ovu, "open-vu")],
+        None,
+    );
+    fx_ovu.plan.connection_mode = ConnectionMode::Fresh;
+    assert!(fx_ovu.export(&ExportOptions::default()).is_ok(), "open workload max_in_flight=1 must bound anvil.vu to 1 digit");
 }

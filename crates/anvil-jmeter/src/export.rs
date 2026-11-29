@@ -510,7 +510,7 @@ struct Translator<'a> {
     header_secret_checks: Vec<(String, String, &'static str, String, Option<String>)>,
     basic_user_checks: Vec<(String, String)>,
     path_secret_checks: Vec<(String, String)>,
-    overwritten_header_secrets: Vec<(String, usize)>,
+    overwritten_header_checks: Vec<(String, usize, String)>,
     body_size_checks: Vec<(String, Tmpl, u64, BTreeSet<String>)>,
 }
 
@@ -619,7 +619,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         header_secret_checks: Vec::new(),
         basic_user_checks: Vec::new(),
         path_secret_checks: Vec::new(),
-        overwritten_header_secrets: Vec::new(),
+        overwritten_header_checks: Vec::new(),
         body_size_checks: Vec::new(),
     };
     // Markers must be ours alone.
@@ -1010,10 +1010,9 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         Workload::Iterations { iterations, .. } => iterations.saturating_sub(1).to_string().len() as u64,
         _ => 20,
     };
-    let max_vu_digits: u64 = if groups.iter().any(|g| matches!(g.kind, GroupKind::Open { .. })) {
-        20
-    } else {
-        groups
+    let max_vu_digits: u64 = match &plan.workload {
+        Workload::OpenArrivalRate { max_in_flight, .. } => max_in_flight.saturating_sub(1).to_string().len() as u64,
+        _ => groups
             .iter()
             .map(|g| match g.kind {
                 GroupKind::Closed { threads, .. } | GroupKind::Iterations { threads, .. } => {
@@ -1024,12 +1023,41 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             .max()
             .unwrap_or(0)
             .to_string()
-            .len() as u64
+            .len() as u64,
     };
-    for (rq_name, idx) in &t.overwritten_header_secrets {
-        let mode =
-            SecretWalkMode::OverwrittenHeader { rq_name, max_iter_digits: max_iter_digits as usize, max_vu_digits: max_vu_digits as usize };
-        if let Err(r) = validate_overwritten_header_secret(&t, *idx, dataset, chain, opts.include_secrets, mode) {
+    let active_dataset_rows: Option<&[Vec<Option<String>>]> = dataset.and_then(|d| {
+        if d.rows.is_empty() {
+            return None;
+        }
+        let used = match &plan.workload {
+            Workload::Iterations { iterations, .. } => (*iterations).min(d.rows.len() as u64) as usize,
+            _ => d.rows.len(),
+        };
+        Some(&d.rows[..used])
+    });
+    let mut step_ovw_counters: HashMap<usize, u64> = HashMap::new();
+    let mut step_ovw_resolvers: HashMap<usize, Resolver> = HashMap::new();
+    for (rq_name, step, raw_value) in &t.overwritten_header_checks {
+        let resolver = if opts.include_secrets {
+            Some(&*step_ovw_resolvers.entry(*step).or_insert_with(|| {
+                let ctx = t.contexts[*step];
+                Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone())
+            }))
+        } else {
+            None
+        };
+        let mode = SecretWalkMode::OverwrittenHeader {
+            rq_name,
+            active_rows: active_dataset_rows,
+            max_iter_digits: max_iter_digits as usize,
+            max_vu_digits: max_vu_digits as usize,
+        };
+        let counter = step_ovw_counters.entry(*step).or_insert(0);
+        let mut walker = SecretWalker::new(&t, *step, dataset, chain, resolver, mode);
+        walker.counter = *counter;
+        let res = walker.walk_root(raw_value);
+        *counter = walker.counter;
+        if let Err(r) = res {
             post_reasons.push(r);
         }
     }
@@ -1121,16 +1149,6 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             ));
         }
     }
-    let active_dataset_rows: Option<&[Vec<Option<String>>]> = dataset.and_then(|d| {
-        if d.rows.is_empty() {
-            return None;
-        }
-        let used = match &plan.workload {
-            Workload::Iterations { iterations, .. } => (*iterations).min(d.rows.len() as u64) as usize,
-            _ => d.rows.len(),
-        };
-        Some(&d.rows[..used])
-    });
     let form_encoded_len = |s: &str| -> u64 {
         s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'*' | b'-' | b'.' | b'_' | b' ') { 1u64 } else { 3u64 }).sum()
     };
@@ -2198,17 +2216,12 @@ fn translate_step(
             }
         }
     }
-    let mut overwritten_headers: Vec<(String, String)> = Vec::new();
-    let take_overwritten = |headers: &mut Vec<(String, Tmpl)>, name: &str, out: &mut Vec<(String, String)>| {
-        headers.retain(|(h, v)| {
-            if h.eq_ignore_ascii_case(name) {
-                let text = v.0.iter().map(|(s, _)| s.as_str()).collect::<String>();
-                out.push((h.clone(), text));
-                false
-            } else {
-                true
-            }
-        });
+    let mut overwritten_headers: Vec<String> = Vec::new();
+    let take_overwritten = |headers: &mut Vec<(String, Tmpl)>, name: &str, out: &mut Vec<String>| {
+        headers.retain(|(h, _)| !h.eq_ignore_ascii_case(name));
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(name)) {
+            out.push(name.to_string());
+        }
     };
     let request_slug = slug(name);
     let mut basic = None;
@@ -2606,68 +2619,17 @@ fn translate_step(
     }
 
     // Headers overwritten by Basic/Bearer/ApiKey auth are still prepared by
-    // Anvil before auth replaces them, so validate that they contain no
-    // invalid `http::HeaderValue` bytes, no Anvil-refused helpers, and (for
-    // secret-backed values) no unresolvable or invalid header templates —
-    // without rejecting valid per-iteration helpers or adding unused secret
-    // properties.
-    for (_, v) in &overwritten_headers {
-        for p in t.markers.split(v) {
-            match p {
-                Part::Lit(lit) => {
-                    if http::HeaderValue::from_str(lit).is_err() {
-                        rs.push(reason(
-                            rq,
-                            "does_not_prepare",
-                            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
-                        ));
-                    }
-                }
-                Part::Mark(i) => match &t.markers.list[i] {
-                    Mark::Vu => {}
-                    Mark::Var(var) if var == ITERATION_VAR => {}
-                    Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {}
-                    Mark::Unsupported { message, anvil_refuses: true, .. } => {
-                        rs.push(reason(rq, "does_not_prepare", message.clone()));
-                    }
-                    Mark::Unsupported { anvil_refuses: false, header_unsafe: false, .. } => {}
-                    Mark::Unsupported { header_unsafe: true, .. } => {
-                        rs.push(reason(
-                            rq,
-                            "header",
-                            "an overwritten request header uses a dynamic helper whose choices include invalid HTTP header bytes; Anvil validates the header before auth replaces it",
-                        ));
-                    }
-                    Mark::Secret(s) => {
-                        let entry = (name.to_string(), *s);
-                        if !t.overwritten_header_secrets.contains(&entry) {
-                            t.overwritten_header_secrets.push(entry);
-                        }
-                    }
-                    Mark::Var(var) | Mark::SensitiveVar(var) if var.starts_with("anvil_ds_") => {
-                        if let Some(col_idx) = var.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
-                            && let Some(ds) = t.input.job.dataset.as_ref()
-                            && ds
-                                .rows
-                                .iter()
-                                .filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref()))
-                                .any(|cell| http::HeaderValue::from_str(cell).is_err())
-                        {
-                            rs.push(reason(
-                                rq,
-                                "does_not_prepare",
-                                "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
-                            ));
-                        }
-                    }
-                    _ => {
-                        rs.push(reason(
-                            rq,
-                            "header",
-                            "an overwritten request header substitutes a runtime value (such as a response extraction) whose HTTP header-value validity cannot be established at export; Anvil validates the header before auth replaces it",
-                        ));
-                    }
-                },
+    // Anvil before auth replaces them, so validate each full raw header value
+    // template with `SecretWalker` (checking invalid `http::HeaderValue` bytes,
+    // Anvil-refused helpers, and exact 8 MiB `MAX_OUTPUT` bounds across sibling
+    // substitutions, dataset rows, and `$counter` calls) without rejecting
+    // valid per-iteration helpers or adding unused secret properties.
+    if !overwritten_headers.is_empty() {
+        for (raw_h, masked_h) in ctx.spec.headers.iter().zip(&spec.headers).filter(|(h, _)| h.enabled) {
+            if let Ok(resolved_name) = fresh_resolver().resolve(masked_h.name.trim(), "header")
+                && overwritten_headers.iter().any(|ov| resolved_name.trim().eq_ignore_ascii_case(ov))
+            {
+                t.overwritten_header_checks.push((name.to_string(), pos, raw_h.value.clone()));
             }
         }
     }
@@ -3497,10 +3459,36 @@ enum SecretWalkMode<'a> {
     StaticProperty { purpose: &'a str },
     /// Overwritten request header: allows per-iteration values and valid dynamic
     /// helpers, while verifying `http::HeaderValue` validity and Anvil preparation.
-    OverwrittenHeader { rq_name: &'a str, max_iter_digits: usize, max_vu_digits: usize },
+    OverwrittenHeader { rq_name: &'a str, active_rows: Option<&'a [Vec<Option<String>>]>, max_iter_digits: usize, max_vu_digits: usize },
 }
 
-fn helper_max_len(helper: &str) -> usize {
+#[derive(Default)]
+struct FrameSize {
+    fixed: usize,
+    /// Dataset column index -> occurrence count in this frame.
+    ds_cols: HashMap<usize, usize>,
+}
+
+impl FrameSize {
+    fn add_fixed(&mut self, n: usize) {
+        self.fixed = self.fixed.saturating_add(n);
+    }
+
+    fn add_ds_col(&mut self, col_idx: usize) {
+        let entry = self.ds_cols.entry(col_idx).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
+
+    fn merge(&mut self, child: FrameSize) {
+        self.fixed = self.fixed.saturating_add(child.fixed);
+        for (col, count) in child.ds_cols {
+            let entry = self.ds_cols.entry(col).or_insert(0);
+            *entry = entry.saturating_add(count);
+        }
+    }
+}
+
+fn helper_max_len(helper: &str, counter: &mut u64) -> usize {
     let mut parts = helper.split_whitespace();
     let name = parts.next().unwrap_or("");
     let args: Vec<&str> = parts.collect();
@@ -3509,7 +3497,10 @@ fn helper_max_len(helper: &str) -> usize {
         "timestamp" => 10,
         "timestampMs" => 13,
         "isoTimestamp" => 24,
-        "counter" => 1,
+        "counter" => {
+            *counter = counter.saturating_add(1);
+            counter.to_string().len()
+        }
         "randomInt" => {
             let (lo, hi) = match args.as_slice() {
                 [a, b] => (a.parse::<i64>().unwrap_or(0), b.parse::<i64>().unwrap_or(1000)),
@@ -3538,6 +3529,7 @@ struct SecretWalker<'a, 'ctx> {
     vault_resolver: Option<&'a Resolver>,
     mode: SecretWalkMode<'a>,
     expansions: usize,
+    counter: u64,
 }
 
 impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
@@ -3553,7 +3545,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         vault_resolver: Option<&'a Resolver>,
         mode: SecretWalkMode<'a>,
     ) -> Self {
-        Self { t, step, dataset, chain, vault_resolver, mode, expansions: 0 }
+        Self { t, step, dataset, chain, vault_resolver, mode, expansions: 0, counter: 0 }
     }
 
     fn header_prepare_err(rq_name: &str) -> Reason {
@@ -3601,6 +3593,32 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         Ok(())
     }
 
+    fn exceeds_max_output(&self, frame: &FrameSize) -> bool {
+        if frame.fixed > Self::MAX_OUTPUT {
+            return true;
+        }
+        if frame.ds_cols.is_empty() {
+            return false;
+        }
+        let SecretWalkMode::OverwrittenHeader { active_rows: Some(rows), .. } = self.mode else {
+            return false;
+        };
+        let max_upper = frame.ds_cols.iter().fold(frame.fixed, |acc, (&ci, &cnt)| {
+            let col_max = rows.iter().filter_map(|r| r.get(ci).and_then(|c| c.as_deref())).map(str::len).max().unwrap_or(0);
+            acc.saturating_add(col_max.saturating_mul(cnt))
+        });
+        if max_upper <= Self::MAX_OUTPUT {
+            return false;
+        }
+        rows.iter().any(|row| {
+            let total = frame.ds_cols.iter().fold(frame.fixed, |acc, (&ci, &cnt)| {
+                let cell_len = row.get(ci).and_then(|c| c.as_deref()).map_or(0, str::len);
+                acc.saturating_add(cell_len.saturating_mul(cnt))
+            });
+            total > Self::MAX_OUTPUT
+        })
+    }
+
     fn resolve_vault_var(&self, li: usize, vi: usize) -> Result<Zeroizing<String>, Reason> {
         let r = self.vault_resolver.ok_or_else(|| self.fail_vault())?;
         r.variable_value(li, vi).map(Zeroizing::new).map_err(|_| self.fail_vault())
@@ -3636,27 +3654,27 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         self.walk_inner(raw, &mut stack, 1).map(|_| ())
     }
 
-    fn walk_inner(&mut self, input: &str, stack: &mut Vec<String>, depth: usize) -> Result<usize, Reason> {
+    fn walk_inner(&mut self, input: &str, stack: &mut Vec<String>, depth: usize) -> Result<FrameSize, Reason> {
         if !input.contains("{{") {
             self.check_header_lit(input)?;
-            return Ok(input.len());
+            return Ok(FrameSize { fixed: input.len(), ds_cols: HashMap::new() });
         }
         if depth > Self::MAX_DEPTH {
             return Err(self.fail_prepare());
         }
         let ctx = self.t.contexts[self.step];
-        let mut out_len = 0usize;
+        let mut frame = FrameSize::default();
         let mut rest = input;
         while let Some(open) = rest.find("{{") {
             let lit = &rest[..open];
             self.check_header_lit(lit)?;
-            out_len = out_len.saturating_add(lit.len());
+            frame.add_fixed(lit.len());
             let after = &rest[open + 2..];
             let Some(close) = after.find("}}") else {
                 // Unterminated braces are literal text (matching Resolver::resolve_inner).
                 let tail = &rest[open..];
                 self.check_header_lit(tail)?;
-                out_len = out_len.saturating_add(tail.len());
+                frame.add_fixed(tail.len());
                 rest = "";
                 break;
             };
@@ -3678,7 +3696,8 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                     }
                     SecretWalkMode::OverwrittenHeader { rq_name, .. } => match helper_expr(dynamic) {
                         Ok(_) | Err((_, false, false)) => {
-                            out_len = out_len.saturating_add(helper_max_len(dynamic));
+                            let w = helper_max_len(dynamic, &mut self.counter);
+                            frame.add_fixed(w);
                         }
                         Err((msg, true, _)) => return Err(reason(Some(rq_name), "does_not_prepare", msg)),
                         Err((_, false, true)) => {
@@ -3734,15 +3753,16 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 ),
                             ));
                         }
-                        SecretWalkMode::OverwrittenHeader { .. } => {
-                            let mut max_cell_len = 0usize;
-                            for cell in ds.rows.iter().filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref())) {
-                                if http::HeaderValue::from_str(cell).is_err() {
-                                    return Err(self.fail_prepare());
-                                }
-                                max_cell_len = max_cell_len.max(cell.len());
+                        SecretWalkMode::OverwrittenHeader { active_rows, .. } => {
+                            let rows = active_rows.unwrap_or(&ds.rows);
+                            if rows
+                                .iter()
+                                .filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref()))
+                                .any(|cell| http::HeaderValue::from_str(cell).is_err())
+                            {
+                                return Err(self.fail_prepare());
                             }
-                            out_len = out_len.saturating_add(max_cell_len);
+                            frame.add_ds_col(col_idx);
                         }
                     }
                 } else if expr == "anvil.iteration" || expr == "anvil.vu" {
@@ -3759,7 +3779,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                         }
                         SecretWalkMode::OverwrittenHeader { max_iter_digits, max_vu_digits, .. } => {
                             let width = if expr == "anvil.iteration" { max_iter_digits } else { max_vu_digits };
-                            out_len = out_len.saturating_add(width);
+                            frame.add_fixed(width);
                         }
                     }
                 } else if let Some((li, vi, entry)) =
@@ -3771,42 +3791,38 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                     if ctx.secrets.variable_secret(li, vi).is_some() {
                         if self.vault_resolver.is_some() {
                             let raw = self.resolve_vault_var(li, vi)?;
-                            let added = if entry.literal {
+                            if entry.literal {
                                 self.check_header_lit(&raw)?;
-                                raw.len()
+                                frame.add_fixed(raw.len());
                             } else {
                                 stack.push(expr.to_string());
                                 let res = self.walk_inner(&raw, stack, depth + 1);
                                 stack.pop();
-                                res?
-                            };
-                            out_len = out_len.saturating_add(added);
+                                frame.merge(res?);
+                            }
                         }
                     } else if entry.value == DEFERRED_SECRET_VALUE {
                         return Err(self.fail_prepare());
+                    } else if entry.literal {
+                        self.check_header_lit(&entry.value)?;
+                        frame.add_fixed(entry.value.len());
                     } else {
-                        let added = if entry.literal {
-                            self.check_header_lit(&entry.value)?;
-                            entry.value.len()
-                        } else {
-                            stack.push(expr.to_string());
-                            let res = self.walk_inner(&entry.value, stack, depth + 1);
-                            stack.pop();
-                            res?
-                        };
-                        out_len = out_len.saturating_add(added);
+                        stack.push(expr.to_string());
+                        let res = self.walk_inner(&entry.value, stack, depth + 1);
+                        stack.pop();
+                        frame.merge(res?);
                     }
                 } else {
                     return Err(self.fail_prepare());
                 }
             }
-            if out_len > Self::MAX_OUTPUT {
+            if self.exceeds_max_output(&frame) {
                 return Err(self.fail_prepare());
             }
         }
         self.check_header_lit(rest)?;
-        out_len = out_len.saturating_add(rest.len());
-        Ok(out_len)
+        frame.add_fixed(rest.len());
+        Ok(frame)
     }
 }
 
@@ -3827,54 +3843,6 @@ fn validate_static_secret(
             SecretWalker::new(t, *step, dataset, chain, None, mode).walk_entry(*layer, *var)
         }
         SecretSource::Template { step, template } => SecretWalker::new(t, *step, dataset, chain, None, mode).walk_root(template),
-    }
-}
-
-/// Validate a secret referenced only by a request header that auth later
-/// overwrites: unlike static JMeter properties, per-iteration values and valid
-/// dynamic helpers are allowed, while unresolved expressions, Anvil-refused
-/// helpers, resolver output overflows, and invalid `http::HeaderValue` bytes
-/// must still fail closed.
-fn validate_overwritten_header_secret(
-    t: &Translator<'_>,
-    idx: usize,
-    dataset: Option<&anvil_load::Dataset>,
-    chain: bool,
-    expand_vault: bool,
-    mode: SecretWalkMode<'_>,
-) -> Result<(), Reason> {
-    let make_resolver = |step: usize| {
-        expand_vault.then(|| {
-            let ctx = t.contexts[step];
-            Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone())
-        })
-    };
-    match &t.secrets.props[idx].source {
-        SecretSource::Literal(val) => {
-            if let SecretWalkMode::OverwrittenHeader { rq_name, .. } = mode
-                && http::HeaderValue::from_str(val).is_err()
-            {
-                return Err(SecretWalker::header_prepare_err(rq_name));
-            }
-            Ok(())
-        }
-        SecretSource::VariableEntry { step, layer, var } => {
-            let r = make_resolver(*step);
-            SecretWalker::new(t, *step, dataset, chain, r.as_ref(), mode).walk_entry(*layer, *var)
-        }
-        SecretSource::Template { step, template } => {
-            let r = make_resolver(*step);
-            SecretWalker::new(t, *step, dataset, chain, r.as_ref(), mode).walk_root(template)
-        }
-        SecretSource::Vault { step, secret } => {
-            let Some(r) = make_resolver(*step) else {
-                return Ok(());
-            };
-            let mut walker = SecretWalker::new(t, *step, dataset, chain, Some(&r), mode);
-            let ctx = t.contexts[*step];
-            let raw = ctx.secrets.resolve(secret).map_err(|_| walker.fail_vault())?;
-            walker.walk_root(&raw)
-        }
     }
 }
 
