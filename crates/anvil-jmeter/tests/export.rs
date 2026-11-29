@@ -2249,7 +2249,7 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         let out = Fx::new(iterations(1, 1), vec![(id_u, c_u, "utf8-space-url")], None)
             .export(&ExportOptions::default())
             .expect("UTF-8 / pre-fragment-space URL must export cleanly");
-        let doc = Jmx::parse(&out.jmx);
+        let doc = Doc::parse(&out.jmx);
         assert_eq!(doc.prop(doc.first("HTTPSamplerProxy"), "HTTPSampler.path"), expected_path);
     }
 

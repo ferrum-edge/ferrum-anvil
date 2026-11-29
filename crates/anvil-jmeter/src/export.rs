@@ -4584,22 +4584,26 @@ fn is_valid_ascii_header_value(s: &str) -> bool {
 /// 15-byte marker bloat while `verify_native_preparation` and `SecretWalker`
 /// still validate the full URL.
 fn strip_literal_url_fragment(url: &str) -> &str {
+    let bytes = url.as_bytes();
     let mut i = 0;
-    while i < url.len() {
-        let rest = &url[i..];
-        match (rest.find('#'), rest.find("{{")) {
-            (Some(h), Some(o)) if o < h => {
-                let after = &rest[o + 2..];
-                if let Some(c) = after.find("}}") {
-                    i += o + 2 + c + 2;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' => return &url[..i + 1],
+            b'{' if bytes.get(i + 1) == Some(&b'{') => {
+                // `i` and `i + 2` are ASCII byte boundaries, so `&url[i + 2..]`
+                // is always valid UTF-8.
+                if let Some(c) = url[i + 2..].find("}}") {
+                    i += 2 + c + 2;
                 } else {
                     // Unterminated `{{`: `Resolver` treats the remainder as
-                    // literal text, so the `#` at `h` starts the fragment.
-                    return &url[..i + h + 1];
+                    // literal text, so the first `#` (if any) starts the fragment.
+                    return match url[i + 2..].find('#') {
+                        Some(h) => &url[..i + 2 + h + 1],
+                        None => url,
+                    };
                 }
             }
-            (Some(h), _) => return &url[..i + h + 1],
-            (None, _) => return url,
+            _ => i += 1,
         }
     }
     url
@@ -4728,6 +4732,8 @@ mod secret_walker_tests {
         assert_eq!(strip_literal_url_fragment("http://example.test/café"), "http://example.test/café");
         assert_eq!(strip_literal_url_fragment("http://example.test/items #anchor"), "http://example.test/items #");
         assert_eq!(strip_literal_url_fragment("http://example.test/{{a#b}}#frag"), "http://example.test/{{a#b}}#");
+        assert_eq!(strip_literal_url_fragment("http://example.test/{{x}}{{y}}#frag"), "http://example.test/{{x}}{{y}}#");
         assert_eq!(strip_literal_url_fragment("http://example.test/{{unterminated#frag"), "http://example.test/{{unterminated#");
+        assert_eq!(strip_literal_url_fragment("http://example.test/{{unterminated"), "http://example.test/{{unterminated");
     }
 }
