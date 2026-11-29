@@ -4584,40 +4584,32 @@ fn is_valid_ascii_header_value(s: &str) -> bool {
 /// 15-byte marker bloat while `verify_native_preparation` and `SecretWalker`
 /// still validate the full URL.
 fn strip_literal_url_fragment(url: &str) -> &str {
-    let bytes = url.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'#' => return &url[..i + 1],
-            b'{' if bytes.get(i + 1) == Some(&b'{') => {
-                // Scan forward once for `}}` while remembering the first `#`
-                // in case the `{{` is unterminated (`Resolver` treats an
-                // unterminated `{{` and its remainder as literal text).
-                let mut j = i + 2;
-                let mut first_hash = None;
-                let mut closed = false;
-                while j < bytes.len() {
-                    if bytes[j] == b'}' && bytes.get(j + 1) == Some(&b'}') {
-                        i = j + 2;
-                        closed = true;
-                        break;
-                    }
-                    if first_hash.is_none() && bytes[j] == b'#' {
-                        first_hash = Some(j);
-                    }
-                    j += 1;
-                }
-                if !closed {
-                    return match first_hash {
-                        Some(h) => &url[..h + 1],
-                        None => url,
-                    };
-                }
-            }
-            _ => i += 1,
-        }
+    enum State {
+        Outer,
+        Open1,
+        Inner { first_hash: Option<usize> },
+        Close1 { first_hash: Option<usize> },
     }
-    url
+    let mut state = State::Outer;
+    for (i, &b) in url.as_bytes().iter().enumerate() {
+        state = match (state, b) {
+            (State::Outer | State::Open1, b'#') => return &url[..i + 1],
+            (State::Outer, b'{') => State::Open1,
+            (State::Outer, _) => State::Outer,
+            (State::Open1, b'{') => State::Inner { first_hash: None },
+            (State::Open1, _) => State::Outer,
+            (State::Inner { first_hash }, b'}') => State::Close1 { first_hash },
+            (State::Inner { first_hash }, b'#') => State::Inner { first_hash: first_hash.or(Some(i)) },
+            (State::Inner { first_hash }, _) => State::Inner { first_hash },
+            (State::Close1 { .. }, b'}') => State::Outer,
+            (State::Close1 { first_hash }, b'#') => State::Inner { first_hash: first_hash.or(Some(i)) },
+            (State::Close1 { first_hash }, _) => State::Inner { first_hash },
+        };
+    }
+    match state {
+        State::Inner { first_hash: Some(h) } | State::Close1 { first_hash: Some(h) } => &url[..h + 1],
+        _ => url,
+    }
 }
 
 fn closed_max_iterations(stages: &[anvil_domain::load::Stage], think_time_ms: u64) -> Option<u64> {
@@ -4746,5 +4738,7 @@ mod secret_walker_tests {
         assert_eq!(strip_literal_url_fragment("http://example.test/{{x}}{{y}}#frag"), "http://example.test/{{x}}{{y}}#");
         assert_eq!(strip_literal_url_fragment("http://example.test/{{unterminated#frag"), "http://example.test/{{unterminated#");
         assert_eq!(strip_literal_url_fragment("http://example.test/{{unterminated"), "http://example.test/{{unterminated");
+        assert_eq!(strip_literal_url_fragment("http://example.test/{#frag"), "http://example.test/{#");
+        assert_eq!(strip_literal_url_fragment("http://example.test/{{}#frag"), "http://example.test/{{}#");
     }
 }
