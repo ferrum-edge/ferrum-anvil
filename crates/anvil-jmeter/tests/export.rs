@@ -2123,32 +2123,94 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         }],
     }];
     assert_eq!(
-        export_codes(&Fx::new(iterations(1, 1), vec![(id_st0, c_st0, "st-s0"), (id_st1, c_st1, "st-s1")], None)),
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_st0, c_st0.clone(), "st-s0"), (id_st1, c_st1.clone(), "st-s1")], None)),
+        ["does_not_prepare"]
+    );
+
+    // 23b. A later Header extraction of the same variable that can miss retains
+    //      the earlier 3-digit Status value, so the 8 MiB fragment still overflows.
+    let mut st_mid = RequestSpec::http("GET", "http://example.test/mid");
+    st_mid.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    st_mid.extractions.push(Extraction {
+        variable: "status".into(),
+        source: ExtractionSource::Header { name: "X-Maybe-Missing".into() },
+        sensitive: false,
+    });
+    let (id_stm, c_stm) = step(st_mid);
+    assert_eq!(
+        export_codes(&Fx::new(
+            iterations(1, 1),
+            vec![(id_st0, c_st0, "st-s0b"), (id_stm, c_stm, "st-mid"), (id_st1, c_st1, "st-s1b")],
+            None,
+        )),
         ["does_not_prepare"]
     );
 
     // 24. A closed workload with 1 VU, 1s duration, and 2000 ms think time can
     //     only execute iteration `0` (1 digit), so an 8 MiB - 1 byte URL
-    //     fragment plus `{{anvil.iteration}}` fits cleanly.
-    let mut cl_iter = RequestSpec::http("GET", &format!("{url_prefix}{{{{pad}}}}{{{{anvil.iteration}}}}"));
-    cl_iter.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
-    let (id_ci, mut c_ci) = step(cl_iter);
-    c_ci.var_layers = vec![anvil_engine::vars::VarLayer {
-        label: "workspace".into(),
-        vars: vec![anvil_engine::vars::VarEntry {
-            name: "pad".into(),
-            value: "a".repeat(8 * 1024 * 1024 - url_prefix.len() - 1),
-            secret: true,
-            literal: true,
-        }],
-    }];
-    let fx_ci = Fx::new(
-        Workload::ClosedVirtualUsers {
-            stages: vec![Stage { duration_secs: 0, target: 1 }, Stage { duration_secs: 1, target: 1 }],
-            think_time_ms: 2_000,
-        },
-        vec![(id_ci, c_ci, "closed-iter-1digit")],
-        None,
-    );
-    assert!(fx_ci.export(&ExportOptions::default()).is_ok(), "closed workload with 1 VU / 1s / 2s think time only runs iteration 0");
+    //     fragment plus `{{anvil.iteration}}` fits for both secret and plain pads.
+    for pad_secret in [true, false] {
+        let mut cl_iter = RequestSpec::http("GET", &format!("{url_prefix}{{{{pad}}}}{{{{anvil.iteration}}}}"));
+        cl_iter.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+        let (id_ci, mut c_ci) = step(cl_iter);
+        c_ci.var_layers = vec![anvil_engine::vars::VarLayer {
+            label: "workspace".into(),
+            vars: vec![anvil_engine::vars::VarEntry {
+                name: "pad".into(),
+                value: "a".repeat(8 * 1024 * 1024 - url_prefix.len() - 1),
+                secret: pad_secret,
+                literal: true,
+            }],
+        }];
+        let fx_ci = Fx::new(
+            Workload::ClosedVirtualUsers {
+                stages: vec![Stage { duration_secs: 0, target: 1 }, Stage { duration_secs: 1, target: 1 }],
+                think_time_ms: 2_000,
+            },
+            vec![(id_ci, c_ci, "closed-iter-1digit")],
+            None,
+        );
+        assert!(fx_ci.export(&ExportOptions::default()).is_ok(), "closed workload with 1 VU / 1s / 2s think time only runs iteration 0");
+    }
+
+    // 25. An exact 8 MiB URL fragment followed by a deferred vault variable:
+    //     secret-free export refuses with `secret_unavailable` (cannot verify
+    //     empty vs non-empty without reading the vault), while secret-included
+    //     export accepts an empty vault secret and refuses a non-empty one.
+    for (vault_val, expect_secret_ok) in [("", true), ("x", false)] {
+        let mut frag_vault = RequestSpec::http("GET", &format!("{url_prefix}{{{{pad}}}}{{{{v}}}}"));
+        frag_vault.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+        let (id_fv, mut c_fv) = step(frag_vault);
+        c_fv.var_layers = vec![anvil_engine::vars::VarLayer {
+            label: "workspace".into(),
+            vars: vec![
+                anvil_engine::vars::VarEntry {
+                    name: "pad".into(),
+                    value: "a".repeat(8 * 1024 * 1024 - url_prefix.len()),
+                    secret: true,
+                    literal: true,
+                },
+                anvil_engine::vars::VarEntry {
+                    name: "v".into(),
+                    value: anvil_engine::vars::DEFERRED_SECRET_VALUE.into(),
+                    secret: true,
+                    literal: true,
+                },
+            ],
+        }];
+        c_fv.secrets = std::sync::Arc::new(CountingVault {
+            secret: anvil_domain::secret::SecretRef { id: anvil_domain::Id::new(), label: "frag-vault".into() },
+            var_pos: (0, 1),
+            value: vault_val,
+            calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        let fx_fv = Fx::new(iterations(1, 1), vec![(id_fv, c_fv, "frag-vault")], None);
+        assert_eq!(export_codes(&fx_fv), ["secret_unavailable"]);
+        let sec_res = fx_fv.export(&ExportOptions { include_secrets: true, ..ExportOptions::default() });
+        if expect_secret_ok {
+            assert!(sec_res.is_ok(), "exact 8 MiB URL fragment + empty vault must succeed with include_secrets");
+        } else {
+            assert_eq!(codes(&refused(sec_res)), ["does_not_prepare"]);
+        }
+    }
 }

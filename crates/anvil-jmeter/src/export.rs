@@ -474,8 +474,11 @@ struct PerRun<'a> {
     dataset_col_min_lens: &'a [usize],
     dataset_col_max_lens: &'a [usize],
     with_dataset: bool,
-    /// `(variable_name, sensitive, status_only)` for values extracted by earlier chain steps.
-    extracted: Vec<(String, bool, bool)>,
+    /// `(variable_name, sensitive, status_only, has_status)` for values extracted
+    /// by earlier chain steps (`has_status` is true if any earlier extraction of
+    /// that name is `ExtractionSource::Status`, which a later missing extraction
+    /// would retain at 3 digits).
+    extracted: Vec<(String, bool, bool, bool)>,
 }
 
 /// JMeter variable names for extracted values, by Anvil variable name.
@@ -690,17 +693,18 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         // Values extracted at earlier chain positions of the same scope,
         // preserving sensitivity and status-only metadata for redirect and
         // body-size checks.
-        let mut extracted: Vec<(String, bool, bool)> = Vec::new();
+        let mut extracted: Vec<(String, bool, bool, bool)> = Vec::new();
         if chain {
             for earlier in &contexts[..pos] {
                 if earlier.scope == ctx.scope {
                     for e in &earlier.spec.extractions {
                         let status_only = matches!(e.source, ExtractionSource::Status);
-                        if let Some(existing) = extracted.iter_mut().find(|(n, _, _)| n == &e.variable) {
+                        if let Some(existing) = extracted.iter_mut().find(|(n, _, _, _)| n == &e.variable) {
                             existing.1 = e.sensitive;
                             existing.2 = status_only;
+                            existing.3 |= status_only;
                         } else {
-                            extracted.push((e.variable.clone(), e.sensitive, status_only));
+                            extracted.push((e.variable.clone(), e.sensitive, status_only, status_only));
                         }
                     }
                 }
@@ -1523,7 +1527,7 @@ fn step_layers(t: &mut Translator<'_>, pos: usize, ctx: &ExecutionContext, per_r
     }
     if !per_run.extracted.is_empty() {
         let mut vars = Vec::new();
-        for (name, sensitive, _) in &per_run.extracted {
+        for (name, sensitive, _, _) in &per_run.extracted {
             let var = t.extracted.var(name);
             let mark = if *sensitive { Mark::SensitiveVar(var) } else { Mark::Var(var) };
             vars.push(stand_in(name, t.markers.add(mark)));
@@ -1886,7 +1890,7 @@ fn translate_step(
     let prepare_resolver = fresh_resolver();
     let mut spec = ctx.spec.clone();
     spec.method = mask_helpers(&spec.method, &mut t.markers);
-    spec.url = mask_helpers(&spec.url, &mut t.markers);
+    spec.url = mask_helpers(strip_literal_url_fragment(&spec.url), &mut t.markers);
     for (i, p) in spec.params.iter_mut().enumerate().filter(|(_, p)| p.enabled) {
         let original = p.value.clone();
         p.name = mask_helpers(&p.name, &mut t.markers);
@@ -2108,7 +2112,7 @@ fn translate_step(
         }
     } else if let Some(b) = &body {
         let status_only_vars: BTreeSet<String> =
-            per_run.extracted.iter().filter(|(_, _, status_only)| *status_only).map(|(n, _, _)| t.extracted.var(n)).collect();
+            per_run.extracted.iter().filter(|(_, _, status_only, _)| *status_only).map(|(n, _, _, _)| t.extracted.var(n)).collect();
         t.body_size_checks.push((name.to_string(), b.clone(), settings.limits.max_request_body_bytes, status_only_vars));
     }
     let linted = matches!(ctx.spec.body, Body::Json { .. } | Body::Xml { .. }) && ctx.spec.lint_policy != LintSendPolicy::Off;
@@ -3569,6 +3573,9 @@ struct FrameSize {
     iter_refs: usize,
     /// Dataset column index -> occurrence count in this frame.
     ds_cols: HashMap<usize, usize>,
+    /// True when this frame (or a child frame) skipped an unexpanded deferred
+    /// vault variable (`vault_resolver.is_none()`).
+    has_unexpanded_vault: bool,
 }
 
 impl FrameSize {
@@ -3588,6 +3595,7 @@ impl FrameSize {
     fn merge(&mut self, child: FrameSize) {
         self.fixed = self.fixed.saturating_add(child.fixed);
         self.iter_refs = self.iter_refs.saturating_add(child.iter_refs);
+        self.has_unexpanded_vault |= child.has_unexpanded_vault;
         for (col, count) in child.ds_cols {
             let entry = self.ds_cols.entry(col).or_insert(0);
             *entry = entry.saturating_add(count);
@@ -3701,8 +3709,39 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         Ok(())
     }
 
+    fn fail_vault_at_limit(&self) -> Reason {
+        match self.mode {
+            SecretWalkMode::StaticProperty { purpose } => reason(
+                None,
+                "secret_unavailable",
+                format!(
+                    "{purpose}: reaches Anvil's 8 MiB variable-expansion limit with a deferred vault variable whose length cannot be verified without reading the secret; export with secrets included"
+                ),
+            ),
+            SecretWalkMode::RequestField { rq_name, .. } => reason(
+                Some(rq_name),
+                "secret_unavailable",
+                "a request field at Anvil's 8 MiB variable-expansion limit references a deferred vault variable whose length cannot be verified without reading the secret; export with secrets included",
+            ),
+        }
+    }
+
+    fn check_frame_output(&self, frame: &FrameSize) -> Result<(), Reason> {
+        if self.exceeds_limit(frame, Self::MAX_OUTPUT) {
+            return Err(self.fail_prepare());
+        }
+        if frame.has_unexpanded_vault && self.exceeds_limit(frame, Self::MAX_OUTPUT - 1) {
+            return Err(self.fail_vault_at_limit());
+        }
+        Ok(())
+    }
+
     fn exceeds_max_output(&self, frame: &FrameSize) -> bool {
-        if frame.fixed > Self::MAX_OUTPUT {
+        self.exceeds_limit(frame, Self::MAX_OUTPUT)
+    }
+
+    fn exceeds_limit(&self, frame: &FrameSize, limit: usize) -> bool {
+        if frame.fixed > limit {
             return true;
         }
         if frame.ds_cols.is_empty() && frame.iter_refs == 0 {
@@ -3716,14 +3755,14 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 let col_max = col_max_lens.get(ci).copied().unwrap_or(0);
                 acc.saturating_add(col_max.saturating_mul(cnt))
             });
-        if max_upper <= Self::MAX_OUTPUT {
+        if max_upper <= limit {
             return false;
         }
         if frame.ds_cols.is_empty() {
             return true;
         }
         let Some(rows) = active_rows else {
-            return frame.fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)) > Self::MAX_OUTPUT;
+            return frame.fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)) > limit;
         };
         #[cfg(test)]
         OVERWRITTEN_ROW_SCANS.with(|c| c.set(c.get() + 1));
@@ -3741,7 +3780,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 let cell_len = row.get(ci).and_then(|c| c.as_deref()).map_or(0, str::len);
                 acc.saturating_add(cell_len.saturating_mul(cnt))
             });
-            total > Self::MAX_OUTPUT
+            total > limit
         })
     }
 
@@ -3783,7 +3822,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
     fn walk_inner(&mut self, input: &str, stack: &mut Vec<String>, depth: usize) -> Result<FrameSize, Reason> {
         if !input.contains("{{") {
             self.check_header_lit(input)?;
-            return Ok(FrameSize { fixed: input.len(), iter_refs: 0, ds_cols: HashMap::new() });
+            return Ok(FrameSize { fixed: input.len(), iter_refs: 0, ds_cols: HashMap::new(), has_unexpanded_vault: false });
         }
         if depth > Self::MAX_DEPTH {
             return Err(self.fail_prepare());
@@ -3854,14 +3893,26 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 }
                 // Precedence matches `step_layers` / `anvil_load::executor::run_iteration`:
                 // 1. iteration (extracted)  2. dataset  3. load  4. ctx.var_layers (top-down)
-                let latest_extracted = if self.chain {
-                    self.t.contexts[..self.step].iter().rev().find_map(|earlier| {
-                        (earlier.scope == ctx.scope).then(|| earlier.spec.extractions.iter().rev().find(|ex| ex.variable == expr)).flatten()
-                    })
+                let (is_extracted, has_status) = if self.chain {
+                    let mut found = false;
+                    let mut status = false;
+                    for earlier in &self.t.contexts[..self.step] {
+                        if earlier.scope == ctx.scope {
+                            for ex in &earlier.spec.extractions {
+                                if ex.variable == expr {
+                                    found = true;
+                                    if matches!(ex.source, ExtractionSource::Status) {
+                                        status = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (found, status)
                 } else {
-                    None
+                    (false, false)
                 };
-                if let Some(ex) = latest_extracted {
+                if is_extracted {
                     self.bump_expansions()?;
                     match self.mode {
                         SecretWalkMode::StaticProperty { purpose } => {
@@ -3884,7 +3935,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                             ));
                         }
                         SecretWalkMode::RequestField { check_header: false, .. } => {
-                            if matches!(ex.source, ExtractionSource::Status) {
+                            if has_status {
                                 frame.add_fixed(3);
                             }
                         }
@@ -3962,8 +4013,11 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                     }
                                 }
                             }
-                        } else if !entry.literal {
-                            self.saw_unexpanded_nonliteral_vault = true;
+                        } else {
+                            frame.has_unexpanded_vault = true;
+                            if !entry.literal {
+                                self.saw_unexpanded_nonliteral_vault = true;
+                            }
                         }
                     } else if entry.value == DEFERRED_SECRET_VALUE {
                         return Err(self.fail_prepare());
@@ -3996,8 +4050,8 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         // one per-frame `exceeds_max_output` check after the last substitution
         // (before trailing literal text or unterminated `{{`) matches
         // `Resolver::resolve_inner` without rescanning dataset rows per token.
-        if had_substitution && self.exceeds_max_output(&frame) {
-            return Err(self.fail_prepare());
+        if had_substitution {
+            self.check_frame_output(&frame)?;
         }
         self.check_header_lit(rest)?;
         frame.add_fixed(rest.len());
@@ -4082,7 +4136,7 @@ fn verify_native_preparation(
         if !per_run.extracted.is_empty() {
             out.push(VarLayer {
                 label: "iteration (extracted)".into(),
-                vars: per_run.extracted.iter().map(|(n, _, _)| placeholder_var(n)).collect(),
+                vars: per_run.extracted.iter().map(|(n, _, _, _)| placeholder_var(n)).collect(),
             });
         }
         out
@@ -4147,7 +4201,7 @@ fn verify_native_preparation(
             let mut vars = Vec::with_capacity(l.vars.len());
             for (vi, e) in l.vars.iter().enumerate() {
                 if !include_secrets && ctx.secrets.variable_secret(li, vi).is_some() {
-                    vars.push(stand_in(&e.name));
+                    vars.push(optional_stand_in(&e.name));
                 } else {
                     vars.push(e.clone());
                 }
@@ -4178,8 +4232,8 @@ fn verify_native_preparation(
                 vars: per_run
                     .extracted
                     .iter()
-                    .map(|(n, _, status_only)| {
-                        if *status_only {
+                    .map(|(n, _, _, has_status)| {
+                        if *has_status {
                             VarEntry { name: n.into(), value: "200".into(), secret: false, literal: true }
                         } else {
                             optional_stand_in(n)
@@ -4514,6 +4568,28 @@ fn host_header_rewritten_by_hc4(raw: &str, scheme: &str, target_port: u16) -> bo
 /// HttpClient 4 header serializer truncates non-ASCII `char`s to low bytes.
 fn is_valid_ascii_header_value(s: &str) -> bool {
     s.is_ascii() && http::HeaderValue::from_str(s).is_ok()
+}
+
+/// Strip a literal `#fragment` (at the first `#` outside `{{...}}`) from a raw
+/// URL template. `parse_target` always discards fragments, so omitting literal
+/// fragments from the marker-substituted copy avoids 15-byte marker bloat while
+/// `verify_native_preparation` and `SecretWalker` still validate the full URL.
+fn strip_literal_url_fragment(url: &str) -> &str {
+    let bytes = url.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            return &url[..i];
+        }
+        if url[i..].starts_with("{{")
+            && let Some(close) = url[i + 2..].find("}}")
+        {
+            i += 2 + close + 2;
+            continue;
+        }
+        i += 1;
+    }
+    url
 }
 
 fn closed_max_iterations(stages: &[anvil_domain::load::Stage], think_time_ms: u64) -> Option<u64> {
