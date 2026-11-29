@@ -4590,15 +4590,26 @@ fn strip_literal_url_fragment(url: &str) -> &str {
         match bytes[i] {
             b'#' => return &url[..i + 1],
             b'{' if bytes.get(i + 1) == Some(&b'{') => {
-                // `i` and `i + 2` are ASCII byte boundaries, so `&url[i + 2..]`
-                // is always valid UTF-8.
-                if let Some(c) = url[i + 2..].find("}}") {
-                    i += 2 + c + 2;
-                } else {
-                    // Unterminated `{{`: `Resolver` treats the remainder as
-                    // literal text, so the first `#` (if any) starts the fragment.
-                    return match url[i + 2..].find('#') {
-                        Some(h) => &url[..i + 2 + h + 1],
+                // Scan forward once for `}}` while remembering the first `#`
+                // in case the `{{` is unterminated (`Resolver` treats an
+                // unterminated `{{` and its remainder as literal text).
+                let mut j = i + 2;
+                let mut first_hash = None;
+                let mut closed = false;
+                while j < bytes.len() {
+                    if bytes[j] == b'}' && bytes.get(j + 1) == Some(&b'}') {
+                        i = j + 2;
+                        closed = true;
+                        break;
+                    }
+                    if first_hash.is_none() && bytes[j] == b'#' {
+                        first_hash = Some(j);
+                    }
+                    j += 1;
+                }
+                if !closed {
+                    return match first_hash {
+                        Some(h) => &url[..h + 1],
                         None => url,
                     };
                 }
