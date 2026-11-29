@@ -1008,10 +1008,13 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     }
     let max_iter_digits: u64 = match &plan.workload {
         Workload::Iterations { iterations, .. } => iterations.saturating_sub(1).to_string().len() as u64,
+        Workload::OpenArrivalRate { stages, .. } => open_total_arrivals(stages).saturating_sub(1).to_string().len() as u64,
         _ => 20,
     };
     let max_vu_digits: u64 = match &plan.workload {
-        Workload::OpenArrivalRate { max_in_flight, .. } => max_in_flight.saturating_sub(1).to_string().len() as u64,
+        Workload::OpenArrivalRate { stages, max_in_flight } => {
+            open_total_arrivals(stages).min(u128::from(*max_in_flight)).saturating_sub(1).to_string().len() as u64
+        }
         _ => groups
             .iter()
             .map(|g| match g.kind {
@@ -1031,6 +1034,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         }
         let used = match &plan.workload {
             Workload::Iterations { iterations, .. } => (*iterations).min(d.rows.len() as u64) as usize,
+            Workload::OpenArrivalRate { stages, .. } => open_total_arrivals(stages).min(d.rows.len() as u128) as usize,
             _ => d.rows.len(),
         };
         Some(&d.rows[..used])
@@ -1057,6 +1061,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     };
     let total_iterations: Option<u64> = match &plan.workload {
         Workload::Iterations { iterations, .. } => Some(*iterations),
+        Workload::OpenArrivalRate { stages, .. } => u64::try_from(open_total_arrivals(stages)).ok(),
         _ => None,
     };
     for (rq_name, step, ovw_indices) in &t.overwritten_header_checks {
@@ -3522,16 +3527,6 @@ enum SecretWalkMode<'a> {
     CountCounters,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OverflowStatus {
-    None,
-    /// At least one active dataset row or iteration exceeds `MAX_OUTPUT`, while
-    /// another active send can fit.
-    SomeSends,
-    /// Every active send unconditionally exceeds `MAX_OUTPUT`.
-    AllSends,
-}
-
 #[derive(Default)]
 struct FrameSize {
     fixed: usize,
@@ -3629,7 +3624,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         reason(
             Some(rq_name),
             "does_not_prepare",
-            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+            "Anvil cannot prepare this request cleanly for every send; check the URL, headers, body, dataset, and active variables",
         )
     }
 
@@ -3672,29 +3667,18 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         Ok(())
     }
 
-    fn fail_overflow(&self, status: OverflowStatus) -> Reason {
-        match (self.mode, status) {
-            (SecretWalkMode::OverwrittenHeader { rq_name, .. }, OverflowStatus::SomeSends) => reason(
-                Some(rq_name),
-                "does_not_prepare",
-                "an overwritten request header can exceed Anvil's 8 MiB variable-expansion limit on at least one active dataset row or iteration; Anvil rejects those sends locally before auth replaces the header",
-            ),
-            _ => self.fail_prepare(),
-        }
-    }
-
-    fn overflow_status(&self, frame: &FrameSize) -> OverflowStatus {
+    fn exceeds_max_output(&self, frame: &FrameSize) -> bool {
         if matches!(self.mode, SecretWalkMode::CountCounters) {
-            return OverflowStatus::None;
+            return false;
         }
         if frame.fixed > Self::MAX_OUTPUT {
-            return OverflowStatus::AllSends;
+            return true;
         }
         if frame.ds_cols.is_empty() && frame.iter_refs == 0 {
-            return OverflowStatus::None;
+            return false;
         }
         let SecretWalkMode::OverwrittenHeader { active_rows, col_max_lens, total_iterations, max_iter_digits, .. } = self.mode else {
-            return OverflowStatus::None;
+            return false;
         };
         let max_upper =
             frame.ds_cols.iter().fold(frame.fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)), |acc, (&ci, &cnt)| {
@@ -3702,62 +3686,32 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 acc.saturating_add(col_max.saturating_mul(cnt))
             });
         if max_upper <= Self::MAX_OUTPUT {
-            return OverflowStatus::None;
+            return false;
         }
         if frame.ds_cols.is_empty() {
-            // Iteration 0 has width 1 (`"0"`): if even width 1 overflows, every send fails.
-            return if frame.fixed.saturating_add(frame.iter_refs) > Self::MAX_OUTPUT {
-                OverflowStatus::AllSends
-            } else {
-                OverflowStatus::SomeSends
-            };
+            return true;
         }
         let Some(rows) = active_rows else {
-            return if frame.fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)) > Self::MAX_OUTPUT {
-                if frame.fixed.saturating_add(frame.iter_refs) > Self::MAX_OUTPUT {
-                    OverflowStatus::AllSends
-                } else {
-                    OverflowStatus::SomeSends
-                }
-            } else {
-                OverflowStatus::None
-            };
+            return frame.fixed.saturating_add(max_iter_digits.saturating_mul(frame.iter_refs)) > Self::MAX_OUTPUT;
         };
         #[cfg(test)]
         OVERWRITTEN_ROW_SCANS.with(|c| c.set(c.get() + 1));
         let n = rows.len() as u64;
-        let mut any_over = false;
-        let mut all_over = true;
-        for (r, row) in rows.iter().enumerate() {
-            let ds_len = frame.ds_cols.iter().fold(0usize, |acc, (&ci, &cnt)| {
+        rows.iter().enumerate().any(|(r, row)| {
+            let row_iter_digits = match total_iterations {
+                Some(total_iters) if frame.iter_refs > 0 && n > 0 => {
+                    let last_k = r as u64 + ((total_iters - 1 - r as u64) / n) * n;
+                    last_k.to_string().len()
+                }
+                _ => max_iter_digits,
+            };
+            let base = frame.fixed.saturating_add(row_iter_digits.saturating_mul(frame.iter_refs));
+            let total = frame.ds_cols.iter().fold(base, |acc, (&ci, &cnt)| {
                 let cell_len = row.get(ci).and_then(|c| c.as_deref()).map_or(0, str::len);
                 acc.saturating_add(cell_len.saturating_mul(cnt))
             });
-            let (min_iter_digits, row_max_iter_digits) = match total_iterations {
-                Some(total_iters) if frame.iter_refs > 0 && n > 0 => {
-                    let first_k = r as u64;
-                    let last_k = first_k + ((total_iters - 1 - first_k) / n) * n;
-                    (first_k.to_string().len(), last_k.to_string().len())
-                }
-                None if frame.iter_refs > 0 => (1, max_iter_digits),
-                _ => (max_iter_digits, max_iter_digits),
-            };
-            let worst_total = frame.fixed.saturating_add(ds_len).saturating_add(row_max_iter_digits.saturating_mul(frame.iter_refs));
-            let best_total = frame.fixed.saturating_add(ds_len).saturating_add(min_iter_digits.saturating_mul(frame.iter_refs));
-            if worst_total > Self::MAX_OUTPUT {
-                any_over = true;
-            }
-            if best_total <= Self::MAX_OUTPUT {
-                all_over = false;
-            }
-        }
-        if !any_over {
-            OverflowStatus::None
-        } else if all_over {
-            OverflowStatus::AllSends
-        } else {
-            OverflowStatus::SomeSends
-        }
+            total > Self::MAX_OUTPUT
+        })
     }
 
     fn resolve_vault_var(&self, li: usize, vi: usize) -> Result<Zeroizing<String>, Reason> {
@@ -3848,9 +3802,8 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                         }
                         Err((msg, true, _)) => return Err(reason(Some(rq_name), "does_not_prepare", msg)),
                         Err((_, false, true)) => {
-                            let ovf = self.overflow_status(&frame);
-                            if ovf != OverflowStatus::None {
-                                return Err(self.fail_overflow(ovf));
+                            if self.exceeds_max_output(&frame) {
+                                return Err(self.fail_prepare());
                             }
                             return Err(reason(
                                 Some(rq_name),
@@ -3888,9 +3841,8 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                             ));
                         }
                         SecretWalkMode::OverwrittenHeader { rq_name, .. } => {
-                            let ovf = self.overflow_status(&frame);
-                            if ovf != OverflowStatus::None {
-                                return Err(self.fail_overflow(ovf));
+                            if self.exceeds_max_output(&frame) {
+                                return Err(self.fail_prepare());
                             }
                             return Err(reason(
                                 Some(rq_name),
@@ -3968,11 +3920,8 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 match res {
                                     Ok(child) => frame.merge(child),
                                     Err(err) => {
-                                        if err.code != "does_not_prepare" {
-                                            let ovf = self.overflow_status(&frame);
-                                            if ovf != OverflowStatus::None {
-                                                return Err(self.fail_overflow(ovf));
-                                            }
+                                        if err.code != "does_not_prepare" && self.exceeds_max_output(&frame) {
+                                            return Err(self.fail_prepare());
                                         }
                                         return Err(err);
                                     }
@@ -3993,11 +3942,8 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                         match res {
                             Ok(child) => frame.merge(child),
                             Err(err) => {
-                                if err.code != "does_not_prepare" {
-                                    let ovf = self.overflow_status(&frame);
-                                    if ovf != OverflowStatus::None {
-                                        return Err(self.fail_overflow(ovf));
-                                    }
+                                if err.code != "does_not_prepare" && self.exceeds_max_output(&frame) {
+                                    return Err(self.fail_prepare());
                                 }
                                 return Err(err);
                             }
@@ -4015,11 +3961,8 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         // one per-frame `exceeds_max_output` check after the last substitution
         // (before trailing literal text or unterminated `{{`) matches
         // `Resolver::resolve_inner` without rescanning dataset rows per token.
-        if had_substitution {
-            let ovf = self.overflow_status(&frame);
-            if ovf != OverflowStatus::None {
-                return Err(self.fail_overflow(ovf));
-            }
+        if had_substitution && self.exceeds_max_output(&frame) {
+            return Err(self.fail_prepare());
         }
         self.check_header_lit(rest)?;
         frame.add_fixed(rest.len());
@@ -4058,7 +4001,7 @@ fn verify_native_preparation(
     let prepare_err = || {
         (
             "does_not_prepare",
-            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables"
+            "Anvil cannot prepare this request cleanly for every send; check the URL, headers, body, dataset, and active variables"
                 .to_string(),
         )
     };
@@ -4496,6 +4439,20 @@ fn host_header_rewritten_by_hc4(raw: &str, scheme: &str, target_port: u16) -> bo
 /// HttpClient 4 header serializer truncates non-ASCII `char`s to low bytes.
 fn is_valid_ascii_header_value(s: &str) -> bool {
     s.is_ascii() && http::HeaderValue::from_str(s).is_ok()
+}
+
+fn open_total_arrivals(stages: &[anvil_domain::load::Stage]) -> u128 {
+    let mut prev_rate = 0u128;
+    let mut total_area_twice = 0u128;
+    for s in stages {
+        let target = u128::from(s.target);
+        let dur = u128::from(s.duration_secs);
+        if dur > 0 {
+            total_area_twice = total_area_twice.saturating_add(prev_rate.saturating_add(target).saturating_mul(dur));
+        }
+        prev_rate = target;
+    }
+    total_area_twice.div_ceil(2)
 }
 
 /// The dataset as CSV: a header row of the column names, every cell quoted.

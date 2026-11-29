@@ -1990,4 +1990,73 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         "mixed-row overflow must not claim every send fails locally: {:?}",
         err_ole_mixed.reasons
     );
+
+    // 19. A 1-arrival open workload only reaches row 0, so an invalid DEL byte
+    //     in unreachable row 1 must not trigger a false `does_not_prepare`.
+    let mut open_del = RequestSpec::http("GET", "http://example.test/items");
+    open_del.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    open_del.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    open_del.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    open_del.settings.cookies = Some(false);
+    let (id_od, mut c_od) = step(open_del);
+    c_od.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry { name: "outer".into(), value: "{{col}}".into(), secret: true, literal: false }],
+    }];
+    let mut fx_od = Fx::new(
+        Workload::OpenArrivalRate {
+            stages: vec![Stage { duration_secs: 0, target: 1 }, Stage { duration_secs: 1, target: 1 }],
+            max_in_flight: 1,
+        },
+        vec![(id_od, c_od, "open-del")],
+        Some(dataset("col\nok\n\x7f\n")),
+    );
+    fx_od.plan.connection_mode = ConnectionMode::Fresh;
+    assert!(fx_od.export(&ExportOptions::default()).is_ok(), "unreachable row 1 DEL byte in 1-arrival open workload must not fail export");
+
+    // 20. Two open-workload arrivals with `max_in_flight = 11` only pop slots
+    //     0 and 1 (single-digit `anvil.vu`), so `8 MiB - 2` pad + `{{anvil.vu}}`
+    //     + 1-byte cell fits cleanly, while mixed `a`/`ab` refuses accurately.
+    let mut open_two = RequestSpec::http("GET", "http://example.test/items");
+    open_two.headers.push(KeyValue::new("Authorization", "{{pad}}{{anvil.vu}}{{col}}"));
+    open_two.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    open_two.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    open_two.settings.cookies = Some(false);
+    let (id_ot, mut c_ot) = step(open_two);
+    c_ot.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry {
+            name: "pad".into(),
+            value: "a".repeat(8 * 1024 * 1024 - 2),
+            secret: true,
+            literal: true,
+        }],
+    }];
+    let mut fx_ot_ok = Fx::new(
+        Workload::OpenArrivalRate {
+            stages: vec![Stage { duration_secs: 0, target: 2 }, Stage { duration_secs: 1, target: 2 }],
+            max_in_flight: 11,
+        },
+        vec![(id_ot, c_ot.clone(), "open-two-ok")],
+        Some(dataset("col\na\na\n")),
+    );
+    fx_ot_ok.plan.connection_mode = ConnectionMode::Fresh;
+    assert!(fx_ot_ok.export(&ExportOptions::default()).is_ok(), "2-arrival open workload with cap 11 uses only 1-digit VU slots 0..1");
+
+    let mut fx_ot_mixed = Fx::new(
+        Workload::OpenArrivalRate {
+            stages: vec![Stage { duration_secs: 0, target: 2 }, Stage { duration_secs: 1, target: 2 }],
+            max_in_flight: 11,
+        },
+        vec![(id_ot, c_ot, "open-two-mixed")],
+        Some(dataset("col\na\nab\n")),
+    );
+    fx_ot_mixed.plan.connection_mode = ConnectionMode::Fresh;
+    let err_ot_mixed = refused(fx_ot_mixed.export(&ExportOptions::default()));
+    assert_eq!(codes(&err_ot_mixed), ["does_not_prepare"]);
+    assert!(
+        err_ot_mixed.reasons.iter().all(|r| !r.message.contains("every send would fail locally")),
+        "mixed-row open overflow must not claim every send fails locally: {:?}",
+        err_ot_mixed.reasons
+    );
 }
