@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   RELEASE_PLATFORMS,
   checkPublishedManifest,
@@ -118,7 +119,7 @@ function writeManifest(omit = []) {
         writeFileSync(join(dir, `${name}.sig`), signFile(key, data));
       }
     }
-    const script = new URL("../updater-manifest.mjs", import.meta.url).pathname;
+    const script = fileURLToPath(new URL("../updater-manifest.mjs", import.meta.url));
     const r = spawnSync(process.execPath, [script, "--dist", dist, "--repo", "ferrum-edge/ferrum-anvil", "--tag", "anvil-v1.2.3", "--version", "1.2.3"], { encoding: "utf8" });
     let manifest = null;
     try {
