@@ -796,7 +796,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     let mut template_refusals = Vec::new();
     for i in &used_secrets {
         let p = &t.secrets.props[*i];
-        if let Err(r) = validate_static_secret(&t, &p.source, &p.purpose, dataset, chain, false) {
+        if let Err(r) = validate_static_secret(&t, &p.source, &p.purpose, dataset, chain) {
             template_refusals.push(r);
         }
     }
@@ -1006,8 +1006,30 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             post_reasons.push(reason(Some(rq_name), reason_code, msg));
         }
     }
+    let max_iter_digits: u64 = match &plan.workload {
+        Workload::Iterations { iterations, .. } => iterations.saturating_sub(1).to_string().len() as u64,
+        _ => 20,
+    };
+    let max_vu_digits: u64 = if groups.iter().any(|g| matches!(g.kind, GroupKind::Open { .. })) {
+        20
+    } else {
+        groups
+            .iter()
+            .map(|g| match g.kind {
+                GroupKind::Closed { threads, .. } | GroupKind::Iterations { threads, .. } => {
+                    (g.vu_offset.max(0) as u64).saturating_add(threads).saturating_sub(1)
+                }
+                GroupKind::Open { .. } => 0,
+            })
+            .max()
+            .unwrap_or(0)
+            .to_string()
+            .len() as u64
+    };
     for (rq_name, idx) in &t.overwritten_header_secrets {
-        if let Err(r) = validate_overwritten_header_secret(&t, rq_name, *idx, dataset, chain, opts.include_secrets) {
+        let mode =
+            SecretWalkMode::OverwrittenHeader { rq_name, max_iter_digits: max_iter_digits as usize, max_vu_digits: max_vu_digits as usize };
+        if let Err(r) = validate_overwritten_header_secret(&t, *idx, dataset, chain, opts.include_secrets, mode) {
             post_reasons.push(r);
         }
     }
@@ -1099,26 +1121,6 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             ));
         }
     }
-    let max_iter_digits: u64 = match &plan.workload {
-        Workload::Iterations { iterations, .. } => iterations.saturating_sub(1).to_string().len() as u64,
-        _ => 20,
-    };
-    let max_vu_digits: u64 = if groups.iter().any(|g| matches!(g.kind, GroupKind::Open { .. })) {
-        20
-    } else {
-        groups
-            .iter()
-            .map(|g| match g.kind {
-                GroupKind::Closed { threads, .. } | GroupKind::Iterations { threads, .. } => {
-                    (g.vu_offset.max(0) as u64).saturating_add(threads).saturating_sub(1)
-                }
-                GroupKind::Open { .. } => 0,
-            })
-            .max()
-            .unwrap_or(0)
-            .to_string()
-            .len() as u64
-    };
     let active_dataset_rows: Option<&[Vec<Option<String>>]> = dataset.and_then(|d| {
         if d.rows.is_empty() {
             return None;
@@ -3495,21 +3497,47 @@ enum SecretWalkMode<'a> {
     StaticProperty { purpose: &'a str },
     /// Overwritten request header: allows per-iteration values and valid dynamic
     /// helpers, while verifying `http::HeaderValue` validity and Anvil preparation.
-    OverwrittenHeader { rq_name: &'a str },
+    OverwrittenHeader { rq_name: &'a str, max_iter_digits: usize, max_vu_digits: usize },
+}
+
+fn helper_max_len(helper: &str) -> usize {
+    let mut parts = helper.split_whitespace();
+    let name = parts.next().unwrap_or("");
+    let args: Vec<&str> = parts.collect();
+    match name {
+        "uuid" | "randomUUID" | "guid" => 36,
+        "timestamp" => 10,
+        "timestampMs" => 13,
+        "isoTimestamp" => 24,
+        "counter" => 1,
+        "randomInt" => {
+            let (lo, hi) = match args.as_slice() {
+                [a, b] => (a.parse::<i64>().unwrap_or(0), b.parse::<i64>().unwrap_or(1000)),
+                _ => (0, 1000),
+            };
+            lo.to_string().len().max(hi.to_string().len())
+        }
+        "randomFrom" => {
+            let joined = args.join(" ");
+            joined.split('|').filter(|s| !s.is_empty()).take(1000).map(str::len).max().unwrap_or(0)
+        }
+        _ => 0,
+    }
 }
 
 /// Zero-marker recursive template walker matching `anvil_engine::vars::Resolver`
 /// lookup precedence, depth, expansion-budget, and output-size rules without
-/// string markers or output assembly.
+/// string markers or output assembly. When `vault_resolver` is `Some(r)`, vault
+/// variables are read and cached through `r` so validation and subsequent
+/// resolution observe the exact same vault values.
 struct SecretWalker<'a, 'ctx> {
     t: &'a Translator<'ctx>,
     step: usize,
     dataset: Option<&'a anvil_load::Dataset>,
     chain: bool,
-    expand_vault: bool,
+    vault_resolver: Option<&'a Resolver>,
     mode: SecretWalkMode<'a>,
     expansions: usize,
-    vault_cache: HashMap<(usize, usize), Zeroizing<String>>,
 }
 
 impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
@@ -3522,43 +3550,10 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         step: usize,
         dataset: Option<&'a anvil_load::Dataset>,
         chain: bool,
-        expand_vault: bool,
+        vault_resolver: Option<&'a Resolver>,
         mode: SecretWalkMode<'a>,
     ) -> Self {
-        Self { t, step, dataset, chain, expand_vault, mode, expansions: 0, vault_cache: HashMap::new() }
-    }
-
-    fn validate_source(
-        t: &'a Translator<'ctx>,
-        source: &SecretSource,
-        dataset: Option<&'a anvil_load::Dataset>,
-        chain: bool,
-        expand_vault: bool,
-        mode: SecretWalkMode<'a>,
-    ) -> Result<(), Reason> {
-        match source {
-            SecretSource::Literal(val) => {
-                if let SecretWalkMode::OverwrittenHeader { rq_name } = mode
-                    && http::HeaderValue::from_str(val).is_err()
-                {
-                    return Err(Self::header_prepare_err(rq_name));
-                }
-                Ok(())
-            }
-            SecretSource::VariableEntry { step, layer, var } => {
-                Self::new(t, *step, dataset, chain, expand_vault, mode).walk_entry(*layer, *var)
-            }
-            SecretSource::Template { step, template } => Self::new(t, *step, dataset, chain, expand_vault, mode).walk_root(template),
-            SecretSource::Vault { step, secret } => {
-                if !expand_vault {
-                    return Ok(());
-                }
-                let mut walker = Self::new(t, *step, dataset, chain, expand_vault, mode);
-                let ctx = t.contexts[*step];
-                let raw = ctx.secrets.resolve(secret).map_err(|_| walker.fail_vault())?;
-                walker.walk_root(&raw)
-            }
-        }
+        Self { t, step, dataset, chain, vault_resolver, mode, expansions: 0 }
     }
 
     fn header_prepare_err(rq_name: &str) -> Reason {
@@ -3576,7 +3571,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 "does_not_prepare",
                 format!("{purpose}: could not resolve a secret variable; check the vault and active variables"),
             ),
-            SecretWalkMode::OverwrittenHeader { rq_name } => Self::header_prepare_err(rq_name),
+            SecretWalkMode::OverwrittenHeader { rq_name, .. } => Self::header_prepare_err(rq_name),
         }
     }
 
@@ -3587,7 +3582,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 "secret_unavailable",
                 format!("{purpose}: could not resolve a secret variable; check the vault and active variables"),
             ),
-            SecretWalkMode::OverwrittenHeader { rq_name } => Self::header_prepare_err(rq_name),
+            SecretWalkMode::OverwrittenHeader { rq_name, .. } => Self::header_prepare_err(rq_name),
         }
     }
 
@@ -3606,15 +3601,9 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         Ok(())
     }
 
-    fn resolve_vault_var(&mut self, li: usize, vi: usize) -> Result<Zeroizing<String>, Reason> {
-        if let Some(cached) = self.vault_cache.get(&(li, vi)) {
-            return Ok(cached.clone());
-        }
-        let ctx = self.t.contexts[self.step];
-        let vref = ctx.secrets.variable_secret(li, vi).ok_or_else(|| self.fail_vault())?;
-        let resolved = ctx.secrets.resolve(&vref).map_err(|_| self.fail_vault())?;
-        self.vault_cache.insert((li, vi), resolved.clone());
-        Ok(resolved)
+    fn resolve_vault_var(&self, li: usize, vi: usize) -> Result<Zeroizing<String>, Reason> {
+        let r = self.vault_resolver.ok_or_else(|| self.fail_vault())?;
+        r.variable_value(li, vi).map(Zeroizing::new).map_err(|_| self.fail_vault())
     }
 
     fn walk_root(&mut self, template: &str) -> Result<(), Reason> {
@@ -3625,16 +3614,17 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
     fn walk_entry(&mut self, layer: usize, var: usize) -> Result<(), Reason> {
         let ctx = self.t.contexts[self.step];
         let entry = &ctx.var_layers[layer].vars[var];
+        if ctx.secrets.variable_secret(layer, var).is_none() && entry.value == DEFERRED_SECRET_VALUE {
+            return Err(self.fail_prepare());
+        }
         if entry.literal && matches!(self.mode, SecretWalkMode::StaticProperty { .. }) {
             return Ok(());
         }
         let raw_owned: Option<Zeroizing<String>> = if ctx.secrets.variable_secret(layer, var).is_some() {
-            if !self.expand_vault {
+            if self.vault_resolver.is_none() {
                 return Ok(());
             }
             Some(self.resolve_vault_var(layer, var)?)
-        } else if entry.value == DEFERRED_SECRET_VALUE {
-            return if self.expand_vault { Err(self.fail_vault()) } else { Ok(()) };
         } else {
             None
         };
@@ -3686,8 +3676,10 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                             ),
                         ));
                     }
-                    SecretWalkMode::OverwrittenHeader { rq_name } => match helper_expr(dynamic) {
-                        Ok(_) | Err((_, false, false)) => {}
+                    SecretWalkMode::OverwrittenHeader { rq_name, .. } => match helper_expr(dynamic) {
+                        Ok(_) | Err((_, false, false)) => {
+                            out_len = out_len.saturating_add(helper_max_len(dynamic));
+                        }
                         Err((msg, true, _)) => return Err(reason(Some(rq_name), "does_not_prepare", msg)),
                         Err((_, false, true)) => {
                             return Err(reason(
@@ -3720,7 +3712,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 ),
                             ));
                         }
-                        SecretWalkMode::OverwrittenHeader { rq_name } => {
+                        SecretWalkMode::OverwrittenHeader { rq_name, .. } => {
                             return Err(reason(
                                 Some(rq_name),
                                 "header",
@@ -3743,26 +3735,32 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                             ));
                         }
                         SecretWalkMode::OverwrittenHeader { .. } => {
-                            if ds
-                                .rows
-                                .iter()
-                                .filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref()))
-                                .any(|cell| http::HeaderValue::from_str(cell).is_err())
-                            {
-                                return Err(self.fail_prepare());
+                            let mut max_cell_len = 0usize;
+                            for cell in ds.rows.iter().filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref())) {
+                                if http::HeaderValue::from_str(cell).is_err() {
+                                    return Err(self.fail_prepare());
+                                }
+                                max_cell_len = max_cell_len.max(cell.len());
                             }
+                            out_len = out_len.saturating_add(max_cell_len);
                         }
                     }
                 } else if expr == "anvil.iteration" || expr == "anvil.vu" {
                     self.bump_expansions()?;
-                    if let SecretWalkMode::StaticProperty { purpose } = self.mode {
-                        return Err(reason(
-                            None,
-                            "secret_mixed",
-                            format!(
-                                "{purpose} depends on a per-iteration value or dynamic helper; JMeter cannot represent it as a static property"
-                            ),
-                        ));
+                    match self.mode {
+                        SecretWalkMode::StaticProperty { purpose } => {
+                            return Err(reason(
+                                None,
+                                "secret_mixed",
+                                format!(
+                                    "{purpose} depends on a per-iteration value or dynamic helper; JMeter cannot represent it as a static property"
+                                ),
+                            ));
+                        }
+                        SecretWalkMode::OverwrittenHeader { max_iter_digits, max_vu_digits, .. } => {
+                            let width = if expr == "anvil.iteration" { max_iter_digits } else { max_vu_digits };
+                            out_len = out_len.saturating_add(width);
+                        }
                     }
                 } else if let Some((li, vi, entry)) =
                     ctx.var_layers.iter().enumerate().rev().find_map(|(li, layer)| {
@@ -3771,7 +3769,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 {
                     self.bump_expansions()?;
                     if ctx.secrets.variable_secret(li, vi).is_some() {
-                        if self.expand_vault {
+                        if self.vault_resolver.is_some() {
                             let raw = self.resolve_vault_var(li, vi)?;
                             let added = if entry.literal {
                                 self.check_header_lit(&raw)?;
@@ -3785,9 +3783,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                             out_len = out_len.saturating_add(added);
                         }
                     } else if entry.value == DEFERRED_SECRET_VALUE {
-                        if self.expand_vault {
-                            return Err(self.fail_vault());
-                        }
+                        return Err(self.fail_prepare());
                     } else {
                         let added = if entry.literal {
                             self.check_header_lit(&entry.value)?;
@@ -3814,42 +3810,72 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
     }
 }
 
-/// Probe `source` recursively through its step's variable layers (including
-/// nested non-literal secret variables, and optionally decrypted non-literal
-/// vault values during explicit secret export) to verify it depends on no
-/// per-iteration value or dynamic helper before evaluating or exporting it as
-/// a static JMeter property.
+/// Probe `source` recursively through its step's variable layers without
+/// touching the vault, verifying it depends on no per-iteration value or
+/// dynamic helper before exporting it as a static JMeter property.
 fn validate_static_secret(
     t: &Translator<'_>,
     source: &SecretSource,
     purpose: &str,
     dataset: Option<&anvil_load::Dataset>,
     chain: bool,
-    expand_vault: bool,
 ) -> Result<(), Reason> {
-    SecretWalker::validate_source(t, source, dataset, chain, expand_vault, SecretWalkMode::StaticProperty { purpose })
+    let mode = SecretWalkMode::StaticProperty { purpose };
+    match source {
+        SecretSource::Literal(_) | SecretSource::Vault { .. } => Ok(()),
+        SecretSource::VariableEntry { step, layer, var } => {
+            SecretWalker::new(t, *step, dataset, chain, None, mode).walk_entry(*layer, *var)
+        }
+        SecretSource::Template { step, template } => SecretWalker::new(t, *step, dataset, chain, None, mode).walk_root(template),
+    }
 }
 
 /// Validate a secret referenced only by a request header that auth later
 /// overwrites: unlike static JMeter properties, per-iteration values and valid
 /// dynamic helpers are allowed, while unresolved expressions, Anvil-refused
-/// helpers, and invalid `http::HeaderValue` bytes must still fail closed.
+/// helpers, resolver output overflows, and invalid `http::HeaderValue` bytes
+/// must still fail closed.
 fn validate_overwritten_header_secret(
     t: &Translator<'_>,
-    rq_name: &str,
     idx: usize,
     dataset: Option<&anvil_load::Dataset>,
     chain: bool,
     expand_vault: bool,
+    mode: SecretWalkMode<'_>,
 ) -> Result<(), Reason> {
-    SecretWalker::validate_source(
-        t,
-        &t.secrets.props[idx].source,
-        dataset,
-        chain,
-        expand_vault,
-        SecretWalkMode::OverwrittenHeader { rq_name },
-    )
+    let make_resolver = |step: usize| {
+        expand_vault.then(|| {
+            let ctx = t.contexts[step];
+            Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone())
+        })
+    };
+    match &t.secrets.props[idx].source {
+        SecretSource::Literal(val) => {
+            if let SecretWalkMode::OverwrittenHeader { rq_name, .. } = mode
+                && http::HeaderValue::from_str(val).is_err()
+            {
+                return Err(SecretWalker::header_prepare_err(rq_name));
+            }
+            Ok(())
+        }
+        SecretSource::VariableEntry { step, layer, var } => {
+            let r = make_resolver(*step);
+            SecretWalker::new(t, *step, dataset, chain, r.as_ref(), mode).walk_entry(*layer, *var)
+        }
+        SecretSource::Template { step, template } => {
+            let r = make_resolver(*step);
+            SecretWalker::new(t, *step, dataset, chain, r.as_ref(), mode).walk_root(template)
+        }
+        SecretSource::Vault { step, secret } => {
+            let Some(r) = make_resolver(*step) else {
+                return Ok(());
+            };
+            let mut walker = SecretWalker::new(t, *step, dataset, chain, Some(&r), mode);
+            let ctx = t.contexts[*step];
+            let raw = ctx.secrets.resolve(secret).map_err(|_| walker.fail_vault())?;
+            walker.walk_root(&raw)
+        }
+    }
 }
 
 fn verify_native_preparation(
@@ -3969,7 +3995,7 @@ fn verify_native_preparation(
     for (li, l) in ctx.var_layers.iter().enumerate() {
         let mut vars = Vec::with_capacity(l.vars.len());
         for (vi, e) in l.vars.iter().enumerate() {
-            if !include_secrets && (ctx.secrets.variable_secret(li, vi).is_some() || e.value == DEFERRED_SECRET_VALUE) {
+            if !include_secrets && ctx.secrets.variable_secret(li, vi).is_some() {
                 vars.push(stand_in(&e.name));
             } else {
                 vars.push(e.clone());
@@ -4215,8 +4241,9 @@ fn resolve_secret(
     match source {
         SecretSource::VariableEntry { step, layer, var } => {
             let ctx = t.contexts[*step];
-            validate_static_secret(t, source, purpose, dataset, chain, true)?;
-            real(ctx).resolve_entry(*layer, *var, "variables").map(Zeroizing::new).map_err(|_| {
+            let r = real(ctx);
+            SecretWalker::new(t, *step, dataset, chain, Some(&r), SecretWalkMode::StaticProperty { purpose }).walk_entry(*layer, *var)?;
+            r.resolve_entry(*layer, *var, "variables").map(Zeroizing::new).map_err(|_| {
                 reason(
                     None,
                     "secret_unavailable",
@@ -4226,8 +4253,9 @@ fn resolve_secret(
         }
         SecretSource::Template { step, template } => {
             let ctx = t.contexts[*step];
-            validate_static_secret(t, source, purpose, dataset, chain, true)?;
-            real(ctx).resolve(template, "credential").map(Zeroizing::new).map_err(|_| {
+            let r = real(ctx);
+            SecretWalker::new(t, *step, dataset, chain, Some(&r), SecretWalkMode::StaticProperty { purpose }).walk_root(template)?;
+            r.resolve(template, "credential").map(Zeroizing::new).map_err(|_| {
                 reason(
                     None,
                     "secret_unavailable",
@@ -4242,8 +4270,9 @@ fn resolve_secret(
             // resolved `SensitiveValue::Secret` strings as templates in the
             // request's variable scope.
             if raw.contains("{{") {
-                SecretWalker::new(t, *step, dataset, chain, true, SecretWalkMode::StaticProperty { purpose }).walk_root(&raw)?;
-                real(ctx).resolve(&raw, "credential").map(Zeroizing::new).map_err(|_| {
+                let r = real(ctx);
+                SecretWalker::new(t, *step, dataset, chain, Some(&r), SecretWalkMode::StaticProperty { purpose }).walk_root(&raw)?;
+                r.resolve(&raw, "credential").map(Zeroizing::new).map_err(|_| {
                     reason(
                         None,
                         "secret_unavailable",

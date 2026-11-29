@@ -1502,34 +1502,12 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         "expected resolved static secret property"
     );
 
-    // 2. Overwritten header secret whose template fragments would spell a
-    //    marker if an inline secret were collapsed to `""`.
-    let mut split_marker_ovw = RequestSpec::http("GET", "http://example.test/items");
-    split_marker_ovw.headers.push(KeyValue::new("Authorization", "{{outer}}"));
-    split_marker_ovw.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
-    split_marker_ovw.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
-    let (id_smo, mut c_smo) = step(split_marker_ovw);
-    c_smo.var_layers = vec![anvil_engine::vars::VarLayer {
-        label: "workspace".into(),
-        vars: vec![
-            anvil_engine::vars::VarEntry { name: "a".into(), value: "x".into(), secret: true, literal: true },
-            anvil_engine::vars::VarEntry { name: "suffix".into(), value: "!".into(), secret: false, literal: true },
-            anvil_engine::vars::VarEntry { name: "b".into(), value: "JMX000003X{{suffix}}".into(), secret: false, literal: false },
-            anvil_engine::vars::VarEntry { name: "outer".into(), value: "ANVIL{{a}}{{b}}".into(), secret: true, literal: false },
-        ],
-    }];
-    let fx_smo = Fx::new(iterations(1, 1), vec![(id_smo, c_smo, "split-marker-ovw")], None);
-    assert!(fx_smo.export(&ExportOptions::default()).is_ok(), "overwritten header secret must not collide with internal markers");
-    assert!(
-        fx_smo.export(&ExportOptions { include_secrets: true, ..ExportOptions::default() }).is_ok(),
-        "overwritten header secret export must succeed"
-    );
-
-    // 3. Secret template at the exact 8 MiB resolver output boundary (`pad` of
-    //    8 MiB - 1 byte plus a 1-byte vault secret) must not overflow during
-    //    secret-free or secret-included export.
+    // 2. Overwritten header secret in a chain whose template fragments around a
+    //    vault variable would spell the extraction marker (`index 2`) if the
+    //    vault entry were collapsed to `""`.
     struct CountingVault {
         secret: anvil_domain::secret::SecretRef,
+        var_pos: (usize, usize),
         value: &'static str,
         calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
@@ -1538,16 +1516,59 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
             Ok(())
         }
         fn variable_secret(&self, layer: usize, variable: usize) -> Option<anvil_domain::secret::SecretRef> {
-            ((layer, variable) == (0, 1)).then(|| self.secret.clone())
+            ((layer, variable) == self.var_pos).then(|| self.secret.clone())
         }
         fn resolve(&self, _reference: &anvil_domain::secret::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(zeroize::Zeroizing::new(self.value.to_string()))
         }
     }
+    let mut split_marker_s0 = RequestSpec::http("GET", "http://example.test/login");
+    split_marker_s0.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    split_marker_s0.extractions.push(Extraction {
+        variable: "tok".into(),
+        source: ExtractionSource::Header { name: "X-Next-Token".into() },
+        sensitive: false,
+    });
+    let (id_smo0, c_smo0) = step(split_marker_s0);
+    let mut split_marker_ovw = RequestSpec::http("GET", "http://example.test/items");
+    split_marker_ovw.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    split_marker_ovw.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    split_marker_ovw.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_smo, mut c_smo) = step(split_marker_ovw);
+    c_smo.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry {
+                name: "a".into(),
+                value: anvil_engine::vars::DEFERRED_SECRET_VALUE.into(),
+                secret: true,
+                literal: true,
+            },
+            anvil_engine::vars::VarEntry { name: "suffix".into(), value: "!".into(), secret: false, literal: true },
+            anvil_engine::vars::VarEntry { name: "b".into(), value: "JMX000002X{{suffix}}".into(), secret: false, literal: false },
+            anvil_engine::vars::VarEntry { name: "outer".into(), value: "ANVIL{{a}}{{b}}".into(), secret: true, literal: false },
+        ],
+    }];
+    c_smo.secrets = std::sync::Arc::new(CountingVault {
+        secret: anvil_domain::secret::SecretRef { id: anvil_domain::Id::new(), label: "ovw-vault".into() },
+        var_pos: (0, 0),
+        value: "x",
+        calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    });
+    let fx_smo = Fx::new(iterations(1, 1), vec![(id_smo0, c_smo0, "split-marker-s0"), (id_smo, c_smo, "split-marker-ovw")], None);
+    assert!(fx_smo.export(&ExportOptions::default()).is_ok(), "overwritten header secret must not collide with internal markers");
+    assert!(
+        fx_smo.export(&ExportOptions { include_secrets: true, ..ExportOptions::default() }).is_ok(),
+        "overwritten header secret export must succeed"
+    );
+
+    // 3. Non-literal secret variable at the exact 8 MiB resolver output boundary
+    //    (`pad` of 8 MiB - 1 byte plus a 1-byte vault secret) must not overflow
+    //    during secret-free or secret-included export.
     let vault_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut boundary_sec = RequestSpec::http("GET", "http://example.test/items");
-    boundary_sec.auth = AuthConfig::Bearer { token: SensitiveValue::template("{{pad}}{{inner}}"), prefix: "Bearer".into() };
+    boundary_sec.auth = AuthConfig::Bearer { token: SensitiveValue::template("{{outer}}"), prefix: "Bearer".into() };
     boundary_sec.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     let (id_bs, mut c_bs) = step(boundary_sec);
     c_bs.var_layers = vec![anvil_engine::vars::VarLayer {
@@ -1560,10 +1581,12 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
                 secret: true,
                 literal: true,
             },
+            anvil_engine::vars::VarEntry { name: "outer".into(), value: "{{pad}}{{inner}}".into(), secret: true, literal: false },
         ],
     }];
     c_bs.secrets = std::sync::Arc::new(CountingVault {
         secret: anvil_domain::secret::SecretRef { id: anvil_domain::Id::new(), label: "boundary-vault".into() },
+        var_pos: (0, 1),
         value: "x",
         calls: std::sync::Arc::clone(&vault_calls),
     });
@@ -1575,4 +1598,90 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         "8 MiB boundary secret-included export must succeed"
     );
     assert!(vault_calls.load(std::sync::atomic::Ordering::Relaxed) >= 1, "secret-included export must resolve vault");
+
+    // 4. Overwritten header backed by a secret template with an 8 MiB - 1 byte
+    //    pad followed by a 2-byte dataset cell must fail closed as `does_not_prepare`.
+    let mut ovw_ds_overflow = RequestSpec::http("GET", "http://example.test/items");
+    ovw_ds_overflow.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    ovw_ds_overflow.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    ovw_ds_overflow.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_odo, mut c_odo) = step(ovw_ds_overflow);
+    c_odo.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 1), secret: false, literal: true },
+            anvil_engine::vars::VarEntry { name: "outer".into(), value: "{{pad}}{{col}}".into(), secret: true, literal: false },
+        ],
+    }];
+    assert_eq!(
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_odo, c_odo, "ovw-ds-overflow")], Some(dataset("col\nab\n")))),
+        ["does_not_prepare"]
+    );
+
+    // 5. Validation and resolution of a non-literal vault variable share one
+    //    resolver cache so a rotating SecretResolver cannot pass static
+    //    validation and then export a different value.
+    struct RotatingVault {
+        secret: anvil_domain::secret::SecretRef,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl anvil_engine::context::SecretResolver for RotatingVault {
+        fn validate_context(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn variable_secret(&self, layer: usize, variable: usize) -> Option<anvil_domain::secret::SecretRef> {
+            ((layer, variable) == (0, 0)).then(|| self.secret.clone())
+        }
+        fn resolve(&self, _reference: &anvil_domain::secret::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // Call 0: verify_native_preparation; Call 1: resolve_secret (shared
+            // between SecretWalker validation and Resolver::resolve_entry).
+            let val = if n < 2 { "static-vault-ok" } else { "{{$uuid}}" };
+            Ok(zeroize::Zeroizing::new(val.to_string()))
+        }
+    }
+    let rot_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut rot_sec = RequestSpec::http("GET", "http://example.test/items");
+    rot_sec.auth = AuthConfig::Bearer { token: SensitiveValue::template("{{v}}"), prefix: "Bearer".into() };
+    rot_sec.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_rot, mut c_rot) = step(rot_sec);
+    c_rot.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry {
+            name: "v".into(),
+            value: anvil_engine::vars::DEFERRED_SECRET_VALUE.into(),
+            secret: true,
+            literal: false,
+        }],
+    }];
+    c_rot.secrets = std::sync::Arc::new(RotatingVault {
+        secret: anvil_domain::secret::SecretRef { id: anvil_domain::Id::new(), label: "rot-vault".into() },
+        calls: std::sync::Arc::clone(&rot_calls),
+    });
+    let out_rot = Fx::new(iterations(1, 1), vec![(id_rot, c_rot, "rot-sec")], None)
+        .export(&ExportOptions { include_secrets: true, ..ExportOptions::default() })
+        .expect("shared resolver cache must export validated static vault value");
+    assert_eq!(rot_calls.load(std::sync::atomic::Ordering::Relaxed), 2, "resolve_secret must read the vault once");
+    assert!(
+        out_rot.secrets_properties.as_deref().is_some_and(|p| p.contains("static-vault-ok")),
+        "expected validated static vault value in secrets_properties"
+    );
+
+    // 6. Unbound DEFERRED_SECRET_VALUE in an overwritten header must be refused
+    //    even during default secret-free export.
+    let mut unbound_ovw = RequestSpec::http("GET", "http://example.test/items");
+    unbound_ovw.headers.push(KeyValue::new("Authorization", "{{d}}"));
+    unbound_ovw.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    unbound_ovw.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_uo, mut c_uo) = step(unbound_ovw);
+    c_uo.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry {
+            name: "d".into(),
+            value: anvil_engine::vars::DEFERRED_SECRET_VALUE.into(),
+            secret: true,
+            literal: false,
+        }],
+    }];
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id_uo, c_uo, "unbound-ovw")], None)), ["does_not_prepare"]);
 }
