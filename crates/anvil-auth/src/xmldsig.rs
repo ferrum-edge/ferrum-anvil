@@ -167,23 +167,8 @@ impl SigningIdentity {
             return Err(invalid("the signing private key must be exactly one PEM block"));
         }
         let (label, key_der) = keys.remove(0);
-        let rsa_wanted = match label.as_str() {
-            "PRIVATE KEY" => None,
-            "RSA PRIVATE KEY" => Some(true),
-            "EC PRIVATE KEY" => Some(false),
-            "ENCRYPTED PRIVATE KEY" => {
-                return Err(invalid(
-                    "the signing private key is encrypted; give it unencrypted (kept in the vault) or as a PKCS#12 bundle with its password",
-                ));
-            }
-            _ => return Err(invalid(format!("a '{label}' PEM block is not a private key Anvil can sign with (PKCS#8, PKCS#1 or SEC1)"))),
-        };
-        // Which kind of key to read follows the certificates when the PEM
-        // label does not say.
-        let rsa = rsa_wanted.unwrap_or_else(|| certs.iter().any(|c| matches!(c.key, CertKey::Rsa { .. })));
-        let (key, public) = if rsa {
-            let parsed = if label == "RSA PRIVATE KEY" { RsaKeyPair::from_der(&key_der) } else { RsaKeyPair::from_pkcs8(&key_der) };
-            let pair = parsed.map_err(|e| match e.description_() {
+        let parse_rsa = |der: &[u8]| -> Result<(Key, Vec<u8>), AuthError> {
+            let pair = RsaKeyPair::from_der(der).map_err(|e| match e.description_() {
                 "TooSmall" => {
                     invalid(format!("the signing key is an RSA key shorter than {MIN_RSA_BITS} bits; Anvil refuses weak RSA keys"))
                 }
@@ -196,12 +181,51 @@ impl SigningIdentity {
                 )));
             }
             let public = pair.public_key().as_ref().to_vec();
-            (Key::Rsa(pair), public)
-        } else {
-            let pair = EcdsaKeyPair::from_private_key_der(&ECDSA_P256_SHA256_FIXED_SIGNING, &key_der)
+            Ok((Key::Rsa(pair), public))
+        };
+        let parse_ec = |der: &[u8]| -> Result<(Key, Vec<u8>), AuthError> {
+            let pair = EcdsaKeyPair::from_private_key_der(&ECDSA_P256_SHA256_FIXED_SIGNING, der)
                 .map_err(|_| invalid("the signing private key is not a P-256 EC key (the only curve supported) or a usable RSA key"))?;
             let public = pair.public_key().as_ref().to_vec();
-            (Key::Ec(pair), public)
+            Ok((Key::Ec(pair), public))
+        };
+        let (key, public) = match label.as_str() {
+            "RSA PRIVATE KEY" => parse_rsa(&key_der)?,
+            "EC PRIVATE KEY" => parse_ec(&key_der)?,
+            "PRIVATE KEY" => {
+                // PKCS#8 can hold either an RSA or an EC key regardless of
+                // other certificates in the chain (e.g. a P-256 leaf signed by
+                // an RSA CA). Try RSA first, preserving RSA key-size refusals,
+                // then fall back to P-256 ECDSA.
+                match RsaKeyPair::from_pkcs8(&key_der) {
+                    Ok(pair) => {
+                        if pair.public_modulus_len() * 8 < MIN_RSA_BITS {
+                            return Err(invalid(format!(
+                                "the signing key is an RSA key shorter than {MIN_RSA_BITS} bits; Anvil refuses weak RSA keys"
+                            )));
+                        }
+                        let public = pair.public_key().as_ref().to_vec();
+                        (Key::Rsa(pair), public)
+                    }
+                    Err(e) if e.description_() == "TooSmall" => {
+                        return Err(invalid(format!(
+                            "the signing key is an RSA key shorter than {MIN_RSA_BITS} bits; Anvil refuses weak RSA keys"
+                        )));
+                    }
+                    Err(e) if e.description_() == "TooLarge" => {
+                        return Err(invalid(format!(
+                            "the signing key is an RSA key longer than {MAX_RSA_BITS} bits, which is not supported"
+                        )));
+                    }
+                    Err(_) => parse_ec(&key_der)?,
+                }
+            }
+            "ENCRYPTED PRIVATE KEY" => {
+                return Err(invalid(
+                    "the signing private key is encrypted; give it unencrypted (kept in the vault) or as a PKCS#12 bundle with its password",
+                ));
+            }
+            _ => return Err(invalid(format!("a '{label}' PEM block is not a private key Anvil can sign with (PKCS#8, PKCS#1 or SEC1)"))),
         };
         drop(key_der);
         let found = certs.iter().position(|c| match &c.key {

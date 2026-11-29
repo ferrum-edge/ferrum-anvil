@@ -278,3 +278,23 @@ fn apply_registers_the_key_as_a_secret_and_records_signature_facts() {
     let again = String::from_utf8(anvil_auth::apply(&auth, &req, Timestamp::now()).unwrap().body.unwrap()).unwrap();
     assert_ne!(body, again);
 }
+
+#[test]
+fn mixed_algorithm_certificate_chain_accepts_ec_and_rsa_pkcs8_keys() {
+    let (rsa_cert, rsa_key) = rsa_identity();
+    let (ec_cert, ec_key) = ec_identity();
+    // P-256 leaf alongside an RSA CA certificate (in either order) must load
+    // the PKCS#8 EC private key and sign ECDSA-P256-SHA256.
+    for chain in [format!("{ec_cert}{rsa_cert}"), format!("{rsa_cert}{ec_cert}")] {
+        for alg in [XmlSignatureAlgorithm::Auto, XmlSignatureAlgorithm::EcdsaP256Sha256] {
+            let id = SigningIdentity::from_pem(&chain, &ec_key, alg).expect("mixed chain accepts EC key");
+            assert_eq!(id.algorithm().uri(), ECDSA_SHA256);
+            let out = String::from_utf8(sign(ENVELOPE, &id, false, Some(60), &[]).body).unwrap();
+            assert_eq!(verify(&out).unwrap(), ["Timestamp", "Body"]);
+        }
+    }
+    // RSA leaf alongside an EC CA certificate works identically.
+    let rsa_id = SigningIdentity::from_pem(&format!("{ec_cert}{rsa_cert}"), &rsa_key, XmlSignatureAlgorithm::Auto)
+        .expect("mixed chain accepts RSA key");
+    assert_eq!(rsa_id.algorithm().uri(), RSA_SHA256);
+}

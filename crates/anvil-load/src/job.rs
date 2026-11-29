@@ -193,7 +193,9 @@ fn walk_auth(a: &AuthConfig, out: &mut Vec<SecretRef>) {
             push_secret(&config.private_key_pem, out);
         }
         AuthConfig::Wsse { config } => {
-            push_secret(&config.password, out);
+            if config.username_token {
+                push_secret(&config.password, out);
+            }
             if let Some(s) = &config.saml_assertion {
                 push_secret(s, out);
             }
@@ -794,6 +796,25 @@ mod tests {
             assert_eq!(c.secrets.resolve(r).unwrap().as_str(), format!("value of {}", r.label));
         }
         assert!(c.secrets.resolve(&unselected).is_err());
+    }
+
+    #[test]
+    fn disabled_wsse_username_token_does_not_scope_dormant_password_secret() {
+        let dormant_pw = SecretRef { id: Id::new(), label: "dormant wsse password".into() };
+        let auth: AuthConfig = serde_json::from_value(serde_json::json!({
+            "type": "wsse",
+            "config": {
+                "username": "{{UNSET_USER}}",
+                "password": serde_json::to_value(SensitiveValue::Secret { secret: dormant_pw }).unwrap(),
+                "username_token": false,
+                "timestamp_ttl_secs": 300,
+            },
+        }))
+        .unwrap();
+        let mut spec = RequestSpec::http("POST", "http://127.0.0.1:9/soap");
+        spec.auth = auth;
+        let ctx = ExecutionContext::standalone(spec);
+        assert!(secret_refs(&ctx).is_empty(), "disabled UsernameToken must not collect dormant password secret");
     }
 
     /// The engine reads the datagram PROXY-protocol secret only in a UDP

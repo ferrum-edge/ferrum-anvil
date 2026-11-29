@@ -182,10 +182,15 @@ fn resolve_auth(
                     })
                 }
             };
+            let (username, password) = if config.username_token {
+                (displayed(&config.username, "auth.username", hidden)?, sens(&config.password, "auth.password")?)
+            } else {
+                (String::new(), Zeroizing::new(String::new()))
+            };
             ResolvedAuth::Wsse {
                 username_token: config.username_token,
-                username: displayed(&config.username, "auth.username", hidden)?,
-                password: sens(&config.password, "auth.password")?,
+                username,
+                password,
                 password_type: config.password_type,
                 timestamp_ttl_secs: config.timestamp_ttl_secs,
                 saml_assertion: config.saml_assertion.as_ref().map(|s| sens(s, "auth.saml_assertion")).transpose()?,

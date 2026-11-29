@@ -76,6 +76,7 @@ fn corpus() -> Vec<String> {
 </n2:pdu>"#
             .to_string(),
         r#"<r xmlns="urn:d" xmlns:p="urn:p"><e xmlns=""><f/><p:g xmlns="urn:d2"><h/></p:g></e><p:i p:a="1" b="2" xmlns:z="urn:a" z:c="3"/></r>"#.to_string(),
+        "<e><?audit a\r\nb\rc?><!-- c1\r\nc2\rc3 --></e>".to_string(),
     ];
     for ns in [SOAP11, SOAP12] {
         v.push(format!(

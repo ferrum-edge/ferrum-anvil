@@ -267,7 +267,7 @@ impl Writer<'_, '_> {
             NodeType::Text => escape_text(node.text().unwrap_or_default(), &mut self.out),
             NodeType::Comment if self.opts.with_comments => {
                 self.out.push_str("<!--");
-                self.out.push_str(node.text().unwrap_or_default());
+                push_normalized_newlines(node.text().unwrap_or_default(), &mut self.out);
                 self.out.push_str("-->");
             }
             NodeType::PI => {
@@ -276,7 +276,7 @@ impl Writer<'_, '_> {
                     self.out.push_str(pi.target);
                     if let Some(value) = pi.value.filter(|v| !v.is_empty()) {
                         self.out.push(' ');
-                        self.out.push_str(value);
+                        push_normalized_newlines(value, &mut self.out);
                     }
                     self.out.push_str("?>");
                 }
@@ -291,6 +291,15 @@ impl Writer<'_, '_> {
     }
 
     fn start_tag(&mut self, e: Node<'_, '_>) -> Result<(), C14nError> {
+        // Canonical XML 1.0 §2.1 requires an operation failure when any
+        // namespace declaration on this element or its ancestors (prefixed,
+        // default, inherited, or unused) has a non-empty relative URI.
+        for ns in e.namespaces() {
+            let uri = ns.uri();
+            if !uri.is_empty() && !is_absolute_namespace_uri(uri) {
+                return Err(C14nError(format!("relative namespace URI '{uri}' is not allowed by Canonical XML")));
+            }
+        }
         let qname = element_qname(self.input, e);
         let element_prefix = qname.split_once(':').map_or("", |(p, _)| p);
         // Prefixes the element visibly utilizes, then the inclusive ones.
@@ -363,6 +372,32 @@ fn element_qname<'i>(input: &'i str, e: Node<'_, '_>) -> &'i str {
     let tag = input.get(e.range().start + 1..).unwrap_or_default();
     let end = tag.find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>').unwrap_or(tag.len());
     &tag[..end]
+}
+
+/// Normalize XML 1.0 §2.11 line endings (`\r\n` and lone `\r` -> `\n`) for
+/// comments and processing instructions, which `roxmltree` exposes directly
+/// from the raw source slice.
+fn push_normalized_newlines(s: &str, out: &mut String) {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+/// Whether `uri` is an absolute URI per RFC 3986 (`scheme ":" ...`, where
+/// `scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`).
+fn is_absolute_namespace_uri(uri: &str) -> bool {
+    let Some((scheme, _)) = uri.split_once(':') else { return false };
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else { return false };
+    first.is_ascii_alphabetic() && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
 fn escape_text(s: &str, out: &mut String) {
@@ -468,5 +503,43 @@ mod tests {
     fn text_and_attribute_escaping() {
         let xml = "<e a='&lt;&amp;&quot;&gt;&#9;&#10;&#13;'>&lt;&amp;&gt;&#13;\"'<![CDATA[<&>]]></e>";
         assert_eq!(c14n_root(xml, &Options::default()), "<e a=\"&lt;&amp;&quot;>&#x9;&#xA;&#xD;\">&lt;&amp;&gt;&#xD;\"'&lt;&amp;&gt;</e>");
+    }
+
+    #[test]
+    fn pi_and_comment_line_endings_are_normalized() {
+        let xml = "<e><?audit a\r\nb\rc?><!-- c1\r\nc2\rc3 --></e>";
+        assert_eq!(c14n_root(xml, &Options::default()), "<e><?audit a\nb\nc?></e>");
+        assert_eq!(
+            c14n_root(xml, &Options { with_comments: true, inclusive_prefixes: vec![] }),
+            "<e><?audit a\nb\nc?><!-- c1\nc2\nc3 --></e>"
+        );
+    }
+
+    #[test]
+    fn relative_namespace_uris_are_rejected_everywhere_in_scope() {
+        for xml in [
+            r#"<m:e xmlns:m="relative"/>"#,
+            r#"<e xmlns="relative"/>"#,
+            r#"<e xmlns:unused="relative"/>"#,
+            r#"<e xmlns:m="./rel"/>"#,
+            r#"<e xmlns:m="/abs/path"/>"#,
+            r#"<e xmlns:m="//host/path"/>"#,
+            r#"<e xmlns:m="1bad:scheme"/>"#,
+        ] {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            assert!(canonicalize(doc.root_element(), &Options::default()).is_err(), "{xml}");
+        }
+        // Inherited relative namespace on an ancestor outside the canonicalized subtree.
+        let inherited = r#"<env xmlns:u="relative"><body/></env>"#;
+        let doc = roxmltree::Document::parse(inherited).unwrap();
+        let body = doc.descendants().find(|n| n.has_tag_name("body")).unwrap();
+        assert!(canonicalize(body, &Options::default()).is_err());
+
+        // Even when shadowed on a descendant, an ancestor relative namespace URI
+        // is rejected per Canonical XML 1.0 §2.1 (matching libxml2).
+        let shadowed = r#"<env xmlns:u="relative"><body xmlns:u="urn:ok"/></env>"#;
+        let doc = roxmltree::Document::parse(shadowed).unwrap();
+        let body = doc.descendants().find(|n| n.has_tag_name("body")).unwrap();
+        assert!(canonicalize(body, &Options::default()).is_err());
     }
 }
