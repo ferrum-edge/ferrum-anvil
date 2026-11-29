@@ -216,6 +216,13 @@ struct Writer<'a, 'o> {
 impl Writer<'_, '_> {
     /// Write the subtree rooted at `root` (an element) without recursion.
     fn subtree(&mut self, root: Node<'_, '_>) -> Result<(), C14nError> {
+        // Validate every ancestor element's namespace bindings once: roxmltree's
+        // `namespaces()` omits bindings shadowed by a descendant, so a relative
+        // URI declared on an ancestor outside the subtree and overridden at or
+        // below `root` would otherwise escape detection.
+        for ancestor in root.ancestors().skip(1).filter(|n| n.is_element()) {
+            check_element_namespaces(ancestor)?;
+        }
         let mut node = root;
         self.enter(node)?;
         'walk: loop {
@@ -291,15 +298,7 @@ impl Writer<'_, '_> {
     }
 
     fn start_tag(&mut self, e: Node<'_, '_>) -> Result<(), C14nError> {
-        // Canonical XML 1.0 §2.1 requires an operation failure when any
-        // namespace declaration on this element or its ancestors (prefixed,
-        // default, inherited, or unused) has a non-empty relative URI.
-        for ns in e.namespaces() {
-            let uri = ns.uri();
-            if !uri.is_empty() && !is_absolute_namespace_uri(uri) {
-                return Err(C14nError(format!("relative namespace URI '{uri}' is not allowed by Canonical XML")));
-            }
-        }
+        check_element_namespaces(e)?;
         let qname = element_qname(self.input, e);
         let element_prefix = qname.split_once(':').map_or("", |(p, _)| p);
         // Prefixes the element visibly utilizes, then the inclusive ones.
@@ -389,6 +388,18 @@ fn push_normalized_newlines(s: &str, out: &mut String) {
             out.push(c);
         }
     }
+}
+
+/// Reject any non-empty relative namespace URI declared on or in scope at `e`
+/// (Canonical XML 1.0 §2.1).
+fn check_element_namespaces(e: Node<'_, '_>) -> Result<(), C14nError> {
+    for ns in e.namespaces() {
+        let uri = ns.uri();
+        if !uri.is_empty() && !is_absolute_namespace_uri(uri) {
+            return Err(C14nError(format!("relative namespace URI '{uri}' is not allowed by Canonical XML")));
+        }
+    }
+    Ok(())
 }
 
 /// Whether `uri` is an absolute URI per RFC 3986 (`scheme ":" ...`, where
