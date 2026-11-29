@@ -1480,4 +1480,99 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         "missing jmeter.save.saveservice.timestamp_format=ms: {:?}",
         out_gd.report.jmeter_properties
     );
+
+    // Zero-marker secret walker regressions:
+    // 1. Static secret template whose literal prefix/suffix around an inline
+    //    secret would spell a marker if the secret were collapsed to `""`.
+    let mut split_marker_sec = RequestSpec::http("GET", "http://example.test/items");
+    split_marker_sec.auth = AuthConfig::Bearer { token: SensitiveValue::template("ANVIL{{inner}}JMX000000X"), prefix: "Bearer".into() };
+    split_marker_sec.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_sms, mut c_sms) = step(split_marker_sec);
+    c_sms.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry { name: "inner".into(), value: "x".into(), secret: true, literal: true }],
+    }];
+    let fx_sms = Fx::new(iterations(1, 1), vec![(id_sms, c_sms, "split-marker-sec")], None);
+    assert!(fx_sms.export(&ExportOptions::default()).is_ok(), "static secret template must not collide with internal markers");
+    let out_sms = fx_sms
+        .export(&ExportOptions { include_secrets: true, ..ExportOptions::default() })
+        .expect("secret export of split-marker template must succeed");
+    assert!(
+        out_sms.secrets_properties.as_deref().is_some_and(|p| p.contains("ANVILxJMX000000X")),
+        "expected resolved static secret property"
+    );
+
+    // 2. Overwritten header secret whose template fragments would spell a
+    //    marker if an inline secret were collapsed to `""`.
+    let mut split_marker_ovw = RequestSpec::http("GET", "http://example.test/items");
+    split_marker_ovw.headers.push(KeyValue::new("Authorization", "{{outer}}"));
+    split_marker_ovw.auth = AuthConfig::Bearer { token: SensitiveValue::template("real-token"), prefix: "Bearer".into() };
+    split_marker_ovw.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_smo, mut c_smo) = step(split_marker_ovw);
+    c_smo.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry { name: "a".into(), value: "x".into(), secret: true, literal: true },
+            anvil_engine::vars::VarEntry { name: "suffix".into(), value: "!".into(), secret: false, literal: true },
+            anvil_engine::vars::VarEntry { name: "b".into(), value: "JMX000003X{{suffix}}".into(), secret: false, literal: false },
+            anvil_engine::vars::VarEntry { name: "outer".into(), value: "ANVIL{{a}}{{b}}".into(), secret: true, literal: false },
+        ],
+    }];
+    let fx_smo = Fx::new(iterations(1, 1), vec![(id_smo, c_smo, "split-marker-ovw")], None);
+    assert!(fx_smo.export(&ExportOptions::default()).is_ok(), "overwritten header secret must not collide with internal markers");
+    assert!(
+        fx_smo.export(&ExportOptions { include_secrets: true, ..ExportOptions::default() }).is_ok(),
+        "overwritten header secret export must succeed"
+    );
+
+    // 3. Secret template at the exact 8 MiB resolver output boundary (`pad` of
+    //    8 MiB - 1 byte plus a 1-byte vault secret) must not overflow during
+    //    secret-free or secret-included export.
+    struct CountingVault {
+        secret: anvil_domain::secret::SecretRef,
+        value: &'static str,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl anvil_engine::context::SecretResolver for CountingVault {
+        fn validate_context(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn variable_secret(&self, layer: usize, variable: usize) -> Option<anvil_domain::secret::SecretRef> {
+            ((layer, variable) == (0, 1)).then(|| self.secret.clone())
+        }
+        fn resolve(&self, _reference: &anvil_domain::secret::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(zeroize::Zeroizing::new(self.value.to_string()))
+        }
+    }
+    let vault_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut boundary_sec = RequestSpec::http("GET", "http://example.test/items");
+    boundary_sec.auth = AuthConfig::Bearer { token: SensitiveValue::template("{{pad}}{{inner}}"), prefix: "Bearer".into() };
+    boundary_sec.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_bs, mut c_bs) = step(boundary_sec);
+    c_bs.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![
+            anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024 - 1), secret: false, literal: true },
+            anvil_engine::vars::VarEntry {
+                name: "inner".into(),
+                value: anvil_engine::vars::DEFERRED_SECRET_VALUE.into(),
+                secret: true,
+                literal: true,
+            },
+        ],
+    }];
+    c_bs.secrets = std::sync::Arc::new(CountingVault {
+        secret: anvil_domain::secret::SecretRef { id: anvil_domain::Id::new(), label: "boundary-vault".into() },
+        value: "x",
+        calls: std::sync::Arc::clone(&vault_calls),
+    });
+    let fx_bs = Fx::new(iterations(1, 1), vec![(id_bs, c_bs, "boundary-sec")], None);
+    assert!(fx_bs.export(&ExportOptions::default()).is_ok(), "8 MiB boundary secret-free export must succeed");
+    assert_eq!(vault_calls.load(std::sync::atomic::Ordering::Relaxed), 0, "secret-free export must not touch vault");
+    assert!(
+        fx_bs.export(&ExportOptions { include_secrets: true, ..ExportOptions::default() }).is_ok(),
+        "8 MiB boundary secret-included export must succeed"
+    );
+    assert!(vault_calls.load(std::sync::atomic::Ordering::Relaxed) >= 1, "secret-included export must resolve vault");
 }

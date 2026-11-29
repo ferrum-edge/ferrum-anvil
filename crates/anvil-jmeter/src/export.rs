@@ -240,16 +240,10 @@ enum Mark {
     Unsupported { message: String, anvil_refuses: bool, header_unsafe: bool },
 }
 
+#[derive(Default)]
 struct Markers {
-    prefix: String,
     list: Vec<Mark>,
     index: HashMap<Mark, usize>,
-}
-
-impl Default for Markers {
-    fn default() -> Self {
-        Self { prefix: MARK.to_string(), list: Vec::new(), index: HashMap::new() }
-    }
 }
 
 enum Part<'s> {
@@ -258,17 +252,6 @@ enum Part<'s> {
 }
 
 impl Markers {
-    fn avoiding(haystacks: &[String]) -> Self {
-        let mut n = 0u64;
-        loop {
-            let prefix = if n == 0 { MARK.to_string() } else { format!("{MARK}{n}Z") };
-            if haystacks.iter().all(|h| !h.contains(&prefix)) {
-                return Self { prefix, list: Vec::new(), index: HashMap::new() };
-            }
-            n += 1;
-        }
-    }
-
     fn add(&mut self, m: Mark) -> String {
         let i = match self.index.get(&m) {
             Some(i) => *i,
@@ -278,7 +261,7 @@ impl Markers {
                 self.list.len() - 1
             }
         };
-        format!("{}{i:06}X", self.prefix)
+        format!("{MARK}{i:06}X")
     }
 
     fn split<'s>(&self, s: &'s str) -> Vec<Part<'s>> {
@@ -286,10 +269,9 @@ impl Markers {
         let mut rest = s;
         let mut lit_start = 0usize;
         let base = s;
-        let pfx = self.prefix.as_str();
-        while let Some(at) = rest.find(pfx) {
+        while let Some(at) = rest.find(MARK) {
             let abs = base.len() - rest.len() + at;
-            let tail = &base[abs + pfx.len()..];
+            let tail = &base[abs + MARK.len()..];
             let digits = tail.get(..6).filter(|d| d.bytes().all(|b| b.is_ascii_digit()));
             match (digits, tail.as_bytes().get(6)) {
                 (Some(d), Some(b'X')) if d.parse::<usize>().is_ok_and(|i| i < self.list.len()) => {
@@ -297,10 +279,10 @@ impl Markers {
                         out.push(Part::Lit(&base[lit_start..abs]));
                     }
                     out.push(Part::Mark(d.parse().unwrap_or(0)));
-                    lit_start = abs + pfx.len() + 7;
+                    lit_start = abs + MARK.len() + 7;
                     rest = &base[lit_start..];
                 }
-                _ => rest = &base[abs + pfx.len()..],
+                _ => rest = &base[abs + MARK.len()..],
             }
         }
         if lit_start < base.len() {
@@ -814,24 +796,8 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     let mut template_refusals = Vec::new();
     for i in &used_secrets {
         let p = &t.secrets.props[*i];
-        match &p.source {
-            SecretSource::VariableEntry { step, layer, var } => {
-                let ctx = t.contexts[*step];
-                let entry = &ctx.var_layers[*layer].vars[*var];
-                if ctx.secrets.variable_secret(*layer, *var).is_none()
-                    && !entry.literal
-                    && entry.value.contains("{{")
-                    && let Err(r) = validate_static_secret_template(&t, *step, &entry.value, &p.purpose, dataset, chain, false)
-                {
-                    template_refusals.push(r);
-                }
-            }
-            SecretSource::Template { step, template } if template.contains("{{") => {
-                if let Err(r) = validate_static_secret_template(&t, *step, template, &p.purpose, dataset, chain, false) {
-                    template_refusals.push(r);
-                }
-            }
-            _ => {}
+        if let Err(r) = validate_static_secret(&t, &p.source, &p.purpose, dataset, chain, false) {
+            template_refusals.push(r);
         }
     }
     if !template_refusals.is_empty() {
@@ -3523,199 +3489,345 @@ fn secrets_guard(props: &[SecretProperty]) -> Node {
         .with_children(vec![check])
 }
 
-/// Probe `template` recursively through `step`'s variable layers (including
+#[derive(Clone, Copy)]
+enum SecretWalkMode<'a> {
+    /// Static JMeter property: refuses per-iteration values and dynamic helpers.
+    StaticProperty { purpose: &'a str },
+    /// Overwritten request header: allows per-iteration values and valid dynamic
+    /// helpers, while verifying `http::HeaderValue` validity and Anvil preparation.
+    OverwrittenHeader { rq_name: &'a str },
+}
+
+/// Zero-marker recursive template walker matching `anvil_engine::vars::Resolver`
+/// lookup precedence, depth, expansion-budget, and output-size rules without
+/// string markers or output assembly.
+struct SecretWalker<'a, 'ctx> {
+    t: &'a Translator<'ctx>,
+    step: usize,
+    dataset: Option<&'a anvil_load::Dataset>,
+    chain: bool,
+    expand_vault: bool,
+    mode: SecretWalkMode<'a>,
+    expansions: usize,
+    vault_cache: HashMap<(usize, usize), Zeroizing<String>>,
+}
+
+impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
+    const MAX_DEPTH: usize = 16;
+    const MAX_EXPANSIONS: usize = 16_384;
+    const MAX_OUTPUT: usize = 8 * 1024 * 1024;
+
+    fn new(
+        t: &'a Translator<'ctx>,
+        step: usize,
+        dataset: Option<&'a anvil_load::Dataset>,
+        chain: bool,
+        expand_vault: bool,
+        mode: SecretWalkMode<'a>,
+    ) -> Self {
+        Self { t, step, dataset, chain, expand_vault, mode, expansions: 0, vault_cache: HashMap::new() }
+    }
+
+    fn validate_source(
+        t: &'a Translator<'ctx>,
+        source: &SecretSource,
+        dataset: Option<&'a anvil_load::Dataset>,
+        chain: bool,
+        expand_vault: bool,
+        mode: SecretWalkMode<'a>,
+    ) -> Result<(), Reason> {
+        match source {
+            SecretSource::Literal(val) => {
+                if let SecretWalkMode::OverwrittenHeader { rq_name } = mode
+                    && http::HeaderValue::from_str(val).is_err()
+                {
+                    return Err(Self::header_prepare_err(rq_name));
+                }
+                Ok(())
+            }
+            SecretSource::VariableEntry { step, layer, var } => {
+                Self::new(t, *step, dataset, chain, expand_vault, mode).walk_entry(*layer, *var)
+            }
+            SecretSource::Template { step, template } => Self::new(t, *step, dataset, chain, expand_vault, mode).walk_root(template),
+            SecretSource::Vault { step, secret } => {
+                if !expand_vault {
+                    return Ok(());
+                }
+                let mut walker = Self::new(t, *step, dataset, chain, expand_vault, mode);
+                let ctx = t.contexts[*step];
+                let raw = ctx.secrets.resolve(secret).map_err(|_| walker.fail_vault())?;
+                walker.walk_root(&raw)
+            }
+        }
+    }
+
+    fn header_prepare_err(rq_name: &str) -> Reason {
+        reason(
+            Some(rq_name),
+            "does_not_prepare",
+            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
+        )
+    }
+
+    fn fail_prepare(&self) -> Reason {
+        match self.mode {
+            SecretWalkMode::StaticProperty { purpose } => reason(
+                None,
+                "does_not_prepare",
+                format!("{purpose}: could not resolve a secret variable; check the vault and active variables"),
+            ),
+            SecretWalkMode::OverwrittenHeader { rq_name } => Self::header_prepare_err(rq_name),
+        }
+    }
+
+    fn fail_vault(&self) -> Reason {
+        match self.mode {
+            SecretWalkMode::StaticProperty { purpose } => reason(
+                None,
+                "secret_unavailable",
+                format!("{purpose}: could not resolve a secret variable; check the vault and active variables"),
+            ),
+            SecretWalkMode::OverwrittenHeader { rq_name } => Self::header_prepare_err(rq_name),
+        }
+    }
+
+    fn bump_expansions(&mut self) -> Result<(), Reason> {
+        if self.expansions >= Self::MAX_EXPANSIONS {
+            return Err(self.fail_prepare());
+        }
+        self.expansions += 1;
+        Ok(())
+    }
+
+    fn check_header_lit(&self, s: &str) -> Result<(), Reason> {
+        if matches!(self.mode, SecretWalkMode::OverwrittenHeader { .. }) && http::HeaderValue::from_str(s).is_err() {
+            return Err(self.fail_prepare());
+        }
+        Ok(())
+    }
+
+    fn resolve_vault_var(&mut self, li: usize, vi: usize) -> Result<Zeroizing<String>, Reason> {
+        if let Some(cached) = self.vault_cache.get(&(li, vi)) {
+            return Ok(cached.clone());
+        }
+        let ctx = self.t.contexts[self.step];
+        let vref = ctx.secrets.variable_secret(li, vi).ok_or_else(|| self.fail_vault())?;
+        let resolved = ctx.secrets.resolve(&vref).map_err(|_| self.fail_vault())?;
+        self.vault_cache.insert((li, vi), resolved.clone());
+        Ok(resolved)
+    }
+
+    fn walk_root(&mut self, template: &str) -> Result<(), Reason> {
+        let mut stack = Vec::new();
+        self.walk_inner(template, &mut stack, 0).map(|_| ())
+    }
+
+    fn walk_entry(&mut self, layer: usize, var: usize) -> Result<(), Reason> {
+        let ctx = self.t.contexts[self.step];
+        let entry = &ctx.var_layers[layer].vars[var];
+        if entry.literal && matches!(self.mode, SecretWalkMode::StaticProperty { .. }) {
+            return Ok(());
+        }
+        let raw_owned: Option<Zeroizing<String>> = if ctx.secrets.variable_secret(layer, var).is_some() {
+            if !self.expand_vault {
+                return Ok(());
+            }
+            Some(self.resolve_vault_var(layer, var)?)
+        } else if entry.value == DEFERRED_SECRET_VALUE {
+            return if self.expand_vault { Err(self.fail_vault()) } else { Ok(()) };
+        } else {
+            None
+        };
+        let raw = raw_owned.as_deref().map(String::as_str).unwrap_or(&entry.value);
+        if entry.literal {
+            return self.check_header_lit(raw);
+        }
+        let mut stack = vec![entry.name.clone()];
+        self.walk_inner(raw, &mut stack, 1).map(|_| ())
+    }
+
+    fn walk_inner(&mut self, input: &str, stack: &mut Vec<String>, depth: usize) -> Result<usize, Reason> {
+        if !input.contains("{{") {
+            self.check_header_lit(input)?;
+            return Ok(input.len());
+        }
+        if depth > Self::MAX_DEPTH {
+            return Err(self.fail_prepare());
+        }
+        let ctx = self.t.contexts[self.step];
+        let mut out_len = 0usize;
+        let mut rest = input;
+        while let Some(open) = rest.find("{{") {
+            let lit = &rest[..open];
+            self.check_header_lit(lit)?;
+            out_len = out_len.saturating_add(lit.len());
+            let after = &rest[open + 2..];
+            let Some(close) = after.find("}}") else {
+                // Unterminated braces are literal text (matching Resolver::resolve_inner).
+                let tail = &rest[open..];
+                self.check_header_lit(tail)?;
+                out_len = out_len.saturating_add(tail.len());
+                rest = "";
+                break;
+            };
+            let expr = after[..close].trim();
+            rest = &after[close + 2..];
+            if let Some(dynamic) = expr.strip_prefix('$') {
+                match self.mode {
+                    SecretWalkMode::StaticProperty { purpose } => {
+                        if matches!(helper_expr(dynamic), Err((_, true, _))) {
+                            return Err(self.fail_prepare());
+                        }
+                        return Err(reason(
+                            None,
+                            "secret_mixed",
+                            format!(
+                                "{purpose} depends on a per-iteration value or dynamic helper; JMeter cannot represent it as a static property"
+                            ),
+                        ));
+                    }
+                    SecretWalkMode::OverwrittenHeader { rq_name } => match helper_expr(dynamic) {
+                        Ok(_) | Err((_, false, false)) => {}
+                        Err((msg, true, _)) => return Err(reason(Some(rq_name), "does_not_prepare", msg)),
+                        Err((_, false, true)) => {
+                            return Err(reason(
+                                Some(rq_name),
+                                "header",
+                                "an overwritten request header uses a dynamic helper whose choices include invalid HTTP header bytes; Anvil validates the header before auth replaces it",
+                            ));
+                        }
+                    },
+                }
+            } else {
+                if expr.is_empty() || stack.iter().any(|s| s == expr) {
+                    return Err(self.fail_prepare());
+                }
+                // Precedence matches `step_layers` / `anvil_load::executor::run_iteration`:
+                // 1. iteration (extracted)  2. dataset  3. load  4. ctx.var_layers (top-down)
+                let is_extracted = self.chain
+                    && self.t.contexts[..self.step]
+                        .iter()
+                        .any(|earlier| earlier.scope == ctx.scope && earlier.spec.extractions.iter().any(|ex| ex.variable == expr));
+                if is_extracted {
+                    self.bump_expansions()?;
+                    match self.mode {
+                        SecretWalkMode::StaticProperty { purpose } => {
+                            return Err(reason(
+                                None,
+                                "secret_mixed",
+                                format!(
+                                    "{purpose} depends on a per-iteration value or dynamic helper; JMeter cannot represent it as a static property"
+                                ),
+                            ));
+                        }
+                        SecretWalkMode::OverwrittenHeader { rq_name } => {
+                            return Err(reason(
+                                Some(rq_name),
+                                "header",
+                                "an overwritten request header substitutes a runtime value (such as a response extraction) whose HTTP header-value validity cannot be established at export; Anvil validates the header before auth replaces it",
+                            ));
+                        }
+                    }
+                } else if let Some(ds) = self.dataset.filter(|_| ctx.scope.is_none())
+                    && let Some(col_idx) = ds.columns.iter().rposition(|c| c == expr)
+                {
+                    self.bump_expansions()?;
+                    match self.mode {
+                        SecretWalkMode::StaticProperty { purpose } => {
+                            return Err(reason(
+                                None,
+                                "secret_mixed",
+                                format!(
+                                    "{purpose} depends on a per-iteration value or dynamic helper; JMeter cannot represent it as a static property"
+                                ),
+                            ));
+                        }
+                        SecretWalkMode::OverwrittenHeader { .. } => {
+                            if ds
+                                .rows
+                                .iter()
+                                .filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref()))
+                                .any(|cell| http::HeaderValue::from_str(cell).is_err())
+                            {
+                                return Err(self.fail_prepare());
+                            }
+                        }
+                    }
+                } else if expr == "anvil.iteration" || expr == "anvil.vu" {
+                    self.bump_expansions()?;
+                    if let SecretWalkMode::StaticProperty { purpose } = self.mode {
+                        return Err(reason(
+                            None,
+                            "secret_mixed",
+                            format!(
+                                "{purpose} depends on a per-iteration value or dynamic helper; JMeter cannot represent it as a static property"
+                            ),
+                        ));
+                    }
+                } else if let Some((li, vi, entry)) =
+                    ctx.var_layers.iter().enumerate().rev().find_map(|(li, layer)| {
+                        layer.vars.iter().enumerate().rev().find(|(_, v)| v.name == expr).map(|(vi, v)| (li, vi, v))
+                    })
+                {
+                    self.bump_expansions()?;
+                    if ctx.secrets.variable_secret(li, vi).is_some() {
+                        if self.expand_vault {
+                            let raw = self.resolve_vault_var(li, vi)?;
+                            let added = if entry.literal {
+                                self.check_header_lit(&raw)?;
+                                raw.len()
+                            } else {
+                                stack.push(expr.to_string());
+                                let res = self.walk_inner(&raw, stack, depth + 1);
+                                stack.pop();
+                                res?
+                            };
+                            out_len = out_len.saturating_add(added);
+                        }
+                    } else if entry.value == DEFERRED_SECRET_VALUE {
+                        if self.expand_vault {
+                            return Err(self.fail_vault());
+                        }
+                    } else {
+                        let added = if entry.literal {
+                            self.check_header_lit(&entry.value)?;
+                            entry.value.len()
+                        } else {
+                            stack.push(expr.to_string());
+                            let res = self.walk_inner(&entry.value, stack, depth + 1);
+                            stack.pop();
+                            res?
+                        };
+                        out_len = out_len.saturating_add(added);
+                    }
+                } else {
+                    return Err(self.fail_prepare());
+                }
+            }
+            if out_len > Self::MAX_OUTPUT {
+                return Err(self.fail_prepare());
+            }
+        }
+        self.check_header_lit(rest)?;
+        out_len = out_len.saturating_add(rest.len());
+        Ok(out_len)
+    }
+}
+
+/// Probe `source` recursively through its step's variable layers (including
 /// nested non-literal secret variables, and optionally decrypted non-literal
 /// vault values during explicit secret export) to verify it depends on no
 /// per-iteration value or dynamic helper before evaluating or exporting it as
 /// a static JMeter property.
-fn validate_static_secret_template(
+fn validate_static_secret(
     t: &Translator<'_>,
-    step: usize,
-    template: &str,
+    source: &SecretSource,
     purpose: &str,
     dataset: Option<&anvil_load::Dataset>,
     chain: bool,
     expand_vault: bool,
 ) -> Result<(), Reason> {
-    let ctx = t.contexts[step];
-    let mut avoid: Vec<String> = vec![template.to_string()];
-    for l in &ctx.var_layers {
-        for e in &l.vars {
-            avoid.push(e.value.clone());
-        }
-    }
-    let mut resolved_vault_raw: HashMap<(usize, usize), String> = HashMap::new();
-    let real_for_vault = expand_vault.then(|| Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone()));
-    loop {
-        // Also collect the helper-stripped static expansion into `avoid` so a
-        // template assembling `ANVIL` + `JMX...` from separate static parts
-        // cannot collide with `probe_markers.prefix`.
-        let mut plain_layers = Vec::with_capacity(ctx.var_layers.len() + 3);
-        for (li, l) in ctx.var_layers.iter().enumerate() {
-            let mut vars = Vec::with_capacity(l.vars.len());
-            for (vi, e) in l.vars.iter().enumerate() {
-                if let Some(raw) = resolved_vault_raw.get(&(li, vi)) {
-                    if e.literal || !raw.contains("{{") {
-                        vars.push(VarEntry { name: e.name.clone(), value: raw.clone(), secret: false, literal: true });
-                    } else {
-                        vars.push(VarEntry { name: e.name.clone(), value: replace_helpers(raw, ""), secret: false, literal: false });
-                    }
-                } else if ctx.secrets.variable_secret(li, vi).is_some() || e.value == DEFERRED_SECRET_VALUE {
-                    vars.push(VarEntry { name: e.name.clone(), value: String::new(), secret: false, literal: true });
-                } else if e.literal || !e.value.contains("{{") {
-                    vars.push(VarEntry { name: e.name.clone(), value: e.value.clone(), secret: false, literal: true });
-                } else {
-                    vars.push(VarEntry { name: e.name.clone(), value: replace_helpers(&e.value, ""), secret: false, literal: false });
-                }
-            }
-            plain_layers.push(VarLayer { label: l.label.clone(), vars });
-        }
-        let empty_var = |name: &str| VarEntry { name: name.into(), value: String::new(), secret: false, literal: true };
-        plain_layers.push(VarLayer { label: "load".into(), vars: vec![empty_var("anvil.iteration"), empty_var("anvil.vu")] });
-        if let Some(d) = dataset
-            && ctx.scope.is_none()
-        {
-            plain_layers.push(VarLayer { label: "dataset".into(), vars: d.columns.iter().map(|c| empty_var(c)).collect() });
-        }
-        if chain {
-            let mut ext_vars = Vec::new();
-            for earlier in &t.contexts[..step] {
-                if earlier.scope == ctx.scope {
-                    for ex in &earlier.spec.extractions {
-                        ext_vars.push(empty_var(&ex.variable));
-                    }
-                }
-            }
-            if !ext_vars.is_empty() {
-                plain_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
-            }
-        }
-        if let Ok(plain) = Resolver::new(plain_layers, None).resolve(&replace_helpers(template, ""), "variables") {
-            avoid.push(plain);
-        }
-
-        let mut probe_markers = Markers::avoiding(&avoid);
-        let mut probe_layers = Vec::new();
-        let mut vault_markers: Vec<(usize, usize, usize)> = Vec::new();
-        for (li, l) in ctx.var_layers.iter().enumerate() {
-            let mut vars = Vec::new();
-            for (vi, e) in l.vars.iter().enumerate() {
-                let vault_ref = ctx.secrets.variable_secret(li, vi);
-                if let Some(raw) = resolved_vault_raw.get(&(li, vi)) {
-                    if e.literal || !raw.contains("{{") {
-                        vars.push(VarEntry { name: e.name.clone(), value: String::new(), secret: false, literal: true });
-                    } else {
-                        vars.push(VarEntry {
-                            name: e.name.clone(),
-                            value: mask_helpers(raw, &mut probe_markers),
-                            secret: false,
-                            literal: false,
-                        });
-                    }
-                } else if expand_vault && vault_ref.is_some() {
-                    // Keep vault entries deferred until the dependency walk
-                    // actually reaches them, so an unused or shadowed vault entry
-                    // never aborts export of a valid template.
-                    let slot = vault_markers.len() + 1;
-                    let marker = probe_markers.add(Mark::Secret(slot));
-                    vault_markers.push((slot, li, vi));
-                    vars.push(VarEntry { name: e.name.clone(), value: marker, secret: false, literal: true });
-                } else if vault_ref.is_some() || e.value == DEFERRED_SECRET_VALUE || e.literal || !e.value.contains("{{") {
-                    vars.push(VarEntry {
-                        name: e.name.clone(),
-                        value: if e.secret || vault_ref.is_some() || e.value == DEFERRED_SECRET_VALUE {
-                            String::new()
-                        } else {
-                            e.value.clone()
-                        },
-                        secret: false,
-                        literal: true,
-                    });
-                } else {
-                    // Non-literal plain or secret variable containing `{{`: expand
-                    // recursively with dynamic helpers masked so nested dynamic or
-                    // per-iteration dependencies are always caught.
-                    vars.push(VarEntry {
-                        name: e.name.clone(),
-                        value: mask_helpers(&e.value, &mut probe_markers),
-                        secret: false,
-                        literal: false,
-                    });
-                }
-            }
-            probe_layers.push(VarLayer { label: l.label.clone(), vars });
-        }
-        let stand_in = |name: &str, value: String| VarEntry { name: name.into(), value, secret: false, literal: true };
-        let iter_mark = probe_markers.add(Mark::Var(ITERATION_VAR.into()));
-        let vu_mark = probe_markers.add(Mark::Vu);
-        probe_layers
-            .push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration", iter_mark), stand_in("anvil.vu", vu_mark)] });
-        if let Some(d) = dataset
-            && ctx.scope.is_none()
-        {
-            let vars =
-                d.columns.iter().enumerate().map(|(ci, c)| stand_in(c, probe_markers.add(Mark::Var(format!("anvil_ds_{ci}"))))).collect();
-            probe_layers.push(VarLayer { label: "dataset".into(), vars });
-        }
-        if chain {
-            let mut ext_vars = Vec::new();
-            let mut ext_idx = 0usize;
-            for earlier in &t.contexts[..step] {
-                if earlier.scope == ctx.scope {
-                    for ex in &earlier.spec.extractions {
-                        ext_vars.push(stand_in(&ex.variable, probe_markers.add(Mark::Var(format!("anvil_x_{ext_idx}")))));
-                        ext_idx += 1;
-                    }
-                }
-            }
-            if !ext_vars.is_empty() {
-                probe_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
-            }
-        }
-        let masked = mask_helpers(template, &mut probe_markers);
-        let probe = Resolver::new(probe_layers, None);
-        let expanded = match probe.resolve(&masked, "variables") {
-            Ok(expanded) => expanded,
-            Err(_) => {
-                return Err(reason(
-                    None,
-                    "does_not_prepare",
-                    format!("{purpose}: could not resolve a secret variable; check the vault and active variables"),
-                ));
-            }
-        };
-        let parts = probe_markers.split(&expanded);
-        let has_per_run = parts.iter().any(|part| matches!(part, Part::Mark(mi) if !matches!(probe_markers.list[*mi], Mark::Secret(_))));
-        if has_per_run {
-            return Err(reason(
-                None,
-                "secret_mixed",
-                format!("{purpose} depends on a per-iteration value or dynamic helper; JMeter cannot represent it as a static property"),
-            ));
-        }
-        let Some(ref r) = real_for_vault else {
-            return Ok(());
-        };
-        let mut newly_expanded = false;
-        for part in &parts {
-            if let Part::Mark(mi) = part
-                && let Mark::Secret(slot) = probe_markers.list[*mi]
-                && slot > 0
-            {
-                let (_, li, vi) = vault_markers[slot - 1];
-                if let std::collections::hash_map::Entry::Vacant(slot_entry) = resolved_vault_raw.entry((li, vi)) {
-                    let raw =
-                        r.variable_value(li, vi).map_err(|f| reason(None, "secret_unavailable", format!("{purpose}: {}", f.message)))?;
-                    avoid.push(raw.clone());
-                    slot_entry.insert(raw);
-                    newly_expanded = true;
-                }
-            }
-        }
-        if !newly_expanded {
-            return Ok(());
-        }
-    }
+    SecretWalker::validate_source(t, source, dataset, chain, expand_vault, SecretWalkMode::StaticProperty { purpose })
 }
 
 /// Validate a secret referenced only by a request header that auth later
@@ -3730,257 +3842,14 @@ fn validate_overwritten_header_secret(
     chain: bool,
     expand_vault: bool,
 ) -> Result<(), Reason> {
-    let fail = || {
-        reason(
-            Some(rq_name),
-            "does_not_prepare",
-            "Anvil cannot prepare this request, so every send would fail locally; check the URL, headers, body, and active variables",
-        )
-    };
-    let check_template = |step: usize, template: &str| -> Result<(), Reason> {
-        let ctx = t.contexts[step];
-        let mut avoid: Vec<String> = vec![template.to_string()];
-        for l in &ctx.var_layers {
-            for e in &l.vars {
-                avoid.push(e.value.clone());
-            }
-        }
-        let mut resolved_vault_raw: HashMap<(usize, usize), String> = HashMap::new();
-        let real_for_vault = expand_vault.then(|| Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone()));
-        loop {
-            let mut plain_layers = Vec::with_capacity(ctx.var_layers.len() + 3);
-            for (li, l) in ctx.var_layers.iter().enumerate() {
-                let mut vars = Vec::with_capacity(l.vars.len());
-                for (vi, e) in l.vars.iter().enumerate() {
-                    if let Some(raw) = resolved_vault_raw.get(&(li, vi)) {
-                        if e.literal || !raw.contains("{{") {
-                            vars.push(VarEntry { name: e.name.clone(), value: raw.clone(), secret: false, literal: true });
-                        } else {
-                            vars.push(VarEntry { name: e.name.clone(), value: replace_helpers(raw, ""), secret: false, literal: false });
-                        }
-                    } else if ctx.secrets.variable_secret(li, vi).is_some() || e.value == DEFERRED_SECRET_VALUE {
-                        vars.push(VarEntry { name: e.name.clone(), value: String::new(), secret: false, literal: true });
-                    } else if e.literal || !e.value.contains("{{") {
-                        vars.push(VarEntry { name: e.name.clone(), value: e.value.clone(), secret: false, literal: true });
-                    } else {
-                        vars.push(VarEntry { name: e.name.clone(), value: replace_helpers(&e.value, ""), secret: false, literal: false });
-                    }
-                }
-                plain_layers.push(VarLayer { label: l.label.clone(), vars });
-            }
-            let empty_var = |name: &str| VarEntry { name: name.into(), value: String::new(), secret: false, literal: true };
-            plain_layers.push(VarLayer { label: "load".into(), vars: vec![empty_var("anvil.iteration"), empty_var("anvil.vu")] });
-            if let Some(d) = dataset
-                && ctx.scope.is_none()
-            {
-                plain_layers.push(VarLayer { label: "dataset".into(), vars: d.columns.iter().map(|c| empty_var(c)).collect() });
-            }
-            if chain {
-                let mut ext_vars = Vec::new();
-                for earlier in &t.contexts[..step] {
-                    if earlier.scope == ctx.scope {
-                        for ex in &earlier.spec.extractions {
-                            ext_vars.push(empty_var(&ex.variable));
-                        }
-                    }
-                }
-                if !ext_vars.is_empty() {
-                    plain_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
-                }
-            }
-            if let Ok(plain) = Resolver::new(plain_layers, None).resolve(&replace_helpers(template, ""), "variables") {
-                avoid.push(plain);
-            }
-
-            let mut probe_markers = Markers::avoiding(&avoid);
-            let mut probe_layers = Vec::new();
-            let mut vault_markers: Vec<(usize, usize, usize)> = Vec::new();
-            for (li, l) in ctx.var_layers.iter().enumerate() {
-                let mut vars = Vec::new();
-                for (vi, e) in l.vars.iter().enumerate() {
-                    let vault_ref = ctx.secrets.variable_secret(li, vi);
-                    if let Some(raw) = resolved_vault_raw.get(&(li, vi)) {
-                        if e.literal || !raw.contains("{{") {
-                            if http::HeaderValue::from_str(raw).is_err() {
-                                return Err(fail());
-                            }
-                            vars.push(VarEntry { name: e.name.clone(), value: String::new(), secret: false, literal: true });
-                        } else {
-                            vars.push(VarEntry {
-                                name: e.name.clone(),
-                                value: mask_helpers(raw, &mut probe_markers),
-                                secret: false,
-                                literal: false,
-                            });
-                        }
-                    } else if expand_vault && vault_ref.is_some() {
-                        let slot = vault_markers.len() + 1;
-                        let marker = probe_markers.add(Mark::Secret(slot));
-                        vault_markers.push((slot, li, vi));
-                        vars.push(VarEntry { name: e.name.clone(), value: marker, secret: false, literal: true });
-                    } else if vault_ref.is_some() || e.value == DEFERRED_SECRET_VALUE {
-                        vars.push(VarEntry { name: e.name.clone(), value: String::new(), secret: false, literal: true });
-                    } else if e.literal || !e.value.contains("{{") {
-                        vars.push(VarEntry { name: e.name.clone(), value: e.value.clone(), secret: false, literal: true });
-                    } else {
-                        vars.push(VarEntry {
-                            name: e.name.clone(),
-                            value: mask_helpers(&e.value, &mut probe_markers),
-                            secret: false,
-                            literal: false,
-                        });
-                    }
-                }
-                probe_layers.push(VarLayer { label: l.label.clone(), vars });
-            }
-            let stand_in = |name: &str, value: String| VarEntry { name: name.into(), value, secret: false, literal: true };
-            let iter_mark = probe_markers.add(Mark::Var(ITERATION_VAR.into()));
-            let vu_mark = probe_markers.add(Mark::Vu);
-            probe_layers
-                .push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration", iter_mark), stand_in("anvil.vu", vu_mark)] });
-            if let Some(d) = dataset
-                && ctx.scope.is_none()
-            {
-                let vars = d
-                    .columns
-                    .iter()
-                    .enumerate()
-                    .map(|(ci, c)| stand_in(c, probe_markers.add(Mark::Var(format!("anvil_ds_{ci}")))))
-                    .collect();
-                probe_layers.push(VarLayer { label: "dataset".into(), vars });
-            }
-            if chain {
-                let mut ext_vars = Vec::new();
-                let mut ext_idx = 0usize;
-                for earlier in &t.contexts[..step] {
-                    if earlier.scope == ctx.scope {
-                        for ex in &earlier.spec.extractions {
-                            ext_vars.push(stand_in(&ex.variable, probe_markers.add(Mark::Var(format!("anvil_x_{ext_idx}")))));
-                            ext_idx += 1;
-                        }
-                    }
-                }
-                if !ext_vars.is_empty() {
-                    probe_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
-                }
-            }
-            let masked = mask_helpers(template, &mut probe_markers);
-            let probe = Resolver::new(probe_layers, None);
-            let expanded = probe.resolve(&masked, "variables").map_err(|_| fail())?;
-            let parts = probe_markers.split(&expanded);
-            let mut newly_expanded = false;
-            for part in &parts {
-                match part {
-                    Part::Lit(lit) => {
-                        if http::HeaderValue::from_str(lit).is_err() {
-                            return Err(fail());
-                        }
-                    }
-                    Part::Mark(mi) => match &probe_markers.list[*mi] {
-                        Mark::Vu => {}
-                        Mark::Var(var) if var == ITERATION_VAR => {}
-                        Mark::Helper(expr) if expr == "${__UUID()}" || expr.starts_with("${__time(") || expr.starts_with("${__Random(") => {
-                        }
-                        Mark::Unsupported { message, anvil_refuses: true, .. } => {
-                            return Err(reason(Some(rq_name), "does_not_prepare", message.clone()));
-                        }
-                        Mark::Unsupported { anvil_refuses: false, header_unsafe: false, .. } => {}
-                        Mark::Unsupported { header_unsafe: true, .. } => {
-                            return Err(reason(
-                                Some(rq_name),
-                                "header",
-                                "an overwritten request header uses a dynamic helper whose choices include invalid HTTP header bytes; Anvil validates the header before auth replaces it",
-                            ));
-                        }
-                        Mark::Var(var) | Mark::SensitiveVar(var) if var.starts_with("anvil_ds_") => {
-                            if let Some(col_idx) = var.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
-                                && let Some(ds) = dataset
-                                && ds
-                                    .rows
-                                    .iter()
-                                    .filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref()))
-                                    .any(|cell| http::HeaderValue::from_str(cell).is_err())
-                            {
-                                return Err(fail());
-                            }
-                        }
-                        Mark::Secret(slot) if *slot > 0 => {
-                            if let Some(ref r) = real_for_vault {
-                                let (_, li, vi) = vault_markers[*slot - 1];
-                                if let std::collections::hash_map::Entry::Vacant(slot_entry) = resolved_vault_raw.entry((li, vi)) {
-                                    let raw = r.variable_value(li, vi).map_err(|_| fail())?;
-                                    avoid.push(raw.clone());
-                                    slot_entry.insert(raw);
-                                    newly_expanded = true;
-                                }
-                            }
-                        }
-                        Mark::Secret(_) => {}
-                        _ => {
-                            return Err(reason(
-                                Some(rq_name),
-                                "header",
-                                "an overwritten request header substitutes a runtime value (such as a response extraction) whose HTTP header-value validity cannot be established at export; Anvil validates the header before auth replaces it",
-                            ));
-                        }
-                    },
-                }
-            }
-            if !newly_expanded {
-                return Ok(());
-            }
-        }
-    };
-    let prop = &t.secrets.props[idx];
-    match &prop.source {
-        SecretSource::Literal(val) => {
-            if http::HeaderValue::from_str(val).is_err() {
-                return Err(fail());
-            }
-            Ok(())
-        }
-        SecretSource::VariableEntry { step, layer, var } => {
-            let ctx = t.contexts[*step];
-            let entry = &ctx.var_layers[*layer].vars[*var];
-            if ctx.secrets.variable_secret(*layer, *var).is_some() {
-                if !expand_vault {
-                    return Ok(());
-                }
-                let r = Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone());
-                let raw = r.variable_value(*layer, *var).map_err(|_| fail())?;
-                if entry.literal || !raw.contains("{{") {
-                    if http::HeaderValue::from_str(&raw).is_err() {
-                        return Err(fail());
-                    }
-                    Ok(())
-                } else {
-                    check_template(*step, &raw)
-                }
-            } else if entry.literal || !entry.value.contains("{{") {
-                if http::HeaderValue::from_str(&entry.value).is_err() {
-                    return Err(fail());
-                }
-                Ok(())
-            } else {
-                check_template(*step, &entry.value)
-            }
-        }
-        SecretSource::Template { step, template } => check_template(*step, template),
-        SecretSource::Vault { step, secret } => {
-            if !expand_vault {
-                return Ok(());
-            }
-            let ctx = t.contexts[*step];
-            let raw = ctx.secrets.resolve(secret).map_err(|_| fail())?;
-            if raw.contains("{{") {
-                check_template(*step, &raw)
-            } else if http::HeaderValue::from_str(&raw).is_err() {
-                Err(fail())
-            } else {
-                Ok(())
-            }
-        }
-    }
+    SecretWalker::validate_source(
+        t,
+        &t.secrets.props[idx].source,
+        dataset,
+        chain,
+        expand_vault,
+        SecretWalkMode::OverwrittenHeader { rq_name },
+    )
 }
 
 fn verify_native_preparation(
@@ -4160,6 +4029,100 @@ fn path_has_httpclient4_rewrite(path: &str) -> bool {
     path.contains(['?', '#']) || path.contains("//")
 }
 
+/// Walk locally known literal text and dataset cell fragments reachable from
+/// `source` without touching the vault or using string markers.
+fn walk_offline_secret_source(
+    t: &Translator<'_>,
+    source: &SecretSource,
+    dataset: Option<&anvil_load::Dataset>,
+    visit: &mut impl FnMut(&str),
+) {
+    struct OfflineWalker<'a, F> {
+        ctx: &'a ExecutionContext,
+        dataset: Option<&'a anvil_load::Dataset>,
+        expansions: usize,
+        visit: F,
+    }
+
+    impl<F: FnMut(&str)> OfflineWalker<'_, F> {
+        fn walk_inner(&mut self, input: &str, stack: &mut Vec<String>, depth: usize) {
+            if !input.contains("{{") {
+                (self.visit)(input);
+                return;
+            }
+            if depth > SecretWalker::MAX_DEPTH {
+                return;
+            }
+            let mut rest = input;
+            while let Some(open) = rest.find("{{") {
+                (self.visit)(&rest[..open]);
+                let after = &rest[open + 2..];
+                let Some(close) = after.find("}}") else {
+                    (self.visit)(&rest[open..]);
+                    return;
+                };
+                let expr = after[..close].trim();
+                rest = &after[close + 2..];
+                if expr.starts_with('$') || expr.is_empty() || stack.iter().any(|s| s == expr) {
+                    continue;
+                }
+                if self.expansions >= SecretWalker::MAX_EXPANSIONS {
+                    return;
+                }
+                self.expansions += 1;
+                if let Some(ds) = self.dataset.filter(|_| self.ctx.scope.is_none())
+                    && let Some(col_idx) = ds.columns.iter().rposition(|c| c == expr)
+                {
+                    for cell in ds.rows.iter().filter_map(|row| row.get(col_idx).and_then(|c| c.as_deref())) {
+                        (self.visit)(cell);
+                    }
+                } else if expr == "anvil.iteration" || expr == "anvil.vu" {
+                    continue;
+                } else if let Some((li, vi, entry)) =
+                    self.ctx.var_layers.iter().enumerate().rev().find_map(|(li, layer)| {
+                        layer.vars.iter().enumerate().rev().find(|(_, v)| v.name == expr).map(|(vi, v)| (li, vi, v))
+                    })
+                {
+                    if self.ctx.secrets.variable_secret(li, vi).is_some() || entry.value == DEFERRED_SECRET_VALUE {
+                        continue;
+                    }
+                    if entry.literal {
+                        (self.visit)(&entry.value);
+                    } else {
+                        stack.push(expr.to_string());
+                        self.walk_inner(&entry.value, stack, depth + 1);
+                        stack.pop();
+                    }
+                }
+            }
+            (self.visit)(rest);
+        }
+    }
+
+    match source {
+        SecretSource::Literal(s) => visit(s),
+        SecretSource::Vault { .. } => {}
+        SecretSource::VariableEntry { step, layer, var } => {
+            let ctx = t.contexts[*step];
+            let entry = &ctx.var_layers[*layer].vars[*var];
+            if ctx.secrets.variable_secret(*layer, *var).is_some() || entry.value == DEFERRED_SECRET_VALUE {
+                return;
+            }
+            if entry.literal {
+                visit(&entry.value);
+            } else {
+                let mut stack = vec![entry.name.clone()];
+                OfflineWalker { ctx, dataset, expansions: 0, visit }.walk_inner(&entry.value, &mut stack, 1);
+            }
+        }
+        SecretSource::Template { step, template } => {
+            let ctx = t.contexts[*step];
+            let mut stack = Vec::new();
+            OfflineWalker { ctx, dataset, expansions: 0, visit }.walk_inner(template, &mut stack, 0);
+        }
+    }
+}
+
 /// Validate a secret property used in an HTTP header value without touching
 /// the vault when `include_secrets` is `false`. Recursively inspects locally
 /// known fragments and dataset references inside secret variable/template
@@ -4177,87 +4140,13 @@ fn secret_has_invalid_header_fragment(
     if include_secrets {
         return false;
     }
-    let check_resolved = |markers: &Markers, val: &str| -> bool {
-        for part in markers.split(val) {
-            match part {
-                Part::Lit(lit) => {
-                    if !is_valid_ascii_header_value(lit) {
-                        return true;
-                    }
-                }
-                Part::Mark(mi) => {
-                    if let Mark::Var(v) | Mark::SensitiveVar(v) = &markers.list[mi]
-                        && let Some(col_idx) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
-                        && let Some(ds) = dataset
-                        && ds
-                            .rows
-                            .iter()
-                            .filter_map(|row| row.get(col_idx).and_then(|cell| cell.as_deref()))
-                            .any(|cell| !is_valid_ascii_header_value(cell))
-                    {
-                        return true;
-                    }
-                }
-            }
+    let mut invalid = false;
+    walk_offline_secret_source(t, &t.secrets.props[idx].source, dataset, &mut |lit| {
+        if !invalid && !is_valid_ascii_header_value(lit) {
+            invalid = true;
         }
-        false
-    };
-    let build_offline_resolver = |ctx: &ExecutionContext, markers: &mut Markers| -> Resolver {
-        // Substitute an opaque alphanumeric marker (rather than
-        // `DEFERRED_SECRET_VALUE`, which `Resolver::variable_value` rejects
-        // without a vault) so expansion carries vault references straight
-        // through without touching the vault while still surfacing every
-        // locally known literal fragment and dataset reference.
-        let opaque_vault = markers.add(Mark::Helper("__anvil_deferred_vault__".into()));
-        let mut layers = ctx.var_layers.clone();
-        for (li, layer) in layers.iter_mut().enumerate() {
-            for (vi, entry) in layer.vars.iter_mut().enumerate() {
-                if ctx.secrets.variable_secret(li, vi).is_some() || entry.value == DEFERRED_SECRET_VALUE {
-                    entry.value = opaque_vault.clone();
-                    entry.literal = true;
-                } else if !entry.literal {
-                    entry.value = mask_helpers(&entry.value, markers);
-                }
-            }
-        }
-        if let Some(ds) = dataset {
-            layers.push(VarLayer {
-                label: "dataset".into(),
-                vars: ds
-                    .columns
-                    .iter()
-                    .enumerate()
-                    .map(|(ci, col)| VarEntry {
-                        name: col.clone(),
-                        value: markers.add(Mark::Var(format!("anvil_ds_{ci}"))),
-                        secret: false,
-                        literal: true,
-                    })
-                    .collect(),
-            });
-        }
-        Resolver::new(layers, None)
-    };
-    match &t.secrets.props[idx].source {
-        SecretSource::Literal(s) => !is_valid_ascii_header_value(s),
-        SecretSource::Vault { .. } => false,
-        SecretSource::VariableEntry { step, layer, var } => {
-            let ctx = t.contexts[*step];
-            if ctx.secrets.variable_secret(*layer, *var).is_some() {
-                return false;
-            }
-            let mut markers = Markers::default();
-            let r = build_offline_resolver(ctx, &mut markers);
-            r.resolve_entry(*layer, *var, "variables").ok().is_some_and(|val| check_resolved(&markers, &val))
-        }
-        SecretSource::Template { step, template } => {
-            let ctx = t.contexts[*step];
-            let mut markers = Markers::default();
-            let masked = mask_helpers(template, &mut markers);
-            let r = build_offline_resolver(ctx, &mut markers);
-            r.resolve(&masked, "variables").ok().is_some_and(|val| check_resolved(&markers, &val))
-        }
-    }
+    });
+    invalid
 }
 
 /// Validate a secret property used in a Basic auth username without touching
@@ -4275,81 +4164,13 @@ fn secret_basic_user_problems(
     if include_secrets {
         return (false, false);
     }
-    let check_resolved = |markers: &Markers, val: &str| -> (bool, bool) {
-        let mut has_colon = false;
-        let mut non_ascii = false;
-        for part in markers.split(val) {
-            match part {
-                Part::Lit(lit) => {
-                    has_colon |= lit.contains(':');
-                    non_ascii |= !lit.is_ascii();
-                }
-                Part::Mark(mi) => {
-                    if let Mark::Var(v) | Mark::SensitiveVar(v) = &markers.list[mi]
-                        && let Some(col_idx) = v.strip_prefix("anvil_ds_").and_then(|n| n.parse::<usize>().ok())
-                        && let Some(ds) = dataset
-                    {
-                        for cell in ds.rows.iter().filter_map(|row| row.get(col_idx).and_then(|c| c.as_deref())) {
-                            has_colon |= cell.contains(':');
-                            non_ascii |= !cell.is_ascii();
-                        }
-                    }
-                }
-            }
-        }
-        (has_colon, non_ascii)
-    };
-    let build_offline_resolver = |ctx: &ExecutionContext, markers: &mut Markers| -> Resolver {
-        let opaque_vault = markers.add(Mark::Helper("__anvil_deferred_vault__".into()));
-        let mut layers = ctx.var_layers.clone();
-        for (li, layer) in layers.iter_mut().enumerate() {
-            for (vi, entry) in layer.vars.iter_mut().enumerate() {
-                if ctx.secrets.variable_secret(li, vi).is_some() || entry.value == DEFERRED_SECRET_VALUE {
-                    entry.value = opaque_vault.clone();
-                    entry.literal = true;
-                } else if !entry.literal {
-                    entry.value = mask_helpers(&entry.value, markers);
-                }
-            }
-        }
-        if let Some(ds) = dataset {
-            layers.push(VarLayer {
-                label: "dataset".into(),
-                vars: ds
-                    .columns
-                    .iter()
-                    .enumerate()
-                    .map(|(ci, col)| VarEntry {
-                        name: col.clone(),
-                        value: markers.add(Mark::Var(format!("anvil_ds_{ci}"))),
-                        secret: false,
-                        literal: true,
-                    })
-                    .collect(),
-            });
-        }
-        Resolver::new(layers, None)
-    };
-    match &t.secrets.props[idx].source {
-        SecretSource::Literal(s) => (s.contains(':'), !s.is_ascii()),
-        SecretSource::Vault { .. } => (false, false),
-        SecretSource::VariableEntry { step, layer, var } => {
-            let ctx = t.contexts[*step];
-            if ctx.secrets.variable_secret(*layer, *var).is_some() {
-                return (false, false);
-            }
-            let mut markers = Markers::default();
-            let r = build_offline_resolver(ctx, &mut markers);
-            r.resolve_entry(*layer, *var, "variables").ok().map_or((false, false), |val| check_resolved(&markers, &val))
-        }
-        SecretSource::Template { step, template } => {
-            let ctx = t.contexts[*step];
-            let mut markers = Markers::default();
-            let masked = mask_helpers(template, &mut markers);
-            let r = build_offline_resolver(ctx, &mut markers);
-            r.resolve(&masked, "variables").ok().map_or((false, false), |val| check_resolved(&markers, &val))
-        }
-    }
+    let mut has_colon = false;
+    let mut non_ascii = false;
+    walk_offline_secret_source(t, &t.secrets.props[idx].source, dataset, &mut |lit| {
+        has_colon |= lit.contains(':');
+        non_ascii |= !lit.is_ascii();
+    });
+    (has_colon, non_ascii)
 }
 
 /// Resolve a secret source without touching the vault (used for export-time
@@ -4394,16 +4215,8 @@ fn resolve_secret(
     match source {
         SecretSource::VariableEntry { step, layer, var } => {
             let ctx = t.contexts[*step];
-            let entry = &ctx.var_layers[*layer].vars[*var];
-            let r = real(ctx);
-            if !entry.literal {
-                let raw =
-                    r.variable_value(*layer, *var).map_err(|f| reason(None, "secret_unavailable", format!("{purpose}: {}", f.message)))?;
-                if raw.contains("{{") {
-                    validate_static_secret_template(t, *step, &raw, purpose, dataset, chain, true)?;
-                }
-            }
-            r.resolve_entry(*layer, *var, "variables").map(Zeroizing::new).map_err(|_| {
+            validate_static_secret(t, source, purpose, dataset, chain, true)?;
+            real(ctx).resolve_entry(*layer, *var, "variables").map(Zeroizing::new).map_err(|_| {
                 reason(
                     None,
                     "secret_unavailable",
@@ -4413,9 +4226,7 @@ fn resolve_secret(
         }
         SecretSource::Template { step, template } => {
             let ctx = t.contexts[*step];
-            if template.contains("{{") {
-                validate_static_secret_template(t, *step, template, purpose, dataset, chain, true)?;
-            }
+            validate_static_secret(t, source, purpose, dataset, chain, true)?;
             real(ctx).resolve(template, "credential").map(Zeroizing::new).map_err(|_| {
                 reason(
                     None,
@@ -4431,7 +4242,7 @@ fn resolve_secret(
             // resolved `SensitiveValue::Secret` strings as templates in the
             // request's variable scope.
             if raw.contains("{{") {
-                validate_static_secret_template(t, *step, &raw, purpose, dataset, chain, true)?;
+                SecretWalker::new(t, *step, dataset, chain, true, SecretWalkMode::StaticProperty { purpose }).walk_root(&raw)?;
                 real(ctx).resolve(&raw, "credential").map(Zeroizing::new).map_err(|_| {
                     reason(
                         None,
