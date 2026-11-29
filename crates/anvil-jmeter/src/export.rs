@@ -840,7 +840,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     let mut template_refusals = Vec::new();
     for i in &used_secrets {
         let p = &t.secrets.props[*i];
-        if let Err(r) = validate_static_secret(&t, &p.source, &p.purpose, dataset, chain) {
+        if let Err(r) = validate_static_secret(&t, &p.source, &p.purpose, dataset, chain, !opts.include_secrets) {
             template_refusals.push(r);
         }
     }
@@ -3550,7 +3550,11 @@ fn secrets_guard(props: &[SecretProperty]) -> Node {
 #[derive(Clone, Copy)]
 enum SecretWalkMode<'a> {
     /// Static JMeter property: refuses per-iteration values and dynamic helpers.
-    StaticProperty { purpose: &'a str },
+    /// When `check_unexpanded_vault_limit` is `false` (i.e. `include_secrets`
+    /// is enabled and `resolve_secret` will immediately re-walk with the real
+    /// vault resolver), defer the exact-8 MiB unexpanded-vault refusal so an
+    /// empty vault secret can succeed.
+    StaticProperty { purpose: &'a str, check_unexpanded_vault_limit: bool },
     /// Per-send request field check: enforces exact per-row 8 MiB `MAX_OUTPUT`
     /// bounds and advances `$counter` in `prepare_http` order; when
     /// `check_header` is true (overwritten request headers), also enforces
@@ -3674,7 +3678,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
 
     fn fail_prepare(&self) -> Reason {
         match self.mode {
-            SecretWalkMode::StaticProperty { purpose } => reason(
+            SecretWalkMode::StaticProperty { purpose, .. } => reason(
                 None,
                 "does_not_prepare",
                 format!("{purpose}: could not resolve a secret variable; check the vault and active variables"),
@@ -3685,7 +3689,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
 
     fn fail_vault(&self) -> Reason {
         match self.mode {
-            SecretWalkMode::StaticProperty { purpose } => reason(
+            SecretWalkMode::StaticProperty { purpose, .. } => reason(
                 None,
                 "secret_unavailable",
                 format!("{purpose}: could not resolve a secret variable; check the vault and active variables"),
@@ -3711,7 +3715,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
 
     fn fail_vault_at_limit(&self) -> Reason {
         match self.mode {
-            SecretWalkMode::StaticProperty { purpose } => reason(
+            SecretWalkMode::StaticProperty { purpose, .. } => reason(
                 None,
                 "secret_unavailable",
                 format!(
@@ -3730,7 +3734,8 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
         if self.exceeds_limit(frame, Self::MAX_OUTPUT) {
             return Err(self.fail_prepare());
         }
-        if frame.has_unexpanded_vault && self.exceeds_limit(frame, Self::MAX_OUTPUT - 1) {
+        let check_vault_limit = !matches!(self.mode, SecretWalkMode::StaticProperty { check_unexpanded_vault_limit: false, .. });
+        if check_vault_limit && frame.has_unexpanded_vault && self.exceeds_limit(frame, Self::MAX_OUTPUT - 1) {
             return Err(self.fail_vault_at_limit());
         }
         Ok(())
@@ -3847,7 +3852,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
             rest = &after[close + 2..];
             if let Some(dynamic) = expr.strip_prefix('$') {
                 match self.mode {
-                    SecretWalkMode::StaticProperty { purpose } => {
+                    SecretWalkMode::StaticProperty { purpose, .. } => {
                         if matches!(helper_expr(dynamic), Err((_, true, _))) {
                             return Err(self.fail_prepare());
                         }
@@ -3915,7 +3920,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 if is_extracted {
                     self.bump_expansions()?;
                     match self.mode {
-                        SecretWalkMode::StaticProperty { purpose } => {
+                        SecretWalkMode::StaticProperty { purpose, .. } => {
                             return Err(reason(
                                 None,
                                 "secret_mixed",
@@ -3935,9 +3940,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                             ));
                         }
                         SecretWalkMode::RequestField { check_header: false, .. } => {
-                            if has_status {
-                                frame.add_fixed(3);
-                            }
+                            frame.add_fixed(if has_status { 3 } else { 1 });
                         }
                     }
                 } else if let Some(ds) = self.dataset.filter(|_| ctx.scope.is_none())
@@ -3945,7 +3948,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 {
                     self.bump_expansions()?;
                     match self.mode {
-                        SecretWalkMode::StaticProperty { purpose } => {
+                        SecretWalkMode::StaticProperty { purpose, .. } => {
                             return Err(reason(
                                 None,
                                 "secret_mixed",
@@ -3970,7 +3973,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 } else if expr == "anvil.iteration" || expr == "anvil.vu" {
                     self.bump_expansions()?;
                     match self.mode {
-                        SecretWalkMode::StaticProperty { purpose } => {
+                        SecretWalkMode::StaticProperty { purpose, .. } => {
                             return Err(reason(
                                 None,
                                 "secret_mixed",
@@ -4068,8 +4071,9 @@ fn validate_static_secret(
     purpose: &str,
     dataset: Option<&anvil_load::Dataset>,
     chain: bool,
+    check_unexpanded_vault_limit: bool,
 ) -> Result<(), Reason> {
-    let mode = SecretWalkMode::StaticProperty { purpose };
+    let mode = SecretWalkMode::StaticProperty { purpose, check_unexpanded_vault_limit };
     match source {
         SecretSource::Literal(_) | SecretSource::Vault { .. } => Ok(()),
         SecretSource::VariableEntry { step, layer, var } => {
@@ -4236,7 +4240,7 @@ fn verify_native_preparation(
                         if *has_status {
                             VarEntry { name: n.into(), value: "200".into(), secret: false, literal: true }
                         } else {
-                            optional_stand_in(n)
+                            stand_in(n)
                         }
                     })
                     .collect(),
@@ -4280,11 +4284,12 @@ fn verify_native_preparation(
         Ok(())
     };
     if let Err(may_be_output_cap) = run_probe(false) {
-        // If synthetic 1-byte stand-ins for columns/vaults/extractions that can
-        // be empty tripped the 8 MiB `MAX_OUTPUT` cap (even when redacted by a
-        // secret variable wrapper, which preserves `FailureKind::VariableCycle`),
-        // retry with exact minimum stand-ins and let `SecretWalker` enforce
-        // exact per-row 8 MiB limits across all active rows.
+        // If synthetic 1-byte stand-ins for dataset columns or deferred vaults
+        // that can be empty tripped the 8 MiB `MAX_OUTPUT` cap (even when
+        // redacted by a secret variable wrapper, which preserves
+        // `FailureKind::VariableCycle`), retry with exact minimum stand-ins and
+        // let `SecretWalker` enforce exact per-row 8 MiB limits across all
+        // active rows.
         if !may_be_output_cap || run_probe(true).is_err() {
             return Err(prepare_err());
         }
@@ -4479,11 +4484,12 @@ fn resolve_secret(
     chain: bool,
 ) -> Result<Zeroizing<String>, Reason> {
     let real = |ctx: &ExecutionContext| Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone());
+    let mode = SecretWalkMode::StaticProperty { purpose, check_unexpanded_vault_limit: true };
     match source {
         SecretSource::VariableEntry { step, layer, var } => {
             let ctx = t.contexts[*step];
             let r = real(ctx);
-            SecretWalker::new(t, *step, dataset, chain, Some(&r), SecretWalkMode::StaticProperty { purpose }).walk_entry(*layer, *var)?;
+            SecretWalker::new(t, *step, dataset, chain, Some(&r), mode).walk_entry(*layer, *var)?;
             r.resolve_entry(*layer, *var, "variables").map(Zeroizing::new).map_err(|_| {
                 reason(
                     None,
@@ -4495,7 +4501,7 @@ fn resolve_secret(
         SecretSource::Template { step, template } => {
             let ctx = t.contexts[*step];
             let r = real(ctx);
-            SecretWalker::new(t, *step, dataset, chain, Some(&r), SecretWalkMode::StaticProperty { purpose }).walk_root(template)?;
+            SecretWalker::new(t, *step, dataset, chain, Some(&r), mode).walk_root(template)?;
             r.resolve(template, "credential").map(Zeroizing::new).map_err(|_| {
                 reason(
                     None,
@@ -4512,7 +4518,7 @@ fn resolve_secret(
             // request's variable scope.
             if raw.contains("{{") {
                 let r = real(ctx);
-                SecretWalker::new(t, *step, dataset, chain, Some(&r), SecretWalkMode::StaticProperty { purpose }).walk_root(&raw)?;
+                SecretWalker::new(t, *step, dataset, chain, Some(&r), mode).walk_root(&raw)?;
                 r.resolve(&raw, "credential").map(Zeroizing::new).map_err(|_| {
                     reason(
                         None,
@@ -4570,24 +4576,31 @@ fn is_valid_ascii_header_value(s: &str) -> bool {
     s.is_ascii() && http::HeaderValue::from_str(s).is_ok()
 }
 
-/// Strip a literal `#fragment` (at the first `#` outside `{{...}}`) from a raw
-/// URL template. `parse_target` always discards fragments, so omitting literal
-/// fragments from the marker-substituted copy avoids 15-byte marker bloat while
-/// `verify_native_preparation` and `SecretWalker` still validate the full URL.
+/// Strip a literal `#fragment` body (everything after the first `#` outside
+/// `{{...}}`) from a raw URL template, keeping the `#` delimiter itself so
+/// `parse_target`'s leading `.trim()` still stops before any whitespace
+/// immediately preceding `#`. `parse_target` always discards fragments, so
+/// omitting the literal fragment body from the marker-substituted copy avoids
+/// 15-byte marker bloat while `verify_native_preparation` and `SecretWalker`
+/// still validate the full URL.
 fn strip_literal_url_fragment(url: &str) -> &str {
-    let bytes = url.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'#' {
-            return &url[..i];
+    while i < url.len() {
+        let rest = &url[i..];
+        match (rest.find('#'), rest.find("{{")) {
+            (Some(h), Some(o)) if o < h => {
+                let after = &rest[o + 2..];
+                if let Some(c) = after.find("}}") {
+                    i += o + 2 + c + 2;
+                } else {
+                    // Unterminated `{{`: `Resolver` treats the remainder as
+                    // literal text, so the `#` at `h` starts the fragment.
+                    return &url[..i + h + 1];
+                }
+            }
+            (Some(h), _) => return &url[..i + h + 1],
+            (None, _) => return url,
         }
-        if url[i..].starts_with("{{")
-            && let Some(close) = url[i + 2..].find("}}")
-        {
-            i += 2 + close + 2;
-            continue;
-        }
-        i += 1;
     }
     url
 }
@@ -4707,5 +4720,14 @@ mod secret_walker_tests {
             1,
             "per-row fallback must run exactly once for the frame rather than per substitution"
         );
+    }
+
+    #[test]
+    fn strip_literal_url_fragment_handles_utf8_trailing_space_and_unterminated_braces() {
+        assert_eq!(strip_literal_url_fragment("http://example.test/café#anchor"), "http://example.test/café#");
+        assert_eq!(strip_literal_url_fragment("http://example.test/café"), "http://example.test/café");
+        assert_eq!(strip_literal_url_fragment("http://example.test/items #anchor"), "http://example.test/items #");
+        assert_eq!(strip_literal_url_fragment("http://example.test/{{a#b}}#frag"), "http://example.test/{{a#b}}#");
+        assert_eq!(strip_literal_url_fragment("http://example.test/{{unterminated#frag"), "http://example.test/{{unterminated#");
     }
 }

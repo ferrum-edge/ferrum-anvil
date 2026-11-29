@@ -2128,7 +2128,9 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     );
 
     // 23b. A later Header extraction of the same variable that can miss retains
-    //      the earlier 3-digit Status value, so the 8 MiB fragment still overflows.
+    //      the earlier 3-digit Status value, so an 8 MiB fragment still
+    //      overflows both in `verify_native_preparation` and on a later dataset
+    //      row checked by `SecretWalker`.
     let mut st_mid = RequestSpec::http("GET", "http://example.test/mid");
     st_mid.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
     st_mid.extractions.push(Extraction {
@@ -2140,8 +2142,28 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
     assert_eq!(
         export_codes(&Fx::new(
             iterations(1, 1),
-            vec![(id_st0, c_st0, "st-s0b"), (id_stm, c_stm, "st-mid"), (id_st1, c_st1, "st-s1b")],
+            vec![(id_st0, c_st0.clone(), "st-s0b"), (id_stm, c_stm.clone(), "st-mid"), (id_st1, c_st1, "st-s1b")],
             None,
+        )),
+        ["does_not_prepare"]
+    );
+    let mut st_s1_walker = RequestSpec::http("GET", &format!("{url_prefix}{{{{pad}}}}{{{{col}}}}{{{{status}}}}"));
+    st_s1_walker.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_st1w, mut c_st1w) = step(st_s1_walker);
+    c_st1w.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry {
+            name: "pad".into(),
+            value: "a".repeat(8 * 1024 * 1024 - url_prefix.len() - 4),
+            secret: true,
+            literal: true,
+        }],
+    }];
+    assert_eq!(
+        export_codes(&Fx::new(
+            iterations(2, 1),
+            vec![(id_st0, c_st0, "st-s0w"), (id_stm, c_stm, "st-midw"), (id_st1w, c_st1w, "st-s1w")],
+            Some(dataset("col\n\"\"\nab\n")),
         )),
         ["does_not_prepare"]
     );
@@ -2209,6 +2231,111 @@ fn load_012_query_api_key_with_redirects_and_oversized_mix_weights_are_refused()
         let sec_res = fx_fv.export(&ExportOptions { include_secrets: true, ..ExportOptions::default() });
         if expect_secret_ok {
             assert!(sec_res.is_ok(), "exact 8 MiB URL fragment + empty vault must succeed with include_secrets");
+        } else {
+            assert_eq!(codes(&refused(sec_res)), ["does_not_prepare"]);
+        }
+    }
+
+    // 26. Non-ASCII UTF-8 URLs (with and without literal `#fragment`) must not
+    //     panic in `strip_literal_url_fragment` and must preserve percent-encoded paths.
+    for (raw_url, expected_path) in [
+        ("http://example.test/caf\u{00e9}#anchor", "/caf%C3%A9"),
+        ("http://example.test/caf\u{00e9}", "/caf%C3%A9"),
+        ("http://example.test/items #anchor", "/items%20"),
+    ] {
+        let mut r = RequestSpec::http("GET", raw_url);
+        r.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+        let (id_u, c_u) = step(r);
+        let out = Fx::new(iterations(1, 1), vec![(id_u, c_u, "utf8-space-url")], None)
+            .export(&ExportOptions::default())
+            .expect("UTF-8 / pre-fragment-space URL must export cleanly");
+        let doc = Jmx::parse(&out.jmx);
+        assert_eq!(doc.prop(doc.first("HTTPSamplerProxy"), "HTTPSampler.path"), expected_path);
+    }
+
+    // 27. A header-only response extraction appended to an exact 8 MiB URL
+    //     fragment (or reaching 8 MiB on a later active dataset row) must be
+    //     refused as `does_not_prepare` because any non-empty extracted value
+    //     exceeds `Resolver::MAX_OUTPUT`.
+    let mut hdr_s0 = RequestSpec::http("GET", "http://example.test/login");
+    hdr_s0.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    hdr_s0.extractions.push(Extraction {
+        variable: "hdr_tok".into(),
+        source: ExtractionSource::Header { name: "X-Tok".into() },
+        sensitive: false,
+    });
+    let (id_hs0, c_hs0) = step(hdr_s0);
+    let mut hdr_s1 = RequestSpec::http("GET", &format!("{url_prefix}{{{{pad}}}}{{{{hdr_tok}}}}"));
+    hdr_s1.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_hs1, mut c_hs1) = step(hdr_s1);
+    c_hs1.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry {
+            name: "pad".into(),
+            value: "a".repeat(8 * 1024 * 1024 - url_prefix.len()),
+            secret: true,
+            literal: true,
+        }],
+    }];
+    assert_eq!(
+        export_codes(&Fx::new(iterations(1, 1), vec![(id_hs0, c_hs0.clone(), "hdr-s0"), (id_hs1, c_hs1, "hdr-s1")], None)),
+        ["does_not_prepare"]
+    );
+    let mut hdr_s1_ds = RequestSpec::http("GET", &format!("{url_prefix}{{{{pad}}}}{{{{col}}}}{{{{hdr_tok}}}}"));
+    hdr_s1_ds.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+    let (id_hs1d, mut c_hs1d) = step(hdr_s1_ds);
+    c_hs1d.var_layers = vec![anvil_engine::vars::VarLayer {
+        label: "workspace".into(),
+        vars: vec![anvil_engine::vars::VarEntry {
+            name: "pad".into(),
+            value: "a".repeat(8 * 1024 * 1024 - url_prefix.len() - 1),
+            secret: true,
+            literal: true,
+        }],
+    }];
+    assert_eq!(
+        export_codes(&Fx::new(
+            iterations(2, 1),
+            vec![(id_hs0, c_hs0, "hdr-s0d"), (id_hs1d, c_hs1d, "hdr-s1d")],
+            Some(dataset("col\n\"\"\na\n")),
+        )),
+        ["does_not_prepare"]
+    );
+
+    // 28. An exact 8 MiB static secret property (`Bearer` token backed by a
+    //     non-literal secret variable `outer = "{{pad}}{{v}}"`) must refuse
+    //     with `secret_unavailable` when `include_secrets` is false, accept an
+    //     empty vault value `""` when `include_secrets` is true, and refuse a
+    //     non-empty vault value `"x"` with `does_not_prepare`.
+    for (vault_val, expect_secret_ok) in [("", true), ("x", false)] {
+        let mut static_v = RequestSpec::http("GET", "http://example.test/items");
+        static_v.auth = AuthConfig::Bearer { token: SensitiveValue::template("{{outer}}"), prefix: "Bearer".into() };
+        static_v.settings.redirects = Some(RedirectPolicy { follow: false, max: 0, forward_credentials_cross_origin: false });
+        let (id_sv, mut c_sv) = step(static_v);
+        c_sv.var_layers = vec![anvil_engine::vars::VarLayer {
+            label: "workspace".into(),
+            vars: vec![
+                anvil_engine::vars::VarEntry { name: "pad".into(), value: "a".repeat(8 * 1024 * 1024), secret: true, literal: true },
+                anvil_engine::vars::VarEntry {
+                    name: "v".into(),
+                    value: anvil_engine::vars::DEFERRED_SECRET_VALUE.into(),
+                    secret: true,
+                    literal: true,
+                },
+                anvil_engine::vars::VarEntry { name: "outer".into(), value: "{{pad}}{{v}}".into(), secret: true, literal: false },
+            ],
+        }];
+        c_sv.secrets = std::sync::Arc::new(CountingVault {
+            secret: anvil_domain::secret::SecretRef { id: anvil_domain::Id::new(), label: "static-vault".into() },
+            var_pos: (0, 1),
+            value: vault_val,
+            calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        let fx_sv = Fx::new(iterations(1, 1), vec![(id_sv, c_sv, "static-vault")], None);
+        assert_eq!(export_codes(&fx_sv), ["secret_unavailable"]);
+        let sec_res = fx_sv.export(&ExportOptions { include_secrets: true, ..ExportOptions::default() });
+        if expect_secret_ok {
+            assert!(sec_res.is_ok(), "exact 8 MiB static property + empty vault must succeed with include_secrets");
         } else {
             assert_eq!(codes(&refused(sec_res)), ["does_not_prepare"]);
         }
