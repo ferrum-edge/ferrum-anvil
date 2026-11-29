@@ -471,7 +471,7 @@ fn helper_expr(helper: &str) -> Result<String, (String, bool, bool)> {
 struct PerRun<'a> {
     dataset_columns: &'a [String],
     dataset_sensitive: &'a [String],
-    dataset_row0: Option<&'a [Option<String>]>,
+    dataset_col_max_lens: &'a [usize],
     with_dataset: bool,
     /// `(variable_name, sensitive, status_only)` for values extracted by earlier chain steps.
     extracted: Vec<(String, bool, bool)>,
@@ -647,6 +647,37 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     plan_checks(&mut t, &contexts);
 
     let dataset = input.job.dataset.as_ref();
+    let active_dataset_rows: Option<&[Vec<Option<String>>]> = dataset.and_then(|d| {
+        if d.rows.is_empty() {
+            return None;
+        }
+        let used = match &plan.workload {
+            Workload::Iterations { iterations, .. } => (*iterations).min(d.rows.len() as u64) as usize,
+            Workload::OpenArrivalRate { stages, .. } => open_total_arrivals(stages).min(d.rows.len() as u128) as usize,
+            _ => d.rows.len(),
+        };
+        Some(&d.rows[..used])
+    });
+    let (active_col_max_lens, active_col_header_ok): (Vec<usize>, Vec<bool>) = match (dataset, active_dataset_rows) {
+        (Some(d), Some(rows)) => {
+            let mut maxes = vec![0usize; d.columns.len()];
+            let mut ok = vec![true; d.columns.len()];
+            for row in rows {
+                for (ci, cell) in row.iter().enumerate() {
+                    if let Some(s) = cell.as_deref()
+                        && ci < maxes.len()
+                    {
+                        maxes[ci] = maxes[ci].max(s.len());
+                        if ok[ci] && http::HeaderValue::from_str(s).is_err() {
+                            ok[ci] = false;
+                        }
+                    }
+                }
+            }
+            (maxes, ok)
+        }
+        _ => (Vec::new(), Vec::new()),
+    };
     let chain = plan.mix.is_empty();
     let mut specs = Vec::new();
     for (pos, (id, ctx)) in steps.iter().zip(&contexts).enumerate() {
@@ -674,7 +705,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         let per_run = PerRun {
             dataset_columns: dataset.map(|d| d.columns.as_slice()).unwrap_or(&[]),
             dataset_sensitive: dataset.map(|d| d.sensitive_columns.as_slice()).unwrap_or(&[]),
-            dataset_row0: if with_dataset { dataset.and_then(|d| d.rows.first().map(Vec::as_slice)) } else { None },
+            dataset_col_max_lens: &active_col_max_lens,
             with_dataset,
             extracted,
         };
@@ -1030,37 +1061,6 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             .unwrap_or(0)
             .to_string()
             .len() as u64,
-    };
-    let active_dataset_rows: Option<&[Vec<Option<String>>]> = dataset.and_then(|d| {
-        if d.rows.is_empty() {
-            return None;
-        }
-        let used = match &plan.workload {
-            Workload::Iterations { iterations, .. } => (*iterations).min(d.rows.len() as u64) as usize,
-            Workload::OpenArrivalRate { stages, .. } => open_total_arrivals(stages).min(d.rows.len() as u128) as usize,
-            _ => d.rows.len(),
-        };
-        Some(&d.rows[..used])
-    });
-    let (active_col_max_lens, active_col_header_ok): (Vec<usize>, Vec<bool>) = match (dataset, active_dataset_rows) {
-        (Some(d), Some(rows)) => {
-            let mut maxes = vec![0usize; d.columns.len()];
-            let mut ok = vec![true; d.columns.len()];
-            for row in rows {
-                for (ci, cell) in row.iter().enumerate() {
-                    if let Some(s) = cell.as_deref()
-                        && ci < maxes.len()
-                    {
-                        maxes[ci] = maxes[ci].max(s.len());
-                        if ok[ci] && http::HeaderValue::from_str(s).is_err() {
-                            ok[ci] = false;
-                        }
-                    }
-                }
-            }
-            (maxes, ok)
-        }
-        _ => (Vec::new(), Vec::new()),
     };
     let total_iterations: Option<u64> = match &plan.workload {
         Workload::Iterations { iterations, .. } => Some(*iterations),
@@ -4124,14 +4124,9 @@ fn verify_native_preparation(
             .dataset_columns
             .iter()
             .enumerate()
-            .map(|(ci, c)| match per_run.dataset_row0 {
-                Some(row0) => VarEntry {
-                    name: c.clone(),
-                    value: row0.get(ci).and_then(|v| v.as_deref()).unwrap_or("").to_string(),
-                    secret: false,
-                    literal: true,
-                },
-                None => stand_in(c),
+            .map(|(ci, c)| {
+                let val = if per_run.dataset_col_max_lens.get(ci).copied().unwrap_or(1) == 0 { "" } else { "1" };
+                VarEntry { name: c.clone(), value: val.into(), secret: false, literal: true }
             })
             .collect();
         layers.push(VarLayer { label: "dataset".into(), vars });
