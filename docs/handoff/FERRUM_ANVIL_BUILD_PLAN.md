@@ -247,6 +247,8 @@ For HMAC, the current v2 profile uses exactly one supported digest field, binds 
 
 Use audited libraries for cryptography and XML signatures, with independent golden interoperability vectors and negative tests. Do not implement cryptographic primitives, certificate validation, XML canonicalization, or OAuth protocol rules from scratch.
 
+> **Approved exception (Exclusive XML Canonicalization, `anvil-auth::c14n`):** All cryptographic primitives (RSA-SHA256, ECDSA-P256-SHA256, SHA-256) run in audited `aws-lc-rs` and PKCS#12 decoding reuses `p12-keystore`. Because no audited pure-Rust Exclusive XML Canonicalization 1.0 crate exists and linking `libxml2`/`xmlsec1` C FFI across macOS, Windows, and Linux desktop installers is undesirable, Anvil uses an iterative, DTD-refusing `roxmltree`-based `c14n::Native` implementation (matching `ferrum-edge`'s `soap_ws_security` plugin) isolated behind the `c14n::Canonicalizer` trait so a future audited pure-Rust crate is a single-file swap. Every change is differentially verified against `libxml2` (`xmllint --exc-c14n` and `lxml`), `xmlsec1` (`.github/workflows/xmldsig-interop.yml`), and live Ferrum Edge (`AUTH-030`).
+
 ### 8.3 TLS settings and safe defaults
 
 Provide system trust, private CA bundles, PEM cert/key, encrypted keys, and PKCS#12 import where supported. Show certificate subject/issuer/SAN, validity, fingerprints, key-match status, and relevant usage errors without exposing the key. Bind client certificates to explicit host/port/protocol profiles; warn about broad wildcards.

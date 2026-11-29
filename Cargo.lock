@@ -203,6 +203,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rand",
+ "rcgen",
  "roxmltree",
  "serde",
  "serde_json",
@@ -212,6 +213,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "x509-parser",
  "zeroize",
 ]
 

@@ -48,6 +48,8 @@ async fn preview_shows_the_ws_security_body_as_sent_with_the_password_redacted()
             password_type: WssePasswordType::PasswordText,
             timestamp_ttl_secs: None,
             saml_assertion: None,
+            username_token: true,
+            signature: None,
         },
     };
     let c = ExecutionContext::standalone(s);
@@ -95,6 +97,8 @@ async fn preview_redacts_a_vault_backed_saml_assertion_and_keeps_the_soap_data()
             password_type: WssePasswordType::PasswordDigest,
             timestamp_ttl_secs: None,
             saml_assertion: Some(SensitiveValue::Secret { secret: vault.clone() }),
+            username_token: true,
+            signature: None,
         },
     };
     let mut c = ExecutionContext::standalone(s);
@@ -147,6 +151,8 @@ async fn a_password_digest_and_its_nonce_are_redacted_in_the_preview_and_the_rec
             password_type: WssePasswordType::PasswordDigest,
             timestamp_ttl_secs: Some(300),
             saml_assertion: None,
+            username_token: true,
+            signature: None,
         },
     };
     let c = ExecutionContext::standalone(s);
@@ -168,4 +174,34 @@ async fn a_password_digest_and_its_nonce_are_redacted_in_the_preview_and_the_rec
     let record = serde_json::to_string(&o.record).unwrap();
     assert!(!record.contains(digest), "the stored record holds the PasswordDigest");
     assert!(!record.contains(nonce), "the stored record holds the nonce");
+}
+
+#[tokio::test]
+async fn disabled_username_token_does_not_resolve_dormant_username_or_password() {
+    init();
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let e = Engine::new();
+    let missing_pw = SecretRef { id: Id::new(), label: "removed wsse password".into() };
+    let mut s = RequestSpec::http("POST", &f.url("/echo"));
+    s.body = Body::Soap { version: SoapVersion::Soap11, envelope: ENVELOPE.into(), action: None };
+    s.auth = AuthConfig::Wsse {
+        config: WsseConfig {
+            username: "{{UNSET_WSSE_USER}}".into(),
+            password: SensitiveValue::Secret { secret: missing_pw },
+            password_type: WssePasswordType::PasswordDigest,
+            timestamp_ttl_secs: Some(300),
+            saml_assertion: None,
+            username_token: false,
+            signature: None,
+        },
+    };
+    let c = ExecutionContext::standalone(s);
+
+    let p = e.preview(&c).unwrap();
+    assert!(!p.inferred.iter().any(|i| i.starts_with("the request would not be sent")), "{:?}", p.inferred);
+    assert!(p.body_preview.contains("<wsu:Timestamp"), "{}", p.body_preview);
+    assert!(!p.body_preview.contains("UsernameToken"), "{}", p.body_preview);
+
+    let o = e.execute(&c, EventCtx::none(), CancellationToken::new()).await;
+    assert_eq!(o.record.response.as_ref().map(|r| r.status), Some(200), "{:?}", o.record.attempts.last().and_then(|a| a.failure.as_ref()));
 }
