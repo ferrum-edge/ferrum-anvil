@@ -30,14 +30,16 @@ for dir in "$dist"/release-*/; do
     [ -f "$f.sig" ] && { echo "::error::$f already has a signature; only sign-updater signs updater files"; exit 1; }
     (cd "$here/apps/desktop" && npx tauri signer sign --app-version "$VERSION" "$f" > /dev/null)
     [ -s "$f.sig" ] || { echo "::error::tauri signer sign wrote no signature for $f"; exit 1; }
+    # Pass the manifest path in the environment (not as process.argv[1]) so
+    # importing updater-manifest.mjs never triggers its CLI entrypoint guard.
     # shellcheck disable=SC2016 # JavaScript source, not shell
-    node --input-type=module -e '
+    UPDATER_MANIFEST="$here/scripts/updater-manifest.mjs" node --input-type=module -e '
       import { readFileSync } from "node:fs";
       import { pathToFileURL } from "node:url";
-      const { checkSignedVersion, verifyUpdaterSignature } = await import(pathToFileURL(process.argv[1]).href);
-      const [file, version, pubkey] = process.argv.slice(2);
+      const { checkSignedVersion, verifyUpdaterSignature } = await import(pathToFileURL(process.env.UPDATER_MANIFEST).href);
+      const [file, version, pubkey] = process.argv.slice(1);
       checkSignedVersion(verifyUpdaterSignature(readFileSync(file), readFileSync(`${file}.sig`, "utf8").trim(), pubkey), version);
-    ' "$here/scripts/updater-manifest.mjs" "$f" "$VERSION" "$PUBKEY"
+    ' "$f" "$VERSION" "$PUBKEY"
     mkdir -p "$out/$target"
     mv "$f.sig" "$out/$target/$(basename "$f").sig"
     echo "signed $target/$(basename "$f")"

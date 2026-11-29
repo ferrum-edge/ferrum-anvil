@@ -152,6 +152,36 @@ test("a signed release missing one updater file gets no latest.json", () => {
   assert.deepEqual(platformSetProblems([...RELEASE_PLATFORMS, "linux-x86_64"]), ["latest.json lists unexpected platforms linux-x86_64"]);
 });
 
+test("sign-updater.sh verifies signatures via UPDATER_MANIFEST without triggering updater-manifest.mjs main()", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-updater-verify-"));
+  try {
+    const file = join(dir, "Ferrum-Anvil_1.2.3_amd64.AppImage");
+    writeFileSync(file, artifact);
+    writeFileSync(`${file}.sig`, signFile(key, artifact));
+    const manifestPath = fileURLToPath(new URL("../updater-manifest.mjs", import.meta.url));
+    const snippet = [
+      'import { readFileSync } from "node:fs";',
+      'import { pathToFileURL } from "node:url";',
+      'const { checkSignedVersion, verifyUpdaterSignature } = await import(pathToFileURL(process.env.UPDATER_MANIFEST).href);',
+      'const [f, version, pubkey] = process.argv.slice(1);',
+      'checkSignedVersion(verifyUpdaterSignature(readFileSync(f), readFileSync(`${f}.sig`, "utf8").trim(), pubkey), version);',
+    ].join("\n");
+    const ok = spawnSync(process.execPath, ["--input-type=module", "-e", snippet, file, "1.2.3", key.pubkey], {
+      env: { ...process.env, UPDATER_MANIFEST: manifestPath },
+      encoding: "utf8",
+    });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    const wrongVer = spawnSync(process.execPath, ["--input-type=module", "-e", snippet, file, "9.9.9", key.pubkey], {
+      env: { ...process.env, UPDATER_MANIFEST: manifestPath },
+      encoding: "utf8",
+    });
+    assert.notEqual(wrongVer.status, 0);
+    assert.match(wrongVer.stderr, /signed for version 1\.2\.3, not 9\.9\.9/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // The published latest.json shape (REL-003): anvil-v0.1.9's manifest as
 // GitHub serves it, and the owner's updater public key (minisign key
 // BFE08514FEC0E65A, also in the repository variable ANVIL_UPDATER_PUBKEY).
