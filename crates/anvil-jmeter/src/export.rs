@@ -471,6 +471,7 @@ fn helper_expr(helper: &str) -> Result<String, (String, bool, bool)> {
 struct PerRun<'a> {
     dataset_columns: &'a [String],
     dataset_sensitive: &'a [String],
+    dataset_col_min_lens: &'a [usize],
     dataset_col_max_lens: &'a [usize],
     with_dataset: bool,
     /// `(variable_name, sensitive, status_only)` for values extracted by earlier chain steps.
@@ -511,7 +512,7 @@ struct Translator<'a> {
     header_secret_checks: Vec<(String, String, &'static str, String, Option<String>)>,
     basic_user_checks: Vec<(String, String)>,
     path_secret_checks: Vec<(String, String)>,
-    overwritten_header_checks: Vec<(String, usize, Vec<usize>)>,
+    overwritten_header_indices: HashMap<usize, Vec<usize>>,
     body_size_checks: Vec<(String, Tmpl, u64, BTreeSet<String>)>,
 }
 
@@ -620,7 +621,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         header_secret_checks: Vec::new(),
         basic_user_checks: Vec::new(),
         path_secret_checks: Vec::new(),
-        overwritten_header_checks: Vec::new(),
+        overwritten_header_indices: HashMap::new(),
         body_size_checks: Vec::new(),
     };
     // Markers must be ours alone.
@@ -656,28 +657,29 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             Workload::OpenArrivalRate { stages, .. } => open_total_arrivals(stages).min(d.rows.len() as u128) as usize,
             _ => d.rows.len(),
         };
-        Some(&d.rows[..used])
+        (used > 0).then_some(&d.rows[..used])
     });
-    let (active_col_max_lens, active_col_header_ok): (Vec<usize>, Vec<bool>) = match (dataset, active_dataset_rows) {
-        (Some(d), Some(rows)) => {
-            let mut maxes = vec![0usize; d.columns.len()];
-            let mut ok = vec![true; d.columns.len()];
-            for row in rows {
-                for (ci, cell) in row.iter().enumerate() {
-                    if let Some(s) = cell.as_deref()
-                        && ci < maxes.len()
-                    {
+    let (active_col_min_lens, active_col_max_lens, active_col_header_ok): (Vec<usize>, Vec<usize>, Vec<bool>) =
+        match (dataset, active_dataset_rows) {
+            (Some(d), Some(rows)) => {
+                let n_cols = d.columns.len();
+                let mut mins = vec![usize::MAX; n_cols];
+                let mut maxes = vec![0usize; n_cols];
+                let mut ok = vec![true; n_cols];
+                for row in rows {
+                    for ci in 0..n_cols {
+                        let s = row.get(ci).and_then(|c| c.as_deref()).unwrap_or("");
+                        mins[ci] = mins[ci].min(s.len());
                         maxes[ci] = maxes[ci].max(s.len());
                         if ok[ci] && http::HeaderValue::from_str(s).is_err() {
                             ok[ci] = false;
                         }
                     }
                 }
+                (mins, maxes, ok)
             }
-            (maxes, ok)
-        }
-        _ => (Vec::new(), Vec::new()),
-    };
+            _ => (Vec::new(), Vec::new(), Vec::new()),
+        };
     let chain = plan.mix.is_empty();
     let mut specs = Vec::new();
     for (pos, (id, ctx)) in steps.iter().zip(&contexts).enumerate() {
@@ -705,6 +707,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         let per_run = PerRun {
             dataset_columns: dataset.map(|d| d.columns.as_slice()).unwrap_or(&[]),
             dataset_sensitive: dataset.map(|d| d.sensitive_columns.as_slice()).unwrap_or(&[]),
+            dataset_col_min_lens: &active_col_min_lens,
             dataset_col_max_lens: &active_col_max_lens,
             with_dataset,
             extracted,
@@ -1067,14 +1070,13 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
         Workload::OpenArrivalRate { stages, .. } => u64::try_from(open_total_arrivals(stages)).ok(),
         _ => None,
     };
-    for (rq_name, step, ovw_indices) in &t.overwritten_header_checks {
-        let Some(&last_ovw) = ovw_indices.last() else {
-            continue;
-        };
-        let ctx = t.contexts[*step];
+    for (step, (id, ctx)) in steps.iter().zip(&contexts).enumerate() {
+        let rq_name = name_of(input, Some(id)).unwrap_or_else(|| id.to_string());
+        let ovw_indices = t.overwritten_header_indices.get(&step).map(Vec::as_slice).unwrap_or(&[]);
         let resolver = opts.include_secrets.then(|| Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone()));
-        let ovw_mode = SecretWalkMode::OverwrittenHeader {
-            rq_name,
+        let field_mode = SecretWalkMode::RequestField {
+            rq_name: &rq_name,
+            check_header: false,
             active_rows: active_dataset_rows,
             col_max_lens: &active_col_max_lens,
             col_header_ok: &active_col_header_ok,
@@ -1082,34 +1084,53 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             max_iter_digits: max_iter_digits as usize,
             max_vu_digits: max_vu_digits as usize,
         };
-        // Walk preceding fields in `prepare_http` order (`method`, `url` including
-        // `#fragment`, enabled `params`, and `headers[0..=last_ovw]`) so `$counter`
-        // carries the exact per-send sequence number into every overwritten header.
-        let mut walker = SecretWalker::new(&t, *step, dataset, chain, resolver.as_ref(), SecretWalkMode::CountCounters);
-        let _ = walker.walk_root(ctx.spec.method.trim());
-        let _ = walker.walk_root(&ctx.spec.url);
+        let ovw_mode = SecretWalkMode::RequestField {
+            rq_name: &rq_name,
+            check_header: true,
+            active_rows: active_dataset_rows,
+            col_max_lens: &active_col_max_lens,
+            col_header_ok: &active_col_header_ok,
+            total_iterations,
+            max_iter_digits: max_iter_digits as usize,
+            max_vu_digits: max_vu_digits as usize,
+        };
+        // Walk every request field in exact `prepare_http` order (`method`, `url`
+        // including `#fragment`, enabled `params`, enabled `headers`, and `body`)
+        // so `$counter` carries accurately across fields and exact per-row 8 MiB
+        // `MAX_OUTPUT` bounds are enforced on every field (including URL fragments
+        // and overwritten headers).
+        let mut walker = SecretWalker::new(&t, step, dataset, chain, resolver.as_ref(), field_mode);
+        let mut check = |mode, raw: &str| {
+            walker.mode = mode;
+            if let Err(r) = walker.walk_root(raw) {
+                post_reasons.push(r);
+            }
+        };
+        check(field_mode, ctx.spec.method.trim());
+        check(field_mode, &ctx.spec.url);
         for p in ctx.spec.params.iter().filter(|p| p.enabled) {
-            let _ = walker.walk_root(&p.name);
-            let _ = walker.walk_root(&p.value);
+            check(field_mode, &p.name);
+            check(field_mode, &p.value);
         }
         for (hi, h) in ctx.spec.headers.iter().enumerate() {
-            if hi > last_ovw {
-                break;
-            }
             if !h.enabled {
                 continue;
             }
-            walker.mode = SecretWalkMode::CountCounters;
-            let _ = walker.walk_root(h.name.trim());
-            if ovw_indices.contains(&hi) {
-                walker.mode = ovw_mode;
-                if let Err(r) = walker.walk_root(&h.value) {
-                    post_reasons.push(r);
-                }
-            } else {
-                walker.mode = SecretWalkMode::CountCounters;
-                let _ = walker.walk_root(&h.value);
+            check(field_mode, h.name.trim());
+            let mode = if ovw_indices.contains(&hi) { ovw_mode } else { field_mode };
+            check(mode, &h.value);
+        }
+        match &ctx.spec.body {
+            Body::Raw { text, .. } | Body::Json { text } | Body::Xml { text } => {
+                check(field_mode, text);
             }
+            Body::FormUrlEncoded { fields } => {
+                for f in fields.iter().filter(|f| f.enabled) {
+                    check(field_mode, &f.name);
+                    check(field_mode, &f.value);
+                }
+            }
+            _ => {}
         }
     }
     for (rq_name, marked_user) in &t.basic_user_checks {
@@ -2686,7 +2707,7 @@ fn translate_step(
             }
         }
         if !ovw_indices.is_empty() {
-            t.overwritten_header_checks.push((name.to_string(), pos, ovw_indices));
+            t.overwritten_header_indices.insert(pos, ovw_indices);
         }
     }
 
@@ -3513,10 +3534,13 @@ fn secrets_guard(props: &[SecretProperty]) -> Node {
 enum SecretWalkMode<'a> {
     /// Static JMeter property: refuses per-iteration values and dynamic helpers.
     StaticProperty { purpose: &'a str },
-    /// Overwritten request header: allows per-iteration values and valid dynamic
-    /// helpers, while verifying `http::HeaderValue` validity and Anvil preparation.
-    OverwrittenHeader {
+    /// Per-send request field check: enforces exact per-row 8 MiB `MAX_OUTPUT`
+    /// bounds and advances `$counter` in `prepare_http` order; when
+    /// `check_header` is true (overwritten request headers), also enforces
+    /// `http::HeaderValue` validity and refuses unverifiable runtime values.
+    RequestField {
         rq_name: &'a str,
+        check_header: bool,
         active_rows: Option<&'a [Vec<Option<String>>]>,
         col_max_lens: &'a [usize],
         col_header_ok: &'a [bool],
@@ -3524,10 +3548,6 @@ enum SecretWalkMode<'a> {
         max_iter_digits: usize,
         max_vu_digits: usize,
     },
-    /// Advance `SecretWalker::counter` across fields prepared before an
-    /// overwritten header (`method`, `url` including `#fragment`, `params`,
-    /// earlier headers) without imposing header-value or output-size checks.
-    CountCounters,
 }
 
 #[derive(Default)]
@@ -3638,8 +3658,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 "does_not_prepare",
                 format!("{purpose}: could not resolve a secret variable; check the vault and active variables"),
             ),
-            SecretWalkMode::OverwrittenHeader { rq_name, .. } => Self::header_prepare_err(rq_name),
-            SecretWalkMode::CountCounters => reason(None, "does_not_prepare", ""),
+            SecretWalkMode::RequestField { rq_name, .. } => Self::header_prepare_err(rq_name),
         }
     }
 
@@ -3650,8 +3669,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                 "secret_unavailable",
                 format!("{purpose}: could not resolve a secret variable; check the vault and active variables"),
             ),
-            SecretWalkMode::OverwrittenHeader { rq_name, .. } => Self::header_prepare_err(rq_name),
-            SecretWalkMode::CountCounters => reason(None, "does_not_prepare", ""),
+            SecretWalkMode::RequestField { rq_name, .. } => Self::header_prepare_err(rq_name),
         }
     }
 
@@ -3664,23 +3682,20 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
     }
 
     fn check_header_lit(&self, s: &str) -> Result<(), Reason> {
-        if matches!(self.mode, SecretWalkMode::OverwrittenHeader { .. }) && http::HeaderValue::from_str(s).is_err() {
+        if matches!(self.mode, SecretWalkMode::RequestField { check_header: true, .. }) && http::HeaderValue::from_str(s).is_err() {
             return Err(self.fail_prepare());
         }
         Ok(())
     }
 
     fn exceeds_max_output(&self, frame: &FrameSize) -> bool {
-        if matches!(self.mode, SecretWalkMode::CountCounters) {
-            return false;
-        }
         if frame.fixed > Self::MAX_OUTPUT {
             return true;
         }
         if frame.ds_cols.is_empty() && frame.iter_refs == 0 {
             return false;
         }
-        let SecretWalkMode::OverwrittenHeader { active_rows, col_max_lens, total_iterations, max_iter_digits, .. } = self.mode else {
+        let SecretWalkMode::RequestField { active_rows, col_max_lens, total_iterations, max_iter_digits, .. } = self.mode else {
             return false;
         };
         let max_upper =
@@ -3792,7 +3807,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                             ),
                         ));
                     }
-                    SecretWalkMode::OverwrittenHeader { rq_name, .. } => match helper_expr(dynamic) {
+                    SecretWalkMode::RequestField { rq_name, check_header, .. } => match helper_expr(dynamic) {
                         Ok(_) | Err((_, false, false)) => {
                             let w = if dynamic.split_whitespace().next() == Some("counter") && self.saw_unexpanded_nonliteral_vault {
                                 // A preceding non-literal vault entry was not expanded, so
@@ -3805,21 +3820,20 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                         }
                         Err((msg, true, _)) => return Err(reason(Some(rq_name), "does_not_prepare", msg)),
                         Err((_, false, true)) => {
-                            if self.exceeds_max_output(&frame) {
-                                return Err(self.fail_prepare());
+                            if check_header {
+                                if self.exceeds_max_output(&frame) {
+                                    return Err(self.fail_prepare());
+                                }
+                                return Err(reason(
+                                    Some(rq_name),
+                                    "header",
+                                    "an overwritten request header uses a dynamic helper whose choices include invalid HTTP header bytes; Anvil validates the header before auth replaces it",
+                                ));
                             }
-                            return Err(reason(
-                                Some(rq_name),
-                                "header",
-                                "an overwritten request header uses a dynamic helper whose choices include invalid HTTP header bytes; Anvil validates the header before auth replaces it",
-                            ));
+                            let w = helper_max_len(dynamic, &mut self.counter);
+                            frame.add_fixed(w);
                         }
                     },
-                    SecretWalkMode::CountCounters => {
-                        if dynamic.split_whitespace().next() == Some("counter") {
-                            self.counter = self.counter.saturating_add(1);
-                        }
-                    }
                 }
             } else {
                 if expr.is_empty() || stack.iter().any(|s| s == expr) {
@@ -3843,7 +3857,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 ),
                             ));
                         }
-                        SecretWalkMode::OverwrittenHeader { rq_name, .. } => {
+                        SecretWalkMode::RequestField { rq_name, check_header: true, .. } => {
                             if self.exceeds_max_output(&frame) {
                                 return Err(self.fail_prepare());
                             }
@@ -3853,7 +3867,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 "an overwritten request header substitutes a runtime value (such as a response extraction) whose HTTP header-value validity cannot be established at export; Anvil validates the header before auth replaces it",
                             ));
                         }
-                        SecretWalkMode::CountCounters => {}
+                        SecretWalkMode::RequestField { check_header: false, .. } => {}
                     }
                 } else if let Some(ds) = self.dataset.filter(|_| ctx.scope.is_none())
                     && let Some(col_idx) = ds.columns.iter().rposition(|c| c == expr)
@@ -3869,8 +3883,8 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 ),
                             ));
                         }
-                        SecretWalkMode::OverwrittenHeader { rq_name, col_max_lens, col_header_ok, .. } => {
-                            if !col_header_ok.get(col_idx).copied().unwrap_or(true) {
+                        SecretWalkMode::RequestField { rq_name, check_header, col_max_lens, col_header_ok, .. } => {
+                            if check_header && !col_header_ok.get(col_idx).copied().unwrap_or(true) {
                                 return Err(reason(
                                     Some(rq_name),
                                     "does_not_prepare",
@@ -3881,7 +3895,6 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 frame.add_ds_col(col_idx);
                             }
                         }
-                        SecretWalkMode::CountCounters => {}
                     }
                 } else if expr == "anvil.iteration" || expr == "anvil.vu" {
                     self.bump_expansions()?;
@@ -3895,14 +3908,13 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                                 ),
                             ));
                         }
-                        SecretWalkMode::OverwrittenHeader { max_vu_digits, .. } => {
+                        SecretWalkMode::RequestField { max_vu_digits, .. } => {
                             if expr == "anvil.iteration" {
                                 frame.add_iter_ref();
                             } else {
                                 frame.add_fixed(max_vu_digits);
                             }
                         }
-                        SecretWalkMode::CountCounters => {}
                     }
                 } else if let Some((li, vi, entry)) =
                     ctx.var_layers.iter().enumerate().rev().find_map(|(li, layer)| {
@@ -3956,7 +3968,7 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
                     return Err(self.fail_prepare());
                 }
             }
-            if !matches!(self.mode, SecretWalkMode::CountCounters) && frame.fixed > Self::MAX_OUTPUT {
+            if frame.fixed > Self::MAX_OUTPUT {
                 return Err(self.fail_prepare());
             }
         }
@@ -4106,71 +4118,92 @@ fn verify_native_preparation(
         _ => {}
     }
 
-    let mut layers = Vec::with_capacity(ctx.var_layers.len() + 3);
-    for (li, l) in ctx.var_layers.iter().enumerate() {
-        let mut vars = Vec::with_capacity(l.vars.len());
-        for (vi, e) in l.vars.iter().enumerate() {
-            if !include_secrets && ctx.secrets.variable_secret(li, vi).is_some() {
-                vars.push(stand_in(&e.name));
-            } else {
-                vars.push(e.clone());
-            }
-        }
-        layers.push(VarLayer { label: l.label.clone(), vars });
-    }
-    layers.push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration"), stand_in("anvil.vu")] });
-    if per_run.with_dataset {
-        let vars = per_run
-            .dataset_columns
-            .iter()
-            .enumerate()
-            .map(|(ci, c)| {
-                let val = if per_run.dataset_col_max_lens.get(ci).copied().unwrap_or(1) == 0 { "" } else { "1" };
-                VarEntry { name: c.clone(), value: val.into(), secret: false, literal: true }
-            })
-            .collect();
-        layers.push(VarLayer { label: "dataset".into(), vars });
-    }
-    if !per_run.extracted.is_empty() {
-        layers.push(VarLayer {
-            label: "iteration (extracted)".into(),
-            vars: per_run.extracted.iter().map(|(n, _, _)| stand_in(n)).collect(),
-        });
-    }
-    let resolver =
-        if include_secrets { Resolver::new(layers, Some(0)).with_secrets(ctx.secrets.clone()) } else { Resolver::new(layers, Some(0)) };
-    let mut budget_settings = settings.clone();
-    budget_settings.limits.max_request_body_bytes = u64::MAX;
-    anvil_engine::prepare::prepare_http(&ctx.spec, &resolver, &*ctx.attachments, &budget_settings, true, schemes)
-        .map_err(|_| prepare_err())?;
-    let resolve_sensitive = |val: &SensitiveValue, field: &str| -> Result<(), (&'static str, String)> {
-        match val {
-            SensitiveValue::Template { value } => {
-                resolver.resolve(value, field).map_err(|_| prepare_err())?;
-            }
-            SensitiveValue::Secret { secret } => {
-                if !include_secrets {
-                    return Ok(());
+    let is_var_cycle = |f: anvil_domain::execution::TransportFailure| f.kind == anvil_domain::execution::FailureKind::VariableCycle;
+    let run_probe = |use_min_stand_in: bool| -> Result<(), bool> {
+        let mut layers = Vec::with_capacity(ctx.var_layers.len() + 3);
+        let optional_val = if use_min_stand_in { "" } else { "1" };
+        let optional_stand_in = |name: &str| VarEntry { name: name.into(), value: optional_val.into(), secret: false, literal: true };
+        for (li, l) in ctx.var_layers.iter().enumerate() {
+            let mut vars = Vec::with_capacity(l.vars.len());
+            for (vi, e) in l.vars.iter().enumerate() {
+                if !include_secrets && ctx.secrets.variable_secret(li, vi).is_some() {
+                    vars.push(optional_stand_in(&e.name));
+                } else {
+                    vars.push(e.clone());
                 }
-                let raw = ctx.secrets.resolve(secret).map_err(|_| prepare_err())?;
-                resolver.resolve(&raw, field).map_err(|_| prepare_err())?;
             }
+            layers.push(VarLayer { label: l.label.clone(), vars });
+        }
+        layers.push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration"), stand_in("anvil.vu")] });
+        if per_run.with_dataset {
+            let vars = per_run
+                .dataset_columns
+                .iter()
+                .enumerate()
+                .map(|(ci, c)| {
+                    let is_empty = if use_min_stand_in {
+                        per_run.dataset_col_min_lens.get(ci).copied().unwrap_or(1) == 0
+                    } else {
+                        per_run.dataset_col_max_lens.get(ci).copied().unwrap_or(1) == 0
+                    };
+                    let val = if is_empty { "" } else { "1" };
+                    VarEntry { name: c.clone(), value: val.into(), secret: false, literal: true }
+                })
+                .collect();
+            layers.push(VarLayer { label: "dataset".into(), vars });
+        }
+        if !per_run.extracted.is_empty() {
+            layers.push(VarLayer {
+                label: "iteration (extracted)".into(),
+                vars: per_run.extracted.iter().map(|(n, _, _)| optional_stand_in(n)).collect(),
+            });
+        }
+        let resolver =
+            if include_secrets { Resolver::new(layers, Some(0)).with_secrets(ctx.secrets.clone()) } else { Resolver::new(layers, Some(0)) };
+        let mut budget_settings = settings.clone();
+        budget_settings.limits.max_request_body_bytes = u64::MAX;
+        anvil_engine::prepare::prepare_http(&ctx.spec, &resolver, &*ctx.attachments, &budget_settings, true, schemes)
+            .map_err(is_var_cycle)?;
+        let resolve_sensitive = |val: &SensitiveValue, field: &str| -> Result<(), bool> {
+            match val {
+                SensitiveValue::Template { value } => {
+                    resolver.resolve(value, field).map_err(is_var_cycle)?;
+                }
+                SensitiveValue::Secret { secret } => {
+                    if !include_secrets {
+                        return Ok(());
+                    }
+                    let raw = ctx.secrets.resolve(secret).map_err(|_| false)?;
+                    resolver.resolve(&raw, field).map_err(is_var_cycle)?;
+                }
+            }
+            Ok(())
+        };
+        match auth {
+            AuthConfig::Basic { username, password } => {
+                resolver.resolve(username, "auth.username").map_err(is_var_cycle)?;
+                resolve_sensitive(password, "auth.password")?;
+            }
+            AuthConfig::Bearer { token, .. } => {
+                resolve_sensitive(token, "auth.token")?;
+            }
+            AuthConfig::ApiKey { name, value, .. } => {
+                resolver.resolve(name, "auth.name").map_err(is_var_cycle)?;
+                resolve_sensitive(value, "auth.api_key")?;
+            }
+            _ => {}
         }
         Ok(())
     };
-    match auth {
-        AuthConfig::Basic { username, password } => {
-            resolver.resolve(username, "auth.username").map_err(|_| prepare_err())?;
-            resolve_sensitive(password, "auth.password")?;
+    if let Err(may_be_output_cap) = run_probe(false) {
+        // If synthetic 1-byte stand-ins for columns/vaults/extractions that can
+        // be empty tripped the 8 MiB `MAX_OUTPUT` cap (even when redacted by a
+        // secret variable wrapper, which preserves `FailureKind::VariableCycle`),
+        // retry with exact minimum stand-ins and let `SecretWalker` enforce
+        // exact per-row 8 MiB limits across all active rows.
+        if !may_be_output_cap || run_probe(true).is_err() {
+            return Err(prepare_err());
         }
-        AuthConfig::Bearer { token, .. } => {
-            resolve_sensitive(token, "auth.token")?;
-        }
-        AuthConfig::ApiKey { name, value, .. } => {
-            resolver.resolve(name, "auth.name").map_err(|_| prepare_err())?;
-            resolve_sensitive(value, "auth.api_key")?;
-        }
-        _ => {}
     }
     Ok(())
 }
