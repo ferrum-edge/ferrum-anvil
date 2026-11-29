@@ -414,9 +414,9 @@ fn mask_helpers(input: &str, markers: &mut Markers) -> String {
     out
 }
 
-/// Strip every dynamic helper (`{{$…}}`) from `input` using the same tokenizer
-/// as [`mask_helpers`], without evaluating any helper.
-fn strip_helpers(input: &str) -> String {
+/// Replace every dynamic helper (`{{$…}}`) in `input` with `replacement` using
+/// the same tokenizer as [`mask_helpers`], without evaluating any helper.
+fn replace_helpers(input: &str, replacement: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(open) = rest.find("{{") {
@@ -427,7 +427,9 @@ fn strip_helpers(input: &str) -> String {
             return out;
         };
         let expr = after[..close].trim();
-        if !expr.starts_with('$') {
+        if expr.starts_with('$') {
+            out.push_str(replacement);
+        } else {
             out.push_str(&rest[open..open + 2 + close + 2]);
         }
         rest = &after[close + 2..];
@@ -3556,14 +3558,14 @@ fn validate_static_secret_template(
                     if e.literal || !raw.contains("{{") {
                         vars.push(VarEntry { name: e.name.clone(), value: raw.clone(), secret: false, literal: true });
                     } else {
-                        vars.push(VarEntry { name: e.name.clone(), value: strip_helpers(raw), secret: false, literal: false });
+                        vars.push(VarEntry { name: e.name.clone(), value: replace_helpers(raw, ""), secret: false, literal: false });
                     }
                 } else if ctx.secrets.variable_secret(li, vi).is_some() || e.value == DEFERRED_SECRET_VALUE {
                     vars.push(VarEntry { name: e.name.clone(), value: String::new(), secret: false, literal: true });
                 } else if e.literal || !e.value.contains("{{") {
                     vars.push(VarEntry { name: e.name.clone(), value: e.value.clone(), secret: false, literal: true });
                 } else {
-                    vars.push(VarEntry { name: e.name.clone(), value: strip_helpers(&e.value), secret: false, literal: false });
+                    vars.push(VarEntry { name: e.name.clone(), value: replace_helpers(&e.value, ""), secret: false, literal: false });
                 }
             }
             plain_layers.push(VarLayer { label: l.label.clone(), vars });
@@ -3588,7 +3590,7 @@ fn validate_static_secret_template(
                 plain_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
             }
         }
-        if let Ok(plain) = Resolver::new(plain_layers, None).resolve(&strip_helpers(template), "variables") {
+        if let Ok(plain) = Resolver::new(plain_layers, None).resolve(&replace_helpers(template, ""), "variables") {
             avoid.push(plain);
         }
 
@@ -3601,12 +3603,7 @@ fn validate_static_secret_template(
                 let vault_ref = ctx.secrets.variable_secret(li, vi);
                 if let Some(raw) = resolved_vault_raw.get(&(li, vi)) {
                     if e.literal || !raw.contains("{{") {
-                        vars.push(VarEntry {
-                            name: e.name.clone(),
-                            value: probe_markers.add(Mark::Secret(0)),
-                            secret: false,
-                            literal: true,
-                        });
+                        vars.push(VarEntry { name: e.name.clone(), value: String::new(), secret: false, literal: true });
                     } else {
                         vars.push(VarEntry {
                             name: e.name.clone(),
@@ -3627,7 +3624,7 @@ fn validate_static_secret_template(
                     vars.push(VarEntry {
                         name: e.name.clone(),
                         value: if e.secret || vault_ref.is_some() || e.value == DEFERRED_SECRET_VALUE {
-                            probe_markers.add(Mark::Secret(0))
+                            String::new()
                         } else {
                             e.value.clone()
                         },
@@ -3748,65 +3745,127 @@ fn validate_overwritten_header_secret(
                 avoid.push(e.value.clone());
             }
         }
-        let mut probe_markers = Markers::avoiding(&avoid);
-        let mut probe_layers = Vec::new();
-        let mut vault_markers: Vec<(usize, usize, usize)> = Vec::new();
-        for (li, l) in ctx.var_layers.iter().enumerate() {
-            let mut vars = Vec::new();
-            for (vi, e) in l.vars.iter().enumerate() {
-                let vault_ref = ctx.secrets.variable_secret(li, vi);
-                if expand_vault && vault_ref.is_some() {
-                    let slot = vault_markers.len() + 1;
-                    let marker = probe_markers.add(Mark::Secret(slot));
-                    vault_markers.push((slot, li, vi));
-                    vars.push(VarEntry { name: e.name.clone(), value: marker, secret: false, literal: true });
-                } else if vault_ref.is_some() || e.value == DEFERRED_SECRET_VALUE {
-                    vars.push(VarEntry { name: e.name.clone(), value: probe_markers.add(Mark::Secret(0)), secret: false, literal: true });
-                } else if e.literal || !e.value.contains("{{") {
-                    vars.push(VarEntry { name: e.name.clone(), value: e.value.clone(), secret: false, literal: true });
-                } else {
-                    vars.push(VarEntry {
-                        name: e.name.clone(),
-                        value: mask_helpers(&e.value, &mut probe_markers),
-                        secret: false,
-                        literal: false,
-                    });
-                }
-            }
-            probe_layers.push(VarLayer { label: l.label.clone(), vars });
-        }
-        let stand_in = |name: &str, value: String| VarEntry { name: name.into(), value, secret: false, literal: true };
-        let iter_mark = probe_markers.add(Mark::Var(ITERATION_VAR.into()));
-        let vu_mark = probe_markers.add(Mark::Vu);
-        probe_layers
-            .push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration", iter_mark), stand_in("anvil.vu", vu_mark)] });
-        if let Some(d) = dataset
-            && ctx.scope.is_none()
-        {
-            let vars =
-                d.columns.iter().enumerate().map(|(ci, c)| stand_in(c, probe_markers.add(Mark::Var(format!("anvil_ds_{ci}"))))).collect();
-            probe_layers.push(VarLayer { label: "dataset".into(), vars });
-        }
-        if chain {
-            let mut ext_vars = Vec::new();
-            let mut ext_idx = 0usize;
-            for earlier in &t.contexts[..step] {
-                if earlier.scope == ctx.scope {
-                    for ex in &earlier.spec.extractions {
-                        ext_vars.push(stand_in(&ex.variable, probe_markers.add(Mark::Var(format!("anvil_x_{ext_idx}")))));
-                        ext_idx += 1;
+        let mut resolved_vault_raw: HashMap<(usize, usize), String> = HashMap::new();
+        let real_for_vault = expand_vault.then(|| Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone()));
+        loop {
+            let mut plain_layers = Vec::with_capacity(ctx.var_layers.len() + 3);
+            for (li, l) in ctx.var_layers.iter().enumerate() {
+                let mut vars = Vec::with_capacity(l.vars.len());
+                for (vi, e) in l.vars.iter().enumerate() {
+                    if let Some(raw) = resolved_vault_raw.get(&(li, vi)) {
+                        if e.literal || !raw.contains("{{") {
+                            vars.push(VarEntry { name: e.name.clone(), value: raw.clone(), secret: false, literal: true });
+                        } else {
+                            vars.push(VarEntry { name: e.name.clone(), value: replace_helpers(raw, ""), secret: false, literal: false });
+                        }
+                    } else if ctx.secrets.variable_secret(li, vi).is_some() || e.value == DEFERRED_SECRET_VALUE {
+                        vars.push(VarEntry { name: e.name.clone(), value: String::new(), secret: false, literal: true });
+                    } else if e.literal || !e.value.contains("{{") {
+                        vars.push(VarEntry { name: e.name.clone(), value: e.value.clone(), secret: false, literal: true });
+                    } else {
+                        vars.push(VarEntry { name: e.name.clone(), value: replace_helpers(&e.value, ""), secret: false, literal: false });
                     }
                 }
+                plain_layers.push(VarLayer { label: l.label.clone(), vars });
             }
-            if !ext_vars.is_empty() {
-                probe_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
+            let empty_var = |name: &str| VarEntry { name: name.into(), value: String::new(), secret: false, literal: true };
+            plain_layers.push(VarLayer { label: "load".into(), vars: vec![empty_var("anvil.iteration"), empty_var("anvil.vu")] });
+            if let Some(d) = dataset
+                && ctx.scope.is_none()
+            {
+                plain_layers.push(VarLayer { label: "dataset".into(), vars: d.columns.iter().map(|c| empty_var(c)).collect() });
             }
-        }
-        let real_for_vault = expand_vault.then(|| Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone()));
-        let masked = mask_helpers(template, &mut probe_markers);
-        let mut expanded_vault = vec![false; vault_markers.len()];
-        loop {
-            let probe = Resolver::new(probe_layers.clone(), None);
+            if chain {
+                let mut ext_vars = Vec::new();
+                for earlier in &t.contexts[..step] {
+                    if earlier.scope == ctx.scope {
+                        for ex in &earlier.spec.extractions {
+                            ext_vars.push(empty_var(&ex.variable));
+                        }
+                    }
+                }
+                if !ext_vars.is_empty() {
+                    plain_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
+                }
+            }
+            if let Ok(plain) = Resolver::new(plain_layers, None).resolve(&replace_helpers(template, ""), "variables") {
+                avoid.push(plain);
+            }
+
+            let mut probe_markers = Markers::avoiding(&avoid);
+            let mut probe_layers = Vec::new();
+            let mut vault_markers: Vec<(usize, usize, usize)> = Vec::new();
+            for (li, l) in ctx.var_layers.iter().enumerate() {
+                let mut vars = Vec::new();
+                for (vi, e) in l.vars.iter().enumerate() {
+                    let vault_ref = ctx.secrets.variable_secret(li, vi);
+                    if let Some(raw) = resolved_vault_raw.get(&(li, vi)) {
+                        if e.literal || !raw.contains("{{") {
+                            if http::HeaderValue::from_str(raw).is_err() {
+                                return Err(fail());
+                            }
+                            vars.push(VarEntry { name: e.name.clone(), value: String::new(), secret: false, literal: true });
+                        } else {
+                            vars.push(VarEntry {
+                                name: e.name.clone(),
+                                value: mask_helpers(raw, &mut probe_markers),
+                                secret: false,
+                                literal: false,
+                            });
+                        }
+                    } else if expand_vault && vault_ref.is_some() {
+                        let slot = vault_markers.len() + 1;
+                        let marker = probe_markers.add(Mark::Secret(slot));
+                        vault_markers.push((slot, li, vi));
+                        vars.push(VarEntry { name: e.name.clone(), value: marker, secret: false, literal: true });
+                    } else if vault_ref.is_some() || e.value == DEFERRED_SECRET_VALUE {
+                        vars.push(VarEntry { name: e.name.clone(), value: String::new(), secret: false, literal: true });
+                    } else if e.literal || !e.value.contains("{{") {
+                        vars.push(VarEntry { name: e.name.clone(), value: e.value.clone(), secret: false, literal: true });
+                    } else {
+                        vars.push(VarEntry {
+                            name: e.name.clone(),
+                            value: mask_helpers(&e.value, &mut probe_markers),
+                            secret: false,
+                            literal: false,
+                        });
+                    }
+                }
+                probe_layers.push(VarLayer { label: l.label.clone(), vars });
+            }
+            let stand_in = |name: &str, value: String| VarEntry { name: name.into(), value, secret: false, literal: true };
+            let iter_mark = probe_markers.add(Mark::Var(ITERATION_VAR.into()));
+            let vu_mark = probe_markers.add(Mark::Vu);
+            probe_layers
+                .push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration", iter_mark), stand_in("anvil.vu", vu_mark)] });
+            if let Some(d) = dataset
+                && ctx.scope.is_none()
+            {
+                let vars = d
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .map(|(ci, c)| stand_in(c, probe_markers.add(Mark::Var(format!("anvil_ds_{ci}")))))
+                    .collect();
+                probe_layers.push(VarLayer { label: "dataset".into(), vars });
+            }
+            if chain {
+                let mut ext_vars = Vec::new();
+                let mut ext_idx = 0usize;
+                for earlier in &t.contexts[..step] {
+                    if earlier.scope == ctx.scope {
+                        for ex in &earlier.spec.extractions {
+                            ext_vars.push(stand_in(&ex.variable, probe_markers.add(Mark::Var(format!("anvil_x_{ext_idx}")))));
+                            ext_idx += 1;
+                        }
+                    }
+                }
+                if !ext_vars.is_empty() {
+                    probe_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
+                }
+            }
+            let masked = mask_helpers(template, &mut probe_markers);
+            let probe = Resolver::new(probe_layers, None);
             let expanded = probe.resolve(&masked, "variables").map_err(|_| fail())?;
             let parts = probe_markers.split(&expanded);
             let mut newly_expanded = false;
@@ -3845,23 +3904,14 @@ fn validate_overwritten_header_secret(
                                 return Err(fail());
                             }
                         }
-                        Mark::Secret(slot) if *slot > 0 && !expanded_vault[*slot - 1] => {
+                        Mark::Secret(slot) if *slot > 0 => {
                             if let Some(ref r) = real_for_vault {
-                                expanded_vault[*slot - 1] = true;
-                                newly_expanded = true;
                                 let (_, li, vi) = vault_markers[*slot - 1];
-                                let orig = &ctx.var_layers[li].vars[vi];
-                                let raw = r.variable_value(li, vi).map_err(|_| fail())?;
-                                let target = &mut probe_layers[li].vars[vi];
-                                if orig.literal || !raw.contains("{{") {
-                                    if http::HeaderValue::from_str(&raw).is_err() {
-                                        return Err(fail());
-                                    }
-                                    target.value = probe_markers.add(Mark::Secret(0));
-                                    target.literal = true;
-                                } else {
-                                    target.value = mask_helpers(&raw, &mut probe_markers);
-                                    target.literal = false;
+                                if let std::collections::hash_map::Entry::Vacant(slot_entry) = resolved_vault_raw.entry((li, vi)) {
+                                    let raw = r.variable_value(li, vi).map_err(|_| fail())?;
+                                    avoid.push(raw.clone());
+                                    slot_entry.insert(raw);
+                                    newly_expanded = true;
                                 }
                             }
                         }
@@ -3973,7 +4023,12 @@ fn verify_native_preparation(
                 } else if e.literal || !e.value.contains("{{") {
                     vars.push(e.clone());
                 } else {
-                    vars.push(VarEntry { name: e.name.clone(), value: strip_helpers(&e.value), secret: false, literal: false });
+                    vars.push(VarEntry {
+                        name: e.name.clone(),
+                        value: replace_helpers(&e.value, placeholder),
+                        secret: false,
+                        literal: false,
+                    });
                 }
             }
             out.push(VarLayer { label: l.label.clone(), vars });
@@ -3993,10 +4048,9 @@ fn verify_native_preparation(
     let non_secret_layers_sep = build_non_secret_layers("\x1f");
     let non_secret_layers_empty = build_non_secret_layers("");
     let check_reserved = |text: &str, field: &str| -> Result<(), (&'static str, String)> {
-        let stripped = strip_helpers(text);
         let expanded = Resolver::new(non_secret_layers_sep.clone(), Some(0))
-            .resolve(&stripped, field)
-            .or_else(|_| Resolver::new(non_secret_layers_empty.clone(), Some(0)).resolve(&stripped, field))
+            .resolve(&replace_helpers(text, "\x1f"), field)
+            .or_else(|_| Resolver::new(non_secret_layers_empty.clone(), Some(0)).resolve(&replace_helpers(text, ""), field))
             .map_err(|_| prepare_err())?;
         if has_reserved(&expanded) {
             return Err(reserved_err());
