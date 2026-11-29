@@ -240,10 +240,16 @@ enum Mark {
     Unsupported { message: String, anvil_refuses: bool, header_unsafe: bool },
 }
 
-#[derive(Default)]
 struct Markers {
+    prefix: String,
     list: Vec<Mark>,
     index: HashMap<Mark, usize>,
+}
+
+impl Default for Markers {
+    fn default() -> Self {
+        Self { prefix: MARK.to_string(), list: Vec::new(), index: HashMap::new() }
+    }
 }
 
 enum Part<'s> {
@@ -252,6 +258,17 @@ enum Part<'s> {
 }
 
 impl Markers {
+    fn avoiding(haystacks: &[String]) -> Self {
+        let mut n = 0u64;
+        loop {
+            let prefix = if n == 0 { MARK.to_string() } else { format!("{MARK}{n}Z") };
+            if haystacks.iter().all(|h| !h.contains(&prefix)) {
+                return Self { prefix, list: Vec::new(), index: HashMap::new() };
+            }
+            n += 1;
+        }
+    }
+
     fn add(&mut self, m: Mark) -> String {
         let i = match self.index.get(&m) {
             Some(i) => *i,
@@ -261,7 +278,7 @@ impl Markers {
                 self.list.len() - 1
             }
         };
-        format!("{MARK}{i:06}X")
+        format!("{}{i:06}X", self.prefix)
     }
 
     fn split<'s>(&self, s: &'s str) -> Vec<Part<'s>> {
@@ -269,9 +286,10 @@ impl Markers {
         let mut rest = s;
         let mut lit_start = 0usize;
         let base = s;
-        while let Some(at) = rest.find(MARK) {
+        let pfx = self.prefix.as_str();
+        while let Some(at) = rest.find(pfx) {
             let abs = base.len() - rest.len() + at;
-            let tail = &base[abs + MARK.len()..];
+            let tail = &base[abs + pfx.len()..];
             let digits = tail.get(..6).filter(|d| d.bytes().all(|b| b.is_ascii_digit()));
             match (digits, tail.as_bytes().get(6)) {
                 (Some(d), Some(b'X')) if d.parse::<usize>().is_ok_and(|i| i < self.list.len()) => {
@@ -279,10 +297,10 @@ impl Markers {
                         out.push(Part::Lit(&base[lit_start..abs]));
                     }
                     out.push(Part::Mark(d.parse().unwrap_or(0)));
-                    lit_start = abs + MARK.len() + 7;
+                    lit_start = abs + pfx.len() + 7;
                     rest = &base[lit_start..];
                 }
-                _ => rest = &base[abs + MARK.len()..],
+                _ => rest = &base[abs + pfx.len()..],
             }
         }
         if lit_start < base.len() {
@@ -389,6 +407,28 @@ fn mask_helpers(input: &str, markers: &mut Markers) -> String {
                 out.push_str(&markers.add(mark));
             }
             None => out.push_str(&rest[open..open + 2 + close + 2]),
+        }
+        rest = &after[close + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Strip every dynamic helper (`{{$…}}`) from `input` using the same tokenizer
+/// as [`mask_helpers`], without evaluating any helper.
+fn strip_helpers(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("}}") else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let expr = after[..close].trim();
+        if !expr.starts_with('$') {
+            out.push_str(&rest[open..open + 2 + close + 2]);
         }
         rest = &after[close + 2..];
     }
@@ -3496,75 +3536,147 @@ fn validate_static_secret_template(
     expand_vault: bool,
 ) -> Result<(), Reason> {
     let ctx = t.contexts[step];
-    let mut probe_markers = Markers::default();
-    let mut probe_layers = Vec::new();
-    let mut vault_markers: Vec<(usize, usize, usize)> = Vec::new();
-    for (li, l) in ctx.var_layers.iter().enumerate() {
-        let mut vars = Vec::new();
-        for (vi, e) in l.vars.iter().enumerate() {
-            let vault_ref = ctx.secrets.variable_secret(li, vi);
-            if expand_vault && vault_ref.is_some() {
-                // Keep vault entries deferred until the dependency walk
-                // actually reaches them, so an unused or shadowed vault entry
-                // never aborts export of a valid template.
-                let slot = vault_markers.len() + 1;
-                let marker = probe_markers.add(Mark::Secret(slot));
-                vault_markers.push((slot, li, vi));
-                vars.push(VarEntry { name: e.name.clone(), value: marker, secret: false, literal: true });
-            } else if vault_ref.is_some() || e.value == DEFERRED_SECRET_VALUE || e.literal || !e.value.contains("{{") {
-                vars.push(VarEntry {
-                    name: e.name.clone(),
-                    value: if e.secret || vault_ref.is_some() || e.value == DEFERRED_SECRET_VALUE {
-                        probe_markers.add(Mark::Secret(0))
-                    } else {
-                        e.value.clone()
-                    },
-                    secret: false,
-                    literal: true,
-                });
-            } else {
-                // Non-literal plain or secret variable containing `{{`: expand
-                // recursively with dynamic helpers masked so nested dynamic or
-                // per-iteration dependencies are always caught.
-                vars.push(VarEntry {
-                    name: e.name.clone(),
-                    value: mask_helpers(&e.value, &mut probe_markers),
-                    secret: false,
-                    literal: false,
-                });
-            }
+    let mut avoid: Vec<String> = vec![template.to_string()];
+    for l in &ctx.var_layers {
+        for e in &l.vars {
+            avoid.push(e.value.clone());
         }
-        probe_layers.push(VarLayer { label: l.label.clone(), vars });
     }
-    let stand_in = |name: &str, value: String| VarEntry { name: name.into(), value, secret: false, literal: true };
-    let iter_mark = probe_markers.add(Mark::Var(ITERATION_VAR.into()));
-    let vu_mark = probe_markers.add(Mark::Vu);
-    probe_layers.push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration", iter_mark), stand_in("anvil.vu", vu_mark)] });
-    if let Some(d) = dataset
-        && ctx.scope.is_none()
-    {
-        let vars =
-            d.columns.iter().enumerate().map(|(ci, c)| stand_in(c, probe_markers.add(Mark::Var(format!("anvil_ds_{ci}"))))).collect();
-        probe_layers.push(VarLayer { label: "dataset".into(), vars });
-    }
-    if chain {
-        let mut ext_vars = Vec::new();
-        for earlier in &t.contexts[..step] {
-            if earlier.scope == ctx.scope {
-                for ex in &earlier.spec.extractions {
-                    ext_vars.push(stand_in(&ex.variable, probe_markers.add(Mark::Var(ex.variable.clone()))));
+    let mut resolved_vault_raw: HashMap<(usize, usize), String> = HashMap::new();
+    let real_for_vault = expand_vault.then(|| Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone()));
+    loop {
+        // Also collect the helper-stripped static expansion into `avoid` so a
+        // template assembling `ANVIL` + `JMX...` from separate static parts
+        // cannot collide with `probe_markers.prefix`.
+        let mut plain_layers = Vec::with_capacity(ctx.var_layers.len() + 3);
+        for (li, l) in ctx.var_layers.iter().enumerate() {
+            let mut vars = Vec::with_capacity(l.vars.len());
+            for (vi, e) in l.vars.iter().enumerate() {
+                if let Some(raw) = resolved_vault_raw.get(&(li, vi)) {
+                    if e.literal || !raw.contains("{{") {
+                        vars.push(VarEntry { name: e.name.clone(), value: raw.clone(), secret: false, literal: true });
+                    } else {
+                        vars.push(VarEntry { name: e.name.clone(), value: strip_helpers(raw), secret: false, literal: false });
+                    }
+                } else if ctx.secrets.variable_secret(li, vi).is_some() || e.value == DEFERRED_SECRET_VALUE {
+                    vars.push(VarEntry { name: e.name.clone(), value: String::new(), secret: false, literal: true });
+                } else if e.literal || !e.value.contains("{{") {
+                    vars.push(VarEntry { name: e.name.clone(), value: e.value.clone(), secret: false, literal: true });
+                } else {
+                    vars.push(VarEntry { name: e.name.clone(), value: strip_helpers(&e.value), secret: false, literal: false });
                 }
             }
+            plain_layers.push(VarLayer { label: l.label.clone(), vars });
         }
-        if !ext_vars.is_empty() {
-            probe_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
+        let empty_var = |name: &str| VarEntry { name: name.into(), value: String::new(), secret: false, literal: true };
+        plain_layers.push(VarLayer { label: "load".into(), vars: vec![empty_var("anvil.iteration"), empty_var("anvil.vu")] });
+        if let Some(d) = dataset
+            && ctx.scope.is_none()
+        {
+            plain_layers.push(VarLayer { label: "dataset".into(), vars: d.columns.iter().map(|c| empty_var(c)).collect() });
         }
-    }
-    let real_for_vault = expand_vault.then(|| Resolver::new(ctx.var_layers.clone(), None).with_secrets(ctx.secrets.clone()));
-    let masked = mask_helpers(template, &mut probe_markers);
-    let mut expanded_vault = vec![false; vault_markers.len()];
-    loop {
-        let probe = Resolver::new(probe_layers.clone(), None);
+        if chain {
+            let mut ext_vars = Vec::new();
+            for earlier in &t.contexts[..step] {
+                if earlier.scope == ctx.scope {
+                    for ex in &earlier.spec.extractions {
+                        ext_vars.push(empty_var(&ex.variable));
+                    }
+                }
+            }
+            if !ext_vars.is_empty() {
+                plain_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
+            }
+        }
+        if let Ok(plain) = Resolver::new(plain_layers, None).resolve(&strip_helpers(template), "variables") {
+            avoid.push(plain);
+        }
+
+        let mut probe_markers = Markers::avoiding(&avoid);
+        let mut probe_layers = Vec::new();
+        let mut vault_markers: Vec<(usize, usize, usize)> = Vec::new();
+        for (li, l) in ctx.var_layers.iter().enumerate() {
+            let mut vars = Vec::new();
+            for (vi, e) in l.vars.iter().enumerate() {
+                let vault_ref = ctx.secrets.variable_secret(li, vi);
+                if let Some(raw) = resolved_vault_raw.get(&(li, vi)) {
+                    if e.literal || !raw.contains("{{") {
+                        vars.push(VarEntry {
+                            name: e.name.clone(),
+                            value: probe_markers.add(Mark::Secret(0)),
+                            secret: false,
+                            literal: true,
+                        });
+                    } else {
+                        vars.push(VarEntry {
+                            name: e.name.clone(),
+                            value: mask_helpers(raw, &mut probe_markers),
+                            secret: false,
+                            literal: false,
+                        });
+                    }
+                } else if expand_vault && vault_ref.is_some() {
+                    // Keep vault entries deferred until the dependency walk
+                    // actually reaches them, so an unused or shadowed vault entry
+                    // never aborts export of a valid template.
+                    let slot = vault_markers.len() + 1;
+                    let marker = probe_markers.add(Mark::Secret(slot));
+                    vault_markers.push((slot, li, vi));
+                    vars.push(VarEntry { name: e.name.clone(), value: marker, secret: false, literal: true });
+                } else if vault_ref.is_some() || e.value == DEFERRED_SECRET_VALUE || e.literal || !e.value.contains("{{") {
+                    vars.push(VarEntry {
+                        name: e.name.clone(),
+                        value: if e.secret || vault_ref.is_some() || e.value == DEFERRED_SECRET_VALUE {
+                            probe_markers.add(Mark::Secret(0))
+                        } else {
+                            e.value.clone()
+                        },
+                        secret: false,
+                        literal: true,
+                    });
+                } else {
+                    // Non-literal plain or secret variable containing `{{`: expand
+                    // recursively with dynamic helpers masked so nested dynamic or
+                    // per-iteration dependencies are always caught.
+                    vars.push(VarEntry {
+                        name: e.name.clone(),
+                        value: mask_helpers(&e.value, &mut probe_markers),
+                        secret: false,
+                        literal: false,
+                    });
+                }
+            }
+            probe_layers.push(VarLayer { label: l.label.clone(), vars });
+        }
+        let stand_in = |name: &str, value: String| VarEntry { name: name.into(), value, secret: false, literal: true };
+        let iter_mark = probe_markers.add(Mark::Var(ITERATION_VAR.into()));
+        let vu_mark = probe_markers.add(Mark::Vu);
+        probe_layers
+            .push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration", iter_mark), stand_in("anvil.vu", vu_mark)] });
+        if let Some(d) = dataset
+            && ctx.scope.is_none()
+        {
+            let vars =
+                d.columns.iter().enumerate().map(|(ci, c)| stand_in(c, probe_markers.add(Mark::Var(format!("anvil_ds_{ci}"))))).collect();
+            probe_layers.push(VarLayer { label: "dataset".into(), vars });
+        }
+        if chain {
+            let mut ext_vars = Vec::new();
+            let mut ext_idx = 0usize;
+            for earlier in &t.contexts[..step] {
+                if earlier.scope == ctx.scope {
+                    for ex in &earlier.spec.extractions {
+                        ext_vars.push(stand_in(&ex.variable, probe_markers.add(Mark::Var(format!("anvil_x_{ext_idx}")))));
+                        ext_idx += 1;
+                    }
+                }
+            }
+            if !ext_vars.is_empty() {
+                probe_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: ext_vars });
+            }
+        }
+        let masked = mask_helpers(template, &mut probe_markers);
+        let probe = Resolver::new(probe_layers, None);
         let expanded = match probe.resolve(&masked, "variables") {
             Ok(expanded) => expanded,
             Err(_) => {
@@ -3592,20 +3704,14 @@ fn validate_static_secret_template(
             if let Part::Mark(mi) = part
                 && let Mark::Secret(slot) = probe_markers.list[*mi]
                 && slot > 0
-                && !expanded_vault[slot - 1]
             {
-                expanded_vault[slot - 1] = true;
-                newly_expanded = true;
                 let (_, li, vi) = vault_markers[slot - 1];
-                let orig = &ctx.var_layers[li].vars[vi];
-                let raw = r.variable_value(li, vi).map_err(|f| reason(None, "secret_unavailable", format!("{purpose}: {}", f.message)))?;
-                let target = &mut probe_layers[li].vars[vi];
-                if orig.literal || !raw.contains("{{") {
-                    target.value = probe_markers.add(Mark::Secret(0));
-                    target.literal = true;
-                } else {
-                    target.value = mask_helpers(&raw, &mut probe_markers);
-                    target.literal = false;
+                if let std::collections::hash_map::Entry::Vacant(slot_entry) = resolved_vault_raw.entry((li, vi)) {
+                    let raw =
+                        r.variable_value(li, vi).map_err(|f| reason(None, "secret_unavailable", format!("{purpose}: {}", f.message)))?;
+                    avoid.push(raw.clone());
+                    slot_entry.insert(raw);
+                    newly_expanded = true;
                 }
             }
         }
@@ -3636,7 +3742,13 @@ fn validate_overwritten_header_secret(
     };
     let check_template = |step: usize, template: &str| -> Result<(), Reason> {
         let ctx = t.contexts[step];
-        let mut probe_markers = Markers::default();
+        let mut avoid: Vec<String> = vec![template.to_string()];
+        for l in &ctx.var_layers {
+            for e in &l.vars {
+                avoid.push(e.value.clone());
+            }
+        }
+        let mut probe_markers = Markers::avoiding(&avoid);
         let mut probe_layers = Vec::new();
         let mut vault_markers: Vec<(usize, usize, usize)> = Vec::new();
         for (li, l) in ctx.var_layers.iter().enumerate() {
@@ -3840,40 +3952,53 @@ fn verify_native_preparation(
     let has_reserved = |s: &str| s.to_ascii_uppercase().contains(MARK);
     let stand_in = |name: &str| VarEntry { name: name.into(), value: "1".into(), secret: false, literal: true };
 
-    // First verify that expanding non-secret static variables (with secrets,
-    // vault entries, and per-run values replaced by neutral "1" stand-ins)
-    // cannot forge the reserved `MARK` prefix in any raw field before URL
-    // fragment stripping or encoding, without rejecting valid vault credential
-    // bytes destined only for `secrets.properties`.
-    let mut non_secret_layers = Vec::with_capacity(ctx.var_layers.len() + 3);
-    for (li, l) in ctx.var_layers.iter().enumerate() {
-        let mut vars = Vec::with_capacity(l.vars.len());
-        for (vi, e) in l.vars.iter().enumerate() {
-            let vault = ctx.secrets.variable_secret(li, vi).is_some();
-            let credential = anvil_domain::credential_names::is_export_secret_name(&e.name, &ctx.redaction_names)
-                && classify_template_value(&e.value, TemplateSyntax::Nunjucks) == TemplateKind::Literal;
-            if e.secret || vault || e.value == DEFERRED_SECRET_VALUE || credential {
-                vars.push(stand_in(&e.name));
-            } else {
-                vars.push(e.clone());
+    // First verify that expanding non-secret static variables (with dynamic
+    // helpers stripped and secrets/vaults/per-run entries replaced by a
+    // separator stand-in, falling back to an empty stand-in at the 8 MiB
+    // resolver output boundary) cannot synthesize the reserved `MARK` prefix in
+    // any raw field before URL fragment stripping or encoding, without
+    // rejecting valid vault credential bytes destined only for
+    // `secrets.properties`.
+    let build_non_secret_layers = |placeholder: &str| -> Vec<VarLayer> {
+        let placeholder_var = |name: &str| VarEntry { name: name.into(), value: placeholder.into(), secret: false, literal: true };
+        let mut out = Vec::with_capacity(ctx.var_layers.len() + 3);
+        for (li, l) in ctx.var_layers.iter().enumerate() {
+            let mut vars = Vec::with_capacity(l.vars.len());
+            for (vi, e) in l.vars.iter().enumerate() {
+                let vault = ctx.secrets.variable_secret(li, vi).is_some();
+                let credential = anvil_domain::credential_names::is_export_secret_name(&e.name, &ctx.redaction_names)
+                    && classify_template_value(&e.value, TemplateSyntax::Nunjucks) == TemplateKind::Literal;
+                if e.secret || vault || e.value == DEFERRED_SECRET_VALUE || credential {
+                    vars.push(placeholder_var(&e.name));
+                } else if e.literal || !e.value.contains("{{") {
+                    vars.push(e.clone());
+                } else {
+                    vars.push(VarEntry { name: e.name.clone(), value: strip_helpers(&e.value), secret: false, literal: false });
+                }
             }
+            out.push(VarLayer { label: l.label.clone(), vars });
         }
-        non_secret_layers.push(VarLayer { label: l.label.clone(), vars });
-    }
-    non_secret_layers.push(VarLayer { label: "load".into(), vars: vec![stand_in("anvil.iteration"), stand_in("anvil.vu")] });
-    if per_run.with_dataset {
-        non_secret_layers.push(VarLayer { label: "dataset".into(), vars: per_run.dataset_columns.iter().map(|c| stand_in(c)).collect() });
-    }
-    if !per_run.extracted.is_empty() {
-        non_secret_layers.push(VarLayer {
-            label: "iteration (extracted)".into(),
-            vars: per_run.extracted.iter().map(|(n, _, _)| stand_in(n)).collect(),
-        });
-    }
+        out.push(VarLayer { label: "load".into(), vars: vec![placeholder_var("anvil.iteration"), placeholder_var("anvil.vu")] });
+        if per_run.with_dataset {
+            out.push(VarLayer { label: "dataset".into(), vars: per_run.dataset_columns.iter().map(|c| placeholder_var(c)).collect() });
+        }
+        if !per_run.extracted.is_empty() {
+            out.push(VarLayer {
+                label: "iteration (extracted)".into(),
+                vars: per_run.extracted.iter().map(|(n, _, _)| placeholder_var(n)).collect(),
+            });
+        }
+        out
+    };
+    let non_secret_layers_sep = build_non_secret_layers("\x1f");
+    let non_secret_layers_empty = build_non_secret_layers("");
     let check_reserved = |text: &str, field: &str| -> Result<(), (&'static str, String)> {
-        if let Ok(expanded) = Resolver::new(non_secret_layers.clone(), Some(0)).resolve(text, field)
-            && has_reserved(&expanded)
-        {
+        let stripped = strip_helpers(text);
+        let expanded = Resolver::new(non_secret_layers_sep.clone(), Some(0))
+            .resolve(&stripped, field)
+            .or_else(|_| Resolver::new(non_secret_layers_empty.clone(), Some(0)).resolve(&stripped, field))
+            .map_err(|_| prepare_err())?;
+        if has_reserved(&expanded) {
             return Err(reserved_err());
         }
         Ok(())
