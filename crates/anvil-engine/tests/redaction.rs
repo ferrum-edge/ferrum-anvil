@@ -544,7 +544,6 @@ fn auths_for(user: &str) -> Vec<anvil_domain::auth::AuthConfig> {
                 algorithm: Default::default(),
                 digest_header: Default::default(),
                 namespace: String::new(),
-                allow_unsafe_legacy: false,
             },
         },
         AuthConfig::Wsse {

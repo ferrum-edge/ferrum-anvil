@@ -383,14 +383,11 @@ pub struct AppSettings {
 pub struct ApiStandardsSettings {
     #[serde(default = "crate::request::default_true")]
     pub include_recommended: bool,
-    #[serde(default, rename = "rulesets", skip_serializing_if = "Vec::is_empty")]
-    #[schemars(skip)]
-    pub legacy_rulesets: Vec<StoredRuleset>,
 }
 
 impl Default for ApiStandardsSettings {
     fn default() -> Self {
-        ApiStandardsSettings { include_recommended: true, legacy_rulesets: vec![] }
+        ApiStandardsSettings { include_recommended: true }
     }
 }
 

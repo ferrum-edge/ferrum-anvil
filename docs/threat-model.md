@@ -422,7 +422,7 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   dialog, or reimported after a preview whose digest must still match.
 - **Malicious bundle trying to enable insecure settings:** import
   normalisation (TLS bypass, plain-HTTP marker trust, credential forwarding,
-  0-RTT early data, legacy HMAC, scenario/plan trust) with warnings in the
+  0-RTT early data, scenario/plan trust) with warnings in the
   preview.
 - **Imported collection using the destination's credentials:** a spec import
   into an existing workspace lands under an import root that carries the

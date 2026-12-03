@@ -49,7 +49,6 @@ fn hmac() -> AuthConfig {
             algorithm: HmacAlgorithm::HmacSha256,
             digest_header: Default::default(),
             namespace: String::new(),
-            allow_unsafe_legacy: false,
         },
     }
 }

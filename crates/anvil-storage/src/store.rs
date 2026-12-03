@@ -68,7 +68,9 @@ pub enum StoreError {
     Integrity,
     #[error("profile configuration changed; rebuild the request or reopen the session")]
     StaleAuthority,
-    #[error("POLICY_ENROLLMENT_REQUIRED: explicitly rotate and enroll this pre-catalogue profile before active use")]
+    #[error(
+        "POLICY_ENROLLMENT_REQUIRED: this pre-catalogue profile cannot be opened for active use; recover it offline with its recovery key or restore from a full backup"
+    )]
     PolicyEnrollmentRequired,
     #[error("an existing object's workspace or immutable parent cannot be changed")]
     Ownership,

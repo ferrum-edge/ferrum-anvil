@@ -419,7 +419,6 @@ function describeFlow(e: FlowEvent): string {
 }
 
 function HmacFields({ c, onChange, workspaceId }: { c: HmacConfig; onChange: (c: HmacConfig) => void; workspaceId: string | null }) {
-  const legacy = c.profile === "ferrum_v1_legacy";
   return (
     <>
       <div className="fields">
@@ -427,7 +426,6 @@ function HmacFields({ c, onChange, workspaceId }: { c: HmacConfig; onChange: (c:
           Profile
           <select className="field" value={c.profile ?? "ferrum_v2"} onChange={(e) => onChange({ ...c, profile: e.target.value as HmacConfig["profile"] })}>
             <option value="ferrum_v2">Ferrum v2 (nonce, single-use)</option>
-            <option value="ferrum_v1_legacy">Ferrum v1 legacy (replayable)</option>
           </select>
         </label>
         <label className="lbl">
@@ -442,18 +440,12 @@ function HmacFields({ c, onChange, workspaceId }: { c: HmacConfig; onChange: (c:
           Body digest header
           <select className="field" value={c.digest_header ?? "content_digest"} onChange={(e) => onChange({ ...c, digest_header: e.target.value as HmacConfig["digest_header"] })}>
             <option value="content_digest">Content-Digest</option>
-            <option value="legacy_digest">Digest (legacy)</option>
           </select>
         </label>
       </div>
       <Text label="Username" value={c.username} onChange={(username) => onChange({ ...c, username: username ?? "" })} />
       <SecretField label="Secret" value={c.secret} onChange={(secret) => onChange({ ...c, secret })} workspaceId={workspaceId} />
       <Text label="Namespace (if the gateway profile binds one)" value={c.namespace} onChange={(namespace) => onChange({ ...c, namespace: namespace ?? "" })} />
-      {legacy && (
-        <label className="check warn-box">
-          <input type="checkbox" checked={!!c.allow_unsafe_legacy} onChange={(e) => onChange({ ...c, allow_unsafe_legacy: e.target.checked })} />I understand v1 signatures can be replayed and only need them for an older gateway.
-        </label>
-      )}
       <p className="hint">The signature is computed per send over the final method, path, query, date, body digest and a fresh nonce — retries and load iterations never reuse a nonce.</p>
     </>
   );

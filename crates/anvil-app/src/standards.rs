@@ -78,12 +78,10 @@ fn layered(std: &ApiStandards) -> std::result::Result<RuleSet, AppError> {
 
 impl App {
     pub fn api_standards(&self) -> Result<ApiStandards> {
-        let (settings, rulesets) = self.store.read_consistently(|r| {
-            Ok((
-                r.get::<AppSettings>(kind::APP_SETTINGS, &settings_id())?.unwrap_or_default(),
-                r.list::<StoredRuleset>(kind::API_RULESET, None)?,
-            ))
+        let (raw_settings, rulesets) = self.store.read_consistently(|r| {
+            Ok((r.get::<serde_json::Value>(kind::APP_SETTINGS, &settings_id())?, r.list::<StoredRuleset>(kind::API_RULESET, None)?))
         })?;
+        let settings = crate::decode_app_settings(raw_settings)?;
         Ok(ApiStandards { include_recommended: settings.api_standards.include_recommended, rulesets })
     }
 
@@ -142,7 +140,10 @@ impl App {
     /// so concurrent changes and settings saves never undo each other.
     fn update_standards(&self, f: impl FnOnce(&mut ApiStandards) -> Result<()>) -> Result<ApiStandards> {
         self.store.atomically(|tx| {
-            let mut settings: AppSettings = tx.get(kind::APP_SETTINGS, &settings_id())?.unwrap_or_default();
+            let mut settings = match crate::decode_app_settings(tx.get::<serde_json::Value>(kind::APP_SETTINGS, &settings_id())?) {
+                Ok(settings) => settings,
+                Err(e) => return Ok(Err(e)),
+            };
             let current = tx.list::<StoredRuleset>(kind::API_RULESET, None)?;
             let mut next = ApiStandards { include_recommended: settings.api_standards.include_recommended, rulesets: current.clone() };
             // The result must load, as it will be used.
@@ -169,7 +170,7 @@ impl App {
             if let Err(e) = change {
                 return Ok(Err(e));
             }
-            settings.api_standards = ApiStandardsSettings { include_recommended: next.include_recommended, legacy_rulesets: vec![] };
+            settings.api_standards = ApiStandardsSettings { include_recommended: next.include_recommended };
             tx.put(kind::APP_SETTINGS, &settings_id(), None, None, 0.0, &settings)?;
             let ids: std::collections::HashSet<Id> = next.rulesets.iter().map(|r| r.id).collect();
             for old in &current {
@@ -254,13 +255,15 @@ impl App {
     /// dialog opened before a ruleset was added never drops it.
     pub fn save_settings_keeping_standards(&self, settings: &AppSettings) -> Result<()> {
         self.store.atomically(|tx| {
-            let stored: AppSettings = tx.get(kind::APP_SETTINGS, &settings_id())?.unwrap_or_default();
+            let stored = match crate::decode_app_settings(tx.get::<serde_json::Value>(kind::APP_SETTINGS, &settings_id())?) {
+                Ok(settings) => settings,
+                Err(e) => return Ok(Err(e)),
+            };
             let mut next = settings.clone();
-            next.api_standards =
-                ApiStandardsSettings { include_recommended: stored.api_standards.include_recommended, legacy_rulesets: vec![] };
-            tx.put(kind::APP_SETTINGS, &settings_id(), None, None, 0.0, &next)
-        })?;
-        Ok(())
+            next.api_standards = ApiStandardsSettings { include_recommended: stored.api_standards.include_recommended };
+            tx.put(kind::APP_SETTINGS, &settings_id(), None, None, 0.0, &next)?;
+            Ok(Ok(()))
+        })?
     }
 
     /// [`App::save_settings_keeping_standards`], only while the stored lock
@@ -269,17 +272,19 @@ impl App {
     /// never saves over another one. `Ok(false)`, and nothing saved, if it
     /// changed meanwhile.
     pub fn save_settings_if_lock_is(&self, settings: &AppSettings, lock: &LockPolicy) -> Result<bool> {
-        Ok(self.store.atomically(|tx| {
-            let stored: AppSettings = tx.get(kind::APP_SETTINGS, &settings_id())?.unwrap_or_default();
+        self.store.atomically(|tx| {
+            let stored = match crate::decode_app_settings(tx.get::<serde_json::Value>(kind::APP_SETTINGS, &settings_id())?) {
+                Ok(settings) => settings,
+                Err(e) => return Ok(Err(e)),
+            };
             if stored.lock != *lock {
-                return Ok(false);
+                return Ok(Ok(false));
             }
             let mut next = settings.clone();
-            next.api_standards =
-                ApiStandardsSettings { include_recommended: stored.api_standards.include_recommended, legacy_rulesets: vec![] };
+            next.api_standards = ApiStandardsSettings { include_recommended: stored.api_standards.include_recommended };
             tx.put(kind::APP_SETTINGS, &settings_id(), None, None, 0.0, &next)?;
-            Ok(true)
-        })?)
+            Ok(Ok(true))
+        })?
     }
 
     /// Lint a description with the profile's standards.

@@ -189,11 +189,14 @@ deleting canonical policy fails ordinary unlock; deleting a historical sidecar
 has no effect.
 
 Legacy profiles used `<profile dir>/identity.json`. A present legacy binding is
-verified against its sealed copy. A missing legacy binding is ambiguous and
-blocks ordinary unlock until the owner explicitly chooses policy enrollment or
-uses recovery. Enrollment replaces unknown policy, rotates all encrypted data,
-and requires a saved replacement recovery credential. It does not infer that the
-profile was never linked. See [local key rotation](storage-and-recovery.md#deliberate-local-key-rotation).
+verified against its sealed copy (and a pre-catalogue profile with a surviving
+verified linked identity can be rotated offline with its recovery key via
+`anvil profile rotate-key --recovery-key-stdin --confirm-rotation --new-passphrase-stdin`).
+A missing legacy binding is
+ambiguous and fails closed on ordinary unlock and implicit rotation
+(`POLICY_ENROLLMENT_REQUIRED`); restore from a full `ANVILBAK` backup into a
+current profile (or migrate with an earlier 0.1.x build). See
+[local key rotation](storage-and-recovery.md#deliberate-local-key-rotation).
 
 Every link, unlink, or fresh-login-policy change establishes a new encryption
 key epoch atomically with the new policy. `PolicyRotation::Passphrase` takes a

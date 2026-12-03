@@ -23,36 +23,34 @@ fn alg(s: &str) -> HmacAlgorithm {
 #[test]
 fn signing_strings_and_signatures_match_audited_vectors() {
     let mut checked = 0;
-    for file in ["hmac-v2.json", "hmac-v1.json"] {
-        let v = vectors(file);
-        for vec in v["vectors"].as_array().unwrap() {
-            let i = &vec["inputs"];
-            let e = &vec["expected"];
-            let (Some(profile), Some(expected_ss)) = (i["profile"].as_str(), e["signing_string"].as_str()) else { continue };
-            let prof = if profile == "ferrum-hmac-v2" { HmacProfile::FerrumV2 } else { HmacProfile::FerrumV1Legacy };
-            let ss = signing_string(
-                prof,
-                i["namespace"].as_str().unwrap_or_default(),
-                i["username"].as_str().or(i["username_decoded"].as_str()).unwrap_or_default(),
-                i["authority"].as_str().unwrap_or_default(),
-                i["method"].as_str().unwrap_or_default(),
-                i["raw_path"].as_str().unwrap_or_default(),
-                i["raw_query"].as_str().unwrap_or_default(),
-                i["date"].as_str().unwrap_or_default(),
-                i["digest_header_value"].as_str().unwrap_or_default(),
-                i["nonce"].as_str(),
-            );
-            assert_eq!(ss, expected_ss, "{}", vec["name"]);
-            let sig = base64::engine::general_purpose::STANDARD.encode(mac(
-                alg(i["algorithm"].as_str().unwrap_or("hmac-sha256")),
-                i["secret"].as_str().unwrap_or_default().as_bytes(),
-                ss.as_bytes(),
-            ));
-            assert_eq!(sig, e["signature_base64"].as_str().unwrap(), "{}", vec["name"]);
-            checked += 1;
-        }
+    let v = vectors("hmac-v2.json");
+    for vec in v["vectors"].as_array().unwrap() {
+        let i = &vec["inputs"];
+        let e = &vec["expected"];
+        let (Some(profile), Some(expected_ss)) = (i["profile"].as_str(), e["signing_string"].as_str()) else { continue };
+        assert_eq!(profile, "ferrum-hmac-v2", "{}", vec["name"]);
+        let ss = signing_string(
+            HmacProfile::FerrumV2,
+            i["namespace"].as_str().unwrap_or_default(),
+            i["username"].as_str().or(i["username_decoded"].as_str()).unwrap_or_default(),
+            i["authority"].as_str().unwrap_or_default(),
+            i["method"].as_str().unwrap_or_default(),
+            i["raw_path"].as_str().unwrap_or_default(),
+            i["raw_query"].as_str().unwrap_or_default(),
+            i["date"].as_str().unwrap_or_default(),
+            i["digest_header_value"].as_str().unwrap_or_default(),
+            i["nonce"].as_str(),
+        );
+        assert_eq!(ss, expected_ss, "{}", vec["name"]);
+        let sig = base64::engine::general_purpose::STANDARD.encode(mac(
+            alg(i["algorithm"].as_str().unwrap_or("hmac-sha256")),
+            i["secret"].as_str().unwrap_or_default().as_bytes(),
+            ss.as_bytes(),
+        ));
+        assert_eq!(sig, e["signature_base64"].as_str().unwrap(), "{}", vec["name"]);
+        checked += 1;
     }
-    assert!(checked >= 8, "expected the audited vectors to be exercised, checked {checked}");
+    assert!(checked >= 7, "expected the audited vectors to be exercised, checked {checked}");
 }
 
 #[test]
@@ -62,9 +60,8 @@ fn quoted_username_is_escaped_in_header_but_not_in_signing_string() {
         username: "ops,\"blue\\team".into(),
         secret: Zeroizing::new("my-hmac-secret-key-at-least-32-bytes".into()),
         algorithm: HmacAlgorithm::HmacSha256,
-        digest_header: BodyDigestHeader::LegacyDigest,
+        digest_header: BodyDigestHeader::ContentDigest,
         namespace: "ferrum".into(),
-        allow_unsafe_legacy: false,
     };
     let req = SignableRequest {
         method: "GET".into(),
@@ -90,7 +87,6 @@ fn full_sign_produces_single_digest_and_fresh_nonces() {
         algorithm: HmacAlgorithm::HmacSha256,
         digest_header: BodyDigestHeader::ContentDigest,
         namespace: "ferrum".into(),
-        allow_unsafe_legacy: false,
     };
     let req = SignableRequest {
         method: "post".into(),
@@ -115,14 +111,15 @@ fn full_sign_produces_single_digest_and_fresh_nonces() {
 
 #[test]
 fn auth_019_022_023_guards() {
-    let mut p = HmacParams {
-        profile: HmacProfile::FerrumV1Legacy,
+    assert!(serde_json::from_str::<HmacProfile>("\"ferrum_v1_legacy\"").is_err(), "legacy v1 profile is rejected at deserialization");
+    assert!(serde_json::from_str::<BodyDigestHeader>("\"legacy_digest\"").is_err(), "legacy Digest header is rejected at deserialization");
+    let p = HmacParams {
+        profile: HmacProfile::FerrumV2,
         username: "u".into(),
         secret: Zeroizing::new("s".repeat(32)),
         algorithm: HmacAlgorithm::HmacSha256,
-        digest_header: BodyDigestHeader::LegacyDigest,
+        digest_header: BodyDigestHeader::ContentDigest,
         namespace: String::new(),
-        allow_unsafe_legacy: false,
     };
     let mut req = SignableRequest {
         method: "GET".into(),
@@ -133,11 +130,6 @@ fn auth_019_022_023_guards() {
         headers: vec![],
         body: vec![],
     };
-    assert!(
-        anvil_auth::hmac_sig::sign(&p, &req, anvil_domain::Timestamp::now()).is_err(),
-        "legacy v1 stays disabled without explicit opt-in"
-    );
-    p.profile = HmacProfile::FerrumV2;
     req.headers.push(("Digest".into(), "sha-256=abc".into()));
     req.headers.push(("Content-Digest".into(), "sha-256=:abc:".into()));
     assert!(

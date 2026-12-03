@@ -46,7 +46,7 @@ fn open(root: &Path) -> App {
 
 /// A catalog other than the default, so a test can tell a saved profile's
 /// trust from the one `--trust-ferrum` declares.
-const OTHER_CATALOG: &str = "ferrum-edge-0.9.14";
+const OTHER_CATALOG: &str = "ferrum-edge-custom";
 
 /// The send's process output and its JSON execution record.
 async fn send(data: &Path, url: &str, extra: &[&str]) -> (Output, serde_json::Value) {

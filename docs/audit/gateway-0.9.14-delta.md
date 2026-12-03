@@ -6,7 +6,7 @@
 | Covered intermediate releases | `v0.9.12`, `0d917701b63ef38210c49df830f48cf0457cbc7d`; `v0.9.13`, `9b83115de7ec23ab51ec4feae6bed65e596db425` (audited through this delta, not pinned separately) |
 | Audited target | `v0.9.14`, `9bd4d5f9caa4ebe8f0ea13e76d8a6e2172eaca7d`, [release 405571232][release] |
 | Contracts | Published `contracts-edge-0.9.14`, `ddbdd845733b7046c4393ac951011dafb774db33` |
-| Catalog | [`ferrum-edge-0.9.14/outcomes.json`](../../catalog/ferrum/ferrum-edge-0.9.14/outcomes.json), 553 carried outcome IDs with the delta below |
+| Catalog | [`ferrum-edge-0.9.14/outcomes.json`](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.9/catalog/ferrum/ferrum-edge-0.9.14/outcomes.json), 553 carried outcome IDs with the delta below |
 | Lab selection | `lab/gateway/RELEASE.lock` and `lab/gateway/releases/v0.9.14.lock`; v0.9.11 is retained as an earlier supported release |
 | Hosted qualification | All-profile Lab run 37758644110 on the PR head and scheduled all-profile Lab run 37770270997 after the MESH-011 fix (#342); results are recorded below |
 | Audit date | 2026-10-08 |

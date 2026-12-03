@@ -5,7 +5,7 @@
 | Baseline | `v0.9.10`, `ee040d5e3281fde424aa65f5b18004852c5b53b0` |
 | Audited target | `v0.9.11`, `c764084b3b51c3f7ffde268c039688d35e49c553` |
 | Contracts | Published `contracts-edge-0.9.11`, `390edbd5b2485af0988e02f7827fde778d76ae0a` |
-| Catalog | [`ferrum-edge-0.9.11/outcomes.json`](../../catalog/ferrum/ferrum-edge-0.9.11/outcomes.json), 553 carried outcome IDs with the delta below |
+| Catalog | [`ferrum-edge-0.9.11/outcomes.json`](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.9/catalog/ferrum/ferrum-edge-0.9.11/outcomes.json), 553 carried outcome IDs with the delta below |
 | Lab selection | `lab/gateway/RELEASE.lock` and `lab/gateway/releases/v0.9.11.lock`; hosted source qualification recorded below |
 | Qualified Anvil source | [`28876cc6623fdba01289b450fe12c7c16649b655`](https://github.com/ferrum-edge/ferrum-anvil/commit/28876cc6623fdba01289b450fe12c7c16649b655), [PR #313](https://github.com/ferrum-edge/ferrum-anvil/pull/313) |
 | Documentation record | Merged with [PR #313](https://github.com/ferrum-edge/ferrum-anvil/pull/313); hosted source qualification recorded below |

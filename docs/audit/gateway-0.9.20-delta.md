@@ -5,7 +5,7 @@
 | Baseline | `v0.9.15`, `25b37395ff61bfea0f3ffd189d9011c4984fa755` (source-audited and hosted-qualified in [gateway-0.9.15-delta.md](gateway-0.9.15-delta.md)) |
 | Audited target | `v0.9.20`, `e4a606a00352674daaef08636e3e359e6c48ba18` (merge of Edge #7016), [release 432463173][release], published 2026-11-03T08:58:10Z |
 | Contracts | Published `contracts-edge-0.9.20`, `39da322083044c2e92617209e62983c92387f0ad` |
-| Catalog | [`ferrum-edge-0.9.20/outcomes.json`](../../catalog/ferrum/ferrum-edge-0.9.20/outcomes.json), 620 outcome IDs: the 556 of 0.9.15 − 2 removed + 66 new |
+| Catalog | [`ferrum-edge-0.9.20/outcomes.json`](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.9/catalog/ferrum/ferrum-edge-0.9.20/outcomes.json), 620 outcome IDs: the 556 of 0.9.15 − 2 removed + 66 new |
 | Lab selection | `lab/gateway/RELEASE.lock` and `lab/gateway/releases/v0.9.20.lock`; the only supported release: v0.9.5 to v0.9.15 were retired with Anvil's vendored dimpl after adoption (see [#7001](#dtls-13-certificaterequest-omits-the-empty-certificate_authorities-list-7001)) |
 | Hosted qualification | All-profile Lab run 41810892175 on `main` at `cfd4e196`; results are recorded below |
 | Audit date | 2026-11-03 |

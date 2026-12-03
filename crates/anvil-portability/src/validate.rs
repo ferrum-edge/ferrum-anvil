@@ -16,7 +16,7 @@
 //!   listed by [`uncarried_attachments`]; the importer checks them against
 //!   what its device stores.
 //! * Safety: imports never activate a TLS verification bypass, never mark
-//!   scenarios or load plans as trusted, never enable legacy HMAC, never
+//!   scenarios or load plans as trusted, never enable cross-origin credential
 //!   turn on cross-origin credential forwarding or 0-RTT early data in
 //!   workspace, folder, request or app settings, and never open an imported
 //!   collection's root folder to its workspace. Linked local files are
@@ -285,20 +285,6 @@ pub fn validate_and_normalize(g: &mut PortableGraph) -> Result<Vec<String>, Bund
             "{early_data} item(s) sent requests as replayable 0-RTT early data; the import turned that off. Re-enable it deliberately where replay is harmless."
         ));
     }
-    let mut legacy = 0;
-    for r in &mut g.requests {
-        disable_legacy(&mut r.spec.auth, &mut legacy);
-    }
-    for f in &mut g.folders {
-        disable_legacy(&mut f.auth, &mut legacy);
-    }
-    for w in &mut g.workspaces {
-        disable_legacy(&mut w.auth, &mut legacy);
-    }
-    if legacy > 0 {
-        warnings
-            .push(format!("{legacy} auth profile(s) requested the replayable legacy HMAC v1 opt-in; the opt-in was turned off on import."));
-    }
     // SPIFFE Workload API sources carry no secret: an imported profile draws
     // on THIS machine's workload identity. Never import "send a JWT-SVID
     // that failed its checks", and say which profiles use the identity.
@@ -543,17 +529,6 @@ fn jwt_svid_safety(a: &mut anvil_domain::auth::AuthConfig, send_anyway: &mut usi
             }
         }
         anvil_domain::auth::AuthConfig::Multi { profiles } => profiles.iter_mut().for_each(|p| jwt_svid_safety(p, send_anyway, from_api)),
-        _ => {}
-    }
-}
-
-fn disable_legacy(a: &mut anvil_domain::auth::AuthConfig, n: &mut usize) {
-    match a {
-        anvil_domain::auth::AuthConfig::Hmac { config } if config.allow_unsafe_legacy => {
-            config.allow_unsafe_legacy = false;
-            *n += 1;
-        }
-        anvil_domain::auth::AuthConfig::Multi { profiles } => profiles.iter_mut().for_each(|p| disable_legacy(p, n)),
         _ => {}
     }
 }

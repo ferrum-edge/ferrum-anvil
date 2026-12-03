@@ -77,7 +77,7 @@ it: open the field, choose **Replace**, and save the value to the vault again.
 | Protection | How the data key is obtained |
 |---|---|
 | Passphrase | Argon2id(passphrase, salt, parameters in the header) unwraps the data key. |
-| Recovery key | A random recovery key unwraps a second copy of the data key in a passphrase profile. A new one is shown, once, at passphrase profile creation and whenever a rotation leaves the profile passphrase-protected: passphrase change or key rotation, keychain-to-passphrase conversion, policy enrollment, and identity link/unlink or fresh-login-policy changes. A rotation that stays in the OS keychain writes a new keychain entry and issues no recovery key. |
+| Recovery key | A random recovery key unwraps a second copy of the data key in a passphrase profile. A new one is shown, once, at passphrase profile creation and whenever a rotation leaves the profile passphrase-protected: passphrase change or key rotation, keychain-to-passphrase conversion, and identity link/unlink or fresh-login-policy changes. A rotation that stays in the OS keychain writes a new keychain entry and issues no recovery key. |
 | OS keychain | The data key is stored in the platform credential store: the macOS Keychain, the Windows Credential Manager (per user, "local machine" persistence, so it does not roam with domain profiles), or the freedesktop Secret Service on Linux and the BSDs (GNOME Keyring, KWallet). |
 
 **OS keychain details.** This is the first-run default ("Start now — no
@@ -109,9 +109,9 @@ Every unlock verifies it once the data key is obtained:
   without a MAC that does is refused too.
 
 Headers and keychain entries from earlier builds may lack the MAC or tag.
-An authenticated existing identity policy must still verify before ordinary
-unlock. Missing legacy policy requires explicit owner enrollment and rotation;
-see [deliberate local key rotation](#deliberate-local-key-rotation). Enrolled
+Pre-catalogue profiles fail closed on ordinary unlock
+(`POLICY_ENROLLMENT_REQUIRED`); see
+[deliberate local key rotation](#deliberate-local-key-rotation). Enrolled
 profiles refuse missing canonical state or an unauthenticated policy. A retired
 keychain entry can still recover an old raw profile copy, but cannot decrypt
 ciphertext under the replacement key.
@@ -504,9 +504,8 @@ long.
 
 Imports never send requests or run scripts or load plans. They never
 activate TLS bypasses, plain-HTTP marker trust, cross-origin credential
-forwarding, 0-RTT early data or the legacy HMAC opt-in, and never open an
-imported collection's root folder to its workspace. The preview lists what
-was normalised.
+forwarding or 0-RTT early data, and never open an imported collection's root
+folder to its workspace. The preview lists what was normalised.
 
 Device-bound items (keychain entries, provider sessions, linked local files)
 are reported as needing rebinding, and the preview lists each linked local
@@ -554,9 +553,10 @@ and load report. The header bytes are the envelope's associated data.
 development builds wrote them as zip bundles whose vault bound nothing else
 in the archive. On import:
 
-- one whose manifest has kind `backup` or mode `full_backup`, or that carries
-  app settings, is refused with "legacy full backups are not supported;
-  restore from an ANVILBAK backup";
+- one whose manifest has kind `backup` or mode `full_backup`, or whose
+  objects carry `app_settings`, is refused with "a full backup is written as
+  an ANVILBAK backup file, not as a bundle" (and an unexpected
+  `settings/portable.json` entry is refused as unsafe);
 - one relabelled as an encrypted workspace bundle is refused because its
   vault is format 1;
 - one whose manifest claims the current format fails the vault's
@@ -780,24 +780,14 @@ while the checkpoint API preserves the current unlock header and identity
 policy.
 
 New profiles enroll an explicit authenticated unlinked policy during creation.
-For a legacy profile, missing `identity.json` is ambiguous: it may mean never
-linked or a deleted policy. Ordinary unlock and implicit rotation fail closed.
-Use a trusted historical recovery copy, or deliberately enroll a replacement
-unlinked policy from the lock screen. The backend asks for native consent and
-requires saving a new recovery key before re-encrypting the data. Keychain-only
-profiles enrolled this way become passphrase profiles. CLI enrollment is equally explicit:
-
-```sh
-anvil --profile PROFILE --passphrase-stdin profile enroll-policy \
-  --confirm-replace-unknown-policy --new-passphrase-stdin
-```
-
-Supply the old secret, new passphrase and saved replacement recovery-key
-acknowledgment on consecutive stdin lines. For an OS-keychain profile omit
-`--passphrase-stdin`; for recovery use `--recovery-key-stdin` on `enroll-policy`.
-Enrollment is an owner decision replacing unknown historical policy, not proof
-that the profile was never linked. Missing canonical state on an already enrolled
-profile is refused; it cannot silently reenroll.
+Pre-1.0 profiles without authenticated current records fail closed on ordinary
+unlock (`POLICY_ENROLLMENT_REQUIRED`): a pre-catalogue profile with a surviving
+authenticated identity policy can be rotated offline with its recovery key
+(`anvil profile rotate-key --recovery-key-stdin --confirm-rotation --new-passphrase-stdin`),
+whereas a legacy profile with no surviving authenticated policy cannot be
+rotated by this build—restore from a full `ANVILBAK` backup into a current
+profile, or migrate it with a compatible earlier 0.1.x build. Missing canonical
+state on an enrolled profile is refused; it cannot silently reenroll.
 
 Linking, unlinking, and changes to the fresh-login requirement also rotate the
 data key atomically with the new policy. App-service callers choose the new
@@ -823,23 +813,22 @@ missing expected rows (including deny records), and altered ownership or order
 while the current local authority is retained. Ordinary edits require no new
 passphrase, recovery key or network access and do not reseal blobs or history.
 
-Pre-catalogue canonical and legacy profiles must explicitly rotate and enroll
-before active use; opening a historical schema-4 authority cannot silently
-certify selectively mixed rows. An already enrolled open handle permanently
-requires catalogue authority, including after lock/unlock. Enrollment before
-active use is required even after recovery unlock. A surviving verified linked
-policy is preserved. Enrollment refuses a missing or unreadable policy committed
-by the canonical header; repair requires a separately authorized recovery unlink
-through the profile service. Only unknown missing legacy policy permits consent
-to unlinked enrollment. A fresh-login
-policy needs a fresh provider proof through the profile service or its recovery
-credential. Low-level historical recovery and rotation remain available offline.
-The transition cannot establish the
-freshness of data already replayed before enrollment. An enrolled profile never
-silently recreates a missing catalogue. Corrupt authority refuses access; recover
-through an explicitly chosen authentic checkpoint or portable backup rather than
-certifying the damaged current database. Damaged revision payloads can still be
-enumerated for deliberate removal without returning their contents.
+Pre-catalogue canonical and legacy profiles cannot be opened for active use
+(`POLICY_ENROLLMENT_REQUIRED`), even after a recovery unlock; opening a
+historical schema-4 authority cannot silently certify selectively mixed rows.
+An already enrolled open handle permanently requires catalogue authority,
+including after lock/unlock. A pre-catalogue profile with a surviving
+authenticated linked identity can still be rotated offline with its recovery
+key (`anvil profile rotate-key --recovery-key-stdin --confirm-rotation --new-passphrase-stdin`);
+repairing a missing or unreadable bound policy requires an explicitly
+authorized recovery unlink through the profile service. A legacy profile with no surviving authenticated
+identity policy cannot be rotated automatically; restore from a full `ANVILBAK`
+backup into a current profile (or migrate it with an earlier 0.1.x build). An
+enrolled profile never silently recreates a missing catalogue. Corrupt
+authority refuses access; recover through an explicitly chosen authentic
+checkpoint or portable backup rather than certifying the damaged current
+database. Damaged revision payloads can still be enumerated for deliberate
+removal without returning their contents.
 
 Cached request contexts verify all actual protected rows before preparation,
 cached-secret or linked-file access, and native session sends. After another
@@ -954,8 +943,7 @@ historical data is an intentional owner choice.
   earlier builds refuse the database. The migration changes no ciphertext;
   rotation is a separate explicit operation, never automatic.
 - **Database schema 5** adds the authenticated live object/secret catalogue
-  for enrolled profiles and makes earlier builds refuse the database. Legacy
-  profiles establish it when explicitly enrolling/rotating their policy.
+  for enrolled profiles and makes earlier builds refuse the database.
 - **Database schema 6** moves the catalogue of an enrolled profile from one
   JSON text in `meta` into the `catalogue` table under a bucketed root, so a
   write no longer rewrites and rehashes the whole catalogue. The text must
@@ -969,9 +957,10 @@ historical data is an intentional owner choice.
   open or unlock; free space and try again. A new profile has nothing to copy
   and takes none, and restoring a checkpoint takes none, since the
   checkpoint is itself the earlier copy.
-- Explicit catalogue enrollment rotates the data key and advances the database
-  to the current schema (6) in the same atomic transaction. It does not automatically save an old-key
-  checkpoint; the owner should retain a deliberate backup for historical recovery.
+- Key rotation on an authenticated profile rotates the data key and advances the
+  database to the current schema (6) in the same atomic transaction. It does not
+  automatically save an old-key checkpoint; the owner should retain a deliberate
+  backup for historical recovery.
 - The history table is indexed by the response body each record references,
   so releasing a replaced body and retention find a blob's uses without a
   scan. The index has no schema version of its own: it is created, where

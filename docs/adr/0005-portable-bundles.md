@@ -61,5 +61,5 @@
     transaction.
 - Trust normalisation on import: TLS verification bypasses are re-enabled,
   plain-HTTP Ferrum marker trust is turned off, cross-origin credential
-  forwarding is turned off, the legacy HMAC opt-in is turned off, and
-  scenarios and load plans become untrusted. Imports never run anything.
+  forwarding is turned off, and scenarios and load plans become untrusted.
+  Imports never run anything.

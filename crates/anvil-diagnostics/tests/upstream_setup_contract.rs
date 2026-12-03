@@ -252,23 +252,6 @@ fn up_019_trust_withdrawn_signal_makes_no_certificate_claim() {
     }
 }
 
-/// UP-018, pooled lanes (direct H2 / gRPC / H3 / mesh pools) through 0.9.15:
-/// the connection ceiling answers `502 connection_failure "Backend
-/// unavailable"`, the shared coarse signal. The honest result is the
-/// ambiguous family with the connection ceiling as one unknown-confidence
-/// candidate, never a backend-down or application claim.
-#[test]
-fn up_018_pooled_lane_ceiling_stays_in_the_ambiguous_family() {
-    for compat in releases().into_iter().filter(|c| !own_setup_signals(c)) {
-        let d = coarse_connection_failure(trusted_verified(compat));
-        let (amb, ids) = ambiguous_candidates(&d);
-        assert_eq!(amb.confidence, Confidence::Unknown);
-        assert!(ids.iter().any(|i| i == "upstream.connection_limit.pooled"), "{compat}: {ids:?}");
-        assert_no_claim_at_likely(&d, &["connection limit", "connection ceiling", "maxconnections", "crash", "backend is down"]);
-        assert!(!d.findings.iter().any(|f| f.scope == SourceScope::UpstreamApplication && f.confidence >= Confidence::Likely));
-    }
-}
-
 /// UP-018 pooled lanes and UP-003/UP-007 from 0.9.19 (#6777): the ceiling
 /// answers `503 connection_failure {"error":"Backend connection limit
 /// exceeded"}` and a connect timeout `504 connection_failure {"error":"Backend
@@ -332,70 +315,4 @@ fn up_018_reqwest_lane_for(compat: &str) {
     let r = response(503, &[("content-type", "application/json"), ("x-gateway-error", "backend_error"), ("via", "1.1 ferrum-edge")], app);
     let d = diagnose_http(&r, app, trusted_verified(compat));
     assert!(!d.findings.iter().flat_map(|f| f.evidence.iter()).any(|e| e.value.contains("upstream.connection_limit")), "{:?}", codes(&d));
-}
-
-/// 0.9.11's eligible bodyless HTTP/1.1 first attempt uses the direct pool,
-/// and 0.9.14 and 0.9.15 keep that lane and its checkout classifier unchanged.
-/// Its ceiling shares the pooled setup-failure signal; operator-only proof
-/// of maxConnections must never turn this public evidence into one cause.
-#[test]
-fn up_018_direct_h1_ceiling_uses_the_0_9_11_ambiguous_setup_signal() {
-    for compat in ["ferrum-edge-0.9.11", "ferrum-edge-0.9.14", "ferrum-edge-0.9.15"] {
-        up_018_direct_h1_for(compat);
-    }
-}
-
-fn up_018_direct_h1_for(compat: &str) {
-    let direct_h1 = |trust| {
-        let mut r = response(502, &[("x-gateway-error", "connection_failure"), ("via", "1.1 ferrum-edge")], BACKEND_UNAVAILABLE);
-        // The dispatch failure builder has an empty header map; the finalizer
-        // adds the marker and Via, but no Content-Type.
-        r.body.content_type = None;
-        diagnose_http(&r, BACKEND_UNAVAILABLE, trust)
-    };
-    for channel_authenticated in [true, false] {
-        let trust = FerrumTrust::Trusted { profile_name: "lab".into(), compatibility_id: compat.into(), channel_authenticated };
-        let d = direct_h1(trust);
-        let tok = d.findings.iter().find(|f| f.code == "ferrum.token.connection_failure").expect("direct-H1 coarse token");
-        assert_eq!(tok.confidence, Confidence::Likely);
-        assert_eq!(tok.scope, SourceScope::GatewayToUpstream);
-        let (amb, ids) = ambiguous_candidates(&d);
-        assert_eq!(amb.confidence, Confidence::Unknown);
-        assert_eq!(amb.scope, SourceScope::Unknown);
-        assert!(ids.iter().any(|id| id == "upstream.connection_limit.pooled"), "{ids:?}");
-        assert!(!ids.iter().any(|id| id == "upstream.connection_limit.reqwest"), "{ids:?}");
-        assert!(amb.alternatives.iter().any(|s| s.contains("identical")));
-        assert!(!codes(&d).contains(&"ferrum.outcome"));
-        assert!(!codes(&d).contains(&"ferrum.token.backend_error"));
-        assert!(!codes(&d).contains(&"ferrum.backend_passthrough"));
-        assert!(d.findings.iter().all(|f| { !f.code.starts_with("ferrum.") || f.confidence <= Confidence::Likely }));
-        assert!(!d.findings.iter().any(|f| {
-            matches!(f.scope, SourceScope::UpstreamApplication | SourceScope::ClientToPeer) && f.confidence >= Confidence::Likely
-        }));
-        assert_no_claim_at_likely(&d, &["connection ceiling", "maxconnections", "crash", "unhealthy", "backend is down", "overload"]);
-        assert_no_specific_cause_at_likely(&d, &["dns", "tls", "refused", "connection_limit"]);
-    }
-
-    let d = direct_h1(FerrumTrust::NotConfigured);
-    assert!(codes(&d).contains(&"ferrum.marker.unverified"));
-    assert_public_ferrum_confidence(&d);
-    assert!(!codes(&d).iter().any(|c| c.starts_with("ferrum.token") || c.starts_with("ferrum.outcome")));
-
-    // A backend's own 502, even with the exact ceiling body, gets backend_error
-    // from the finalizer and must not match the connection_failure family.
-    let app = br#"{"error":"service unavailable","source":"application"}"#;
-    for body in [app.as_slice(), BACKEND_UNAVAILABLE] {
-        let r =
-            response(502, &[("content-type", "application/json"), ("x-gateway-error", "backend_error"), ("via", "1.1 ferrum-edge")], body);
-        for (trust, trusted) in [(trusted_verified(compat), true), (FerrumTrust::NotConfigured, false)] {
-            let d = diagnose_http(&r, body, trust);
-            assert!(!codes(&d).contains(&"ferrum.token.connection_failure"));
-            assert!(!d.findings.iter().flat_map(|f| f.evidence.iter()).any(|e| { e.value.contains("upstream.connection_limit") }));
-            assert_public_ferrum_confidence(&d);
-            if !trusted {
-                assert!(codes(&d).contains(&"ferrum.marker.unverified"));
-                assert!(!codes(&d).iter().any(|c| c.starts_with("ferrum.token") || c.starts_with("ferrum.outcome")));
-            }
-        }
-    }
 }

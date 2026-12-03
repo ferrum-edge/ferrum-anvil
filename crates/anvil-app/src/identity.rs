@@ -67,7 +67,7 @@ pub enum IdentityPolicyError {
     #[error("the identity binding of this profile was changed outside Anvil; unlock with the recovery key and link the account again")]
     BindingTampered,
     #[error(
-        "POLICY_ENROLLMENT_REQUIRED: this legacy profile needs canonical policy enrollment and key rotation before active use; preserve a verified linked policy, or explicitly replace unknown policy"
+        "POLICY_ENROLLMENT_REQUIRED: this pre-1.0 profile cannot be unlocked directly; recover it offline with its recovery key or restore from a full backup"
     )]
     PolicyEnrollmentRequired,
 }
@@ -222,7 +222,7 @@ pub(crate) fn rotate_binding(
             Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(|_| bad())?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(anvil_storage::VaultError::Header(
-                    "POLICY_ENROLLMENT_REQUIRED: explicitly enroll the unknown legacy policy before rotation".into(),
+                    "POLICY_ENROLLMENT_REQUIRED: this pre-1.0 profile has no authenticated identity policy and cannot be rotated automatically".into(),
                 ));
             }
             Err(e) => return Err(e.into()),

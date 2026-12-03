@@ -5,8 +5,8 @@
 | Compatibility ids | `ferrum-edge-0.9.5` (unchanged) and `ferrum-edge-0.9.7` (new, the default for new profiles) |
 | Releases compared | tag `v0.9.5` = `20e76030a05dc49c3804e969516c94ab101110b9` (`20e7603`) → tag `v0.9.7` = `8fed1346ce2e267eb69c03683cb89ea44d785e0b` (`8fed134`). `v0.9.6` was tagged but never published; 0.9.7 ships its content. |
 | Audit date | 2026-09-25 |
-| Machine-readable inventory | [`catalog/ferrum/ferrum-edge-0.9.7/outcomes.json`](../../catalog/ferrum/ferrum-edge-0.9.7/outcomes.json): **538** outcomes (528 − 1 removed + 11 added), 47 changed, 1339 source citations |
-| Baseline audit | [`gateway-source-audit.md`](gateway-source-audit.md) and [`catalog/ferrum/ferrum-edge-0.9.5/outcomes.json`](../../catalog/ferrum/ferrum-edge-0.9.5/outcomes.json) |
+| Machine-readable inventory | [`catalog/ferrum/ferrum-edge-0.9.7/outcomes.json`](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.9/catalog/ferrum/ferrum-edge-0.9.7/outcomes.json): **538** outcomes (528 − 1 removed + 11 added), 47 changed, 1339 source citations |
+| Baseline audit | [`gateway-source-audit.md`](gateway-source-audit.md) and [`catalog/ferrum/ferrum-edge-0.9.5/outcomes.json`](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.9/catalog/ferrum/ferrum-edge-0.9.5/outcomes.json) |
 | Source diff | 285 files under `src/` differ; about 43,000 changed lines (`src/proxy/mod.rs` 2,928) |
 | Wire libraries | rustls 0.23.40 → 0.23.45; hyper 1.9.0, h2 0.4.19, h3 0.0.8, quinn 0.11.9, reqwest 0.13.3 and tungstenite unchanged; hyper-util 0.1.20 is now vendored with a Ferrum patch |
 

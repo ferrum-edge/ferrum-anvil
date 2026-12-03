@@ -494,6 +494,8 @@ struct Local {
     rulesets: Vec<anvil_domain::settings::StoredRuleset>,
     /// Whether the local profile layers Anvil's recommended standards.
     include_recommended: bool,
+    /// The local profile's current lock policy.
+    lock: LockPolicy,
     /// The content hashes among the backup's uncarried attachments whose
     /// content is stored here.
     stored: HashSet<String>,
@@ -537,7 +539,7 @@ impl App {
     /// changing anything.
     pub fn restore_preview(&self, bytes: &[u8], passphrase: Option<&str>, policy: ConflictPolicy) -> Result<ImportReport> {
         let (manifest, d) = open_for_restore(bytes, passphrase, policy)?;
-        let local = self.store.read_consistently(|r| local(r, &d))?;
+        let local = self.store.read_consistently(|r| local(r, &d))??;
         check_id_namespaces(&d, &local, policy)?;
         let notes = restore_notes(&d, &local, policy)?;
         let plan = restore_plan(&d, &local, policy);
@@ -618,7 +620,10 @@ impl App {
         let (checkpoint, (plan, notes, withheld)) = self.checkpointed("before-restore", |s| {
             // Read inside the transaction, so every check sees exactly what
             // the writes below land on.
-            let local = local(&s.as_read(), &d)?;
+            let local = match local(&s.as_read(), &d)? {
+                Ok(local) => local,
+                Err(e) => return Ok(Err(e)),
+            };
             let (plan, mut notes) = match checked_plan(&d, &local, policy, approval) {
                 Ok(checked) => checked,
                 Err(e) => return Ok(Err(e)),
@@ -667,7 +672,7 @@ impl App {
             }
             // A backup's lock policy never weakens this profile's on its
             // own: the stored one is kept, and the caller may ask the user.
-            let stored_lock = s.get::<AppSettings>(kind::APP_SETTINGS, &settings_id())?.unwrap_or_default().lock;
+            let stored_lock = local.lock.clone();
             let withheld = d.graph.app_settings.as_ref().filter(|_| !keep_settings).map(|x| &x.lock);
             let withheld = withheld.filter(|lock| !stored_lock.weakening(lock).is_empty()).cloned();
             if let Some(lock) = &withheld {
@@ -868,6 +873,14 @@ fn parse_id(what: &str, id: &str) -> std::result::Result<Id, BackupError> {
     id.parse().map_err(|_| invalid(format!("{what} has an invalid id '{id}'")))
 }
 
+/// Whether an `app_settings` JSON object carries an unsupported pre-1.0
+/// `api_standards.rulesets` field (non-empty list, explicit `null`, or
+/// non-array; rulesets are now stored as separate `api_ruleset` records).
+/// Used to fail closed rather than silently dropping or accepting them.
+pub(crate) fn has_embedded_legacy_rulesets(settings: &serde_json::Value) -> bool {
+    settings.get("api_standards").and_then(|v| v.get("rulesets")).is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
+}
+
 /// Validate every item of `c` against its type and the rest of the backup,
 /// then apply the bundle-import safety normalisation.
 fn decode(c: &BackupContents) -> std::result::Result<Decoded, BackupError> {
@@ -898,14 +911,13 @@ fn decode(c: &BackupContents) -> std::result::Result<Decoded, BackupError> {
             kind::SCENARIO => g.scenarios.push(typed(o, |x: &Scenario| x.meta.id)?),
             kind::LOAD_PLAN => g.load_plans.push(typed(o, |x: &LoadPlan| x.id)?),
             kind::APP_SETTINGS => {
-                let mut settings = typed(o, |_: &AppSettings| settings_id())?;
-                for (index, ruleset) in settings.api_standards.legacy_rulesets.iter().enumerate() {
-                    ruleset_order.insert(ruleset.id, index as f64);
+                if has_embedded_legacy_rulesets(&o.value) {
+                    return Err(invalid(
+                        "this backup stores API standards rulesets in an unsupported pre-1.0 app_settings format; export a fresh backup with a current Anvil build"
+                            .into(),
+                    ));
                 }
-                d.items.extend(settings.api_standards.legacy_rulesets.iter().map(|r| (kind::API_RULESET.to_string(), r.id.to_string())));
-                g.rulesets.append(&mut settings.api_standards.legacy_rulesets);
-                settings.api_standards.legacy_rulesets.clear();
-                g.app_settings = Some(settings);
+                g.app_settings = Some(typed(o, |_: &AppSettings| settings_id())?);
             }
             kind::USER_PROFILE => d.user_profiles.push(typed(o, |x: &UserProfile| x.meta.id)?),
             kind::SPEC_SOURCE => d.spec_sources.push(typed(o, |x: &SpecSourceRecord| x.source.import_id)?),
@@ -1037,7 +1049,7 @@ fn decode(c: &BackupContents) -> std::result::Result<Decoded, BackupError> {
     d.missing_secrets = missing;
     // Same checks and trust normalisation as a bundle import: referential
     // integrity, TLS bypasses, marker trust, credential forwarding, early
-    // data, legacy HMAC and scenario/plan trust. Revisions of requests that
+    // data and scenario/plan trust. Revisions of requests that
     // are not in the backup (their request was deleted) are left out.
     for ruleset in &mut d.graph.rulesets {
         crate::standards::normalize_imported_ruleset(ruleset).map_err(|e| invalid(e.to_string()))?;
@@ -1110,23 +1122,24 @@ fn existing_records(r: &StoreRead<'_>) -> anvil_storage::store::Result<HashMap<(
 }
 
 /// What the profile holds, read through `r`.
-fn local(r: &StoreRead<'_>, d: &Decoded) -> anvil_storage::store::Result<Local> {
+fn local(r: &StoreRead<'_>, d: &Decoded) -> anvil_storage::store::Result<Result<Local>> {
+    let settings = match crate::decode_app_settings(r.get::<Value>(kind::APP_SETTINGS, &settings_id())?) {
+        Ok(settings) => settings,
+        Err(e) => return Ok(Err(e)),
+    };
     let records = existing_records(r)?;
     let mut items = existing_items(r)?;
     items.extend(records.keys().cloned());
-    Ok(Local {
+    Ok(Ok(Local {
         items,
         records,
         existing: port::existing(r)?,
         spec_sources: r.list(kind::SPEC_SOURCE, None)?,
         stored: port::stored_among(r, &d.uncarried)?,
         rulesets: r.list(kind::API_RULESET, None)?,
-        include_recommended: r
-            .get::<AppSettings>(kind::APP_SETTINGS, &settings_id())?
-            .unwrap_or_default()
-            .api_standards
-            .include_recommended,
-    })
+        include_recommended: settings.api_standards.include_recommended,
+        lock: settings.lock,
+    }))
 }
 
 /// Whether a restore keeps this profile's app settings although the backup

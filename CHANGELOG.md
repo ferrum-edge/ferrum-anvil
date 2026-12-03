@@ -83,7 +83,7 @@ token. Earlier releases are no longer supported; the previously supported ones k
 diagnostics catalogs. A changed spec or collection can be reimported into the import it came from,
 and workspaces and load datasets can be deleted. Import placeholders and reports, `anvil load run`
 exit codes and CSVs, and gateway console links change incompatibly: read the Breaking section below
-and the [upgrade guide](docs/upgrade-guide.md#018) before upgrading. 0.1.7 profiles open without a
+and the [upgrade guide](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.8/docs/upgrade-guide.md#018) before upgrading. 0.1.7 profiles open without a
 migration or enrollment, but going back is not supported: once 0.1.8 saves the app settings, 0.1.7
 cannot read them, so keep a copy of each profile if you may need to downgrade.
 
@@ -798,7 +798,7 @@ and saved Ferrum gateway profiles can be listed and removed. Each existing profi
 before first use: enrollment rotates its data key, needs a new passphrase and recovery key, and
 moves the profile to database schema 6, which earlier builds cannot open. Linux installers now
 target Ubuntu 26.04, and Windows 7 is no longer supported. Read the Breaking section below and the
-[upgrade guide](docs/upgrade-guide.md#017) before upgrading. The `anvil-v0.1.6` tag was never
+[upgrade guide](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.7/docs/upgrade-guide.md#017) before upgrading. The `anvil-v0.1.6` tag was never
 released (its release run failed before a draft was made), so 0.1.7 is the first release with these
 changes.
 
@@ -1297,7 +1297,7 @@ changes.
   with its current recovery key; with no surviving identity policy you confirm
   replacing it with an unlinked one. Enroll from the desktop lock screen or with
   `anvil profile enroll-policy`; see the
-  [upgrade guide](docs/upgrade-guide.md#017) (#364, #375).
+  [upgrade guide](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.7/docs/upgrade-guide.md#017) (#364, #375).
 - Storage: enrollment moves the profile database from schema 3 to schema 6.
   Earlier builds (0.1.5 and before) then refuse the database, and a full backup
   made by 0.1.7, as written by a newer version. Portable bundles keep their
@@ -1319,7 +1319,7 @@ changes.
   (it keeps the old passphrase and recovery-key wraps), but not for an
   OS-keychain profile: its only unlock credential is the OS keychain entry,
   which enrollment deletes or overwrites with a keyless marker. See the
-  [upgrade guide](docs/upgrade-guide.md#before-you-upgrade) (#375, #377, #378).
+  [upgrade guide](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.7/docs/upgrade-guide.md#before-you-upgrade) (#375, #377, #378).
 - RSA keys must be 2048–8192 bits for both signing and verification. RS256
   signing with a shorter key fails. A JWT-SVID signed by a bundle key under
   2048 bits (or over 8192) no longer verifies, and Anvil reports "the signature
@@ -1732,14 +1732,14 @@ and diagnostic import off the UI thread.
   OPEN still returns the execution-id string; session command bodies and the
   domain and CLI event shapes are unchanged. The bundled Workbench already
   does this. See the
-  [upgrade guide](docs/upgrade-guide.md#interactive-session-attempts).
+  [upgrade guide](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.2/docs/upgrade-guide.md#interactive-session-attempts).
 - Desktop IPC: spec import and reimport apply only what was reviewed.
   `spec_preview` requires `target` and returns an `approval`, which
   `spec_import` now requires. `spec_reimport_plan` returns `{ plan, approval }`
   instead of a bare plan, and `spec_reimport_apply` takes the overwrite/delete
   choices as `decisions` (previously `approval`) plus that `approval`. The
   bundled import dialog already does this; the CLI is unchanged. See the
-  [upgrade guide](docs/upgrade-guide.md#spec-import-review-approvals).
+  [upgrade guide](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.2/docs/upgrade-guide.md#spec-import-review-approvals).
 
 ### Fixed
 

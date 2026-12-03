@@ -1009,11 +1009,6 @@
         "namespace": {
           "description": "Optional namespace bound into the signature when the gateway profile uses one.",
           "type": "string"
-        },
-        "allow_unsafe_legacy": {
-          "description": "Explicit opt-in required to use the replayable legacy profile.",
-          "type": "boolean",
-          "default": false
         }
       },
       "required": [
@@ -1022,11 +1017,10 @@
       ]
     },
     "HmacProfile": {
-      "description": "HMAC request signing profile. `FerrumV2` is the gateway's current\nsingle-use profile; `FerrumV1Legacy` is disabled unless the user explicitly\nenables the unsafe compatibility option.",
+      "description": "HMAC request signing profile (`FerrumV2`, single-use nonce profile).",
       "type": "string",
       "enum": [
-        "ferrum_v2",
-        "ferrum_v1_legacy"
+        "ferrum_v2"
       ]
     },
     "HmacAlgorithm": {
@@ -1043,11 +1037,6 @@
           "description": "RFC 9530 `Content-Digest: sha-256=:<b64>:`.",
           "type": "string",
           "const": "content_digest"
-        },
-        {
-          "description": "Legacy RFC 3230 `Digest: SHA-256=<b64>`.",
-          "type": "string",
-          "const": "legacy_digest"
         }
       ]
     },

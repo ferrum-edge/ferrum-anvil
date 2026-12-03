@@ -37,7 +37,6 @@ fn hmac_params(digest_header: BodyDigestHeader) -> HmacParams {
         algorithm: HmacAlgorithm::HmacSha256,
         digest_header,
         namespace: "ferrum".into(),
-        allow_unsafe_legacy: false,
     }
 }
 
@@ -233,10 +232,6 @@ fn changing_what_hmac_signed_after_it_is_refused() {
         let err = multi(vec![hmac(), later], &req).unwrap_err();
         assert!(err.contains(&format!("change the {what} after hmac")), "{what}: {err}");
     }
-    // A Content-Digest after a legacy-Digest signature would send both.
-    let legacy = ResolvedAuth::Hmac(hmac_params(BodyDigestHeader::LegacyDigest));
-    let err = multi(vec![legacy, key("Content-Digest", "sha-256=:abc:", KeyLocation::Header)], &req).unwrap_err();
-    assert!(err.contains("Content-Digest header"), "{err}");
 }
 
 #[test]

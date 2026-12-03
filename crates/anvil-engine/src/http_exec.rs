@@ -147,7 +147,6 @@ fn resolve_auth(
             algorithm: config.algorithm,
             digest_header: config.digest_header,
             namespace: r.resolve(&config.namespace, "auth.namespace")?,
-            allow_unsafe_legacy: config.allow_unsafe_legacy,
         }),
         AuthConfig::Dpop { config } => ResolvedAuth::Dpop {
             access_token: sens(&config.access_token, "auth.access_token")?,

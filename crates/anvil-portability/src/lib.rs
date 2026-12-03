@@ -14,8 +14,7 @@
 //! so it opens only inside the exact bundle it was exported with: a change to
 //! any entry refuses the whole import before any value is restored. Entries
 //! stay readable without the passphrase (only the vault is encrypted), and
-//! nothing proves who created the bundle. `settings/portable.json` is never
-//! written; it marks a legacy full backup, which is refused.
+//! nothing proves who created the bundle.
 
 pub mod bundle;
 pub mod graph;

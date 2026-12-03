@@ -1,8 +1,8 @@
 //! Legacy ambiguity is explicit; historical owner restore remains possible.
 use anvil_app::identity::IdentityPolicyError;
-use anvil_app::profiles::{PolicyRotation, ProfileManager, Unlock};
+use anvil_app::profiles::{ProfileManager, Unlock};
 use anvil_app::{App, AppError};
-use anvil_storage::{KdfParams, Key, Store, vault};
+use anvil_storage::{KdfParams, vault};
 const OLD: &str = "old legacy passphrase";
 const NEW: &str = "replacement passphrase";
 
@@ -11,7 +11,6 @@ fn missing_legacy_policy_blocks_normal_unlock_and_implicit_rotation() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("legacy");
     let legacy = vault::create_passphrase_profile(&dir, "legacy", OLD, KdfParams::testing()).unwrap();
-    let historical_key = Key::from_bytes(legacy.dek.as_bytes()).unwrap();
     let app = App::open(dir.clone(), legacy.header, legacy.dek).unwrap();
     let ws = app.create_workspace("kept").unwrap();
     assert!(matches!(
@@ -21,27 +20,7 @@ fn missing_legacy_policy_blocks_normal_unlock_and_implicit_rotation() {
     let replacement = vault::RotationRecoveryKey::generate();
     assert!(app.rotate_data_key(NEW, &replacement, KdfParams::testing()).is_err());
     assert!(vault::read_header(&dir).unwrap().rotation.is_none());
-    let refusal = ProfileManager::enroll_unlinked_policy(
-        &dir,
-        Unlock::Passphrase(OLD),
-        PolicyRotation::Passphrase { new_passphrase: OLD, recovery: &replacement, kdf: KdfParams::testing() },
-    )
-    .unwrap_err();
-    assert!(refusal.to_string().contains("different from the current"));
-    assert!(vault::read_header(&dir).unwrap().rotation.is_none());
     assert_eq!(app.workspace(&ws.meta.id).unwrap().name, "kept");
-    ProfileManager::enroll_unlinked_policy(
-        &dir,
-        Unlock::Passphrase(OLD),
-        PolicyRotation::Passphrase { new_passphrase: NEW, recovery: &replacement, kdf: KdfParams::testing() },
-    )
-    .unwrap();
-    assert!(Store::open(&dir, historical_key).is_err());
-    assert!(ProfileManager::unlock(&dir, Unlock::Passphrase(OLD)).is_err());
-    assert!(ProfileManager::unlock(&dir, Unlock::RecoveryKey(legacy.recovery_key.as_ref().unwrap())).is_err());
-    let (h, key) = ProfileManager::unlock(&dir, Unlock::RecoveryKey(replacement.as_str())).unwrap();
-    assert!(h.rotation.is_some());
-    assert_eq!(App::open(dir, h, key).unwrap().workspace(&ws.meta.id).unwrap().name, "kept");
 }
 
 #[test]
@@ -52,19 +31,6 @@ fn new_profiles_cannot_silently_lose_authenticated_policy() {
     let conn = rusqlite::Connection::open(s.dir.join("anvil.db")).unwrap();
     conn.execute("DELETE FROM meta WHERE key='local_key_state_v1'", []).unwrap();
     assert!(ProfileManager::unlock(&s.dir, Unlock::Passphrase(OLD)).is_err());
-    assert!(
-        ProfileManager::enroll_unlinked_policy(
-            &s.dir,
-            Unlock::Passphrase(OLD),
-            PolicyRotation::Passphrase {
-                new_passphrase: NEW,
-                recovery: &vault::RotationRecoveryKey::generate(),
-                kdf: KdfParams::testing()
-            }
-        )
-        .is_err(),
-        "missing enrolled state must not reenroll silently"
-    );
 }
 
 #[test]

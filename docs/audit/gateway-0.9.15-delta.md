@@ -5,7 +5,7 @@
 | Baseline | `v0.9.14`, `9bd4d5f9caa4ebe8f0ea13e76d8a6e2172eaca7d` (source-audited and hosted-qualified in [gateway-0.9.14-delta.md](gateway-0.9.14-delta.md)) |
 | Audited target | `v0.9.15`, `25b37395ff61bfea0f3ffd189d9011c4984fa755` (merge of Edge #6103), [release 407222520][release], published 2026-10-08T20:11:03Z |
 | Contracts | Published `contracts-edge-0.9.15`, `6fb64c5dc2e014204c17609fc717d976f3b4589e` |
-| Catalog | [`ferrum-edge-0.9.15/outcomes.json`](../../catalog/ferrum/ferrum-edge-0.9.15/outcomes.json), 556 outcome IDs: the 553 of 0.9.14 − 1 removed + 4 new |
+| Catalog | [`ferrum-edge-0.9.15/outcomes.json`](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.9/catalog/ferrum/ferrum-edge-0.9.15/outcomes.json), 556 outcome IDs: the 553 of 0.9.14 − 1 removed + 4 new |
 | Lab selection | `lab/gateway/RELEASE.lock` and `lab/gateway/releases/v0.9.15.lock`; v0.9.14 is retained as an earlier supported release |
 | Hosted qualification | All-profile Lab run 37847538911 on PR head `a2d764ec`; results are recorded below |
 | Audit date | 2026-10-08 |

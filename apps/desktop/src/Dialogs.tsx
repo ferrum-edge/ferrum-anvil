@@ -42,19 +42,9 @@ import { WorkloadIdentityFields } from "./WorkloadApi";
 const now = () => new Date().toISOString();
 
 /** Ferrum Edge releases with a source-audited catalog in anvil-diagnostics
- * (`catalog/ferrum/<id>/outcomes.json`), newest first; new profiles use the first.
- * Only 0.9.21 is supported; the older catalogs stay for existing profiles. */
+ * (`catalog/ferrum/<id>/outcomes.json`), newest first; new profiles use the first. */
 export const FERRUM_COMPATIBILITY = [
   { id: "ferrum-edge-0.9.21", label: "Ferrum Edge 0.9.21" },
-  { id: "ferrum-edge-0.9.20", label: "Ferrum Edge 0.9.20 (no longer supported)" },
-  { id: "ferrum-edge-0.9.15", label: "Ferrum Edge 0.9.15 (no longer supported)" },
-  { id: "ferrum-edge-0.9.14", label: "Ferrum Edge 0.9.14 (no longer supported)" },
-  { id: "ferrum-edge-0.9.11", label: "Ferrum Edge 0.9.11 (no longer supported)" },
-  { id: "ferrum-edge-0.9.10", label: "Ferrum Edge 0.9.10 (no longer supported)" },
-  { id: "ferrum-edge-0.9.9", label: "Ferrum Edge 0.9.9 (no longer supported)" },
-  { id: "ferrum-edge-0.9.8", label: "Ferrum Edge 0.9.8 (no longer supported)" },
-  { id: "ferrum-edge-0.9.7", label: "Ferrum Edge 0.9.7 (no longer supported)" },
-  { id: "ferrum-edge-0.9.5", label: "Ferrum Edge 0.9.5 (no longer supported)" },
 ] as const;
 
 // ------------------------------------------------------------ environments
@@ -912,7 +902,7 @@ function FerrumForm({
   );
 }
 
-/** The profile's G01 diagnostic reference lookup (Ferrum Edge v0.9.9 and later). */
+/** The profile's G01 diagnostic reference lookup. */
 function DiagnosticLookupForm({ p, onChange }: { p: IntegrationProfile; onChange: (p: IntegrationProfile) => void }) {
   const d = p.detail;
   const set = (detail: DiagnosticDetailAccess | null) => onChange({ ...p, detail });
@@ -922,7 +912,7 @@ function DiagnosticLookupForm({ p, onChange }: { p: IntegrationProfile; onChange
       <legend>Diagnostic reference lookup</legend>
       <label className="check">
         <input type="checkbox" checked={!!d} onChange={(e) => set(e.target.checked ? blank : null)} />
-        Ask the gateway for its own record of an error response (Ferrum Edge v0.9.9 and later)
+        Ask the gateway for its own record of an error response
       </label>
       {d && (
         <>

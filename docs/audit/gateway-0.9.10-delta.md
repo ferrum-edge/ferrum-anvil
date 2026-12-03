@@ -5,8 +5,8 @@
 | Compatibility ids | `ferrum-edge-0.9.5`, `ferrum-edge-0.9.7`, `ferrum-edge-0.9.8`, `ferrum-edge-0.9.9` (unchanged) and `ferrum-edge-0.9.10` (new, the default for new profiles and the lab's default pin) |
 | Releases compared | tag `v0.9.9` = `234717ce41965cd1e2b5c6c761a25475c5d7628c` (`234717c`) → tag `v0.9.10` = `ee040d5e3281fde424aa65f5b18004852c5b53b0` (`ee040d5`, the merge commit of release PR #5956) |
 | Audit date | 2026-10-01 |
-| Machine-readable inventory | [`catalog/ferrum/ferrum-edge-0.9.10/outcomes.json`](../../catalog/ferrum/ferrum-edge-0.9.10/outcomes.json): **553** outcomes (553 carried, none added or removed), 2 changed, 1,416 source citations |
-| Baseline audit | [`gateway-0.9.9-delta.md`](gateway-0.9.9-delta.md) and [`catalog/ferrum/ferrum-edge-0.9.9/outcomes.json`](../../catalog/ferrum/ferrum-edge-0.9.9/outcomes.json) |
+| Machine-readable inventory | [`catalog/ferrum/ferrum-edge-0.9.10/outcomes.json`](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.9/catalog/ferrum/ferrum-edge-0.9.10/outcomes.json): **553** outcomes (553 carried, none added or removed), 2 changed, 1,416 source citations |
+| Baseline audit | [`gateway-0.9.9-delta.md`](gateway-0.9.9-delta.md) and [`catalog/ferrum/ferrum-edge-0.9.9/outcomes.json`](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.9/catalog/ferrum/ferrum-edge-0.9.9/outcomes.json) |
 | Source diff | 4 files under `src/` differ; 412 insertions and 62 deletions (`src/plugins/ai_prompt_shield.rs` +166/−15, `src/plugins/ai_transcript_audit.rs` +121/−46, `src/plugins/utils/mcp_jsonrpc.rs` +113, `src/plugins/mcp_gateway.rs` +12/−1) |
 | Merges | #5954 (`7b42fe4`, "Fail closed on uninspectable MCP prompt-shield batches"; GHSA-4f9m-cfqg-fhx9, GHSA-f2jp-59r9-fp64) and the release PR #5956 (`9dae5c9`, `ee040d5`) |
 | Wire libraries | `Cargo.lock` changes only the crate's own version (`0.9.9` → `0.9.10`); rustls, hyper (vendored, same three patches), h2, h3, quinn and reqwest are unchanged |

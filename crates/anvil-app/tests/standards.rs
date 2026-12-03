@@ -172,92 +172,101 @@ fn standards_view_returns_metadata_and_ruleset_text_is_fetched_by_id() {
 }
 
 #[test]
-fn old_settings_rulesets_migrate_once_on_profile_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = new_app(dir.path());
-    let ruleset = app.add_api_ruleset("legacy.yaml", TEAM.as_bytes()).unwrap();
-    app.store.delete(kind::API_RULESET, &ruleset.id).unwrap();
-    let mut settings = app.settings().unwrap();
-    settings.api_standards.legacy_rulesets.push(ruleset.clone());
-    app.store.put(kind::APP_SETTINGS, &anvil_app::settings_id(), None, None, 0.0, &settings).unwrap();
-    let path = app.dir.clone();
-    drop(app);
+fn profile_open_and_settings_refuse_embedded_legacy_rulesets_in_app_settings() {
+    let default_settings = anvil_domain::settings::AppSettings::default();
+    let default_lock = default_settings.lock.clone();
 
-    let manager = ProfileManager::new(dir.path());
-    let (header, key) = ProfileManager::unlock(&path, anvil_app::profiles::Unlock::Passphrase("correct horse battery")).unwrap();
-    let migrated = App::open(path.clone(), header, key).unwrap();
-    assert_eq!(migrated.api_standards().unwrap().rulesets, std::slice::from_ref(&ruleset));
-    assert!(migrated.settings().unwrap().api_standards.legacy_rulesets.is_empty());
-    drop(migrated);
-
-    let (header, key) = ProfileManager::unlock(&path, anvil_app::profiles::Unlock::Passphrase("correct horse battery")).unwrap();
-    let reopened = App::open(path, header, key).unwrap();
-    assert_eq!(reopened.api_standards().unwrap().rulesets, [ruleset]);
-    assert_eq!(manager.list().len(), 1);
-}
-
-#[test]
-fn migration_keeps_all_legacy_rulesets_over_limits_and_the_profile_can_be_trimmed() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = new_app(dir.path());
-    let mut legacy = Vec::new();
-    for index in 0..=anvil_domain::settings::MAX_STORED_RULESETS {
-        legacy.push(anvil_domain::settings::StoredRuleset {
-            id: anvil_domain::Id::new(),
-            name: format!("Legacy {index}"),
-            file_name: format!("legacy-{index}.yaml"),
-            text: TEAM.into(),
-            sha256: hex::encode(sha2::Sha256::digest(TEAM.as_bytes())),
-            enabled: true,
-            version: None,
-            added_at: anvil_domain::Timestamp::now(),
-        });
-    }
-    let mut settings = app.settings().unwrap();
-    settings.api_standards.legacy_rulesets = legacy.clone();
-    app.store.put(kind::APP_SETTINGS, &anvil_app::settings_id(), None, None, 0.0, &settings).unwrap();
-    let path = app.dir.clone();
-    drop(app);
-
-    let (header, key) = ProfileManager::unlock(&path, anvil_app::profiles::Unlock::Passphrase("correct horse battery")).unwrap();
-    let opened = App::open(path, header, key).unwrap();
-    let records = opened.api_standards().unwrap().rulesets;
-    assert_eq!(records, legacy);
-    assert!(opened.settings().unwrap().api_standards.legacy_rulesets.is_empty());
-    assert!(opened.add_api_ruleset("extra.yaml", TEAM.as_bytes()).is_err());
-
-    opened.set_api_ruleset_enabled(&records[0].id, false).unwrap();
-    opened.remove_api_ruleset(&records[1].id).unwrap();
-    let mut settings = opened.settings().unwrap();
-    settings.check_for_updates = true;
-    opened.save_settings(&settings).unwrap();
-    let saved = opened.api_standards().unwrap().rulesets;
-    assert_eq!(saved.len(), anvil_domain::settings::MAX_STORED_RULESETS);
-    assert!(!saved.iter().find(|ruleset| ruleset.id == records[0].id).unwrap().enabled);
-    assert!(!saved.iter().any(|ruleset| ruleset.id == records[1].id));
-    assert!(saved.iter().all(|ruleset| records.iter().any(|original| original.id == ruleset.id)));
-    assert!(opened.settings().unwrap().check_for_updates);
-}
-
-#[test]
-fn existing_ruleset_wins_legacy_id_collision_regardless_of_legacy_timestamp() {
-    for offset in [-60, 60] {
+    for use_null in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let app = new_app(dir.path());
-        let existing = app.add_api_ruleset("stored.yaml", TEAM.as_bytes()).unwrap();
-        let mut legacy = existing.clone();
-        legacy.name = "Legacy copy".into();
-        legacy.added_at += anvil_domain::TimeDelta::seconds(offset);
-        let mut settings = app.settings().unwrap();
-        settings.api_standards.legacy_rulesets.push(legacy);
+        let ruleset = app.add_api_ruleset("legacy.yaml", TEAM.as_bytes()).unwrap();
+        app.store.delete(kind::API_RULESET, &ruleset.id).unwrap();
+        let mut settings = serde_json::to_value(app.settings().unwrap()).unwrap();
+        settings["api_standards"]["rulesets"] = if use_null { serde_json::Value::Null } else { serde_json::json!([ruleset]) };
         app.store.put(kind::APP_SETTINGS, &anvil_app::settings_id(), None, None, 0.0, &settings).unwrap();
+
+        let err = app.settings().unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+        let err = app.api_standards().unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+        let err = app.set_api_standards_recommended(false).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+        let err = app.save_settings(&default_settings).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+        let err = app.save_settings_keeping_standards(&default_settings).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+        let err = app.save_settings_if_lock_is(&default_settings, &default_lock).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+
+        let stored = app.store.get::<serde_json::Value>(kind::APP_SETTINGS, &anvil_app::settings_id()).unwrap().unwrap();
+        assert_eq!(stored, settings, "refused writes must preserve the app_settings row intact");
+
         let path = app.dir.clone();
         drop(app);
 
         let (header, key) = ProfileManager::unlock(&path, anvil_app::profiles::Unlock::Passphrase("correct horse battery")).unwrap();
-        let migrated = App::open(path, header, key).unwrap();
-        assert_eq!(migrated.api_standards().unwrap().rulesets, [existing]);
-        assert!(migrated.settings().unwrap().api_standards.legacy_rulesets.is_empty());
+        let err = match App::open(path, header, key) {
+            Err(e) => e,
+            Ok(_) => panic!("opening a profile with embedded legacy rulesets must fail closed"),
+        };
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+    }
+}
+
+#[test]
+fn bundle_import_and_backup_restore_refuse_destination_with_legacy_rulesets() {
+    let root = tempfile::tempdir().unwrap();
+    let source = new_app(root.path());
+    let ws = source.create_workspace("Incoming").unwrap();
+    let (bundle, _) = source
+        .export_with_standards(Some(&ws.meta.id), anvil_portability::ExportMode::EncryptedTransfer, Some("bundle pass"), false, false)
+        .unwrap();
+    let (backup, _) = source.export_backup_with("backup pass", KdfParams::testing()).unwrap();
+
+    for use_null in [false, true] {
+        let target_dir = tempfile::tempdir().unwrap();
+        let target = new_app(target_dir.path());
+        let ruleset = target.add_api_ruleset("legacy.yaml", TEAM.as_bytes()).unwrap();
+        target.store.delete(kind::API_RULESET, &ruleset.id).unwrap();
+
+        // Previews succeed before the legacy app_settings row appears; apply
+        // afterwards must still fail closed inside its write transaction.
+        target.import_preview(&bundle, Some("bundle pass"), anvil_portability::plan::ConflictPolicy::Merge).unwrap();
+        target.restore_preview(&backup, Some("backup pass"), anvil_portability::plan::ConflictPolicy::Replace).unwrap();
+
+        let mut settings = serde_json::to_value(target.settings().unwrap()).unwrap();
+        settings["api_standards"]["rulesets"] = if use_null { serde_json::Value::Null } else { serde_json::json!([ruleset]) };
+        target.store.put(kind::APP_SETTINGS, &anvil_app::settings_id(), None, None, 0.0, &settings).unwrap();
+
+        let err = target.import_preview(&bundle, Some("bundle pass"), anvil_portability::plan::ConflictPolicy::Merge).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+
+        let err = target
+            .import_approved(
+                &bundle,
+                Some("bundle pass"),
+                anvil_portability::plan::ConflictPolicy::Merge,
+                &ImportApproval::for_file(&bundle, vec![]),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+
+        let err = target.restore_preview(&backup, Some("backup pass"), anvil_portability::plan::ConflictPolicy::Replace).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+
+        let err = target
+            .restore_approved(
+                &backup,
+                Some("backup pass"),
+                anvil_portability::plan::ConflictPolicy::Replace,
+                &ImportApproval::for_file(&backup, vec![]),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+
+        let stored = target.store.get::<serde_json::Value>(kind::APP_SETTINGS, &anvil_app::settings_id()).unwrap().unwrap();
+        assert_eq!(stored, settings, "refused import/restore must preserve the app_settings row intact");
+        assert!(target.workspaces().unwrap().is_empty(), "refused import/restore must not write incoming workspaces");
     }
 }
 
