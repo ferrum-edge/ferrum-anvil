@@ -2,7 +2,7 @@ name: Anvil build setup
 description: >
   Shared toolchain setup for Ferrum Anvil jobs: Tauri system libraries on Linux,
   the Rust toolchain from rust-toolchain.toml (plus optional extra targets), a
-  Rust build cache, pinned Node.js and the desktop app's npm dependencies.
+  Rust build cache, pinned Node.js and npm, and the desktop app's npm dependencies.
 inputs:
   tauri-deps:
     description: Install the Linux system libraries Tauri/WebKitGTK needs (ignored on macOS/Windows).
@@ -22,7 +22,7 @@ inputs:
       failing (e.g. while a platform-specific test is fixed) still starts warm.
     default: "true"
   node:
-    description: Set up Node.js and run `npm ci` in apps/desktop.
+    description: Set up Node.js and the pinned npm, and run `npm ci` in apps/desktop.
     default: "true"
 runs:
   using: composite
@@ -65,6 +65,10 @@ runs:
         node-version: 22.23.3
         cache: npm
         cache-dependency-path: apps/desktop/package-lock.json
+
+    - name: Pinned npm
+      if: inputs.node == 'true'
+      uses: ./.github/actions/pinned-npm
 
     - name: npm ci (apps/desktop)
       if: inputs.node == 'true'

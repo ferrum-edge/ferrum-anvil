@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Development: CI, release builds, local development and Dependabot now use one npm, 11.21.3,
+  pinned by `packageManager` (and `engines.npm`) in `apps/desktop/package.json`, so
+  `package-lock.json` no longer drifts between the npm bundled with Node.js 22 (10.9.9) in CI and
+  the npm 11 used locally. `.github/actions/pinned-npm` installs the pinned npm in every job that
+  runs npm. The lockfile's dependencies are unchanged. npm 11.21.3 skips dependency install scripts
+  unless `allowScripts` allows them; the four packages that have one (`edgedriver`, `esbuild`,
+  `fsevents`, `geckodriver`) are denied, as none is needed. See
+  [docs/ci.md](docs/ci.md#npm-version).
+
 ## [0.1.9] - 2026-11-22
 
 Security release: it fixes two high-severity Anvil advisories. Workspace bundles no longer write
