@@ -16,6 +16,7 @@ on:
       - "lab/**"
       - ".github/workflows/e2e.yml"
       - ".github/actions/setup/**"
+      - ".github/actions/pinned-npm/**"
   push:
     branches: [main]
   workflow_dispatch:
