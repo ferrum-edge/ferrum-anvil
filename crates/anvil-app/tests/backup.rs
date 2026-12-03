@@ -77,10 +77,17 @@ fn refuses_backup_with_embedded_legacy_rulesets_in_app_settings() {
         let settings = contents.objects.iter_mut().find(|o| o.kind == kind::APP_SETTINGS).unwrap();
         settings.value["api_standards"]["rulesets"] = serde_json::json!([ruleset]);
     });
+    let legacy_null = resealed(&bytes, |_, contents| {
+        contents.objects.retain(|o| o.kind != kind::API_RULESET);
+        let settings = contents.objects.iter_mut().find(|o| o.kind == kind::APP_SETTINGS).unwrap();
+        settings.value["api_standards"]["rulesets"] = serde_json::Value::Null;
+    });
 
     let target = new_app(root.path(), "legacy-target");
-    let err = target.restore(&legacy, Some(PASS), ConflictPolicy::Replace).unwrap_err();
-    assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+    for crafted in [&legacy, &legacy_null] {
+        let err = target.restore(crafted, Some(PASS), ConflictPolicy::Replace).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+    }
     assert!(target.api_standards().unwrap().rulesets.is_empty());
 }
 

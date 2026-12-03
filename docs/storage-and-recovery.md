@@ -504,9 +504,8 @@ long.
 
 Imports never send requests or run scripts or load plans. They never
 activate TLS bypasses, plain-HTTP marker trust, cross-origin credential
-forwarding, 0-RTT early data or the legacy HMAC opt-in, and never open an
-imported collection's root folder to its workspace. The preview lists what
-was normalised.
+forwarding or 0-RTT early data, and never open an imported collection's root
+folder to its workspace. The preview lists what was normalised.
 
 Device-bound items (keychain entries, provider sessions, linked local files)
 are reported as needing rebinding, and the preview lists each linked local
@@ -554,9 +553,10 @@ and load report. The header bytes are the envelope's associated data.
 development builds wrote them as zip bundles whose vault bound nothing else
 in the archive. On import:
 
-- one whose manifest has kind `backup` or mode `full_backup`, or that carries
-  app settings, is refused with "legacy full backups are not supported;
-  restore from an ANVILBAK backup";
+- one whose manifest has kind `backup` or mode `full_backup`, or whose
+  objects carry `app_settings`, is refused with "a full backup is written as
+  an ANVILBAK backup file, not as a bundle" (and an unexpected
+  `settings/portable.json` entry is refused as unsafe);
 - one relabelled as an encrypted workspace bundle is refused because its
   vault is format 1;
 - one whose manifest claims the current format fails the vault's
@@ -781,10 +781,13 @@ policy.
 
 New profiles enroll an explicit authenticated unlinked policy during creation.
 Pre-1.0 profiles without authenticated current records fail closed on ordinary
-unlock and implicit rotation (`POLICY_ENROLLMENT_REQUIRED`): recover data
-offline with the profile's recovery key or restore from a full `ANVILBAK`
-backup into a current profile. Missing canonical state on an enrolled profile is
-refused; it cannot silently reenroll.
+unlock (`POLICY_ENROLLMENT_REQUIRED`): a pre-catalogue profile with a surviving
+authenticated identity policy can be rotated offline with its recovery key
+(`anvil profile rotate-key --recovery-key-stdin`), whereas a legacy profile
+with no surviving authenticated policy cannot be rotated by this build—restore
+from a full `ANVILBAK` backup into a current profile, or migrate it with a
+compatible earlier 0.1.x build. Missing canonical state on an enrolled profile
+is refused; it cannot silently reenroll.
 
 Linking, unlinking, and changes to the fresh-login requirement also rotate the
 data key atomically with the new policy. App-service callers choose the new

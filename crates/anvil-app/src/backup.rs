@@ -868,14 +868,12 @@ fn parse_id(what: &str, id: &str) -> std::result::Result<Id, BackupError> {
     id.parse().map_err(|_| invalid(format!("{what} has an invalid id '{id}'")))
 }
 
-/// Whether an `app_settings` JSON object carries embedded pre-1.0
-/// `api_standards.rulesets` entries (now stored as separate `api_ruleset`
-/// records). Used to fail closed rather than silently dropping them.
+/// Whether an `app_settings` JSON object carries an unsupported pre-1.0
+/// `api_standards.rulesets` field (non-empty list, explicit `null`, or
+/// non-array; rulesets are now stored as separate `api_ruleset` records).
+/// Used to fail closed rather than silently dropping or accepting them.
 pub(crate) fn has_embedded_legacy_rulesets(settings: &serde_json::Value) -> bool {
-    settings
-        .get("api_standards")
-        .and_then(|v| v.get("rulesets"))
-        .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+    settings.get("api_standards").and_then(|v| v.get("rulesets")).is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
 }
 
 /// Validate every item of `c` against its type and the rest of the backup,

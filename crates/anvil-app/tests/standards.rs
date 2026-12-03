@@ -173,24 +173,42 @@ fn standards_view_returns_metadata_and_ruleset_text_is_fetched_by_id() {
 
 #[test]
 fn profile_open_and_settings_refuse_embedded_legacy_rulesets_in_app_settings() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = new_app(dir.path());
-    let ruleset = app.add_api_ruleset("legacy.yaml", TEAM.as_bytes()).unwrap();
-    app.store.delete(kind::API_RULESET, &ruleset.id).unwrap();
-    let mut settings = serde_json::to_value(app.settings().unwrap()).unwrap();
-    settings["api_standards"]["rulesets"] = serde_json::json!([ruleset]);
-    app.store.put(kind::APP_SETTINGS, &anvil_app::settings_id(), None, None, 0.0, &settings).unwrap();
-    let err = app.settings().unwrap_err();
-    assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
-    let path = app.dir.clone();
-    drop(app);
+    let default_settings = anvil_domain::settings::AppSettings::default();
+    let default_lock = default_settings.lock.clone();
 
-    let (header, key) = ProfileManager::unlock(&path, anvil_app::profiles::Unlock::Passphrase("correct horse battery")).unwrap();
-    let err = match App::open(path, header, key) {
-        Err(e) => e,
-        Ok(_) => panic!("opening a profile with embedded legacy rulesets must fail closed"),
-    };
-    assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+    for use_null in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = new_app(dir.path());
+        let ruleset = app.add_api_ruleset("legacy.yaml", TEAM.as_bytes()).unwrap();
+        app.store.delete(kind::API_RULESET, &ruleset.id).unwrap();
+        let mut settings = serde_json::to_value(app.settings().unwrap()).unwrap();
+        settings["api_standards"]["rulesets"] = if use_null { serde_json::Value::Null } else { serde_json::json!([ruleset]) };
+        app.store.put(kind::APP_SETTINGS, &anvil_app::settings_id(), None, None, 0.0, &settings).unwrap();
+
+        let err = app.settings().unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+        let err = app.api_standards().unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+        let err = app.set_api_standards_recommended(false).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+        let err = app.save_settings_keeping_standards(&default_settings).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+        let err = app.save_settings_if_lock_is(&default_settings, &default_lock).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+
+        let stored = app.store.get::<serde_json::Value>(kind::APP_SETTINGS, &anvil_app::settings_id()).unwrap().unwrap();
+        assert_eq!(stored, settings, "refused writes must preserve the app_settings row intact");
+
+        let path = app.dir.clone();
+        drop(app);
+
+        let (header, key) = ProfileManager::unlock(&path, anvil_app::profiles::Unlock::Passphrase("correct horse battery")).unwrap();
+        let err = match App::open(path, header, key) {
+            Err(e) => e,
+            Ok(_) => panic!("opening a profile with embedded legacy rulesets must fail closed"),
+        };
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+    }
 }
 
 #[test]

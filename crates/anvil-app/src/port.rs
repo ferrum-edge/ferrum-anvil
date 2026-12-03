@@ -289,15 +289,15 @@ impl App {
             ruleset.enabled = false;
         }
         let uncarried = validate::uncarried_attachments(&graph)?;
-        let (existing, stored, local_rulesets, include_recommended) = self.store.read_consistently(|r| {
-            let settings: anvil_domain::settings::AppSettings = r.get(kind::APP_SETTINGS, &crate::settings_id())?.unwrap_or_default();
+        let (existing, stored, local_rulesets, raw_settings) = self.store.read_consistently(|r| {
             Ok((
                 existing(r)?,
                 stored_among(r, &uncarried)?,
                 r.list::<anvil_domain::settings::StoredRuleset>(kind::API_RULESET, None)?,
-                settings.api_standards.include_recommended,
+                r.get::<serde_json::Value>(kind::APP_SETTINGS, &crate::settings_id())?,
             ))
         })?;
+        let include_recommended = crate::decode_app_settings(raw_settings)?.api_standards.include_recommended;
         if policy == ConflictPolicy::Replace {
             for incoming in &mut graph.rulesets {
                 if let Some(local) = local_rulesets.iter().find(|local| local.id == incoming.id) {
@@ -489,7 +489,10 @@ impl App {
                     }
                 }
             }
-            let settings: anvil_domain::settings::AppSettings = s.get(kind::APP_SETTINGS, &crate::settings_id())?.unwrap_or_default();
+            let settings = match crate::decode_app_settings(s.get::<serde_json::Value>(kind::APP_SETTINGS, &crate::settings_id())?) {
+                Ok(settings) => settings,
+                Err(e) => return Ok(Err(e)),
+            };
             let include_recommended = settings.api_standards.include_recommended;
             let replacing: HashSet<Id> = if policy == ConflictPolicy::Replace {
                 g.rulesets.iter().map(|r| r.id).collect()
