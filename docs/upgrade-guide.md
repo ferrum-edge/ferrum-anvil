@@ -45,18 +45,25 @@ either removed value prevents the workspace list from loading.
   - **In-place cleanup in `0.1.9`:** For each affected workspace, export that
     workspace individually with `ANVIL_EXPORT_PASSPHRASE` set (`anvil export
     --workspace <workspace> --mode encrypted --out <bundle.zip>`) so unaffected
-    workspaces are not re-sealed, delete the affected requests in `0.1.9` to
-    drop their legacy revisions, preview the bundle (`anvil import <bundle.zip>
-    --dry-run`) to confirm the workspace ID under `plan.existing_workspaces`,
-    and merge it back (`anvil import <bundle.zip> --policy merge
-    --into-existing <workspace-id>`). Deleting the requests removes their local
-    linked-file bindings, newly imported requests undergo
+    workspaces are not re-sealed. **Before deleting anything**, run `anvil
+    import <bundle.zip> --dry-run` to verify the bundle passes import
+    validation, confirm the workspace ID under `plan.existing_workspaces`, and
+    check the export and preview excluded-items output (for example, if an
+    affected request shares bytes with a sensitive dataset in another
+    workspace, `0.1.9` omits those attachment bytes from a scoped export and
+    recreates the request with a linked-file placeholder—make sure the source
+    file is available to rebind or reattach before deleting). Only after the
+    dry run succeeds and any omitted files are accounted for, delete the
+    affected requests in `0.1.9` to drop their legacy revisions and merge the
+    bundle back (`anvil import <bundle.zip> --policy merge --into-existing
+    <workspace-id>`). Deleting the requests removes their local linked-file
+    bindings, newly imported requests undergo
     [import trust normalisation](storage-and-recovery.md#import-trust-normalisation),
     and merging re-seals the target workspace from this device's workload
     identity (and pauses its gateway diagnostic lookups until allowed again),
-    so recreate any needed linked-file bindings, trust settings, and
-    workload-identity approvals on each migrated workspace before exporting a
-    fresh `ANVILBAK` backup.
+    so recreate any needed linked-file bindings or omitted attachments, trust
+    settings, and workload-identity approvals on each migrated workspace before
+    exporting a fresh `ANVILBAK` backup.
 
 ### Pre-1.0 profile, ruleset, catalog, and ZIP backup shims removed
 
