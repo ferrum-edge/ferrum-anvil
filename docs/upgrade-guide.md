@@ -25,15 +25,31 @@ either removed value prevents the workspace list from loading.
   `legacy_digest` will be rejected on restore in this build (and viewing those
   older revisions directly fails to decode).
 - To migrate a profile whose requests previously had saved legacy-HMAC
-  revisions and obtain a restorable `ANVILBAK` backup, export the updated
-  workspaces as an encrypted workspace bundle in `0.1.9` (`anvil export --mode
-  encrypted --include-standards --out <bundle.zip>` with
-  `ANVIL_EXPORT_PASSPHRASE` set — workspace bundles carry only each request's
-  active revision, not historical revisions), import that bundle into a fresh
-  profile, and export a new `ANVILBAK` backup from the clean profile.
-  (Alternatively, delete the affected requests in `0.1.9` after exporting their
-  bundle and re-import them so no legacy revisions remain in the database
-  before taking a full `ANVILBAK` backup.)
+  revisions and obtain a restorable `ANVILBAK` backup, first keep a copy of the
+  original `0.1.9` profile (or an `ANVILBAK` backup readable by `0.1.9`) if you
+  need to retain historical revisions or profile state, then choose one of:
+  - **Fresh profile via encrypted workspace bundle:** In `0.1.9`, export the
+    updated workspaces with `ANVIL_EXPORT_PASSPHRASE` set (`anvil export --mode
+    encrypted --include-standards --out <bundle.zip>` — workspace bundles carry
+    only each request's active revision, not historical revisions), import that
+    bundle into a fresh profile, re-enable any imported API standards rulesets
+    (carried rulesets arrive disabled), and export a fresh `ANVILBAK` backup.
+    Note that this bundle-seeded `ANVILBAK` omits execution history (excluded
+    by CLI bundle export), app settings, spec-source records, load reports, and
+    device-bound state (keychain entries, provider sessions, linked-file
+    bindings, and workload-identity approvals).
+  - **In-place cleanup in `0.1.9`:** Export the affected workspaces with
+    `anvil export --mode encrypted --out <bundle.zip>` (with
+    `ANVIL_EXPORT_PASSPHRASE` set), delete the affected requests in `0.1.9` to
+    drop their legacy revisions, preview the bundle (`anvil import <bundle.zip>
+    --dry-run`) to list affected IDs under `plan.existing_workspaces`, and
+    merge it back with `--into-existing <workspace-id>` repeated for each
+    listed workspace (`anvil import <bundle.zip> --policy merge --into-existing
+    <workspace-id>`). Deleting the requests removes their local linked-file
+    bindings (and importing re-seals the target workspaces from this device's
+    workload identity), so recreate any needed linked-file bindings and
+    re-allow workload identity where appropriate before exporting a fresh
+    `ANVILBAK` backup.
 
 ### Pre-1.0 profile, ruleset, catalog, and ZIP backup shims removed
 
