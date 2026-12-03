@@ -274,29 +274,15 @@ body.
 
 ## Ferrum Edge catalogs (`catalog/ferrum/<compatibility-id>/outcomes.json`)
 
-Anvil embeds one source-audited catalog per audited gateway release. v0.9.21 is the only
-supported release. The older catalogs stay embedded so profiles and imports that name them keep
-their diagnoses, but those releases are no longer run by the lab; Anvil's DTLS 1.3 client
-cannot complete mutual TLS with v0.9.5 to v0.9.15 ([protocols.md §3.6](protocols.md#36-dtls)),
-and v0.9.20 was retired when v0.9.21 was adopted.
+Anvil embeds one source-audited catalog per supported gateway release. v0.9.21 is the only
+supported release; older pre-1.0 catalogs have been retired.
 
 | Compatibility id | Release | Outcomes | Audit |
 |---|---|---|---|
 | `ferrum-edge-0.9.21` (default) | v0.9.21, `f991535` | **629** (620 − 1 removed + 10 new) | [audit/gateway-0.9.21-delta.md](audit/gateway-0.9.21-delta.md) (source delta; [qualification status](audit/gateway-0.9.21-delta.md#qualification-status)) |
-| `ferrum-edge-0.9.20` (hosted qualification recorded) | v0.9.20, `e4a606a` | **620** (556 − 2 removed + 66 new) | [audit/gateway-0.9.20-delta.md](audit/gateway-0.9.20-delta.md) (source delta covering v0.9.17–v0.9.20; [hosted qualification](audit/gateway-0.9.20-delta.md#qualification-status) recorded) |
-| `ferrum-edge-0.9.15` | v0.9.15, `25b3739` | **556** (553 − 1 removed + 4 new) | [audit/gateway-0.9.15-delta.md](audit/gateway-0.9.15-delta.md) (source delta; [hosted qualification](audit/gateway-0.9.15-delta.md#qualification-status) recorded) |
-| `ferrum-edge-0.9.14` | v0.9.14, `9bd4d5f` | **553 carried IDs** | [audit/gateway-0.9.14-delta.md](audit/gateway-0.9.14-delta.md) (source delta covering v0.9.12–v0.9.14; hosted qualification recorded) |
-| `ferrum-edge-0.9.11` | v0.9.11, `c764084` | **553 carried IDs** | [audit/gateway-0.9.11-delta.md](audit/gateway-0.9.11-delta.md) (source delta; hosted qualification recorded) |
-| `ferrum-edge-0.9.10` | v0.9.10, `ee040d5` | **553** | [audit/gateway-0.9.10-delta.md](audit/gateway-0.9.10-delta.md) (delta on top of the 0.9.9 audit) |
-| `ferrum-edge-0.9.9` | v0.9.9, `234717c` | **553** | [audit/gateway-0.9.9-delta.md](audit/gateway-0.9.9-delta.md) (delta on top of the 0.9.8 audit) |
-| `ferrum-edge-0.9.8` | v0.9.8, `e27f210` | **540** | [audit/gateway-0.9.8-delta.md](audit/gateway-0.9.8-delta.md) (delta on top of the 0.9.7 audit) |
-| `ferrum-edge-0.9.7` | v0.9.7, `8fed134` | **538** | [audit/gateway-0.9.7-delta.md](audit/gateway-0.9.7-delta.md) (delta on top of the 0.9.5 audit) |
-| `ferrum-edge-0.9.5` | v0.9.5, `20e7603` | **528** | [audit/gateway-source-audit.md](audit/gateway-source-audit.md) |
 
-Each catalog inventories the release's client-observable outcomes, the public
-`X-Gateway-Error` tokens (**7** in 0.9.5 and 0.9.7; 0.9.8 adds
-`request_timeout`, so **8**, unchanged in 0.9.9, 0.9.10, 0.9.11, 0.9.14 and 0.9.15; 0.9.20
-adds `loop_detected`, so **9**, unchanged in 0.9.21), the **19**
+Each catalog inventories the release's client-observable outcomes, the **9** public
+`X-Gateway-Error` tokens, the **19**
 internal error classes, the gateway-written headers, and each outcome's
 `shared_signal_with` siblings. Its `drift` section records the reconciliation
 with the previous release, and `marker_semantics` holds the release-specific

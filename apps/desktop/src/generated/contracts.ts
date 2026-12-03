@@ -1543,14 +1543,12 @@ export type KeyLocation = "header" | "query" | "cookie";
  */
 export type OAuthClientAuth = "basic_header" | "request_body";
 /**
- * HMAC request signing profile. `FerrumV2` is the gateway's current
- * single-use profile; `FerrumV1Legacy` is disabled unless the user explicitly
- * enables the unsafe compatibility option.
+ * HMAC request signing profile (`FerrumV2`, single-use nonce profile).
  *
  * This interface was referenced by `AnvilContracts`'s JSON-Schema
  * via the `definition` "HmacProfile".
  */
-export type HmacProfile = "ferrum_v2" | "ferrum_v1_legacy";
+export type HmacProfile = "ferrum_v2";
 /**
  * This interface was referenced by `AnvilContracts`'s JSON-Schema
  * via the `definition` "HmacAlgorithm".
@@ -1560,7 +1558,7 @@ export type HmacAlgorithm = "hmac_sha256" | "hmac_sha384" | "hmac_sha512";
  * This interface was referenced by `AnvilContracts`'s JSON-Schema
  * via the `definition` "BodyDigestHeader".
  */
-export type BodyDigestHeader = "content_digest" | "legacy_digest";
+export type BodyDigestHeader = "content_digest";
 /**
  * This interface was referenced by `AnvilContracts`'s JSON-Schema
  * via the `definition` "WssePasswordType".
@@ -3539,23 +3537,17 @@ export interface OAuth2Config {
  */
 export interface HmacConfig {
   /**
-   * HMAC request signing profile. `FerrumV2` is the gateway's current
-   * single-use profile; `FerrumV1Legacy` is disabled unless the user explicitly
-   * enables the unsafe compatibility option.
+   * HMAC request signing profile (`FerrumV2`, single-use nonce profile).
    */
-  profile?: "ferrum_v2" | "ferrum_v1_legacy";
+  profile?: "ferrum_v2";
   username: string;
   secret: SensitiveValue;
   algorithm?: "hmac_sha256" | "hmac_sha384" | "hmac_sha512";
-  digest_header?: "content_digest" | "legacy_digest";
+  digest_header?: "content_digest";
   /**
    * Optional namespace bound into the signature when the gateway profile uses one.
    */
   namespace?: string;
-  /**
-   * Explicit opt-in required to use the replayable legacy profile.
-   */
-  allow_unsafe_legacy?: boolean;
 }
 /**
  * This interface was referenced by `AnvilContracts`'s JSON-Schema

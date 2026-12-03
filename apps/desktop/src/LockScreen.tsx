@@ -16,11 +16,7 @@ export type Screen =
   /** A new profile's recovery key, shown once (the backend opened the profile). */
   | { kind: "showRecovery"; key: string }
   /** After a recovery-key unlock (the backend is unlocked): offer a new passphrase. */
-  | { kind: "resetPassphrase" }
-  /** A legacy profile that must enroll its policy before use. `mode`: the form Back returns
-   * to (`recovery`: the current credential is the recovery key). `afterReset`: entered from
-   * `resetPassphrase` with the backend still unlocked, which enrollment locks first. */
-  | { kind: "enroll"; mode: FormMode; afterReset: boolean };
+  | { kind: "resetPassphrase" };
 
 export interface LockState {
   screen: Screen;
@@ -42,30 +38,12 @@ export type LockAction =
   /** "Not now" on the new-passphrase step. */
   | { type: "resetSkipped" }
   | { type: "passphraseChanged" }
-  | { type: "enrolled" }
-  | { type: "enrollBack" }
   /** A refusal or failure of what was started on the screen `on`; stale once another shows. */
   | { type: "failed"; on: Screen["kind"]; message: string }
   /** The backend locked (any reason). */
   | { type: "locked" };
 
-const ENROLLMENT_REQUIRED = "POLICY_ENROLLMENT_REQUIRED";
 const UNLOCK: Screen = { kind: "form", mode: "unlock" };
-
-/** The screen a refusal that requires policy enrollment leads to. */
-function enrollFrom(screen: Screen): Screen {
-  switch (screen.kind) {
-    case "form":
-      return { kind: "enroll", mode: screen.mode, afterReset: false };
-    case "autoOpening":
-      return { kind: "enroll", mode: "unlock", afterReset: false };
-    case "resetPassphrase":
-      return { kind: "enroll", mode: "recovery", afterReset: true };
-    case "showRecovery":
-    case "enroll":
-      return screen;
-  }
-}
 
 /** The lock screen's one transition function. */
 export function lockScreen(s: LockState, a: LockAction): LockState {
@@ -97,30 +75,19 @@ export function lockScreen(s: LockState, a: LockAction): LockState {
       return screen.kind === "resetPassphrase" || screen.kind === "form"
         ? { screen: UNLOCK, error: "Encryption key rotated. Unlock with the new passphrase or saved replacement recovery key." }
         : s;
-    case "enrolled":
-      return screen.kind === "enroll" ? { screen: UNLOCK, error: "Policy enrolled and encryption key rotated. Unlock with your new passphrase." } : s;
-    case "enrollBack":
-      if (screen.kind !== "enroll") return s;
-      return {
-        screen: screen.afterReset ? { kind: "resetPassphrase" } : { kind: "form", mode: screen.mode },
-        error: null,
-      };
     case "failed":
       if (screen.kind !== a.on) return s;
       // The new-passphrase step needs an unlocked backend: a lock ends it.
       if (screen.kind === "resetPassphrase" && a.message === "LOCKED") {
         return { screen: UNLOCK, error: "The profile locked before the new passphrase was saved. Unlock it to continue." };
       }
-      return { screen: a.message.includes(ENROLLMENT_REQUIRED) ? enrollFrom(screen) : screen, error: a.message };
+      return { screen, error: a.message };
     case "locked":
       switch (screen.kind) {
         // Unlocked screens the backend no longer backs: back to the unlock form.
         case "resetPassphrase":
         case "autoOpening":
           return { screen: UNLOCK, error: null };
-        // Enrollment works on a locked profile; nothing is left to lock first.
-        case "enroll":
-          return { ...s, screen: { ...screen, afterReset: false } };
         // Kept: the key is shown once, and its button leads to the unlock form
         // with the new profile selected.
         case "showRecovery":
@@ -155,8 +122,6 @@ export function LockScreen(props: { onUnlocked: () => void; reason?: LockReason 
   const [useKeychain, setUseKeychain] = useState(true);
   const [busy, setBusy] = useState(false);
   const [autoOpenFailed, setAutoOpenFailed] = useState(false);
-  const [enrollmentPass, setEnrollmentPass] = useState("");
-  const [enrollmentRepeat, setEnrollmentRepeat] = useState("");
   const fail = (on: Screen["kind"], message: string) => dispatch({ type: "failed", on, message });
   // The list a new profile is in, with it selected (the unlock form shows it if a lock
   // lands before the app opens it).
@@ -271,31 +236,6 @@ export function LockScreen(props: { onUnlocked: () => void; reason?: LockReason 
     } finally {
       setBusy(false);
     }
-  }
-
-  if (screen.kind === "enroll") {
-    const byRecovery = screen.mode === "recovery";
-    return <div className="lock"><form className="lock-card" onSubmit={async (e) => {
-      e.preventDefault();
-      if (enrollmentPass.length < 8 || enrollmentPass !== enrollmentRepeat) return fail("enroll", `${ENROLLMENT_REQUIRED}: enter the same new passphrase twice (at least 8 characters).`);
-      setBusy(true);
-      try {
-        if (screen.afterReset) await api.lock();
-        await api.enrollUnlinkedPolicy(selected, current?.protection === "os_keychain" || byRecovery ? null : secret, byRecovery ? secret : null, enrollmentPass);
-        setProfiles(await api.profiles()); setSecret(""); setEnrollmentPass(""); setEnrollmentRepeat("");
-        dispatch({ type: "enrolled" });
-      } catch (e) { fail("enroll", `${ENROLLMENT_REQUIRED}: ${(e as Error).message}`); }
-      finally { setBusy(false); }
-    }}>
-      <h1>Enroll legacy policy</h1>
-      <p className="lock-sub">This pre-catalogue profile needs key rotation and authenticated current records before active use. Enrollment preserves a surviving verified linked policy; if its policy is missing, explicitly confirm replacement with an unlinked policy. Save the replacement recovery key in the native dialog. A fresh-login policy needs its provider proof or the current recovery key. Historical data remains recoverable.</p>
-      {current?.protection !== "os_keychain" && <label className="lbl">{byRecovery ? "Current recovery key" : "Current passphrase"}<input className="field" type="password" value={secret} onChange={(e) => setSecret(e.target.value)} /></label>}
-      <label className="lbl">New passphrase<input className="field" type="password" value={enrollmentPass} onChange={(e) => setEnrollmentPass(e.target.value)} autoComplete="new-password" /></label>
-      <label className="lbl">Repeat new passphrase<input className="field" type="password" value={enrollmentRepeat} onChange={(e) => setEnrollmentRepeat(e.target.value)} autoComplete="new-password" /></label>
-      <div className="bad-box" role="alert">{error}</div>
-      <button className="btn primary" disabled={busy} type="submit">Enroll policy and rotate…</button>
-      <button className="btn ghost" type="button" disabled={busy} onClick={() => dispatch({ type: "enrollBack" })}>Back</button>
-    </form></div>;
   }
 
   if (screen.kind === "resetPassphrase") {

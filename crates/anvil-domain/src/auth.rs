@@ -95,15 +95,12 @@ pub enum OAuthClientAuth {
     RequestBody,
 }
 
-/// HMAC request signing profile. `FerrumV2` is the gateway's current
-/// single-use profile; `FerrumV1Legacy` is disabled unless the user explicitly
-/// enables the unsafe compatibility option.
+/// HMAC request signing profile (`FerrumV2`, single-use nonce profile).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum HmacProfile {
     #[default]
     FerrumV2,
-    FerrumV1Legacy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
@@ -121,8 +118,6 @@ pub enum BodyDigestHeader {
     /// RFC 9530 `Content-Digest: sha-256=:<b64>:`.
     #[default]
     ContentDigest,
-    /// Legacy RFC 3230 `Digest: SHA-256=<b64>`.
-    LegacyDigest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -138,9 +133,6 @@ pub struct HmacConfig {
     /// Optional namespace bound into the signature when the gateway profile uses one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub namespace: String,
-    /// Explicit opt-in required to use the replayable legacy profile.
-    #[serde(default)]
-    pub allow_unsafe_legacy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

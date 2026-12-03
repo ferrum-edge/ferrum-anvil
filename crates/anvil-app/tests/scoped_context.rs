@@ -290,7 +290,7 @@ fn gateway_candidate_order_and_dynamic_diagnostic_aliases_are_dependencies() {
             name: "dynamic gateway".into(),
             kind: IntegrationKind::FerrumGateway {
                 hosts: vec![HostBinding { host: "gateway.test".into(), port: None }],
-                compatibility_id: "ferrum-edge-0.9.15".into(),
+                compatibility_id: "ferrum-edge-0.9.21".into(),
                 require_verified_tls: true,
                 detail: Some(DiagnosticDetailAccess {
                     base_url: "https://admin.test".into(),

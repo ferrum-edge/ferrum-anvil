@@ -26,18 +26,7 @@ pub const DEFAULT_COMPATIBILITY_ID: &str = "ferrum-edge-0.9.21";
 const EDGE_0_9_21: &str = include_str!("../../../catalog/ferrum/ferrum-edge-0.9.21/outcomes.json");
 
 /// Every embedded catalog, oldest release first: (compatibility id, outcomes.json).
-const EMBEDDED: &[(&str, &str)] = &[
-    ("ferrum-edge-0.9.5", include_str!("../../../catalog/ferrum/ferrum-edge-0.9.5/outcomes.json")),
-    ("ferrum-edge-0.9.7", include_str!("../../../catalog/ferrum/ferrum-edge-0.9.7/outcomes.json")),
-    ("ferrum-edge-0.9.8", include_str!("../../../catalog/ferrum/ferrum-edge-0.9.8/outcomes.json")),
-    ("ferrum-edge-0.9.9", include_str!("../../../catalog/ferrum/ferrum-edge-0.9.9/outcomes.json")),
-    ("ferrum-edge-0.9.10", include_str!("../../../catalog/ferrum/ferrum-edge-0.9.10/outcomes.json")),
-    ("ferrum-edge-0.9.11", include_str!("../../../catalog/ferrum/ferrum-edge-0.9.11/outcomes.json")),
-    ("ferrum-edge-0.9.14", include_str!("../../../catalog/ferrum/ferrum-edge-0.9.14/outcomes.json")),
-    ("ferrum-edge-0.9.15", include_str!("../../../catalog/ferrum/ferrum-edge-0.9.15/outcomes.json")),
-    ("ferrum-edge-0.9.20", include_str!("../../../catalog/ferrum/ferrum-edge-0.9.20/outcomes.json")),
-    ("ferrum-edge-0.9.21", EDGE_0_9_21),
-];
+const EMBEDDED: &[(&str, &str)] = &[("ferrum-edge-0.9.21", EDGE_0_9_21)];
 
 #[derive(Debug, Deserialize)]
 struct RawCatalog {
@@ -565,44 +554,28 @@ mod tests {
     use super::*;
     use crate::facts::body_facts;
 
-    const TOKENS: [&str; 8] = [
+    const TOKENS: [&str; 9] = [
         "connection_failure",
         "backend_timeout",
+        "request_timeout",
         "backend_error",
         "circuit_breaker_open",
         "overload",
         "config_stale",
         "concurrency_limit",
-        "request_timeout",
+        "loop_detected",
     ];
 
     #[test]
     fn every_embedded_catalog_loads_under_its_own_id_with_all_public_tokens() {
         let ids: Vec<&str> = compatibility_ids().collect();
-        assert_eq!(
-            ids,
-            [
-                "ferrum-edge-0.9.5",
-                "ferrum-edge-0.9.7",
-                "ferrum-edge-0.9.8",
-                "ferrum-edge-0.9.9",
-                "ferrum-edge-0.9.10",
-                "ferrum-edge-0.9.11",
-                "ferrum-edge-0.9.14",
-                "ferrum-edge-0.9.15",
-                "ferrum-edge-0.9.20",
-                "ferrum-edge-0.9.21",
-            ]
-        );
+        assert_eq!(ids, ["ferrum-edge-0.9.21"]);
         for id in ids {
             let c = catalog_for(id).expect("embedded");
             assert_eq!(c.compatibility_id, id);
             assert_eq!(format!("ferrum-edge-{}", c.release_tag.trim_start_matches('v')), id, "release tag matches the id");
             assert_eq!(c.source_sha.len(), 40, "{id}: full source sha");
-            let knows_request_timeout = !matches!(id, "ferrum-edge-0.9.5" | "ferrum-edge-0.9.7");
-            let expected_tokens: Vec<&str> =
-                TOKENS.iter().copied().filter(|token| knows_request_timeout || *token != "request_timeout").collect();
-            for t in expected_tokens {
+            for t in TOKENS {
                 assert!(c.is_known_token(t), "{id}: missing token {t}");
             }
             assert!(c.outcomes.len() > 50);
@@ -613,367 +586,10 @@ mod tests {
         assert_eq!(default_catalog().release_label(), "Ferrum Edge 0.9.21");
     }
 
-    /// `request_timeout` joined the closed vocabulary in 0.9.8 (0.9.9,
-    /// 0.9.10, 0.9.11, 0.9.14, 0.9.15, 0.9.20 and 0.9.21 keep it); the older catalogs do not
-    /// know it, so it is not part of the shared vocabulary.
+    /// Outcomes in the embedded 0.9.21 catalog match from their public signals,
+    /// and the removed hmac_auth v1 nonce refusal matches nothing.
     #[test]
-    fn request_timeout_is_a_token_of_the_0_9_8_and_later_catalogs_only() {
-        for id in compatibility_ids().skip(2) {
-            assert!(catalog_for(id).expect("embedded").is_known_token("request_timeout"), "{id}");
-        }
-        for id in ["ferrum-edge-0.9.5", "ferrum-edge-0.9.7"] {
-            assert!(!catalog_for(id).expect("embedded").is_known_token("request_timeout"), "{id}");
-        }
-        assert!(!shared_tokens().iter().any(|t| t == "request_timeout"));
-    }
-
-    /// Outcomes new in 0.9.9 (the `;` path-parameter refusal, the MCP
-    /// tool-call rate limit) match from their public signal in the 0.9.9
-    /// catalog only; 0.9.8 never answered them.
-    #[test]
-    fn outcomes_new_in_0_9_9_match_only_their_own_catalog() {
-        let body = br#"{"error":"Request path contains a path parameter"}"#;
-        let bf = body_facts(Some("application/json"), body);
-        let signal = Signal {
-            status: 400,
-            token: None,
-            body_text: std::str::from_utf8(body).unwrap(),
-            body: &bf,
-            grpc_status: None,
-            grpc_no_message: false,
-            grpc_message: None,
-        };
-        let ids = |c: &FerrumCatalog| c.match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(catalog_for("ferrum-edge-0.9.9").unwrap()), ["gateway.routing.path_parameter_refused"]);
-        assert!(ids(catalog_for("ferrum-edge-0.9.8").unwrap()).is_empty());
-        let rate = JsonRpcSignal { status: 200, token: None, code: -32015, message: "MCP tool-call rate limit exceeded", gateway: None };
-        let m = catalog_for("ferrum-edge-0.9.9").unwrap().match_jsonrpc_error(&rate);
-        assert_eq!(m.exact.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["plugin.rate_limiting.mcp_tool_calls_exceeded"]);
-        assert!(catalog_for("ferrum-edge-0.9.8").unwrap().match_jsonrpc_error(&rate).exact.is_empty());
-    }
-
-    /// The `ai_prompt_shield` MCP refusals new in 0.9.10 (a non-UTF-8 request
-    /// charset, an unparseable body that may carry a tool call) match from
-    /// their public body from 0.9.10 onward, including 0.9.11, 0.9.14, 0.9.15,
-    /// 0.9.20 and 0.9.21. The content-encoding message existed at 0.9.9 and
-    /// matches all seven.
-    #[test]
-    fn outcomes_new_in_0_9_10_match_only_their_own_catalog() {
-        for reason in ["unsupported_charset", "jsonrpc_request_unparseable"] {
-            let text = format!(r#"{{"error":"MCP request body could not be inspected","message":"{reason}"}}"#);
-            let bf = body_facts(Some("application/json"), text.as_bytes());
-            let signal = Signal {
-                status: 400,
-                token: None,
-                body_text: &text,
-                body: &bf,
-                grpc_status: None,
-                grpc_no_message: false,
-                grpc_message: None,
-            };
-            let ids = |c: &FerrumCatalog| c.match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect::<Vec<_>>();
-            for id in [
-                "ferrum-edge-0.9.10",
-                "ferrum-edge-0.9.11",
-                "ferrum-edge-0.9.14",
-                "ferrum-edge-0.9.15",
-                "ferrum-edge-0.9.20",
-                "ferrum-edge-0.9.21",
-            ] {
-                let catalog = catalog_for(id).unwrap();
-                let expected = ["plugin.ai_prompt_shield.mcp_body_uninspectable"];
-                assert_eq!(ids(catalog), expected, "{id}: {reason}");
-            }
-            assert!(ids(catalog_for("ferrum-edge-0.9.9").unwrap()).is_empty(), "{reason}");
-        }
-
-        let text = r#"{"error":"MCP request body could not be inspected","message":"unsupported_content_encoding"}"#;
-        let bf = body_facts(Some("application/json"), text.as_bytes());
-        let signal =
-            Signal { status: 400, token: None, body_text: text, body: &bf, grpc_status: None, grpc_no_message: false, grpc_message: None };
-        let ids = |c: &FerrumCatalog| c.match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect::<Vec<_>>();
-        for id in [
-            "ferrum-edge-0.9.10",
-            "ferrum-edge-0.9.11",
-            "ferrum-edge-0.9.14",
-            "ferrum-edge-0.9.15",
-            "ferrum-edge-0.9.20",
-            "ferrum-edge-0.9.21",
-        ] {
-            let expected = ["plugin.ai_prompt_shield.mcp_body_uninspectable"];
-            assert_eq!(ids(catalog_for(id).unwrap()), expected);
-        }
-        assert_eq!(ids(catalog_for("ferrum-edge-0.9.9").unwrap()), ["plugin.ai_prompt_shield.mcp_body_uninspectable"]);
-        assert!(ids(catalog_for("ferrum-edge-0.9.8").unwrap()).is_empty());
-    }
-
-    /// 0.9.14 answers a buffered-collector read error with the eager
-    /// collector's body, so that body is ambiguous between the two collectors
-    /// from 0.9.14 (0.9.15, 0.9.20 and 0.9.21 keep it) and the old body matches only the earlier
-    /// catalogs.
-    #[test]
-    fn buffered_read_error_body_changed_in_0_9_14() {
-        let ids = |id: &str, text: &str| {
-            let bf = body_facts(None, text.as_bytes());
-            let signal = Signal {
-                status: 502,
-                token: Some("backend_error"),
-                body_text: text,
-                body: &bf,
-                grpc_status: None,
-                grpc_no_message: false,
-                grpc_message: None,
-            };
-            let mut ids: Vec<String> = catalog_for(id).unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect();
-            ids.sort();
-            ids
-        };
-        let current = r#"{"error":"Backend response body read failed"}"#;
-        let old = r#"{"error":"Backend response read error"}"#;
-        let both = ["upstream.body_read_failed.buffered_collector", "upstream.body_read_failed.eager_buffer"];
-        for id in ["ferrum-edge-0.9.14", "ferrum-edge-0.9.15", "ferrum-edge-0.9.20", "ferrum-edge-0.9.21"] {
-            assert_eq!(ids(id, current), both, "{id}");
-            assert!(ids(id, old).is_empty(), "{id}");
-        }
-        assert_eq!(ids("ferrum-edge-0.9.11", current), ["upstream.body_read_failed.eager_buffer"]);
-        assert_eq!(ids("ferrum-edge-0.9.11", old), ["upstream.body_read_failed.buffered_collector"]);
-    }
-
-    /// The refusals new in 0.9.15 (route protocol admission, the HTTP/1.1
-    /// WebSocket non-GET upgrade, request_deduplication's charged Brotli
-    /// decode) match from their public body in the 0.9.15 catalog only.
-    #[test]
-    fn outcomes_new_in_0_9_15_match_only_their_own_catalog() {
-        let cases = [
-            (403, r#"{"error":"Request protocol not permitted on this route"}"#, "gateway.routing.protocol_not_permitted"),
-            (405, r#"{"error":"WebSocket upgrades require GET"}"#, "gateway.routing.websocket_upgrade_requires_get"),
-            (
-                400,
-                r#"{"error":"Request body encoding is invalid or exceeds fingerprint limits"}"#,
-                "plugin.request_deduplication.body_encoding_rejected",
-            ),
-            (503, r#"{"error":"Request decode capacity is temporarily unavailable"}"#, "plugin.request_deduplication.decode_capacity"),
-        ];
-        for (status, text, expected) in cases {
-            let bf = body_facts(Some("application/json"), text.as_bytes());
-            let signal =
-                Signal { status, token: None, body_text: text, body: &bf, grpc_status: None, grpc_no_message: false, grpc_message: None };
-            let ids = |id: &str| catalog_for(id).unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect::<Vec<_>>();
-            assert_eq!(ids("ferrum-edge-0.9.15"), [expected], "{text}");
-            assert!(ids("ferrum-edge-0.9.14").is_empty(), "{text}");
-        }
-    }
-
-    /// v0.9.15 continues a browser login on the sealed pending-flow cookie when
-    /// the instance-local pending-login cache is full, so the 503 that 0.9.14
-    /// answered matches no 0.9.15 outcome (it is in `removed_outcomes`).
-    /// v0.9.19 (#6833) caps those cookie-only logins and answers the 503 again
-    /// once they run out, so 0.9.20 catalogues it as a new outcome.
-    #[test]
-    fn oidc_state_cache_full_is_absent_from_0_9_15_only() {
-        let text = r#"{"error":"OIDC state cache full"}"#;
-        let bf = body_facts(Some("application/json"), text.as_bytes());
-        let signal =
-            Signal { status: 503, token: None, body_text: text, body: &bf, grpc_status: None, grpc_no_message: false, grpc_message: None };
-        let ids = |id: &str| catalog_for(id).unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids("ferrum-edge-0.9.14"), ["plugin.oidc_relying_party.challenge_browser_state_cache_full"]);
-        assert!(ids("ferrum-edge-0.9.15").is_empty());
-        assert_eq!(ids("ferrum-edge-0.9.20"), ["plugin.oidc_relying_party.challenge_browser_state_cache_full"]);
-        assert_eq!(ids("ferrum-edge-0.9.21"), ["plugin.oidc_relying_party.challenge_browser_state_cache_full"]);
-    }
-
-    /// Refusals new between 0.9.15 and 0.9.20 (the proxy hop limit and its
-    /// malformed header, key_auth's ambiguous key locations, the pooled
-    /// connection ceiling's own 503 and the connect timeout's own 504) match
-    /// from their public signal in the 0.9.20 catalog only.
-    #[test]
-    fn outcomes_new_in_0_9_20_match_only_their_own_catalog() {
-        let cases = [
-            (508, Some("loop_detected"), r#"{"error":"Proxy hop limit exceeded"}"#, "gateway.admission.proxy_hop_limit"),
-            (400, None, r#"{"error":"Invalid X-Ferrum-Hops header"}"#, "frontend_parse.proxy_hops_invalid"),
-            (401, None, r#"{"error":"Ambiguous API key locations"}"#, "plugin.key_auth.ambiguous_key_locations"),
-            (503, Some("connection_failure"), r#"{"error":"Backend connection limit exceeded"}"#, "upstream.connection_limit.pooled"),
-            (504, Some("connection_failure"), r#"{"error":"Backend timeout"}"#, "upstream.connect.timeout"),
-        ];
-        for (status, token, text, expected) in cases {
-            let bf = body_facts(Some("application/json"), text.as_bytes());
-            let signal =
-                Signal { status, token, body_text: text, body: &bf, grpc_status: None, grpc_no_message: false, grpc_message: None };
-            let ids = |id: &str| catalog_for(id).unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect::<Vec<_>>();
-            assert_eq!(ids("ferrum-edge-0.9.20"), [expected], "{text}");
-            assert!(ids("ferrum-edge-0.9.15").is_empty(), "{text}");
-        }
-        assert!(catalog_for("ferrum-edge-0.9.20").unwrap().is_known_token("loop_detected"));
-        assert!(!shared_tokens().iter().any(|t| t == "loop_detected"));
-
-        // A WebSocket upgrade the backend refused after the request went out
-        // carries backend_error, a pre-wire dial failure connection_failure;
-        // both match the one WebSocket outcome (#6777).
-        let text = r#"{"error":"Backend WebSocket connection failed"}"#;
-        let bf = body_facts(Some("application/json"), text.as_bytes());
-        for token in ["connection_failure", "backend_error"] {
-            let signal = Signal {
-                status: 502,
-                token: Some(token),
-                body_text: text,
-                body: &bf,
-                grpc_status: None,
-                grpc_no_message: false,
-                grpc_message: None,
-            };
-            let ids: Vec<String> =
-                catalog_for("ferrum-edge-0.9.20").unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect();
-            assert_eq!(ids, ["protocol.ws.backend_connect_failed"], "{token}");
-        }
-
-        // Every emitted status and body of outcomes with several variants
-        // matches: ai_rate_limiter's unreadable model (400 or 415),
-        // ai_prompt_shield's three reasons, the HBONE relay's dial failures and
-        // openapi_validator's parameter problem (#6847, #6838, #6777, #6837).
-        let model = r#"{"error":"AI request model unavailable","details":"model_limits requires an uncompressed, parseable request body so the requested model's token budget can be enforced"}"#;
-        let mut variants = vec![
-            (400, model.to_string(), "plugin.ai_rate_limiter.model_unattributable"),
-            (415, model.to_string(), "plugin.ai_rate_limiter.model_unattributable"),
-            (502, r#"{"error":"Backend HBONE connection failed"}"#.to_string(), "protocol.hbone.relay_backend_connect_failed"),
-            (504, r#"{"error":"Backend HBONE connection timed out"}"#.to_string(), "protocol.hbone.relay_backend_connect_failed"),
-            (502, r#"{"error":"DNS resolution for backend failed"}"#.to_string(), "protocol.hbone.relay_backend_connect_failed"),
-            (
-                400,
-                r#"{"type":"about:blank","title":"Request parameter validation failed","status":400,"detail":"Required query parameter 'limit' is missing","operation":"GET /items"}"#.to_string(),
-                "plugin.openapi_validator.request_parameter_violation",
-            ),
-        ];
-        // ai_request_guard's generation controls and completion count, and
-        // ai_stream_router's untranslatable parameters (#6849, #6824), with
-        // substituted values.
-        for (text, expected) in [
-            (
-                r#"{"error":"Invalid max_tokens field","details":"'max_tokens' must be a non-negative integer"}"#,
-                "plugin.ai_request_guard.generation_control_invalid",
-            ),
-            (
-                r#"{"error":"Invalid completion count field","details":"'n' must be a non-negative integer"}"#,
-                "plugin.ai_request_guard.generation_control_invalid",
-            ),
-            (
-                r#"{"error":"Conflicting field spellings","details":"'generationConfig / generation_config' are both present; send a single spelling"}"#,
-                "plugin.ai_request_guard.generation_control_invalid",
-            ),
-            (
-                r#"{"error":"Too many completions requested","details":"Request asks for 2 completions, maximum allowed is 1"}"#,
-                "plugin.ai_request_guard.max_choices_exceeded",
-            ),
-            (
-                r#"{"error":{"message":"Invalid request for Anthropic translation: logit_bias is not supported","type":"invalid_request_error","param":"logit_bias","code":"unsupported_parameter"}}"#,
-                "plugin.ai_stream_router.parameter_unrepresentable",
-            ),
-            (
-                r#"{"error":{"message":"Invalid request for Gemini translation: n must be 1","type":"invalid_request_error","param":"n","code":"invalid_parameter"}}"#,
-                "plugin.ai_stream_router.parameter_unrepresentable",
-            ),
-        ] {
-            variants.push((400, text.to_string(), expected));
-        }
-        for reason in ["non_utf8_body", "malformed_json", "unsupported_charset"] {
-            let text = format!(r#"{{"error":"Request body could not be inspected","message":"{reason}"}}"#);
-            variants.push((400, text, "plugin.ai_prompt_shield.body_uninspectable"));
-        }
-        for (status, text, expected) in &variants {
-            let bf = body_facts(Some("application/json"), text.as_bytes());
-            let signal = Signal {
-                status: *status,
-                token: None,
-                body_text: text,
-                body: &bf,
-                grpc_status: None,
-                grpc_no_message: false,
-                grpc_message: None,
-            };
-            let ids: Vec<String> =
-                catalog_for("ferrum-edge-0.9.20").unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect();
-            assert_eq!(ids, [*expected], "{status} {text}");
-        }
-        // The validators' capacity refusals answer the shared capacity bodies,
-        // so they stay among that body's candidates. The request side is a
-        // plugin reject with no token; the response side replaces a backend
-        // response, so the final builder stamps `backend_error` on its 503,
-        // as on the core retained-response refusal.
-        let request = r#"{"error":"Request inspection capacity exceeded"}"#;
-        let response = r#"{"error":"Response buffering capacity exceeded"}"#;
-        for (token, text, expected) in [
-            (
-                None,
-                request,
-                &[
-                    "gateway.capacity.request_decode",
-                    "plugin.body_validator.decode_capacity",
-                    "plugin.openapi_validator.decode_capacity",
-                    "plugin.compression.decode_capacity",
-                ][..],
-            ),
-            (
-                Some("backend_error"),
-                response,
-                &[
-                    "gateway.capacity.response_buffer",
-                    "plugin.body_validator.response_decode_capacity",
-                    "plugin.openapi_validator.response_decode_capacity",
-                    "plugin.custom.undeclared_response_body_producer",
-                ][..],
-            ),
-            // A governed synthetic (plugin short-circuit) response refused the
-            // same way is finalized on the reject path, which writes no token:
-            // the core capacity-only outcome comes first, then the OpenAPI form.
-            (
-                None,
-                response,
-                &["gateway.capacity.synthetic_response_buffer", "plugin.openapi_validator.synthetic_response_decode_capacity"][..],
-            ),
-            (Some("backend_error"), request, &[][..]),
-        ] {
-            let bf = body_facts(Some("application/json"), text.as_bytes());
-            let signal =
-                Signal { status: 503, token, body_text: text, body: &bf, grpc_status: None, grpc_no_message: false, grpc_message: None };
-            let ids: Vec<String> =
-                catalog_for("ferrum-edge-0.9.20").unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect();
-            assert_eq!(ids, expected, "{token:?} {text}");
-        }
-        // The core retained-response refusal of a synthetic response sends the
-        // same token-less signal, so the two name each other; the backend form
-        // (`backend_error`) is a different signal.
-        let c = catalog_for("ferrum-edge-0.9.20").unwrap();
-        let synthetic = "plugin.openapi_validator.synthetic_response_decode_capacity";
-        let core = "gateway.capacity.synthetic_response_buffer";
-        assert!(c.outcome(synthetic).unwrap().shared_signal_with.iter().any(|s| s == core));
-        assert!(c.outcome(core).unwrap().shared_signal_with.iter().any(|s| s == synthetic));
-        assert!(!c.outcome("gateway.capacity.response_buffer").unwrap().shared_signal_with.iter().any(|s| s == synthetic));
-
-        // The Agent Card rewrite refusal is a JSON 502 on the HTTP bindings
-        // and, on the gRPC binding, HTTP 200 with grpc-status 13 set by the
-        // plugin itself (not the 502's mapped 14).
-        let card = catalog_for("ferrum-edge-0.9.20").unwrap().outcome("plugin.a2a_gateway.agent_card_rewrite_failed").unwrap();
-        assert_eq!((card.statuses.as_slice(), card.grpc_status), (&[502][..], Some(13)));
-
-        // mcp_gateway's default-deny of prompts and resources (#6819): each
-        // message is its own exact outcome.
-        let c = catalog_for("ferrum-edge-0.9.20").unwrap();
-        for (message, expected) in [
-            ("MCP prompt request denied by gateway policy", "plugin.mcp_gateway.prompt_denied"),
-            ("MCP resource read denied by gateway policy", "plugin.mcp_gateway.resource_read_denied"),
-        ] {
-            let m = c.match_jsonrpc_error(&JsonRpcSignal { status: 200, token: None, code: -32001, message, gateway: None });
-            assert_eq!(m.exact.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), [expected], "{message}");
-        }
-    }
-
-    /// Refusals new between 0.9.20 and 0.9.21 (the token plugins' ambiguous
-    /// query alias, the transformers' duplicate-member screen, untranslated
-    /// gRPC-Web on a route with gateway-asserted headers, and the repeated
-    /// Content-Type guard) match from their public signal in the 0.9.21
-    /// catalog only; the removed hmac_auth v1 nonce refusal matches only
-    /// 0.9.20.
-    #[test]
-    fn outcomes_new_in_0_9_21_match_only_their_own_catalog() {
+    fn catalog_0_9_21_outcomes_match_from_public_signals() {
         let ids_for = |id: &str, status: u16, token: Option<&'static str>, text: &str| {
             let bf = body_facts(Some("application/json"), text.as_bytes());
             let signal =
@@ -991,7 +607,6 @@ mod tests {
                 "plugin.oauth2_introspection.ambiguous_query_token"
             ]
         );
-        assert!(ids_for("ferrum-edge-0.9.20", 401, None, ambiguous).is_empty());
         let cases = [
             (
                 400,
@@ -1017,23 +632,21 @@ mod tests {
                 r#"{"error":"Request body could not be inspected","message":"Request blocked because the JSON request body has duplicate member names."}"#,
                 "plugin.ai_prompt_shield.uninspectable",
             ),
+            (508, Some("loop_detected"), r#"{"error":"Proxy hop limit exceeded"}"#, "gateway.admission.proxy_hop_limit"),
+            (503, Some("connection_failure"), r#"{"error":"Backend connection limit exceeded"}"#, "upstream.connection_limit.pooled"),
+            (504, Some("connection_failure"), r#"{"error":"Backend timeout"}"#, "upstream.connect.timeout"),
         ];
         for (status, token, text, expected) in cases {
             assert_eq!(ids_for("ferrum-edge-0.9.21", status, token, text), [expected], "{text}");
-            assert!(ids_for("ferrum-edge-0.9.20", status, token, text).is_empty(), "{text}");
         }
-        // The repeated Content-Type refusals join the protocol header guard,
-        // which 0.9.20 already had for its other bodies.
         for text in [
             r#"{"error":"Request contains multiple Content-Type headers"}"#,
             r#"{"error":"Content-Type header contains more than one media type"}"#,
         ] {
             assert_eq!(ids_for("ferrum-edge-0.9.21", 400, None, text), ["frontend_parse.protocol_header_violation"], "{text}");
-            assert!(ids_for("ferrum-edge-0.9.20", 400, None, text).is_empty(), "{text}");
         }
         // hmac_auth's v1 signing profile is gone (#7114), and its nonce refusal with it.
         let v1 = r#"{"error":"HMAC authorization nonce is not accepted by this signing profile"}"#;
-        assert_eq!(ids_for("ferrum-edge-0.9.20", 401, None, v1), ["plugin.hmac_auth.nonce_not_accepted_v1"]);
         assert!(ids_for("ferrum-edge-0.9.21", 401, None, v1).is_empty());
         // A backend refusal of a WebSocket upgrade is relayed from 0.9.21
         // (#7414), but the gateway 502 remains for answers it cannot relay,
@@ -1052,7 +665,6 @@ mod tests {
         };
         let m = catalog_for("ferrum-edge-0.9.21").unwrap().match_jsonrpc_error(&bridge);
         assert_eq!(m.exact.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["plugin.mcp_gateway.openapi_bridge_outside_route"]);
-        assert!(catalog_for("ferrum-edge-0.9.20").unwrap().match_jsonrpc_error(&bridge).exact.is_empty());
     }
 
     /// v0.9.21 renders gateway refusals of gRPC-Web calls as an HTTP 200
@@ -1097,7 +709,6 @@ mod tests {
             ),
         ] {
             assert_eq!(exact(ids("ferrum-edge-0.9.21", token, code, Some(message))), [expected], "{message}");
-            assert!(exact(ids("ferrum-edge-0.9.20", token, code, Some(message))).is_empty(), "{message}");
         }
         // Another service's INTERNAL with its own message is not the assertion refusal.
         let other = ids("ferrum-edge-0.9.21", None, 13, Some("database unavailable"));
@@ -1136,23 +747,21 @@ mod tests {
         }
     }
 
-    /// Only the 0.9.21 catalog records that the release relays a backend's
+    /// The 0.9.21 catalog records that the release relays a backend's
     /// own WebSocket upgrade refusal (#7414).
     #[test]
     fn websocket_refusal_relay_is_a_0_9_21_fact() {
         assert!(catalog_for("ferrum-edge-0.9.21").unwrap().relays_websocket_refusals);
-        assert!(!catalog_for("ferrum-edge-0.9.20").unwrap().relays_websocket_refusals);
     }
 
     #[test]
     fn unknown_compatibility_ids_get_no_catalog_and_only_the_shared_vocabulary() {
-        for id in ["ferrum-edge-0.9.6", "ferrum-edge-1.0.0", "", "FERRUM-EDGE-0.9.7"] {
+        for id in ["ferrum-edge-0.9.20", "ferrum-edge-1.0.0", "", "FERRUM-EDGE-0.9.21"] {
             assert!(catalog_for(id).is_none(), "{id:?} must not borrow another release's catalog");
         }
-        assert!(catalog_for(" ferrum-edge-0.9.5 ").is_some(), "surrounding whitespace is not a different release");
+        assert!(catalog_for(" ferrum-edge-0.9.21 ").is_some(), "surrounding whitespace is not a different release");
         let shared: Vec<&str> = shared_tokens().iter().map(String::as_str).collect();
-        let shared_tokens: Vec<&str> = TOKENS.iter().copied().filter(|token| *token != "request_timeout").collect();
-        assert_eq!(shared, shared_tokens, "only tokens shared with 0.9.5 and 0.9.7 are release-independent");
+        assert_eq!(shared, TOKENS, "shared vocabulary matches the embedded catalogs");
     }
 
     #[test]

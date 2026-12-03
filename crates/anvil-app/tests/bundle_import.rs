@@ -809,9 +809,8 @@ fn bundles_describing_a_full_backup_are_never_written_or_restored() {
     let (all, preview) = a.export_with_standards(None, ExportMode::EncryptedTransfer, Some(EXPORT_PASS), false, false).unwrap();
     assert_eq!(preview.manifest.kind, BundleKind::Workspace);
 
-    // The zip full backup of early builds: an authentic vault, and a manifest
-    // naming the backup kind and mode.
-    let legacy = edit_manifest(&all, |m| {
+    // A bundle manifest claiming backup kind and mode is refused.
+    let backup_manifest = edit_manifest(&all, |m| {
         m["kind"] = "backup".into();
         m["mode"] = "full_backup".into();
     });
@@ -819,15 +818,14 @@ fn bundles_describing_a_full_backup_are_never_written_or_restored() {
     let b = new_app(b_root.path(), "b");
     let before = b.backup_contents().unwrap();
     for policy in [ConflictPolicy::Merge, ConflictPolicy::Replace, ConflictPolicy::Duplicate] {
-        let e = b.import_preview(&legacy, Some(EXPORT_PASS), policy).unwrap_err();
-        assert!(matches!(e, AppError::Bundle(BundleError::LegacyFullBackup)), "{e}");
-        assert!(e.to_string().contains("legacy full backups are not supported; restore from an ANVILBAK backup"), "{e}");
-        let e = b.import_approved(&legacy, Some(EXPORT_PASS), policy, &ImportApproval::default()).unwrap_err();
-        assert!(matches!(e, AppError::Bundle(BundleError::LegacyFullBackup)), "{e}");
+        let e = b.import_preview(&backup_manifest, Some(EXPORT_PASS), policy).unwrap_err();
+        assert!(matches!(e, AppError::Bundle(BundleError::FullBackupNotABundle)), "{e}");
+        let e = b.import_approved(&backup_manifest, Some(EXPORT_PASS), policy, &ImportApproval::default()).unwrap_err();
+        assert!(matches!(e, AppError::Bundle(BundleError::FullBackupNotABundle)), "{e}");
     }
     // Nor is it taken for an ANVILBAK backup.
-    assert!(!anvil_app::backup::is_backup(&legacy));
-    assert!(b.restore(&legacy, Some(EXPORT_PASS), ConflictPolicy::Merge).is_err());
+    assert!(!anvil_app::backup::is_backup(&backup_manifest));
+    assert!(b.restore(&backup_manifest, Some(EXPORT_PASS), ConflictPolicy::Merge).is_err());
     assert!(b.workspaces().unwrap().is_empty(), "nothing was restored");
     assert!(b.store.list_secret_ids(None).unwrap().is_empty(), "no secret was restored");
     assert!(b.backup_contents().unwrap() == before, "a refused legacy backup changed the profile");

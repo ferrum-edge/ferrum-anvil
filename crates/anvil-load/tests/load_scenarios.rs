@@ -206,7 +206,6 @@ async fn load_005_fresh_hmac_nonce_and_valid_signature_per_send() {
             algorithm: Default::default(),
             digest_header: Default::default(),
             namespace: String::new(),
-            allow_unsafe_legacy: false,
         },
     };
     let id = Id::new();

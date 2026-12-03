@@ -361,7 +361,7 @@ fn trust(c: &mut ExecutionContext, port: u16) {
         name: "lab gateway".into(),
         kind: IntegrationKind::FerrumGateway {
             hosts: vec![HostBinding { host: "127.0.0.1".into(), port: Some(port) }],
-            compatibility_id: "ferrum-edge-0.9.5".into(),
+            compatibility_id: "ferrum-edge-0.9.21".into(),
             require_verified_tls: false,
             detail: None,
             console_url: None,

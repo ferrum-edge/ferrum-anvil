@@ -169,7 +169,7 @@ impl App {
             if let Err(e) = change {
                 return Ok(Err(e));
             }
-            settings.api_standards = ApiStandardsSettings { include_recommended: next.include_recommended, legacy_rulesets: vec![] };
+            settings.api_standards = ApiStandardsSettings { include_recommended: next.include_recommended };
             tx.put(kind::APP_SETTINGS, &settings_id(), None, None, 0.0, &settings)?;
             let ids: std::collections::HashSet<Id> = next.rulesets.iter().map(|r| r.id).collect();
             for old in &current {
@@ -256,8 +256,7 @@ impl App {
         self.store.atomically(|tx| {
             let stored: AppSettings = tx.get(kind::APP_SETTINGS, &settings_id())?.unwrap_or_default();
             let mut next = settings.clone();
-            next.api_standards =
-                ApiStandardsSettings { include_recommended: stored.api_standards.include_recommended, legacy_rulesets: vec![] };
+            next.api_standards = ApiStandardsSettings { include_recommended: stored.api_standards.include_recommended };
             tx.put(kind::APP_SETTINGS, &settings_id(), None, None, 0.0, &next)
         })?;
         Ok(())
@@ -275,8 +274,7 @@ impl App {
                 return Ok(false);
             }
             let mut next = settings.clone();
-            next.api_standards =
-                ApiStandardsSettings { include_recommended: stored.api_standards.include_recommended, legacy_rulesets: vec![] };
+            next.api_standards = ApiStandardsSettings { include_recommended: stored.api_standards.include_recommended };
             tx.put(kind::APP_SETTINGS, &settings_id(), None, None, 0.0, &next)?;
             Ok(true)
         })?)

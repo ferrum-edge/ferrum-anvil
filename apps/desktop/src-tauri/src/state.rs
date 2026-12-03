@@ -191,13 +191,6 @@ impl Drop for KeyChange {
     }
 }
 
-pub(crate) struct EnrollmentChange(Arc<AtomicBool>);
-impl Drop for EnrollmentChange {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
-}
-
 impl DesktopState {
     pub fn new(root: std::path::PathBuf) -> Self {
         DesktopState {
@@ -348,18 +341,6 @@ impl DesktopState {
         drop(delivery);
         self.stop_work();
         Ok(KeyChange { app, active: self.key_change.clone() })
-    }
-
-    pub(crate) fn begin_policy_enrollment(&self, seen: u64) -> Result<EnrollmentChange, String> {
-        let _transition = self.transition.lock();
-        let mut delivery = self.payload_gate.write();
-        if *delivery || self.epoch() != seen || self.key_change.load(Ordering::SeqCst) {
-            return Err("LOCKED".into());
-        }
-        self.key_change.store(true, Ordering::SeqCst);
-        self.lock_epoch.fetch_add(1, Ordering::SeqCst);
-        *delivery = false;
-        Ok(EnrollmentChange(self.key_change.clone()))
     }
 
     /// Whether `app` is still the open profile (unlocked or not).

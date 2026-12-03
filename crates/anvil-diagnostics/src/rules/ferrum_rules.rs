@@ -796,7 +796,7 @@ mod tests {
     }
 
     fn diagnose(protocol: Protocol, r: &ResponseRecord, body: &[u8]) -> Vec<DiagnosticFinding> {
-        diagnose_as(protocol, r, body, "ferrum-edge-0.9.5")
+        diagnose_as(protocol, r, body, "ferrum-edge-0.9.21")
     }
 
     fn diagnose_as(protocol: Protocol, r: &ResponseRecord, body: &[u8], compat: &str) -> Vec<DiagnosticFinding> {
@@ -850,7 +850,7 @@ mod tests {
         let plain = diagnose(Protocol::Http, &r, body.as_bytes());
         assert!(signature(&plain).ends_with(&SECRET[..4]), "{}", signature(&plain));
 
-        let f = diagnose_redacted(Protocol::Http, &r, body.as_bytes(), "ferrum-edge-0.9.5", Some(&scrub));
+        let f = diagnose_redacted(Protocol::Http, &r, body.as_bytes(), "ferrum-edge-0.9.21", Some(&scrub));
         let expected = format!(r#"{{"error":"Request header '{}{}"#, "h".repeat(130), anvil_domain::secret::REDACTED);
         assert_eq!(signature(&f), expected);
         for x in &f {
@@ -874,19 +874,19 @@ mod tests {
         };
         // A comma inside the secret makes two lowercased tokens: they conflict, quoted redacted whole.
         let r = response(502, "application/json", &[("x-gateway-error", SECRETS[0])]);
-        let f = diagnose_redacted(Protocol::Http, &r, b"{}", "ferrum-edge-0.9.9", Some(&scrub));
+        let f = diagnose_redacted(Protocol::Http, &r, b"{}", "ferrum-edge-0.9.21", Some(&scrub));
         let conflicting = find(&f, "ferrum.marker.conflicting").expect("two tokens conflict");
         assert_eq!(evidence(conflicting, "header.x-gateway-error"), Some(REDACTED));
         assert!(!leaks(&f), "{f:?}");
         // One value outside the vocabulary.
         let r = response(502, "application/json", &[("x-gateway-error", SECRETS[1])]);
-        let f = diagnose_redacted(Protocol::Http, &r, b"{}", "ferrum-edge-0.9.9", Some(&scrub));
+        let f = diagnose_redacted(Protocol::Http, &r, b"{}", "ferrum-edge-0.9.21", Some(&scrub));
         let unknown = find(&f, "ferrum.marker.unknown_token").expect("an unknown token");
         assert_eq!(evidence(unknown, "header.x-gateway-error"), Some(REDACTED));
         assert!(!leaks(&f), "{f:?}");
         // The vocabulary is still matched whatever the case.
         let r = response(502, "application/json", &[("x-gateway-error", "Connection_Failure")]);
-        let f = diagnose_redacted(Protocol::Http, &r, b"{}", "ferrum-edge-0.9.9", Some(&scrub));
+        let f = diagnose_redacted(Protocol::Http, &r, b"{}", "ferrum-edge-0.9.21", Some(&scrub));
         assert!(find(&f, "ferrum.token.connection_failure").is_some(), "{:?}", codes(&f));
     }
 
@@ -913,20 +913,19 @@ mod tests {
             (INVALID, "plugin.mcp_gateway.invalid_params"),
             (UNKNOWN, "plugin.mcp_gateway.unknown_item"),
         ];
-        for compat in ["ferrum-edge-0.9.5", "ferrum-edge-0.9.7", "ferrum-edge-0.9.8", "ferrum-edge-0.9.9", "ferrum-edge-0.9.10"] {
-            for (body, outcome) in cases {
-                let f = diagnose_as(Protocol::Http, &r, body.as_bytes(), compat);
-                let codes: Vec<&String> = f.iter().map(|x| &x.code).collect();
-                let o = find(&f, "ferrum.outcome").unwrap_or_else(|| panic!("{compat} {outcome}: {codes:?}"));
-                assert_eq!(evidence(o, "catalog.outcome"), Some(outcome), "{compat}");
-                assert_eq!(o.confidence, Confidence::Likely, "plain-HTTP trust and a body a server could also send");
-                assert!(find(&f, "app.jsonrpc_error").is_some(), "the application failure is reported too");
-            }
+        let compat = "ferrum-edge-0.9.21";
+        for (body, outcome) in cases {
+            let f = diagnose_as(Protocol::Http, &r, body.as_bytes(), compat);
+            let codes: Vec<&String> = f.iter().map(|x| &x.code).collect();
+            let o = find(&f, "ferrum.outcome").unwrap_or_else(|| panic!("{compat} {outcome}: {codes:?}"));
+            assert_eq!(evidence(o, "catalog.outcome"), Some(outcome), "{compat}");
+            assert_eq!(o.confidence, Confidence::Likely, "plain-HTTP trust and a body a server could also send");
+            assert!(find(&f, "app.jsonrpc_error").is_some(), "the application failure is reported too");
         }
         let r400 = response(400, "application/json", &[]);
         const MISSING: &str = "Missing Mcp-Session-Id header; call initialize to obtain a session";
         let missing = format!(r#"{{"jsonrpc":"2.0","id":2,"error":{{"code":-32600,"message":"{MISSING}"}}}}"#);
-        let f = diagnose_as(Protocol::Http, &r400, missing.as_bytes(), "ferrum-edge-0.9.8");
+        let f = diagnose_as(Protocol::Http, &r400, missing.as_bytes(), "ferrum-edge-0.9.21");
         let o = find(&f, "ferrum.outcome").expect("session outcome");
         assert_eq!(evidence(o, "catalog.outcome"), Some("plugin.mcp_gateway.session_or_version_rejected"));
         assert!(find(&f, "app.jsonrpc_error").is_none(), "its wording says the transport succeeded; a 400 has the status findings");
@@ -939,7 +938,7 @@ mod tests {
     fn a_json_rpc_code_without_the_audited_message_is_only_consistent() {
         let r = response(200, "application/json", &[]);
         let own = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"Invalid params: echo needs a text argument"}}"#;
-        let f = diagnose_as(Protocol::Http, &r, own.as_bytes(), "ferrum-edge-0.9.8");
+        let f = diagnose_as(Protocol::Http, &r, own.as_bytes(), "ferrum-edge-0.9.21");
         assert!(find(&f, "ferrum.outcome").is_none(), "{:?}", f.iter().map(|x| &x.code).collect::<Vec<_>>());
         let c = find(&f, "ferrum.jsonrpc_code").expect("code-only finding");
         assert_eq!(c.confidence, Confidence::Unknown);
@@ -947,12 +946,12 @@ mod tests {
         assert!(c.explanation.contains("-32602") && c.explanation.contains("may not have produced it"), "{}", c.explanation);
         // -32001 with A2A's message but without its marker: consistent with both denials.
         let a2a = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"A2A method denied by gateway policy"}}"#;
-        let f = diagnose_as(Protocol::Http, &r, a2a.as_bytes(), "ferrum-edge-0.9.8");
+        let f = diagnose_as(Protocol::Http, &r, a2a.as_bytes(), "ferrum-edge-0.9.21");
         let ids = find(&f, "ferrum.jsonrpc_code").and_then(|c| evidence(c, "catalog.candidates")).unwrap_or_default().to_string();
         assert!(ids.contains("plugin.mcp_gateway.tool_denied") && ids.contains("plugin.a2a_gateway.jsonrpc_method_denied"), "{ids}");
         // A result is no error at all.
         let ok = br#"{"jsonrpc":"2.0","id":2,"result":{"content":[]}}"#;
-        let codes: Vec<String> = diagnose_as(Protocol::Http, &r, ok, "ferrum-edge-0.9.8").into_iter().map(|x| x.code).collect();
+        let codes: Vec<String> = diagnose_as(Protocol::Http, &r, ok, "ferrum-edge-0.9.21").into_iter().map(|x| x.code).collect();
         assert!(!codes.iter().any(|c| c.starts_with("ferrum.") || c.starts_with("app.")), "{codes:?}");
     }
 
@@ -998,7 +997,7 @@ mod tests {
     ) -> Vec<DiagnosticFinding> {
         let trust = FerrumTrust::Trusted {
             profile_name: "lab".into(),
-            compatibility_id: "ferrum-edge-0.9.20".into(),
+            compatibility_id: "ferrum-edge-0.9.21".into(),
             channel_authenticated: false,
         };
         crate::diagnose(&DiagnosticInput {
@@ -1078,7 +1077,7 @@ mod tests {
             assert_eq!((c.confidence, c.owner, c.scope), (Confidence::Unknown, Owner::Unknown, SourceScope::Unknown));
             assert!(c.does_not_prove.iter().any(|x| x.contains("That the gateway produced this status")), "{:?}", c.does_not_prove);
             assert!(
-                c.explanation.contains("Ferrum Edge 0.9.20") && c.explanation.contains(&format!("grpc-status {code} ")),
+                c.explanation.contains("Ferrum Edge 0.9.21") && c.explanation.contains(&format!("grpc-status {code} ")),
                 "{}",
                 c.explanation
             );
@@ -1192,25 +1191,13 @@ mod tests {
         let u = find(&f, "ferrum.catalog.unavailable").expect("catalog-unavailable finding");
         assert_eq!(u.confidence, Confidence::Unknown);
         assert_eq!(u.scope, SourceScope::Unknown);
-        assert!(u.explanation.contains(UNSUPPORTED_COMPATIBILITY_ID) && u.explanation.contains("ferrum-edge-0.9.7"), "{}", u.explanation);
+        assert!(u.explanation.contains(UNSUPPORTED_COMPATIBILITY_ID) && u.explanation.contains("ferrum-edge-0.9.21"), "{}", u.explanation);
         assert!(!f.iter().any(|x| x.code.starts_with("ferrum.outcome") || x.code == "ferrum.backend_passthrough"), "{:?}", codes(&f));
         let t = find(&f, "ferrum.token.backend_timeout").expect("shared token meaning still applies");
         assert_eq!(t.confidence, Confidence::Likely);
         assert_eq!(t.scope, SourceScope::GatewayToUpstream);
         let text = format!("{} {:?}", t.explanation, t.does_not_prove);
-        assert!(
-            !text.contains("0.9.5")
-                && !text.contains("0.9.7")
-                && !text.contains("0.9.8")
-                && !text.contains("0.9.9")
-                && !text.contains("0.9.10")
-                && !text.contains("0.9.11")
-                && !text.contains("0.9.14")
-                && !text.contains("0.9.15")
-                && !text.contains("0.9.20")
-                && !text.contains("0.9.21"),
-            "no release-specific claim for an unaudited release: {text}"
-        );
+        assert!(!text.contains("0.9.21"), "no release-specific claim for an unaudited release: {text}");
         // A token outside the shared vocabulary stays unknown.
         let r = response(502, "application/json", &[("x-gateway-error", "upstream_reset")]);
         let f = diagnose_as(Protocol::Http, &r, br#"{"error":"x"}"#, UNSUPPORTED_COMPATIBILITY_ID);
@@ -1224,74 +1211,37 @@ mod tests {
         assert!(find(&f, "ferrum.catalog.unavailable").is_none());
     }
 
-    /// The route-timeout 504 body exists only in the 0.9.7 audit; the same
-    /// bytes against a 0.9.5 profile must not be attributed to it.
-    #[test]
-    fn route_timeout_504_is_matched_only_against_the_0_9_7_catalog() {
-        let body = br#"{"error":"Request timeout"}"#;
-        let r = response(504, "application/json", &[("x-gateway-error", "backend_timeout")]);
-        let new = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.7");
-        let ids = candidates(&new);
-        assert!(ids.iter().any(|i| i == "upstream.route_request_timeout.not_dispatched"), "{ids:?}");
-        let amb = find(&new, "ferrum.outcome_ambiguous").expect("dispatched / not dispatched stay ambiguous");
-        assert_eq!(amb.confidence, Confidence::Unknown);
-        assert!(find(&new, "ferrum.outcome").is_none());
-        let old = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.5");
-        assert!(!candidates(&old).iter().any(|i| i.starts_with("upstream.route_request_timeout")), "{:?}", candidates(&old));
-    }
-
-    /// 0.9.8 and later tell the two route-timeout 504s apart by their token:
+    /// The route-timeout 504s are separated by their token:
     /// request_timeout when no backend held the attempt, backend_timeout when one did.
     #[test]
-    fn route_timeout_504_token_separates_the_0_9_8_and_later_outcomes() {
+    fn route_timeout_504_token_separates_the_outcomes() {
         let body = br#"{"error":"Request timeout"}"#;
-        for (compat, label) in [
-            ("ferrum-edge-0.9.8", "Ferrum Edge 0.9.8"),
-            ("ferrum-edge-0.9.9", "Ferrum Edge 0.9.9"),
-            ("ferrum-edge-0.9.10", "Ferrum Edge 0.9.10"),
-            ("ferrum-edge-0.9.11", "Ferrum Edge 0.9.11"),
-            ("ferrum-edge-0.9.14", "Ferrum Edge 0.9.14"),
-            ("ferrum-edge-0.9.15", "Ferrum Edge 0.9.15"),
-            ("ferrum-edge-0.9.20", "Ferrum Edge 0.9.20"),
-            ("ferrum-edge-0.9.21", "Ferrum Edge 0.9.21"),
-        ] {
-            let r = response(504, "application/json", &[("x-gateway-error", "request_timeout")]);
-            let f = diagnose_as(Protocol::Http, &r, body, compat);
-            assert_eq!(candidates(&f), ["upstream.route_request_timeout.not_dispatched"], "{compat}");
-            let o = find(&f, "ferrum.outcome").expect("a single catalog outcome");
-            assert_eq!(o.confidence, Confidence::Likely);
-            assert_eq!(o.scope, anvil_domain::diagnostics::SourceScope::GatewayAdmission, "no backend held the attempt");
-            let t = find(&f, "ferrum.token.request_timeout").expect("token finding");
-            assert_eq!(t.confidence, Confidence::Likely);
-            assert_eq!(t.scope, anvil_domain::diagnostics::SourceScope::GatewayAdmission);
-            assert_eq!(t.owner, anvil_domain::diagnostics::Owner::Unknown);
-            assert!(t.explanation.contains(label), "{}", t.explanation);
-            assert!(t.does_not_prove.iter().any(|d| d.contains("earlier attempt")), "{:?}", t.does_not_prove);
-            let upstream = anvil_domain::diagnostics::SourceScope::GatewayToUpstream;
-            assert!(!f.iter().any(|x| x.code.starts_with("ferrum.") && x.scope == upstream), "no backend-leg claim: {:?}", codes(&f));
-
-            let r = response(504, "application/json", &[("x-gateway-error", "backend_timeout")]);
-            let f = diagnose_as(Protocol::Http, &r, body, compat);
-            assert_eq!(candidates(&f), ["upstream.route_request_timeout.backend_held"], "{compat}");
-            let o = find(&f, "ferrum.outcome").expect("backend-held catalog outcome");
-            assert_eq!(o.confidence, Confidence::Likely);
-            assert_eq!(o.scope, SourceScope::GatewayToUpstream);
-            let t = find(&f, "ferrum.token.backend_timeout").expect("backend-held token finding");
-            assert_eq!(t.confidence, Confidence::Likely);
-            assert_eq!(t.scope, SourceScope::GatewayToUpstream);
-            assert!(find(&f, "ferrum.token.request_timeout").is_none());
-        }
-
-        // Releases without the token report it as unknown instead of guessing.
+        let (compat, label) = ("ferrum-edge-0.9.21", "Ferrum Edge 0.9.21");
         let r = response(504, "application/json", &[("x-gateway-error", "request_timeout")]);
-        for compat in ["ferrum-edge-0.9.5", "ferrum-edge-0.9.7", UNSUPPORTED_COMPATIBILITY_ID] {
-            let f = diagnose_as(Protocol::Http, &r, body, compat);
-            let unknown = find(&f, "ferrum.marker.unknown_token").expect("unknown request_timeout");
-            assert_eq!(unknown.confidence, Confidence::Unknown, "{compat}");
-            assert_eq!(unknown.scope, SourceScope::Unknown, "{compat}");
-            assert!(candidates(&f).is_empty(), "{compat}: {:?}", candidates(&f));
-            assert!(find(&f, "ferrum.token.request_timeout").is_none(), "{compat}");
-        }
+        let f = diagnose_as(Protocol::Http, &r, body, compat);
+        assert_eq!(candidates(&f), ["upstream.route_request_timeout.not_dispatched"], "{compat}");
+        let o = find(&f, "ferrum.outcome").expect("a single catalog outcome");
+        assert_eq!(o.confidence, Confidence::Likely);
+        assert_eq!(o.scope, anvil_domain::diagnostics::SourceScope::GatewayAdmission, "no backend held the attempt");
+        let t = find(&f, "ferrum.token.request_timeout").expect("token finding");
+        assert_eq!(t.confidence, Confidence::Likely);
+        assert_eq!(t.scope, anvil_domain::diagnostics::SourceScope::GatewayAdmission);
+        assert_eq!(t.owner, anvil_domain::diagnostics::Owner::Unknown);
+        assert!(t.explanation.contains(label), "{}", t.explanation);
+        assert!(t.does_not_prove.iter().any(|d| d.contains("earlier attempt")), "{:?}", t.does_not_prove);
+        let upstream = anvil_domain::diagnostics::SourceScope::GatewayToUpstream;
+        assert!(!f.iter().any(|x| x.code.starts_with("ferrum.") && x.scope == upstream), "no backend-leg claim: {:?}", codes(&f));
+
+        let r = response(504, "application/json", &[("x-gateway-error", "backend_timeout")]);
+        let f = diagnose_as(Protocol::Http, &r, body, compat);
+        assert_eq!(candidates(&f), ["upstream.route_request_timeout.backend_held"], "{compat}");
+        let o = find(&f, "ferrum.outcome").expect("backend-held catalog outcome");
+        assert_eq!(o.confidence, Confidence::Likely);
+        assert_eq!(o.scope, SourceScope::GatewayToUpstream);
+        let t = find(&f, "ferrum.token.backend_timeout").expect("backend-held token finding");
+        assert_eq!(t.confidence, Confidence::Likely);
+        assert_eq!(t.scope, SourceScope::GatewayToUpstream);
+        assert!(find(&f, "ferrum.token.request_timeout").is_none());
     }
 
     /// Release notes on a token finding come from the profile's own catalog.
@@ -1299,89 +1249,24 @@ mod tests {
     fn token_release_notes_follow_the_profile_release() {
         let body = br#"{"error":"Backend timeout"}"#;
         let r = response(504, "application/json", &[("x-gateway-error", "backend_timeout")]);
-        let t95 = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.5");
-        let t95 = find(&t95, "ferrum.token.backend_timeout").unwrap();
-        assert!(t95.explanation.contains("Ferrum Edge 0.9.5") && t95.explanation.contains("pooled HTTP/1.1"), "{}", t95.explanation);
-        let t97 = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.7");
-        let t97 = find(&t97, "ferrum.token.backend_timeout").unwrap();
-        assert!(t97.explanation.contains("Ferrum Edge 0.9.7") && !t97.explanation.contains("pooled"), "{}", t97.explanation);
-        assert!(t97.explanation.contains("before any backend received it"), "{}", t97.explanation);
-        let t98 = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.8");
-        let t98 = find(&t98, "ferrum.token.backend_timeout").unwrap();
+        let t921 = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.21");
+        let t921 = find(&t921, "ferrum.token.backend_timeout").unwrap();
         assert!(
-            t98.explanation.contains("Ferrum Edge 0.9.8") && t98.explanation.contains("a backend held the request"),
+            t921.explanation.contains("Ferrum Edge 0.9.21")
+                && t921.explanation.contains("did not answer before its deadline")
+                && !t921.explanation.contains("a backend held the request"),
             "{}",
-            t98.explanation
+            t921.explanation
         );
-        let t99 = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.9");
-        let t99 = find(&t99, "ferrum.token.backend_timeout").unwrap();
-        assert!(
-            t99.explanation.contains("Ferrum Edge 0.9.9") && t99.explanation.contains("a backend held the request"),
-            "{}",
-            t99.explanation
-        );
-        let t910 = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.10");
-        let t910 = find(&t910, "ferrum.token.backend_timeout").unwrap();
-        assert!(
-            t910.explanation.contains("Ferrum Edge 0.9.10") && t910.explanation.contains("a backend held the request"),
-            "{}",
-            t910.explanation
-        );
-        let t911 = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.11");
-        let t911 = find(&t911, "ferrum.token.backend_timeout").unwrap();
-        assert!(
-            t911.explanation.contains("Ferrum Edge 0.9.11") && t911.explanation.contains("a backend held the request"),
-            "{}",
-            t911.explanation
-        );
-        let t914 = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.14");
-        let t914 = find(&t914, "ferrum.token.backend_timeout").unwrap();
-        assert!(
-            t914.explanation.contains("Ferrum Edge 0.9.14") && t914.explanation.contains("a backend held the request"),
-            "{}",
-            t914.explanation
-        );
-        let t915 = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.15");
-        let t915 = find(&t915, "ferrum.token.backend_timeout").unwrap();
-        assert!(
-            t915.explanation.contains("Ferrum Edge 0.9.15") && t915.explanation.contains("a backend held the request"),
-            "{}",
-            t915.explanation
-        );
-        let t920 = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.20");
-        let t920 = find(&t920, "ferrum.token.backend_timeout").unwrap();
-        // 0.9.20 (docs/error_classification.md): a route total that expires
-        // after dispatch began counts even during connection setup, so the
-        // value no longer says a backend held the request.
-        assert!(
-            t920.explanation.contains("Ferrum Edge 0.9.20")
-                && t920.explanation.contains("did not answer before its deadline")
-                && !t920.explanation.contains("a backend held the request"),
-            "{}",
-            t920.explanation
-        );
-        for f in [t95, t97, t98, t99, t910, t911, t914, t915, t920] {
-            assert_eq!(f.confidence, Confidence::Likely);
-            assert!(f.does_not_prove.iter().any(|d| d == "That the backend received the request."), "{:?}", f.does_not_prove);
-        }
+        assert_eq!(t921.confidence, Confidence::Likely);
+        assert!(t921.does_not_prove.iter().any(|d| d == "That the backend received the request."), "{:?}", t921.does_not_prove);
     }
 
     #[test]
     fn records_name_the_catalog_actually_used() {
         let v = crate::render::catalog().version.clone();
         let t = |id: &str| FerrumTrust::Trusted { profile_name: "p".into(), compatibility_id: id.into(), channel_authenticated: true };
-        let supported = [
-            "ferrum-edge-0.9.5",
-            "ferrum-edge-0.9.7",
-            "ferrum-edge-0.9.8",
-            "ferrum-edge-0.9.9",
-            "ferrum-edge-0.9.10",
-            "ferrum-edge-0.9.11",
-            "ferrum-edge-0.9.14",
-            "ferrum-edge-0.9.15",
-            "ferrum-edge-0.9.20",
-            "ferrum-edge-0.9.21",
-        ];
+        let supported = ["ferrum-edge-0.9.21"];
         for id in supported {
             assert_eq!(crate::catalog_version_for(&t(id)), format!("findings:{v} ferrum:{id}"));
         }
@@ -1417,7 +1302,7 @@ mod tests {
     /// names no plugin, no decompression and no backend handoff.
     #[test]
     fn synthetic_capacity_refusal_renders_a_capacity_only_common_conclusion() {
-        let compat = "ferrum-edge-0.9.20";
+        let compat = "ferrum-edge-0.9.21";
         let r = response(503, "application/json", &[]);
         let f = diagnose_as(Protocol::Http, &r, br#"{"error":"Response buffering capacity exceeded"}"#, compat);
         let a = find(&f, "ferrum.outcome_ambiguous").expect("ambiguous finding");
@@ -1440,9 +1325,8 @@ mod tests {
     /// v0.9.21 relays a backend's own WebSocket upgrade refusal unchanged and
     /// without X-Gateway-Error (#7414): a tokenless handshake refusal that
     /// matches a gateway outcome keeps the relayed-backend alternative and no
-    /// owner, while v0.9.20 (which replaced backend refusals with its 502)
-    /// keeps the gateway attribution, and so does a bound diagnostic reference
-    /// whose record names the gateway's rejection.
+    /// owner, while a bound diagnostic reference whose record names the
+    /// gateway's rejection settles the author.
     #[test]
     fn a_tokenless_websocket_refusal_on_a_relaying_release_may_be_the_backends() {
         let body = br#"{"error":"Backend connection limit exceeded"}"#;
@@ -1461,12 +1345,6 @@ mod tests {
         assert_eq!((confidence, owner, alternative), (Confidence::Unknown, Owner::Unknown, true));
         let o = find(&f, "ferrum.outcome").unwrap();
         assert!(o.does_not_prove.iter().any(|d| d.contains("rather than the backend whose refusal it relays")), "{:?}", o.does_not_prove);
-
-        let f = diagnose_as(Protocol::WebSocket, &r, body, "ferrum-edge-0.9.20");
-        let (confidence, owner, alternative) = relayed(&f);
-        assert_eq!(confidence, Confidence::Likely);
-        assert_ne!(owner, Owner::Unknown);
-        assert!(!alternative);
 
         // The same signal over plain HTTP is not a relayed upgrade refusal.
         let f = diagnose_as(Protocol::Http, &r, body, "ferrum-edge-0.9.21");

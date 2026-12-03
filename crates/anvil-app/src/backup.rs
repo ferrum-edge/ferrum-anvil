@@ -897,16 +897,7 @@ fn decode(c: &BackupContents) -> std::result::Result<Decoded, BackupError> {
             kind::DATASET => g.datasets.push(typed(o, |x: &Dataset| x.meta.id)?),
             kind::SCENARIO => g.scenarios.push(typed(o, |x: &Scenario| x.meta.id)?),
             kind::LOAD_PLAN => g.load_plans.push(typed(o, |x: &LoadPlan| x.id)?),
-            kind::APP_SETTINGS => {
-                let mut settings = typed(o, |_: &AppSettings| settings_id())?;
-                for (index, ruleset) in settings.api_standards.legacy_rulesets.iter().enumerate() {
-                    ruleset_order.insert(ruleset.id, index as f64);
-                }
-                d.items.extend(settings.api_standards.legacy_rulesets.iter().map(|r| (kind::API_RULESET.to_string(), r.id.to_string())));
-                g.rulesets.append(&mut settings.api_standards.legacy_rulesets);
-                settings.api_standards.legacy_rulesets.clear();
-                g.app_settings = Some(settings);
-            }
+            kind::APP_SETTINGS => g.app_settings = Some(typed(o, |_: &AppSettings| settings_id())?),
             kind::USER_PROFILE => d.user_profiles.push(typed(o, |x: &UserProfile| x.meta.id)?),
             kind::SPEC_SOURCE => d.spec_sources.push(typed(o, |x: &SpecSourceRecord| x.source.import_id)?),
             kind::RUN_REPORT => d.run_reports.push(typed(o, |x: &RunReport| x.run_id)?),
@@ -1037,7 +1028,7 @@ fn decode(c: &BackupContents) -> std::result::Result<Decoded, BackupError> {
     d.missing_secrets = missing;
     // Same checks and trust normalisation as a bundle import: referential
     // integrity, TLS bypasses, marker trust, credential forwarding, early
-    // data, legacy HMAC and scenario/plan trust. Revisions of requests that
+    // data and scenario/plan trust. Revisions of requests that
     // are not in the backup (their request was deleted) are left out.
     for ruleset in &mut d.graph.rulesets {
         crate::standards::normalize_imported_ruleset(ruleset).map_err(|e| invalid(e.to_string()))?;

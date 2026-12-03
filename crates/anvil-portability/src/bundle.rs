@@ -81,8 +81,6 @@ pub enum BundleError {
     UnboundVault,
     #[error("this bundle is not encrypted; a passphrase proves nothing about it; open it without one; nothing was imported")]
     NotEncrypted,
-    #[error("legacy full backups are not supported; restore from an ANVILBAK backup")]
-    LegacyFullBackup,
     #[error("a full backup is written as an ANVILBAK backup file, not as a bundle")]
     FullBackupNotABundle,
     #[error("{0}")]
@@ -932,8 +930,7 @@ fn safe_name(name: &str) -> Result<(), BundleError> {
     if name.split('/').any(|seg| seg == ".." || seg == ".") {
         return bad("path traversal");
     }
-    let allowed =
-        [MANIFEST_ENTRY, CHECKSUMS_ENTRY, "workspace/objects.json", "settings/portable.json", "history/records.jsonl", VAULT_ENTRY];
+    let allowed = [MANIFEST_ENTRY, CHECKSUMS_ENTRY, "workspace/objects.json", "history/records.jsonl", VAULT_ENTRY];
     if allowed.contains(&name) {
         return Ok(());
     }
@@ -1295,12 +1292,9 @@ fn open_archive<R: Read + Seek>(
     if manifest.format_version > FORMAT_VERSION {
         return Err(BundleError::FutureFormat { found: manifest.format_version, supported: FORMAT_VERSION });
     }
-    // Full backups were once written as bundles, with a vault that bound
-    // nothing else in the archive. One that still describes itself as such
-    // is refused before any object is interpreted or the vault is opened;
-    // one relabelled as a workspace bundle has a format 1 vault (below).
-    if is_full_backup(manifest.kind, manifest.mode) || entries.contains_key("settings/portable.json") {
-        return Err(BundleError::LegacyFullBackup);
+    // Full backups use the ANVILBAK format, never a workspace bundle.
+    if is_full_backup(manifest.kind, manifest.mode) {
+        return Err(BundleError::FullBackupNotABundle);
     }
     // A vault is only ever opened as part of the exact bundle it was sealed
     // with. Earlier formats sealed it without binding anything else in the
@@ -1350,9 +1344,9 @@ fn open_archive<R: Read + Seek>(
         charge_json_nodes(name, &data, &mut nodes, limits)?;
         serde_json::from_slice(&data)?
     };
-    // Only full backups carried app settings.
+    // Only full backups carry app settings.
     if objects.get("app_settings").is_some() {
-        return Err(BundleError::LegacyFullBackup);
+        return Err(BundleError::FullBackupNotABundle);
     }
     if let Some(o) = objects.as_object() {
         for (name, list) in o {
@@ -1668,7 +1662,7 @@ mod read_tests {
                 BundleError::FutureFormat { .. } => "future_format",
                 BundleError::FutureSchema { .. } => "future_schema",
                 BundleError::UnsupportedSchema { .. } => "old_schema",
-                BundleError::LegacyFullBackup => "backup",
+                BundleError::FullBackupNotABundle => "backup",
                 other => panic!("unexpected metadata failure: {other}"),
             };
             assert_eq!(category, expected, "{field}");

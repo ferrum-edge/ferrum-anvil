@@ -157,7 +157,6 @@ pub struct HmacParams {
     pub algorithm: HmacAlgorithm,
     pub digest_header: BodyDigestHeader,
     pub namespace: String,
-    pub allow_unsafe_legacy: bool,
 }
 
 /// Header/query/body changes produced by applying auth to one send.

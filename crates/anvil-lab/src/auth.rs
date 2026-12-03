@@ -113,7 +113,6 @@ fn hmac_cfg(env: &Env) -> AuthConfig {
             algorithm: HmacAlgorithm::HmacSha256,
             digest_header: BodyDigestHeader::ContentDigest,
             namespace: String::new(),
-            allow_unsafe_legacy: false,
         },
     }
 }
@@ -269,7 +268,6 @@ fn hmac_params(env: &Env) -> HmacParams {
         algorithm: HmacAlgorithm::HmacSha256,
         digest_header: BodyDigestHeader::ContentDigest,
         namespace: String::new(),
-        allow_unsafe_legacy: false,
     }
 }
 
@@ -1042,7 +1040,10 @@ fn auth022(env: &Env) -> Fut<'_> {
         let mut c = Checks::new();
         let body = br#"{"x":1}"#;
         let mut h = captured_hmac(env, "POST", "/auth/hmac/echo", "", body, &now_http_date(0));
-        let (_, legacy) = anvil_auth::digest::header(BodyDigestHeader::LegacyDigest, anvil_auth::digest::DigestAlg::Sha256, body);
+        let legacy = format!(
+            "sha-256={}",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, <sha2::Sha256 as sha2::Digest>::digest(body))
+        );
         h.push(("Digest".into(), legacy));
         let o = go(env, &manual(env, "POST", "/auth/hmac/echo", &h, Some(r#"{"x":1}"#))).await;
         signal(&mut c, &o, 401, "Ambiguous Digest and Content-Digest headers");
@@ -1072,16 +1073,22 @@ fn auth023(env: &Env) -> Fut<'_> {
     Box::pin(async move {
         let mut c = Checks::new();
         let from = env.gw.log_lines().len();
-        let mut cfg = hmac_cfg(env);
-        if let AuthConfig::Hmac { config } = &mut cfg {
-            config.profile = HmacProfile::FerrumV1Legacy;
-        }
-        let o = go(env, &ctx(env, "GET", "/auth/hmac/echo", cfg)).await;
-        local_only(&mut c, &o, "local.auth_preparation_failed");
+        let raw = serde_json::json!({
+            "type": "hmac",
+            "config": {
+                "profile": "ferrum_v1_legacy",
+                "username": "alice",
+                "secret": { "kind": "template", "value": &env.fx.secrets.alice_hmac_secret },
+                "algorithm": "hmac_sha256",
+                "digest_header": "content_digest",
+                "namespace": ""
+            }
+        });
+        c.add(CheckKind::Diagnosis, "legacy ferrum_v1_legacy profile is rejected", serde_json::from_value::<AuthConfig>(raw).is_err(), "");
         c.add(CheckKind::GroundTruth, "nothing reached the gateway", op_lines(&env.gw, from, "auth018-hmac").is_empty(), "");
         let r = go(env, &ctx(env, "GET", "/auth/hmac/echo", hmac_cfg(env))).await;
         c.success(CheckKind::Recovery, &r);
-        Outcome { main: Some(o), recovery: Some(r), checks: c, operator_log: vec![] }
+        Outcome { main: None, recovery: Some(r), checks: c, operator_log: vec![] }
     })
 }
 

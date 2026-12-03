@@ -367,7 +367,7 @@ fn data_008_imports_never_activate_bypass_or_trust() {
         name: "lab gateway".into(),
         kind: anvil_domain::integration::IntegrationKind::FerrumGateway {
             hosts: vec![anvil_domain::tls::HostBinding { host: "api.example.com".into(), port: None }],
-            compatibility_id: "ferrum-edge-0.9.5".into(),
+            compatibility_id: "ferrum-edge-0.9.21".into(),
             require_verified_tls: false,
             detail: None,
             console_url: None,
@@ -1252,7 +1252,7 @@ fn integration(workspace_id: Id) -> anvil_domain::integration::IntegrationProfil
         name: "lab gateway".into(),
         kind: anvil_domain::integration::IntegrationKind::FerrumGateway {
             hosts: vec![],
-            compatibility_id: "ferrum-edge-0.9.5".into(),
+            compatibility_id: "ferrum-edge-0.9.21".into(),
             require_verified_tls: true,
             detail: None,
             console_url: None,
@@ -1506,32 +1506,34 @@ fn full_backups_are_never_written_or_opened_as_bundles() {
     assert!(matches!(bundle::write_redacting(&sample(), &backup_kind, &[]), Err(BundleError::FullBackupNotABundle)));
     assert!(matches!(bundle::preview_redacting(&sample(), &backup_kind, &[]), Err(BundleError::FullBackupNotABundle)));
 
-    // Manifest and directory metadata that describes a full backup is
-    // refused with or without its passphrase, before objects or the vault
-    // are read. The objects-only marker below is discovered only after the
-    // passphrase check and objects read.
+    // Manifest metadata that describes a full backup is refused with or
+    // without its passphrase, before objects or the vault are read. The
+    // objects-only marker below is discovered only after the passphrase check
+    // and objects read, and unexpected entries fail preflight.
     let (bytes, _) = bundle::write_redacting(&sample(), &opts(ExportMode::EncryptedTransfer, Some(pass)), &[]).unwrap();
-    let legacy = [
+    let backup_manifests = [
         edit_json(&bytes, "manifest.json", |m| m["mode"] = "full_backup".into()),
         edit_json(&bytes, "manifest.json", |m| m["kind"] = "backup".into()),
         edit_json(&bytes, "manifest.json", |m| {
             m["kind"] = "backup".into();
             m["mode"] = "full_backup".into();
         }),
-        with_entry(&bytes, "settings/portable.json", b"{}"),
     ];
-    for b in &legacy {
+    for b in &backup_manifests {
         for p in [None, Some(pass)] {
             let e = bundle::open(b, p).unwrap_err();
-            assert!(matches!(e, BundleError::LegacyFullBackup), "{e}");
-            assert!(e.to_string().contains("restore from an ANVILBAK backup"), "{e}");
+            assert!(matches!(e, BundleError::FullBackupNotABundle), "{e}");
         }
+    }
+    let unexpected = with_entry(&bytes, "settings/portable.json", b"{}");
+    for p in [None, Some(pass)] {
+        let e = bundle::open(&unexpected, p).unwrap_err();
+        assert!(matches!(e, BundleError::Invalid(_)), "{e}");
     }
     let objects_only = edit_json(&bytes, "workspace/objects.json", |o| o["app_settings"] = serde_json::Value::Object(Default::default()));
     assert!(matches!(bundle::open(&objects_only, None), Err(BundleError::PassphraseRequired)));
     let e = bundle::open(&objects_only, Some(pass)).unwrap_err();
-    assert!(matches!(e, BundleError::LegacyFullBackup), "{e}");
-    assert!(e.to_string().contains("restore from an ANVILBAK backup"), "{e}");
+    assert!(matches!(e, BundleError::FullBackupNotABundle), "{e}");
     bundle::open(&bytes, Some(pass)).expect("the untouched bundle opens");
 }
 
@@ -1696,7 +1698,7 @@ fn format_1_vaults_are_refused_and_nothing_of_them_is_restored() {
         m["kind"] = "backup".into();
         m["mode"] = "full_backup".into();
     });
-    assert!(matches!(bundle::open(&backup, Some(pass)), Err(BundleError::LegacyFullBackup)));
+    assert!(matches!(bundle::open(&backup, Some(pass)), Err(BundleError::FullBackupNotABundle)));
 
     // Bundles without a vault (share safely) of format 1 still open.
     let (safe, _) = bundle::write_redacting(&g, &opts(ExportMode::ShareSafely, None), &[]).unwrap();
@@ -1919,7 +1921,7 @@ fn g01_bundles_never_import_a_gateway_lookup() {
         name: "shared gateway".into(),
         kind: anvil_domain::integration::IntegrationKind::FerrumGateway {
             hosts: vec![anvil_domain::tls::HostBinding { host: "api.example.com".into(), port: None }],
-            compatibility_id: "ferrum-edge-0.9.9".into(),
+            compatibility_id: "ferrum-edge-0.9.21".into(),
             require_verified_tls: true,
             detail: Some(lookup.clone()),
             console_url: None,

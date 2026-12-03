@@ -1,4 +1,4 @@
-//! Body digest headers: RFC 9530 `Content-Digest` and legacy RFC 3230 `Digest`.
+//! Body digest headers: RFC 9530 `Content-Digest`.
 
 use anvil_domain::auth::BodyDigestHeader;
 use base64::Engine;
@@ -19,7 +19,6 @@ pub fn header(kind: BodyDigestHeader, alg: DigestAlg, body: &[u8]) -> (&'static 
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     match kind {
         BodyDigestHeader::ContentDigest => ("Content-Digest", format!("{label}=:{b64}:")),
-        BodyDigestHeader::LegacyDigest => ("Digest", format!("{label}={b64}")),
     }
 }
 
@@ -28,10 +27,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_body_matches_audited_vectors() {
+    fn body_digest_matches_audited_vectors() {
         assert_eq!(
-            header(BodyDigestHeader::LegacyDigest, DigestAlg::Sha256, b"").1,
-            "sha-256=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+            header(BodyDigestHeader::ContentDigest, DigestAlg::Sha256, b"").1,
+            "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:"
         );
         assert_eq!(
             header(BodyDigestHeader::ContentDigest, DigestAlg::Sha256, br#"{"ping":1}"#).1,
