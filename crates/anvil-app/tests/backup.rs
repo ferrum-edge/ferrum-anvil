@@ -66,6 +66,24 @@ fn export(app: &App) -> Vec<u8> {
     app.export_backup_with(PASS, KdfParams::testing()).unwrap().0
 }
 
+#[test]
+fn refuses_backup_with_embedded_legacy_rulesets_in_app_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let source = new_app(root.path(), "legacy-source");
+    let ruleset = source.add_api_ruleset("legacy.yaml", b"anvil_ruleset: 1\nname: Legacy\nrules:\n  info-contact: error\n").unwrap();
+    let bytes = export(&source);
+    let legacy = resealed(&bytes, |_, contents| {
+        contents.objects.retain(|o| o.kind != kind::API_RULESET);
+        let settings = contents.objects.iter_mut().find(|o| o.kind == kind::APP_SETTINGS).unwrap();
+        settings.value["api_standards"]["rulesets"] = serde_json::json!([ruleset]);
+    });
+
+    let target = new_app(root.path(), "legacy-target");
+    let err = target.restore(&legacy, Some(PASS), ConflictPolicy::Replace).unwrap_err();
+    assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+    assert!(target.api_standards().unwrap().rulesets.is_empty());
+}
+
 /// Approval to write into the stored workspace `ws`.
 fn into(ws: &Id, file: &[u8]) -> ImportApproval {
     ImportApproval::for_file(file, vec![*ws])

@@ -45,7 +45,7 @@
           }
         },
         "compatibility_id": {
-          "description": "Compatibility catalog id, e.g. `ferrum-edge-0.9.5`.",
+          "description": "Compatibility catalog id, e.g. `ferrum-edge-0.9.21`.",
           "type": "string"
         },
         "require_verified_tls": {
@@ -54,7 +54,7 @@
           "default": true
         },
         "detail": {
-          "description": "Optional diagnostic reference lookup (G01, Ferrum Edge v0.9.9 and\nlater). Only a lookup record that binds to the response can raise\na Ferrum finding above `likely`.",
+          "description": "Optional diagnostic reference lookup (G01). Only a lookup record\nthat binds to the response can raise a Ferrum finding above\n`likely`.",
           "anyOf": [
             {
               "$ref": "#/$defs/DiagnosticDetailAccess"

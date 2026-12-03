@@ -593,31 +593,22 @@ only presentation; every card shows its own confidence.
 - Unit tests for each rule family and for catalog drift: every rule code has
   wording, every catalog on disk is embedded and internally consistent, and
   the desktop profile dialog offers exactly the embedded releases.
-- Per-release selection tests: a 0.9.7-only signal is not matched against
-  the 0.9.5 catalog, `request_timeout` (0.9.8 and later) is unknown to the older
-  catalogs, outcomes new in 0.9.9 (the `;` path-parameter refusal, MCP tool-call
-  rate limits) do not match the 0.9.8 catalog, the `ai_prompt_shield` MCP
-  refusals new in 0.9.10 (non-UTF-8 charset, unparseable body) match the
-  0.9.10, 0.9.11, 0.9.14, 0.9.15, 0.9.20 and 0.9.21 catalogs, the v0.9.9 content-encoding refusal
-  matches 0.9.9, 0.9.10, 0.9.11, 0.9.14, 0.9.15, 0.9.20 and 0.9.21 but not 0.9.8, the
-  buffered-collector read error body that changed in 0.9.14 matches only the 0.9.14 and later
-  catalogs, the refusals new in 0.9.15 (route protocol admission 403, HTTP/1.1 WebSocket
-  non-GET 405, request_deduplication Brotli 400/503) match the 0.9.15 catalog but not 0.9.14,
-  the OIDC state-cache-full 503 matches 0.9.14, 0.9.20 and 0.9.21 but not 0.9.15, the refusals
-  new in 0.9.20 (proxy hop limit 508 and malformed `X-Ferrum-Hops` 400, key_auth's ambiguous
-  key locations 401, the pooled connection ceiling's 503 and the connect timeout's 504, both
-  `connection_failure`) match the 0.9.20 catalog but not 0.9.15, and the refusals new in 0.9.21
-  (the token plugins' ambiguous query alias 401, the transformers' duplicate-member 400/502,
-  the relabelled gRPC-Web 415 on assertion routes, the repeated `Content-Type` 400,
-  `ai_prompt_shield`'s duplicate-member 400 and the MCP OpenAPI bridge's out-of-route -32603)
-  match the 0.9.21 catalog but not 0.9.20, while `hmac_auth`'s removed v1 nonce refusal matches
-  only 0.9.20. The gateway's gRPC renderings (HTTP 200, a grpc-status and its grpc-message: the
-  untranslated gRPC-Web refusal on assertion routes, route protocol admission and an open circuit
-  breaker) match the 0.9.21 catalog exactly by grpc-status and grpc-message; another message
-  with the same grpc-status is only a candidate. A tokenless WebSocket handshake refusal on 0.9.21,
-  which relays the backend's own refusal, keeps the relayed-backend alternative at unknown
+- Catalog matching and release-isolation tests: the embedded 0.9.21 catalog
+  matches its public signals (including the token plugins' ambiguous query alias
+  401, the transformers' duplicate-member 400/502, the relabelled gRPC-Web 415
+  on assertion routes, the repeated `Content-Type` 400, `ai_prompt_shield`'s
+  duplicate-member 400, the MCP OpenAPI bridge's out-of-route `-32603`, proxy
+  hop limit 508, and pooled connection limit 503 / connect timeout 504), while
+  `hmac_auth`'s removed v1 nonce refusal matches nothing. The gateway's gRPC
+  renderings (HTTP 200, a `grpc-status` and its `grpc-message`: the untranslated
+  gRPC-Web refusal on assertion routes, route protocol admission and an open
+  circuit breaker) match the 0.9.21 catalog exactly by `grpc-status` and
+  `grpc-message`; another message with the same `grpc-status` is only a
+  candidate. A tokenless WebSocket handshake refusal on 0.9.21, which relays the
+  backend's own refusal, keeps the relayed-backend alternative at unknown
   confidence unless a bound reference names the gateway's rejection.
-  Release notes follow the profile's release, and an unknown release gets no catalog.
+  Release notes follow the profile's release, and an unknown or retired release
+  gets no catalog and only the 7 release-independent baseline tokens.
 - Engine scenario tests over real sockets (`crates/anvil-engine/tests`).
 - The real-gateway lab ([lab/](lab/)), run against every supported release
   (`anvil-lab --release <tag> …`; the default is the `RELEASE.lock` pin,

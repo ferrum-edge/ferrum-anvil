@@ -897,7 +897,18 @@ fn decode(c: &BackupContents) -> std::result::Result<Decoded, BackupError> {
             kind::DATASET => g.datasets.push(typed(o, |x: &Dataset| x.meta.id)?),
             kind::SCENARIO => g.scenarios.push(typed(o, |x: &Scenario| x.meta.id)?),
             kind::LOAD_PLAN => g.load_plans.push(typed(o, |x: &LoadPlan| x.id)?),
-            kind::APP_SETTINGS => g.app_settings = Some(typed(o, |_: &AppSettings| settings_id())?),
+            kind::APP_SETTINGS => {
+                if o.value
+                    .get("api_standards")
+                    .and_then(|v| v.get("rulesets"))
+                    .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+                {
+                    return Err(invalid(
+                        "this backup stores API standards rulesets in an unsupported pre-1.0 app_settings format; export a fresh backup with a current Anvil build",
+                    ));
+                }
+                g.app_settings = Some(typed(o, |_: &AppSettings| settings_id())?);
+            }
             kind::USER_PROFILE => d.user_profiles.push(typed(o, |x: &UserProfile| x.meta.id)?),
             kind::SPEC_SOURCE => d.spec_sources.push(typed(o, |x: &SpecSourceRecord| x.source.import_id)?),
             kind::RUN_REPORT => d.run_reports.push(typed(o, |x: &RunReport| x.run_id)?),

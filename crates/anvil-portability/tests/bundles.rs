@@ -1528,7 +1528,7 @@ fn full_backups_are_never_written_or_opened_as_bundles() {
     let unexpected = with_entry(&bytes, "settings/portable.json", b"{}");
     for p in [None, Some(pass)] {
         let e = bundle::open(&unexpected, p).unwrap_err();
-        assert!(matches!(e, BundleError::Invalid(_)), "{e}");
+        assert!(matches!(e, BundleError::Unsafe(ref name, _) if name == "settings/portable.json"), "{e}");
     }
     let objects_only = edit_json(&bytes, "workspace/objects.json", |o| o["app_settings"] = serde_json::Value::Object(Default::default()));
     assert!(matches!(bundle::open(&objects_only, None), Err(BundleError::PassphraseRequired)));

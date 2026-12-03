@@ -932,7 +932,7 @@ export type IntegrationProfile1 = {
    */
   hosts: HostBinding[];
   /**
-   * Compatibility catalog id, e.g. `ferrum-edge-0.9.5`.
+   * Compatibility catalog id, e.g. `ferrum-edge-0.9.21`.
    */
   compatibility_id: string;
   /**
@@ -942,9 +942,9 @@ export type IntegrationProfile1 = {
    */
   require_verified_tls?: boolean;
   /**
-   * Optional diagnostic reference lookup (G01, Ferrum Edge v0.9.9 and
-   * later). Only a lookup record that binds to the response can raise
-   * a Ferrum finding above `likely`.
+   * Optional diagnostic reference lookup (G01). Only a lookup record
+   * that binds to the response can raise a Ferrum finding above
+   * `likely`.
    */
   detail?: DiagnosticDetailAccess | null;
   /**

@@ -25,16 +25,16 @@ pub enum IntegrationKind {
     FerrumGateway {
         /// Hosts (and optional ports) that are this gateway's frontends.
         hosts: Vec<HostBinding>,
-        /// Compatibility catalog id, e.g. `ferrum-edge-0.9.5`.
+        /// Compatibility catalog id, e.g. `ferrum-edge-0.9.21`.
         compatibility_id: String,
         /// Only treat markers as gateway-authored when the TLS peer was
         /// verified. Plain-HTTP trust is allowed only for explicitly marked
         /// local/lab destinations and caps confidence at `likely`.
         #[serde(default = "default_true")]
         require_verified_tls: bool,
-        /// Optional diagnostic reference lookup (G01, Ferrum Edge v0.9.9 and
-        /// later). Only a lookup record that binds to the response can raise
-        /// a Ferrum finding above `likely`.
+        /// Optional diagnostic reference lookup (G01). Only a lookup record
+        /// that binds to the response can raise a Ferrum finding above
+        /// `likely`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<DiagnosticDetailAccess>,
         /// Link to Foundry/Nexus for read-only context (never auto-edited).

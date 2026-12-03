@@ -1111,7 +1111,8 @@ mod tests {
         let frame = b"\x80\x00\x00\x00\x10grpc-status: 13\r\n";
         let f = diagnose_grpc(&r, frame, grpc(200, Some(13), TrailerFrame), None);
         let ids = find(&f, "ferrum.grpc_status_outcomes").and_then(|c| evidence(c, "catalog.candidates")).unwrap_or_default().to_string();
-        assert!(!ids.contains("grpc_web"), "{ids}");
+        assert!(ids.contains("gateway.routing.grpc_web_untranslated_on_assertion_route"), "{ids}");
+        assert!(!ids.contains("plugin.grpc_web.invalid_request") && !ids.contains("generic.reject.grpc_web_rendering"), "{ids}");
         // After a message the service answered: no gateway outcome without one.
         let replied = anvil_domain::execution::StreamTranscript {
             messages: vec![anvil_domain::execution::StreamMessage {
@@ -1198,13 +1199,19 @@ mod tests {
         assert_eq!(t.scope, SourceScope::GatewayToUpstream);
         let text = format!("{} {:?}", t.explanation, t.does_not_prove);
         assert!(!text.contains("0.9.21"), "no release-specific claim for an unaudited release: {text}");
-        // A token outside the shared vocabulary stays unknown.
-        let r = response(502, "application/json", &[("x-gateway-error", "upstream_reset")]);
-        let f = diagnose_as(Protocol::Http, &r, br#"{"error":"x"}"#, UNSUPPORTED_COMPATIBILITY_ID);
-        let unknown = find(&f, "ferrum.marker.unknown_token").expect("unknown token finding");
-        assert_eq!(unknown.confidence, Confidence::Unknown);
-        let missing = format!("no catalog for {UNSUPPORTED_COMPATIBILITY_ID}");
-        assert!(unknown.explanation.contains(&missing));
+        // A token outside the shared baseline vocabulary stays unknown for
+        // uncatalogued or retired releases (never over-attributing later tokens).
+        for (status, tok) in [(502, "upstream_reset"), (504, "request_timeout"), (508, "loop_detected")] {
+            for compat in [UNSUPPORTED_COMPATIBILITY_ID, "ferrum-edge-0.9.5"] {
+                let r = response(status, "application/json", &[("x-gateway-error", tok)]);
+                let f = diagnose_as(Protocol::Http, &r, br#"{"error":"x"}"#, compat);
+                let unknown = find(&f, "ferrum.marker.unknown_token").expect("unknown token finding");
+                assert_eq!(unknown.confidence, Confidence::Unknown, "{compat} {tok}");
+                let missing = format!("no catalog for {compat}");
+                assert!(unknown.explanation.contains(&missing), "{compat} {tok}: {}", unknown.explanation);
+                assert!(find(&f, &format!("ferrum.token.{tok}")).is_none(), "{compat} {tok}");
+            }
+        }
         // A plain success with no marker needs no catalog at all.
         let r = response(200, "application/json", &[]);
         let f = diagnose_as(Protocol::Http, &r, b"{}", UNSUPPORTED_COMPATIBILITY_ID);

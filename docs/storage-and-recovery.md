@@ -780,24 +780,11 @@ while the checkpoint API preserves the current unlock header and identity
 policy.
 
 New profiles enroll an explicit authenticated unlinked policy during creation.
-For a legacy profile, missing `identity.json` is ambiguous: it may mean never
-linked or a deleted policy. Ordinary unlock and implicit rotation fail closed.
-Use a trusted historical recovery copy, or deliberately enroll a replacement
-unlinked policy from the lock screen. The backend asks for native consent and
-requires saving a new recovery key before re-encrypting the data. Keychain-only
-profiles enrolled this way become passphrase profiles. CLI enrollment is equally explicit:
-
-```sh
-anvil --profile PROFILE --passphrase-stdin profile enroll-policy \
-  --confirm-replace-unknown-policy --new-passphrase-stdin
-```
-
-Supply the old secret, new passphrase and saved replacement recovery-key
-acknowledgment on consecutive stdin lines. For an OS-keychain profile omit
-`--passphrase-stdin`; for recovery use `--recovery-key-stdin` on `enroll-policy`.
-Enrollment is an owner decision replacing unknown historical policy, not proof
-that the profile was never linked. Missing canonical state on an already enrolled
-profile is refused; it cannot silently reenroll.
+Pre-1.0 profiles without authenticated current records fail closed on ordinary
+unlock and implicit rotation (`POLICY_ENROLLMENT_REQUIRED`): recover data
+offline with the profile's recovery key or restore from a full `ANVILBAK`
+backup into a current profile. Missing canonical state on an enrolled profile is
+refused; it cannot silently reenroll.
 
 Linking, unlinking, and changes to the fresh-login requirement also rotate the
 data key atomically with the new policy. App-service callers choose the new

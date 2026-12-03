@@ -342,16 +342,24 @@ pub fn default_catalog() -> &'static FerrumCatalog {
     catalog_for(DEFAULT_COMPATIBILITY_ID).expect("the default compatibility id has an embedded catalog")
 }
 
-/// Public tokens every embedded catalog defines. This is the only vocabulary
+/// Release-independent baseline `X-Gateway-Error` tokens shared by every
+/// Ferrum Edge release (excludes later additions such as `request_timeout`
+/// and `loop_detected` so uncatalogued or retired profiles never guess them).
+const BASELINE_SHARED_TOKENS: [&str; 7] =
+    ["connection_failure", "backend_timeout", "backend_error", "circuit_breaker_open", "overload", "config_stale", "concurrency_limit"];
+
+/// Public tokens every embedded catalog defines, restricted to the
+/// release-independent baseline vocabulary. This is the only vocabulary
 /// rules use for a trusted profile whose compatibility id has no catalog,
-/// and only with the coarse meaning the audited releases share.
+/// and only with the coarse meaning every Ferrum Edge release shares.
 pub fn shared_tokens() -> &'static [String] {
     static T: OnceLock<Vec<String>> = OnceLock::new();
     T.get_or_init(|| {
         let all = catalogs();
-        all.first()
-            .map(|first| first.tokens.iter().filter(|t| all.iter().all(|c| c.tokens.contains(*t))).cloned().collect())
-            .unwrap_or_default()
+        if all.is_empty() {
+            return Vec::new();
+        }
+        BASELINE_SHARED_TOKENS.iter().filter(|t| all.iter().all(|c| c.tokens.iter().any(|k| k == **t))).map(|t| (*t).to_string()).collect()
     })
 }
 
@@ -761,7 +769,9 @@ mod tests {
         }
         assert!(catalog_for(" ferrum-edge-0.9.21 ").is_some(), "surrounding whitespace is not a different release");
         let shared: Vec<&str> = shared_tokens().iter().map(String::as_str).collect();
-        assert_eq!(shared, TOKENS, "shared vocabulary matches the embedded catalogs");
+        assert_eq!(shared, BASELINE_SHARED_TOKENS, "only release-independent baseline tokens are shared for uncatalogued releases");
+        assert!(!shared.contains(&"request_timeout"));
+        assert!(!shared.contains(&"loop_detected"));
     }
 
     #[test]
