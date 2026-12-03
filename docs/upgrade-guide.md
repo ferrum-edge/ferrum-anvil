@@ -45,17 +45,21 @@ either removed value prevents the workspace list from loading.
   - **In-place cleanup in `0.1.9`:** For each affected workspace, export that
     workspace individually with `ANVIL_EXPORT_PASSPHRASE` set (`anvil export
     --workspace <workspace> --mode encrypted --out <bundle.zip>`) so unaffected
-    workspaces are not re-sealed. **Before deleting anything**, run `anvil
-    import <bundle.zip> --dry-run` to verify the bundle passes import
-    validation, confirm the workspace ID under `plan.existing_workspaces`, and
-    check the export and preview excluded-items output (for example, if an
-    affected request shares bytes with a sensitive dataset in another
-    workspace, `0.1.9` omits those attachment bytes from a scoped export and
-    recreates the request with a linked-file placeholder—make sure the source
-    file is available to rebind or reattach before deleting). Only after the
-    dry run succeeds and any omitted files are accounted for, delete the
-    affected requests in `0.1.9` to drop their legacy revisions and merge the
-    bundle back (`anvil import <bundle.zip> --policy merge --into-existing
+    workspaces are not re-sealed. **Before deleting anything**, inspect what
+    the export excludes—either via `manifest.excluded` from `anvil export
+    --workspace <workspace> --mode encrypted --out <bundle.zip> --preview` or
+    via `excluded` in the bundle's `manifest.json` (the non-preview `export`
+    command prints only the exclusion count)—and run `anvil import <bundle.zip>
+    --dry-run` to verify the bundle passes import validation, confirm the
+    workspace ID under `plan.existing_workspaces`, and inspect `linked_files`
+    and `warnings` (for example, if an affected request shares bytes with a
+    sensitive dataset in another workspace, `0.1.9` omits those attachment
+    bytes from a scoped export and recreates the request with a linked-file
+    placeholder reported under `linked_files`—make sure the source file is
+    available to rebind or reattach before deleting). Only after the dry run
+    succeeds and any omitted files are accounted for, delete the affected
+    requests in `0.1.9` to drop their legacy revisions and merge the bundle
+    back (`anvil import <bundle.zip> --policy merge --into-existing
     <workspace-id>`). Deleting the requests removes their local linked-file
     bindings, newly imported requests undergo
     [import trust normalisation](storage-and-recovery.md#import-trust-normalisation),
