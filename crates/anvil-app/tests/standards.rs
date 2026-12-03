@@ -191,6 +191,8 @@ fn profile_open_and_settings_refuse_embedded_legacy_rulesets_in_app_settings() {
         assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
         let err = app.set_api_standards_recommended(false).unwrap_err();
         assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+        let err = app.save_settings(&default_settings).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
         let err = app.save_settings_keeping_standards(&default_settings).unwrap_err();
         assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
         let err = app.save_settings_if_lock_is(&default_settings, &default_lock).unwrap_err();
@@ -208,6 +210,63 @@ fn profile_open_and_settings_refuse_embedded_legacy_rulesets_in_app_settings() {
             Ok(_) => panic!("opening a profile with embedded legacy rulesets must fail closed"),
         };
         assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+    }
+}
+
+#[test]
+fn bundle_import_and_backup_restore_refuse_destination_with_legacy_rulesets() {
+    let root = tempfile::tempdir().unwrap();
+    let source = new_app(root.path());
+    let ws = source.create_workspace("Incoming").unwrap();
+    let (bundle, _) = source
+        .export_with_standards(Some(&ws.meta.id), anvil_portability::ExportMode::EncryptedTransfer, Some("bundle pass"), false, false)
+        .unwrap();
+    let (backup, _) = source.export_backup_with("backup pass", KdfParams::testing()).unwrap();
+
+    for use_null in [false, true] {
+        let target_dir = tempfile::tempdir().unwrap();
+        let target = new_app(target_dir.path());
+        let ruleset = target.add_api_ruleset("legacy.yaml", TEAM.as_bytes()).unwrap();
+        target.store.delete(kind::API_RULESET, &ruleset.id).unwrap();
+
+        // Previews succeed before the legacy app_settings row appears; apply
+        // afterwards must still fail closed inside its write transaction.
+        target.import_preview(&bundle, Some("bundle pass"), anvil_portability::plan::ConflictPolicy::Merge).unwrap();
+        target.restore_preview(&backup, Some("backup pass"), anvil_portability::plan::ConflictPolicy::Replace).unwrap();
+
+        let mut settings = serde_json::to_value(target.settings().unwrap()).unwrap();
+        settings["api_standards"]["rulesets"] = if use_null { serde_json::Value::Null } else { serde_json::json!([ruleset]) };
+        target.store.put(kind::APP_SETTINGS, &anvil_app::settings_id(), None, None, 0.0, &settings).unwrap();
+
+        let err = target.import_preview(&bundle, Some("bundle pass"), anvil_portability::plan::ConflictPolicy::Merge).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+
+        let err = target
+            .import_approved(
+                &bundle,
+                Some("bundle pass"),
+                anvil_portability::plan::ConflictPolicy::Merge,
+                &ImportApproval::for_file(&bundle, vec![]),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+
+        let err = target.restore_preview(&backup, Some("backup pass"), anvil_portability::plan::ConflictPolicy::Replace).unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+
+        let err = target
+            .restore_approved(
+                &backup,
+                Some("backup pass"),
+                anvil_portability::plan::ConflictPolicy::Replace,
+                &ImportApproval::for_file(&backup, vec![]),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+
+        let stored = target.store.get::<serde_json::Value>(kind::APP_SETTINGS, &anvil_app::settings_id()).unwrap().unwrap();
+        assert_eq!(stored, settings, "refused import/restore must preserve the app_settings row intact");
+        assert!(target.workspaces().unwrap().is_empty(), "refused import/restore must not write incoming workspaces");
     }
 }
 

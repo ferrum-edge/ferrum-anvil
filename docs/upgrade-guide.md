@@ -1,5 +1,44 @@
 # Upgrade guide
 
+## Unreleased
+
+Pre-1.0 backwards-compatibility shims and retired `0.9.x` gateway catalogs have
+been removed ahead of `1.0.0`. Before upgrading an existing `0.1.x` profile:
+
+### Legacy HMAC v1 and `Digest` header removed
+
+Saved workspace, folder, request, and request-revision records that use
+`profile: "ferrum_v1_legacy"` or `body_digest: "legacy_digest"` (and bundles or
+backups carrying them) no longer decode in this build. Because workspace
+listing decodes every stored workspace, a single workspace carrying either
+removed value will prevent the workspace list from loading.
+
+- Open your profile in a compatible `0.1.x` build (such as `0.1.9`) **before**
+  upgrading, and update any HMAC authentication settings on workspaces,
+  folders, and requests to `ferrum_v2` with `content_digest` (`Content-Digest`,
+  RFC 9530) or `none`.
+- Export fresh bundles or `ANVILBAK` backups after updating those records.
+
+### Pre-1.0 profile, ruleset, catalog, and ZIP backup shims removed
+
+- **Embedded `app_settings.api_standards.rulesets`:** Profiles and backups that
+  still store API standards rulesets inside `app_settings` (instead of separate
+  `api_ruleset` records) now fail closed rather than migrating automatically.
+  Open the profile once in `0.1.9` to migrate rulesets to `api_ruleset` records
+  (and export a fresh `ANVILBAK` backup) before upgrading.
+- **Unlinked legacy policy enrollment (`anvil profile enroll-policy`):**
+  Pre-catalogue profiles with no surviving authenticated identity policy still
+  fail closed (`POLICY_ENROLLMENT_REQUIRED`) and can no longer be enrolled in
+  place. Restore from a full `ANVILBAK` backup into a current profile, or
+  enroll/migrate the profile in a compatible `0.1.x` build first.
+- **Retired Ferrum Edge `0.9.5`–`0.9.20` outcome catalogs:** Only
+  `ferrum-edge-0.9.21` remains embedded until Ferrum Edge `1.0.0`. Gateway
+  profiles pinned to a retired `0.9.x` release fall back to release-independent
+  shared tokens until updated to a supported compatibility profile.
+- **Legacy ZIP full backups:** ZIP archives with `kind: "backup"`,
+  `mode: "full_backup"`, `app_settings`, or `settings/portable.json` are
+  rejected; restore full backups from `ANVILBAK` files.
+
 ## 0.1.9
 
 0.1.9 opens 0.1.8 profiles unchanged: the profile database stays at schema 6

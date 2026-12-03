@@ -494,6 +494,8 @@ struct Local {
     rulesets: Vec<anvil_domain::settings::StoredRuleset>,
     /// Whether the local profile layers Anvil's recommended standards.
     include_recommended: bool,
+    /// The local profile's current lock policy.
+    lock: LockPolicy,
     /// The content hashes among the backup's uncarried attachments whose
     /// content is stored here.
     stored: HashSet<String>,
@@ -537,7 +539,7 @@ impl App {
     /// changing anything.
     pub fn restore_preview(&self, bytes: &[u8], passphrase: Option<&str>, policy: ConflictPolicy) -> Result<ImportReport> {
         let (manifest, d) = open_for_restore(bytes, passphrase, policy)?;
-        let local = self.store.read_consistently(|r| local(r, &d))?;
+        let local = self.store.read_consistently(|r| local(r, &d))??;
         check_id_namespaces(&d, &local, policy)?;
         let notes = restore_notes(&d, &local, policy)?;
         let plan = restore_plan(&d, &local, policy);
@@ -618,7 +620,10 @@ impl App {
         let (checkpoint, (plan, notes, withheld)) = self.checkpointed("before-restore", |s| {
             // Read inside the transaction, so every check sees exactly what
             // the writes below land on.
-            let local = local(&s.as_read(), &d)?;
+            let local = match local(&s.as_read(), &d)? {
+                Ok(local) => local,
+                Err(e) => return Ok(Err(e)),
+            };
             let (plan, mut notes) = match checked_plan(&d, &local, policy, approval) {
                 Ok(checked) => checked,
                 Err(e) => return Ok(Err(e)),
@@ -667,7 +672,7 @@ impl App {
             }
             // A backup's lock policy never weakens this profile's on its
             // own: the stored one is kept, and the caller may ask the user.
-            let stored_lock = s.get::<AppSettings>(kind::APP_SETTINGS, &settings_id())?.unwrap_or_default().lock;
+            let stored_lock = local.lock.clone();
             let withheld = d.graph.app_settings.as_ref().filter(|_| !keep_settings).map(|x| &x.lock);
             let withheld = withheld.filter(|lock| !stored_lock.weakening(lock).is_empty()).cloned();
             if let Some(lock) = &withheld {
@@ -1117,23 +1122,24 @@ fn existing_records(r: &StoreRead<'_>) -> anvil_storage::store::Result<HashMap<(
 }
 
 /// What the profile holds, read through `r`.
-fn local(r: &StoreRead<'_>, d: &Decoded) -> anvil_storage::store::Result<Local> {
+fn local(r: &StoreRead<'_>, d: &Decoded) -> anvil_storage::store::Result<Result<Local>> {
+    let settings = match crate::decode_app_settings(r.get::<Value>(kind::APP_SETTINGS, &settings_id())?) {
+        Ok(settings) => settings,
+        Err(e) => return Ok(Err(e)),
+    };
     let records = existing_records(r)?;
     let mut items = existing_items(r)?;
     items.extend(records.keys().cloned());
-    Ok(Local {
+    Ok(Ok(Local {
         items,
         records,
         existing: port::existing(r)?,
         spec_sources: r.list(kind::SPEC_SOURCE, None)?,
         stored: port::stored_among(r, &d.uncarried)?,
         rulesets: r.list(kind::API_RULESET, None)?,
-        include_recommended: r
-            .get::<AppSettings>(kind::APP_SETTINGS, &settings_id())?
-            .unwrap_or_default()
-            .api_standards
-            .include_recommended,
-    })
+        include_recommended: settings.api_standards.include_recommended,
+        lock: settings.lock,
+    }))
 }
 
 /// Whether a restore keeps this profile's app settings although the backup

@@ -159,8 +159,13 @@ impl App {
     }
 
     pub fn save_settings(&self, s: &anvil_domain::settings::AppSettings) -> Result<()> {
-        self.store.put(anvil_storage::kind::APP_SETTINGS, &settings_id(), None, None, 0.0, s)?;
-        Ok(())
+        self.store.atomically(|tx| {
+            if let Err(e) = decode_app_settings(tx.get::<serde_json::Value>(anvil_storage::kind::APP_SETTINGS, &settings_id())?) {
+                return Ok(Err(e));
+            }
+            tx.put(anvil_storage::kind::APP_SETTINGS, &settings_id(), None, None, 0.0, s)?;
+            Ok(Ok(()))
+        })?
     }
 
     fn ensure_settings(&self) -> Result<()> {
