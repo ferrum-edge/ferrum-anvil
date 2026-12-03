@@ -154,7 +154,16 @@ impl App {
     }
 
     pub fn settings(&self) -> Result<anvil_domain::settings::AppSettings> {
-        Ok(self.store.get(anvil_storage::kind::APP_SETTINGS, &settings_id())?.unwrap_or_default())
+        let Some(raw) = self.store.get::<serde_json::Value>(anvil_storage::kind::APP_SETTINGS, &settings_id())? else {
+            return Ok(anvil_domain::settings::AppSettings::default());
+        };
+        if crate::backup::has_embedded_legacy_rulesets(&raw) {
+            return Err(AppError::Invalid(
+                "this profile stores API standards rulesets in an unsupported pre-1.0 app_settings format; restore from a current backup"
+                    .into(),
+            ));
+        }
+        serde_json::from_value(raw).map_err(|e| AppError::Store(StoreError::Serde(e)))
     }
 
     pub fn save_settings(&self, s: &anvil_domain::settings::AppSettings) -> Result<()> {
@@ -163,20 +172,33 @@ impl App {
     }
 
     fn ensure_settings(&self) -> Result<()> {
-        self.store.atomically(|tx| {
-            let stored_settings: Option<anvil_domain::settings::AppSettings> = tx.get(anvil_storage::kind::APP_SETTINGS, &settings_id())?;
-            if stored_settings.is_none() {
-                tx.put(
-                    anvil_storage::kind::APP_SETTINGS,
-                    &settings_id(),
-                    None,
-                    None,
-                    0.0,
-                    &anvil_domain::settings::AppSettings::default(),
-                )?;
+        let has_legacy = self.store.atomically(|tx| {
+            let stored_settings: Option<serde_json::Value> = tx.get(anvil_storage::kind::APP_SETTINGS, &settings_id())?;
+            match stored_settings {
+                Some(ref raw) if crate::backup::has_embedded_legacy_rulesets(raw) => Ok(true),
+                Some(raw) => {
+                    let _: anvil_domain::settings::AppSettings = serde_json::from_value(raw)?;
+                    Ok(false)
+                }
+                None => {
+                    tx.put(
+                        anvil_storage::kind::APP_SETTINGS,
+                        &settings_id(),
+                        None,
+                        None,
+                        0.0,
+                        &anvil_domain::settings::AppSettings::default(),
+                    )?;
+                    Ok(false)
+                }
             }
-            Ok(())
         })?;
+        if has_legacy {
+            return Err(AppError::Invalid(
+                "this profile stores API standards rulesets in an unsupported pre-1.0 app_settings format; restore from a current backup"
+                    .into(),
+            ));
+        }
         Ok(())
     }
 }

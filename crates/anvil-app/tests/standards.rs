@@ -172,6 +172,26 @@ fn standards_view_returns_metadata_and_ruleset_text_is_fetched_by_id() {
 }
 
 #[test]
+fn profile_open_refuses_embedded_legacy_rulesets_in_app_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    let ruleset = app.add_api_ruleset("legacy.yaml", TEAM.as_bytes()).unwrap();
+    app.store.delete(kind::API_RULESET, &ruleset.id).unwrap();
+    let mut settings = serde_json::to_value(app.settings().unwrap()).unwrap();
+    settings["api_standards"]["rulesets"] = serde_json::json!([ruleset]);
+    app.store.put(kind::APP_SETTINGS, &anvil_app::settings_id(), None, None, 0.0, &settings).unwrap();
+    let path = app.dir.clone();
+    drop(app);
+
+    let (header, key) = ProfileManager::unlock(&path, anvil_app::profiles::Unlock::Passphrase("correct horse battery")).unwrap();
+    let err = match App::open(path, header, key) {
+        Err(e) => e,
+        Ok(_) => panic!("opening a profile with embedded legacy rulesets must fail closed"),
+    };
+    assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
+}
+
+#[test]
 fn rulesets_export_import_and_merge_conflicts_follow_object_kind_rules() {
     let root = tempfile::tempdir().unwrap();
     let source = new_app(root.path());

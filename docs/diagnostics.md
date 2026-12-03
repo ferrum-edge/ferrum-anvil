@@ -381,20 +381,18 @@ it. A "(gateway error: …)" class in the result text is content, not proof.
 
 ### Confidence ceilings (why most gateway findings say "likely")
 
-- On v0.9.5 and v0.9.7 a backend can inject `X-Gateway-Error` and
-  `X-Gateway-Upstream-Status` on some paths (native gRPC responses, plugin
-  reject maps). v0.9.8 and later strip a backend's copies at every backend response
-  boundary, but a plugin rejection can still carry any value and any
-  non-Ferrum endpoint can send the headers. Marker-derived claims are
-  therefore capped at **likely**, even for trusted gateways over verified
-  TLS. The same cap applies to a release without a catalog.
+- Ferrum Edge strips backend-supplied copies of `X-Gateway-Error` and
+  `X-Gateway-Upstream-Status` at backend response boundaries, but a plugin
+  rejection can still carry any value and any non-Ferrum endpoint can send the
+  headers. Marker-derived claims are therefore capped at **likely**, even for
+  trusted gateways over verified TLS. The same cap applies to a release without
+  a catalog.
 - A trusted profile used over plain HTTP (lab use) is also capped at likely.
-- The only path above *likely* is the gateway's own diagnostic record (G01,
-  Ferrum Edge v0.9.9 and later): a lookup the profile configures, whose
-  record binds to this exact response, with the request and the lookup both
-  over verified TLS or a direct loopback connection. Its `ferrum.detail.*`
-  finding can then be `confirmed`; the marker and catalog findings keep their
-  own ceiling beside it. See
+- The only path above *likely* is the gateway's own diagnostic record (G01):
+  a lookup the profile configures, whose record binds to this exact response,
+  with the request and the lookup both over verified TLS or a direct loopback
+  connection. Its `ferrum.detail.*` finding can then be `confirmed`; the marker
+  and catalog findings keep their own ceiling beside it. See
   [Gateway diagnostic references](#gateway-diagnostic-references-g01).
 
 ### The tokens are coarse, and stay coarse
@@ -402,7 +400,7 @@ it. A "(gateway error: …)" class in the result text is content, not proof.
 | Token | What Anvil says | What Anvil never claims from the token alone |
 |---|---|---|
 | `connection_failure` | The gateway could not set up a connection to the configured backend (DNS, TCP, TLS, pool, …). | That TLS failed; that DNS failed; that your client certificate is wrong (the gateway uses its own identity). |
-| `backend_timeout` | The gateway's backend deadline elapsed (any 504 gets this token, except a 0.9.8 or later route timeout that no backend held and, from 0.9.20, a backend connect timeout, which is `connection_failure`). | That the backend received the request (on v0.9.5 a pooled-connection bug can strand it; on v0.9.7 a Gateway API route's request timeout can fire before dispatch; on 0.9.20 a route total that expires after dispatch began counts even during connection setup); that the backend is slow rather than unreachable. |
+| `backend_timeout` | The gateway's backend deadline elapsed (any 504 gets this token, except a route timeout that no backend held — `request_timeout` — and a backend connect timeout — `connection_failure`). | That the backend received the request (a route total that expires after dispatch began counts even during connection setup); that the backend is slow rather than unreachable. |
 | `request_timeout` (0.9.8 and later) | The route's total request timeout expired before any backend held the attempt (upload, gateway processing or admission, retry backoff). | That the backend is slow; which phase used the time; that no earlier attempt reached a backend. |
 | `backend_error` | The backend path failed or the gateway refused locally (buffer capacity, in-flight limit, egress policy, …). | That the backend returned this error. |
 | `circuit_breaker_open` | The gateway's breaker for this backend is open. | That the backend is down right now. |
@@ -544,7 +542,7 @@ catalog findings stay beside it with their own ceiling, for comparison.
 | `ferrum.detail.refused` | `401`/`403`: the token is invalid, or lacks the scope or the `ns` claim. | confirmed that it was refused |
 | `ferrum.detail.unavailable` | `404`: expired, evicted, outside the token's namespaces, minted by another replica (the owner hint is listed), unknown or forged, or references off. Ferrum Edge answers all of these alike. | unknown |
 | `ferrum.detail.lookup_failed` | `429`, a transport failure, another status, or a body Anvil does not accept. | unknown |
-| `ferrum.detail.no_reference` | A gateway-marked error without a reference (references off, a release before v0.9.9, a replayed cached response). | unknown |
+| `ferrum.detail.no_reference` | A gateway-marked error without a reference (references off, a replayed cached response, or an unsupported release). | unknown |
 | `ferrum.detail.invalid_reference` | The header is not a reference Ferrum Edge mints. | unknown |
 
 None of the outcomes after the first four adds `gateway_detail` evidence or

@@ -810,20 +810,16 @@ missing expected rows (including deny records), and altered ownership or order
 while the current local authority is retained. Ordinary edits require no new
 passphrase, recovery key or network access and do not reseal blobs or history.
 
-Pre-catalogue canonical and legacy profiles must explicitly rotate and enroll
-before active use; opening a historical schema-4 authority cannot silently
-certify selectively mixed rows. An already enrolled open handle permanently
-requires catalogue authority, including after lock/unlock. Enrollment before
-active use is required even after recovery unlock. A surviving verified linked
-policy is preserved. Enrollment refuses a missing or unreadable policy committed
-by the canonical header; repair requires a separately authorized recovery unlink
-through the profile service. Only unknown missing legacy policy permits consent
-to unlinked enrollment. A fresh-login
-policy needs a fresh provider proof through the profile service or its recovery
-credential. Low-level historical recovery and rotation remain available offline.
-The transition cannot establish the
-freshness of data already replayed before enrollment. An enrolled profile never
-silently recreates a missing catalogue. Corrupt authority refuses access; recover
+Pre-catalogue canonical and legacy profiles cannot be opened for active use
+(`POLICY_ENROLLMENT_REQUIRED`), even after a recovery unlock; opening a
+historical schema-4 authority cannot silently certify selectively mixed rows.
+An already enrolled open handle permanently requires catalogue authority,
+including after lock/unlock. Recover data from a pre-catalogue profile offline
+with its recovery key (`anvil profile rotate-key --recovery-key-stdin`) or
+restore from a full `ANVILBAK` backup into a current profile; repairing a
+missing or unreadable bound policy requires an explicitly authorized recovery
+unlink through the profile service. An enrolled profile never silently
+recreates a missing catalogue. Corrupt authority refuses access; recover
 through an explicitly chosen authentic checkpoint or portable backup rather than
 certifying the damaged current database. Damaged revision payloads can still be
 enumerated for deliberate removal without returning their contents.

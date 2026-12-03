@@ -5,8 +5,8 @@
 | Compatibility ids | `ferrum-edge-0.9.5`, `ferrum-edge-0.9.7` (unchanged) and `ferrum-edge-0.9.8` (new, the default for new profiles and the lab's default pin) |
 | Releases compared | tag `v0.9.7` = `8fed1346ce2e267eb69c03683cb89ea44d785e0b` (`8fed134`) → tag `v0.9.8` = `e27f2109216352c3fe9e67a7014611f3f66daa91` (`e27f210`) |
 | Audit date | 2026-09-27 |
-| Machine-readable inventory | [`catalog/ferrum/ferrum-edge-0.9.8/outcomes.json`](../../catalog/ferrum/ferrum-edge-0.9.8/outcomes.json): **540** outcomes (538 − 1 removed + 3 added), 30 changed, 1360 source citations |
-| Baseline audit | [`gateway-0.9.7-delta.md`](gateway-0.9.7-delta.md) and [`catalog/ferrum/ferrum-edge-0.9.7/outcomes.json`](../../catalog/ferrum/ferrum-edge-0.9.7/outcomes.json) |
+| Machine-readable inventory | [`catalog/ferrum/ferrum-edge-0.9.8/outcomes.json`](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.9/catalog/ferrum/ferrum-edge-0.9.8/outcomes.json): **540** outcomes (538 − 1 removed + 3 added), 30 changed, 1360 source citations |
+| Baseline audit | [`gateway-0.9.7-delta.md`](gateway-0.9.7-delta.md) and [`catalog/ferrum/ferrum-edge-0.9.7/outcomes.json`](https://github.com/ferrum-edge/ferrum-anvil/blob/anvil-v0.1.9/catalog/ferrum/ferrum-edge-0.9.7/outcomes.json) |
 | Source diff | 56 files under `src/` differ; 13,277 insertions and 2,807 deletions (`src/http3/cross_protocol.rs` 3,061 changed lines, `src/proxy/mod.rs` 2,112, `src/http3/server.rs` 1,571) |
 | Wire libraries | rustls 0.23.45, hyper 1.9.0, h2 0.4.19, h3 0.0.8, quinn 0.11.9, reqwest 0.13.3 and tungstenite unchanged; the vendored hyper-util moves from 0.1.20 to 0.1.21 with the same Ferrum patch |
 | Release pin | `lab/gateway/RELEASE.lock` = `lab/gateway/releases/v0.9.8.lock`: the published `.sha256` of each release asset |
