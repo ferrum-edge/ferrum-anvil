@@ -3044,8 +3044,9 @@
     },
     "ferrum.detail.no_reference": {
       "title": "No diagnostic reference to look up",
-      "explanation": "The trusted gateway marked this {status} response with X-Gateway-Error, but the response carries no X-Ferrum-Diagnostic-Ref, so Anvil could not ask the gateway for its own record. Ferrum Edge adds references only when FERRUM_DIAGNOSTIC_REFS is errors or all (the default is off).",
+      "explanation": "The trusted gateway marked this {status} response with X-Gateway-Error, but the response carries no X-Ferrum-Diagnostic-Ref, so Anvil could not ask the gateway for its own record. Ferrum Edge adds references only from v0.9.9, and only when FERRUM_DIAGNOSTIC_REFS is errors or all (the default is off).",
       "alternatives": [
+        "The gateway runs a release before v0.9.9.",
         "References are off (FERRUM_DIAGNOSTIC_REFS=off, the default).",
         "A plugin replayed a stored response (a cache hit), which the gateway leaves without a reference.",
         "Something between the gateway and Anvil removed the header."
@@ -3055,7 +3056,7 @@
       ],
       "remediation": [
         {
-          "text": "Set FERRUM_DIAGNOSTIC_REFS=errors (or all) on Ferrum Edge so that failures like this one can be looked up.",
+          "text": "Set FERRUM_DIAGNOSTIC_REFS=errors (or all) on Ferrum Edge v0.9.9 or later so that failures like this one can be looked up.",
           "owner": "gateway_operator"
         }
       ],
@@ -3065,8 +3066,8 @@
       "title": "The diagnostic reference is not one Ferrum Edge mints",
       "explanation": "The response carries X-Ferrum-Diagnostic-Ref: {value}. Ferrum Edge mints only fd1_ and fd2_ references in lowercase hex, one per response, so Anvil did not look this value up and does not use it.",
       "alternatives": [
-        "A backend or an intermediary set the header (Ferrum Edge removes a backend's copy).",
-        "The destination is not a supported Ferrum Edge release."
+        "A backend or an intermediary set the header (Ferrum Edge v0.9.9 removes a backend's copy).",
+        "The destination is not Ferrum Edge v0.9.9 or later."
       ],
       "does_not_prove": [
         "That the gateway did or did not author this response."

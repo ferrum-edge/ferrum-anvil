@@ -172,7 +172,7 @@ fn standards_view_returns_metadata_and_ruleset_text_is_fetched_by_id() {
 }
 
 #[test]
-fn profile_open_refuses_embedded_legacy_rulesets_in_app_settings() {
+fn profile_open_and_settings_refuse_embedded_legacy_rulesets_in_app_settings() {
     let dir = tempfile::tempdir().unwrap();
     let app = new_app(dir.path());
     let ruleset = app.add_api_ruleset("legacy.yaml", TEAM.as_bytes()).unwrap();
@@ -180,6 +180,8 @@ fn profile_open_refuses_embedded_legacy_rulesets_in_app_settings() {
     let mut settings = serde_json::to_value(app.settings().unwrap()).unwrap();
     settings["api_standards"]["rulesets"] = serde_json::json!([ruleset]);
     app.store.put(kind::APP_SETTINGS, &anvil_app::settings_id(), None, None, 0.0, &settings).unwrap();
+    let err = app.settings().unwrap_err();
+    assert!(err.to_string().contains("unsupported pre-1.0 app_settings format"), "{err}");
     let path = app.dir.clone();
     drop(app);
 
