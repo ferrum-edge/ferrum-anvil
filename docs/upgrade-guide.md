@@ -8,16 +8,32 @@ been removed ahead of `1.0.0`. Before upgrading an existing `0.1.x` profile:
 ### Legacy HMAC v1 and `Digest` header removed
 
 Saved workspace, folder, request, and request-revision records that use
-`profile: "ferrum_v1_legacy"` or `body_digest: "legacy_digest"` (and bundles or
-backups carrying them) no longer decode in this build. Because workspace
-listing decodes every stored workspace, a single workspace carrying either
-removed value will prevent the workspace list from loading.
+`profile: "ferrum_v1_legacy"` or `digest_header: "legacy_digest"` (and bundles
+or full backups carrying them) no longer decode in this build. Because
+workspace listing decodes every stored workspace, a single workspace carrying
+either removed value prevents the workspace list from loading.
 
 - Open your profile in a compatible `0.1.x` build (such as `0.1.9`) **before**
-  upgrading, and update any HMAC authentication settings on workspaces,
-  folders, and requests to `ferrum_v2` with `content_digest` (`Content-Digest`,
-  RFC 9530) or `none`.
-- Export fresh bundles or `ANVILBAK` backups after updating those records.
+  upgrading, and update every HMAC configuration on workspaces, folders, and
+  requests to `profile: "ferrum_v2"` with `digest_header: "content_digest"`
+  (RFC 9530 `Content-Digest`), or switch authentication away from HMAC (for
+  example, to `none`).
+- **Historical request revisions:** Saving an edited request in `0.1.9` appends
+  a new revision and keeps all earlier immutable revisions. A full `ANVILBAK`
+  backup carries every stored revision, so a backup exported from a profile
+  that still retains older revisions with `ferrum_v1_legacy` or
+  `legacy_digest` will be rejected on restore in this build (and viewing those
+  older revisions directly fails to decode).
+- To migrate a profile whose requests previously had saved legacy-HMAC
+  revisions and obtain a restorable `ANVILBAK` backup, export the updated
+  workspaces as an encrypted workspace bundle in `0.1.9` (`anvil export --mode
+  encrypted --include-standards --out <bundle.zip>` with
+  `ANVIL_EXPORT_PASSPHRASE` set — workspace bundles carry only each request's
+  active revision, not historical revisions), import that bundle into a fresh
+  profile, and export a new `ANVILBAK` backup from the clean profile.
+  (Alternatively, delete the affected requests in `0.1.9` after exporting their
+  bundle and re-import them so no legacy revisions remain in the database
+  before taking a full `ANVILBAK` backup.)
 
 ### Pre-1.0 profile, ruleset, catalog, and ZIP backup shims removed
 

@@ -191,7 +191,8 @@ has no effect.
 Legacy profiles used `<profile dir>/identity.json`. A present legacy binding is
 verified against its sealed copy (and a pre-catalogue profile with a surviving
 verified linked identity can be rotated offline with its recovery key via
-`anvil profile rotate-key --recovery-key-stdin`). A missing legacy binding is
+`anvil profile rotate-key --recovery-key-stdin --confirm-rotation --new-passphrase-stdin`).
+A missing legacy binding is
 ambiguous and fails closed on ordinary unlock and implicit rotation
 (`POLICY_ENROLLMENT_REQUIRED`); restore from a full `ANVILBAK` backup into a
 current profile (or migrate with an earlier 0.1.x build). See

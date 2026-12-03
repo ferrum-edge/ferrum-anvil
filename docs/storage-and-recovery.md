@@ -783,11 +783,11 @@ New profiles enroll an explicit authenticated unlinked policy during creation.
 Pre-1.0 profiles without authenticated current records fail closed on ordinary
 unlock (`POLICY_ENROLLMENT_REQUIRED`): a pre-catalogue profile with a surviving
 authenticated identity policy can be rotated offline with its recovery key
-(`anvil profile rotate-key --recovery-key-stdin`), whereas a legacy profile
-with no surviving authenticated policy cannot be rotated by this build—restore
-from a full `ANVILBAK` backup into a current profile, or migrate it with a
-compatible earlier 0.1.x build. Missing canonical state on an enrolled profile
-is refused; it cannot silently reenroll.
+(`anvil profile rotate-key --recovery-key-stdin --confirm-rotation --new-passphrase-stdin`),
+whereas a legacy profile with no surviving authenticated policy cannot be
+rotated by this build—restore from a full `ANVILBAK` backup into a current
+profile, or migrate it with a compatible earlier 0.1.x build. Missing canonical
+state on an enrolled profile is refused; it cannot silently reenroll.
 
 Linking, unlinking, and changes to the fresh-login requirement also rotate the
 data key atomically with the new policy. App-service callers choose the new
@@ -819,9 +819,9 @@ historical schema-4 authority cannot silently certify selectively mixed rows.
 An already enrolled open handle permanently requires catalogue authority,
 including after lock/unlock. A pre-catalogue profile with a surviving
 authenticated linked identity can still be rotated offline with its recovery
-key (`anvil profile rotate-key --recovery-key-stdin`); repairing a missing or
-unreadable bound policy requires an explicitly authorized recovery unlink
-through the profile service. A legacy profile with no surviving authenticated
+key (`anvil profile rotate-key --recovery-key-stdin --confirm-rotation --new-passphrase-stdin`);
+repairing a missing or unreadable bound policy requires an explicitly
+authorized recovery unlink through the profile service. A legacy profile with no surviving authenticated
 identity policy cannot be rotated automatically; restore from a full `ANVILBAK`
 backup into a current profile (or migrate it with an earlier 0.1.x build). An
 enrolled profile never silently recreates a missing catalogue. Corrupt
