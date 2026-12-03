@@ -1,0 +1,24 @@
+name: Pinned npm
+description: >
+  Install the npm version that apps/desktop/package.json pins in its
+  `packageManager` field, so every job writes and reads package-lock.json with
+  the same npm as local development and Dependabot. Run it after
+  actions/setup-node and before the first npm or npx command.
+runs:
+  using: composite
+  steps:
+    - name: npm (pinned by packageManager in apps/desktop/package.json)
+      shell: bash
+      working-directory: apps/desktop
+      run: |
+        want="$(node -p "require('./package.json').packageManager")"
+        case "$want" in
+          npm@[0-9]*.[0-9]*.[0-9]*) ;;
+          *) echo "::error::apps/desktop/package.json packageManager is '$want', expected npm@X.Y.Z"; exit 1 ;;
+        esac
+        if [ "npm@$(npm -v)" != "$want" ]; then
+          npm install --global --ignore-scripts --no-audit --no-fund "$want"
+        fi
+        have="npm@$(npm -v)"
+        [ "$have" = "$want" ] || { echo "::error::npm is $have after the install, expected $want"; exit 1; }
+        echo "Using $have with Node.js $(node -v)"

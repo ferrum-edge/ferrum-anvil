@@ -100,8 +100,36 @@ when:
 The shared setup action (`.github/actions/setup`) installs the Linux Tauri
 libraries (`libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`,
 `libayatana-appindicator3-dev`, `librsvg2-dev`, `libxdo-dev`, …), the Rust
-toolchain from `rust-toolchain.toml`, a Rust build cache, Node.js 22.23.3 and
-the desktop npm dependencies.
+toolchain from `rust-toolchain.toml`, a Rust build cache, Node.js 22.23.3,
+the pinned npm and the desktop npm dependencies.
+
+### npm version
+
+Every job that runs npm uses the one version that `packageManager` pins in
+`apps/desktop/package.json` (`npm@11.21.3`), because npm majors write
+`package-lock.json` differently and `npm ci` rejects a lockfile another version
+left incomplete. `.github/actions/pinned-npm` reads the pin, installs that npm
+over the one bundled with Node.js (22.23.3 bundles 10.9.9) and fails the job if
+`npm -v` differs. The shared setup action runs it, and so does every job that
+calls `actions/setup-node` directly before npm (`ci.yml` Frontend and
+`release.yml` `bundle-windows` and `sign-updater`). `engines.npm` repeats the
+pin, so a different local npm warns on `npm ci` and `npm install` (and fails
+with `engine-strict`). Dependabot reads `packageManager` too: it runs the pinned
+npm when its image has it cached and otherwise the newest npm 11 it has, never
+another major.
+
+npm 11.21.3 runs no dependency install script that `allowScripts` in
+`apps/desktop/package.json` does not allow. It denies the four packages that
+have one (`edgedriver`, `esbuild`, `fsevents`, `geckodriver`): the driver
+packages only download a browser driver when `EDGEDRIVER_AUTO_INSTALL` or
+`GECKODRIVER_AUTO_INSTALL` is set, esbuild finds its platform binary without
+its postinstall, and fsevents ships a prebuilt binary. A new dependency with an
+install script prints a warning on `npm ci`; record a decision with
+`npm install-scripts approve` or `deny`.
+
+To move to another npm, change `packageManager` and `engines.npm` together, run
+`npm install --package-lock-only` with that npm in `apps/desktop`, and check
+that only lockfile metadata changed.
 
 Build settings that keep the Rust lanes fast:
 
@@ -116,7 +144,7 @@ Build settings that keep the Rust lanes fast:
 
 ## Reproducing locally
 
-Prerequisites: rustup, Node.js ≥ 22.12, and on Linux the libraries listed above.
+Prerequisites: rustup, Node.js ≥ 22.12, npm 11.21.3 (see [npm version](#npm-version)), and on Linux the libraries listed above.
 From the repository root:
 
 ```sh
@@ -210,6 +238,7 @@ artifact per OS and release.
 | Java (Temurin) | 21.0.13+9 (JMeter round trip only) |
 | Apache JMeter | 5.6.3 (`jmeter.yml`; `apache-jmeter-5.6.3.tgz` from archive.apache.org, SHA-512 `5978a1a3…e689083` as Apache publishes it) |
 | Node.js | 22.23.3 |
+| npm | 11.21.3 (`packageManager` in `apps/desktop/package.json`, installed by `.github/actions/pinned-npm`) |
 | cargo-deny / cargo-cyclonedx | 0.20.2 / 0.5.9 |
 | gitleaks | 8.30.1 (linux x64 SHA-256 `551f6fc8…f2470eb`) |
 | @cyclonedx/cyclonedx-npm | 6.0.1 (release workflow, via `npx`) |

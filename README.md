@@ -55,7 +55,8 @@ happened on the wire. No account, works offline.
 ## Getting started
 
 You need [Rust](https://rustup.rs) (stable), Node.js 22.12 or later (CI uses
-22.23.3) and npm. On Linux, also install
+22.23.3) and npm 11.21.3, the version `packageManager` pins in
+`apps/desktop/package.json` (`npm install --global npm@11.21.3`). On Linux, also install
 [Tauri's WebKitGTK dependencies](https://tauri.app/start/prerequisites/).
 
 ```bash
