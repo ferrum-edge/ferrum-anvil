@@ -215,9 +215,8 @@ async fn local_010_connect_deadline_does_not_claim_firewall_or_backend() {
 /// handing the listener to the engine. Unsupported saturation fails the test
 /// on CI and is skipped elsewhere (see below).
 ///
-/// Why this is stable on every hosted OS: Linux and macOS (the hosted macOS
-/// runners included) drop a SYN while the backlog is full, so the dial can
-/// only time out. Windows refuses it with a reset instead, but its TCP stack
+/// Why this is stable on every hosted OS: Linux and the hosted macOS runners
+/// drop a SYN while the backlog is full, so the dial can only time out. Windows refuses it with a reset instead, but its TCP stack
 /// retransmits a refused SYN (Max SYN
 /// Retransmissions, default 2, about 500 ms apart) before reporting
 /// WSAECONNREFUSED, so a refused loopback dial lasts about a second, well past
@@ -228,13 +227,12 @@ async fn local_010_connect_deadline_does_not_claim_firewall_or_backend() {
 /// the probe error rather than flaking in the engine assertions.
 ///
 /// Some hosts answer an overflowing loopback backlog with an immediate reset
-/// or refusal instead (seen on macOS 27.2 with default settings, and Linux with
-/// `net.ipv4.tcp_abort_on_overflow=1`). That host cannot stall a loopback
-/// dial at all, so the precondition is missing, not the product behavior:
-/// outside CI, a reset or refusal of either probe makes the caller skip with a
-/// note (`None`). On CI (`CI` set, as on
-/// hosted runners) it stays a failure, so a runner image that changes the
-/// behavior is noticed instead of silently losing this case.
+/// or refusal instead (seen on macOS 27.2 with default settings). That host
+/// cannot stall a loopback dial at all, so the precondition is missing, not
+/// the product behavior: outside CI, a reset or refusal of either probe makes
+/// the caller skip with a note (`None`). On CI (`CI` set, as on hosted
+/// runners) it stays a failure, so a runner image that changes the behavior
+/// is noticed instead of silently losing this case.
 async fn saturated_loopback_listener() -> Option<(TcpListener, Vec<TcpStream>)> {
     let socket = TcpSocket::new_v4().unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();

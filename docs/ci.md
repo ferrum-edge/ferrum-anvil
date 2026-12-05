@@ -148,10 +148,10 @@ Prerequisites: rustup, Node.js ≥ 22.12, npm 11.21.3 (see [npm version](#npm-ve
 
 One engine test, `matrix_local_tls::local_010_connect_deadline_does_not_claim_firewall_or_backend`,
 needs a loopback listener whose full backlog drops new connections, so that a dial can only time out.
-Some hosts reset them at once instead (seen on macOS 27.2 with default settings, and on Linux with
-`net.ipv4.tcp_abort_on_overflow=1`). There the test prints a `skipped:` note and passes, unless `CI`
+Some hosts reset them at once instead (seen on macOS 27.2 with default settings). There the test prints a `skipped:` note and passes, unless `CI`
 is set (as on the hosted runners), where it fails so that a runner image with that behavior is noticed.
-The test harness reports the skip as `ok` and shows the note only with `--show-output`, for example
+The test harness reports the skip as `ok` and hides the note by default; `--show-output` (or
+`--no-capture`) shows it, for example
 `cargo test -p anvil-engine --test matrix_local_tls local_010 -- --show-output`.
 
 From the repository root:
