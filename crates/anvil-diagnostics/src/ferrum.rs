@@ -147,6 +147,11 @@ pub struct Outcome {
     /// literal `'ferrum-edge'`). A response's scheme no outcome of the release
     /// names is unknown to the audit and rules nothing out.
     pub challenge_mentions: Vec<String>,
+    /// For a merged record whose challenge alternatives each name the plugin
+    /// that sends them (`Bearer error="invalid_request" (jwks_auth) | hmac
+    /// realm="ferrum-edge" (hmac_auth)`): each alternative's scheme and
+    /// plugin. Empty otherwise.
+    pub challenge_mechanisms: Vec<(String, String)>,
 }
 
 /// A JSON-RPC error as an outcome's catalog body shows it.
@@ -411,6 +416,7 @@ pub fn load(raw: &str) -> Result<FerrumCatalog, serde_json::Error> {
                 jsonrpc: parse_jsonrpc(&o.id, sig.get("body_shape").unwrap_or(&serde_json::Value::Null)),
                 challenge_schemes: parse_challenge_schemes(sig),
                 challenge_mentions: challenge_mentions(sig),
+                challenge_mechanisms: challenge_mechanisms(sig),
             }
         })
         .collect();
@@ -461,6 +467,23 @@ fn one_challenge_scheme(text: &str) -> Option<String> {
         [one] => Some(one.scheme.clone()),
         _ => None,
     }
+}
+
+/// See [`Outcome::challenge_mechanisms`]: only when every alternative names
+/// a plugin (an identifier such as `hmac_auth`) and they name more than one.
+fn challenge_mechanisms(sig: &serde_json::Value) -> Vec<(String, String)> {
+    let Some(value) = catalog_challenge(sig) else { return vec![] };
+    let mut out = Vec::new();
+    for alt in value.split(" | ") {
+        let Some((challenge, note)) = alt.split_once(" (") else { return vec![] };
+        let label = note.strip_suffix(')').unwrap_or("");
+        let plugin =
+            !label.is_empty() && label.contains('_') && label.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+        let Some(scheme) = one_challenge_scheme(challenge.trim()).filter(|_| plugin) else { return vec![] };
+        out.push((scheme, label.to_string()));
+    }
+    let first = out.first().map(|(_, p)| p.clone());
+    if out.iter().all(|(_, p)| Some(p) == first.as_ref()) { vec![] } else { out }
 }
 
 /// See [`Outcome::challenge_mentions`]: the parsed schemes, or else the
@@ -558,25 +581,26 @@ pub fn wire_challenges(value: &str) -> Option<Vec<WireChallenge<'_>>> {
         if b.get(i) != Some(&b'"') {
             return token(i);
         }
+        // qdtext and quoted-pair are octets: HTAB, SP, VCHAR or obs-text
+        // (0x80-0xFF, so any UTF-8 sequence); no other control octet.
         let mut escaped = false;
-        for (j, c) in value[i + 1..].char_indices() {
-            let control = (c.is_control() && c != '\t') || c == '\u{7f}';
-            if control {
+        for (j, &c) in b.iter().enumerate().skip(i + 1) {
+            if (c < 0x20 && c != b'\t') || c == 0x7f {
                 return None;
             }
             match c {
                 _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '"' => return Some(i + 1 + j + 1),
+                b'\\' => escaped = true,
+                b'"' => return Some(j + 1),
                 _ => {}
             }
         }
         None
     };
     let mut found: Vec<(String, usize, usize)> = Vec::new();
-    // The auth-param names of the last challenge; `None` after a token68,
-    // which no auth-param follows.
-    let mut names: Option<Vec<String>> = None;
+    // The auth-param names of the last challenge; `None` when no auth-param
+    // can follow: after a token68, or a scheme with no space after it.
+    let mut names: Option<std::collections::HashSet<String>> = None;
     let mut i = 0;
     loop {
         i = ows(i);
@@ -592,23 +616,23 @@ pub fn wire_challenges(value: &str) -> Option<Vec<WireChallenge<'_>>> {
         if b.get(eq) == Some(&b'=') {
             // An auth-param of the last challenge: a scheme is followed by a
             // space, a comma or the end, never by "=".
-            let names = names.as_mut()?;
-            let name = value[i..t].to_ascii_lowercase();
-            if names.contains(&name) {
+            if !names.as_mut()?.insert(value[i..t].to_ascii_lowercase()) {
                 return None;
             }
-            names.push(name);
             i = param_value(ows(eq + 1))?;
             found.last_mut()?.2 = i;
         } else {
             // A new challenge.
             found.push((value[i..t].to_ascii_lowercase(), i, t));
-            names = Some(Vec::new());
+            names = None;
             i = t;
             if b.get(i) == Some(&b' ') {
+                // `1*SP`, then a token68 or the auth-param list, which may
+                // start with empty elements; OWS may precede a comma.
                 let s = (i..b.len()).find(|&j| b[j] != b' ').unwrap_or(b.len());
-                if s == b.len() || b[s] == b',' {
-                    // Nothing after the space: an empty auth-param list.
+                names = Some(std::collections::HashSet::new());
+                if ows(s) == b.len() || b[ows(s)] == b',' {
+                    // No token68 and no auth-param yet.
                 } else if let Some(end) = token68(s) {
                     // No auth-param follows a token68.
                     names = None;
@@ -620,7 +644,7 @@ pub fn wire_challenges(value: &str) -> Option<Vec<WireChallenge<'_>>> {
                     if b.get(eq) != Some(&b'=') {
                         return None;
                     }
-                    names = Some(vec![value[s..n].to_ascii_lowercase()]);
+                    names = Some(std::collections::HashSet::from([value[s..n].to_ascii_lowercase()]));
                     i = param_value(ows(eq + 1))?;
                     found.last_mut()?.2 = i;
                 }
