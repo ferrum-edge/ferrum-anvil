@@ -886,24 +886,34 @@ fn workspace_names(
     out.into_iter().flatten().collect()
 }
 
-/// Notes for stored workspaces whose name equals the id of a workspace the
-/// import adds: a lookup tries ids first, so after the import that string
-/// selects the new workspace. Merge and Replace keep the bundle's ids;
-/// Duplicate gives new ones, so it shadows nothing.
+/// How the note for a stored workspace name that an imported id shadows
+/// begins (the desktop shows it when it first appears at import time).
+pub const SHADOWED_NAME_NOTE: &str = "An imported workspace's id is another workspace's name";
+
+/// Notes for stored workspaces whose name equals (case ignored) the id of a
+/// workspace the import adds: a lookup tries the exact id first, so after
+/// the import that id selects the new workspace. Merge and Replace keep the
+/// bundle's ids; Duplicate gives new ones, so it shadows nothing. One pass
+/// over each side.
 fn shadowed_names(incoming: &[Workspace], existing: &HashMap<Id, String>, policy: ConflictPolicy) -> Vec<String> {
     if policy == ConflictPolicy::Duplicate {
         return vec![];
     }
-    let mut notes = vec![];
-    for w in incoming.iter().filter(|w| !existing.contains_key(&w.meta.id)) {
-        let id = w.meta.id.to_string();
-        for (local, name) in existing.iter().filter(|(_, name)| anvil_domain::workspace::names_match(name, &id)) {
-            notes.push(format!(
-                "The workspace '{name}' ({local}) is named like the id of the imported workspace '{}'; after this import that name selects the imported workspace, since ids are matched first. Name '{name}' by its id {local} or rename it, or import with Duplicate, which gives the imported workspaces new ids.",
-                w.name
-            ));
-        }
+    let added: HashMap<String, &Workspace> =
+        incoming.iter().filter(|w| !existing.contains_key(&w.meta.id)).map(|w| (w.meta.id.to_string().to_lowercase(), w)).collect();
+    if added.is_empty() {
+        return vec![];
     }
+    let mut notes: Vec<String> = existing
+        .iter()
+        .filter_map(|(local, name)| {
+            let w = added.get(&name.to_lowercase())?;
+            Some(format!(
+                "{SHADOWED_NAME_NOTE}: '{}' now selects the imported workspace '{}', not the workspace named '{name}' ({local}), since ids are matched first. Select that one by its id {local} or rename it, or import with Duplicate, which gives the imported workspaces new ids.",
+                w.meta.id, w.name
+            ))
+        })
+        .collect();
     notes.sort();
     notes
 }

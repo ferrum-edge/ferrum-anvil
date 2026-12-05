@@ -270,21 +270,35 @@ fn a_stored_name_an_imported_id_shadows_is_noted() {
     for policy in [ConflictPolicy::Merge, ConflictPolicy::Replace] {
         let dir = tempfile::tempdir().unwrap();
         let app = new_app(dir.path());
-        let local = app.create_workspace(&incoming.to_string().to_uppercase()).unwrap().meta.id;
+        let upper = incoming.to_string().to_uppercase();
+        let local = app.create_workspace(&upper).unwrap().meta.id;
+        assert_eq!(app.find_workspace(&incoming.to_string()).unwrap().meta.id, local, "before: the name, case ignored");
         let preview = app.import_preview(&bundle, None, policy).unwrap();
         let note = preview
             .warnings
             .iter()
-            .find(|w| w.contains("is named like the id"))
+            .find(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE))
             .unwrap_or_else(|| panic!("{policy:?}: {:?}", preview.warnings));
-        assert!(note.contains(&local.to_string()) && note.contains("'Incoming'") && note.contains("Duplicate"), "{note}");
+        // The note quotes the id whose meaning changes, exactly.
+        assert!(note.contains(&format!("'{incoming}' now selects the imported workspace 'Incoming'")), "{note}");
+        assert!(note.contains(&format!("named '{upper}' ({local})")) && note.contains("Duplicate"), "{note}");
         let done = app.import_approved(&bundle, None, policy, &ImportApproval::default()).unwrap();
         assert!(done.warnings.contains(note), "{policy:?}: {:?}", done.warnings);
+        assert_eq!(app.find_workspace(&incoming.to_string()).unwrap().meta.id, incoming, "after: the id selects the import");
+        assert_eq!(app.find_workspace(&upper).unwrap().meta.id, local, "the other spelling still finds the stored one");
         assert_eq!(app.find_workspace(&local.to_string()).unwrap().meta.id, local, "its id still finds it");
     }
     let dir = tempfile::tempdir().unwrap();
     let app = new_app(dir.path());
     app.create_workspace(&incoming.to_string()).unwrap();
     let preview = app.import_preview(&bundle, None, ConflictPolicy::Duplicate).unwrap();
-    assert!(!preview.warnings.iter().any(|w| w.contains("is named like the id")), "{:?}", preview.warnings);
+    assert!(!preview.warnings.iter().any(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE)), "{:?}", preview.warnings);
+}
+
+/// The desktop recognizes the note by its opening words.
+#[test]
+fn the_desktop_knows_the_shadowed_name_note() {
+    let dialogs = include_str!("../../../apps/desktop/src/Dialogs.tsx");
+    let line = format!("const SHADOWED_NAME_NOTE = \"{}\";", anvil_app::port::SHADOWED_NAME_NOTE);
+    assert!(dialogs.contains(&line), "{line}");
 }

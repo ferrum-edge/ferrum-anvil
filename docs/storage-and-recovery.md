@@ -414,10 +414,12 @@ workspace (Replace then takes the incoming name, renamed the same way if
 another workspace has it). A full-backup restore keeps the names as they
 are. `anvil import --dry-run` lists the names the import
 will use (`workspaces` in its JSON). A Merge or Replace import that adds a
-workspace whose id another workspace here has as its name warns in the dry
-run and the import: from then on that string selects the imported workspace
-(ids are matched first), so select the other one by its id or rename it, or
-import with Duplicate. `anvil import-spec --new-workspace` names
+workspace whose id another workspace here has as its name (case ignored)
+warns in the dry run and the import, quoting that id: from then on the id,
+spelled exactly, selects the imported workspace (ids are matched first; the
+other workspace's name in another spelling still selects it), so select the
+other one by its id or rename it, or import with Duplicate. The desktop shows
+the warning after the import too when it first appears there. `anvil import-spec --new-workspace` names
 its new workspace by the same rule; its dry run shows the spec's title, not
 the name the workspace will get.
 

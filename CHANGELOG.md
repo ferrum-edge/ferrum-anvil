@@ -21,8 +21,9 @@ and the [security and support policy](SECURITY.md#supported-versions).
   already has stores it as `Name (imported)`, then
   `Name (imported 2)` and so on (`anvil import --dry-run` lists the names),
   so every copy stays reachable by name; a Merge or Replace import that adds
-  a workspace whose id is another workspace's name says so in its preview
-  and result, since that string then selects the imported workspace (#647).
+  a workspace whose id is another workspace's name (case ignored) says so in
+  its preview and result, quoting the id, which then selects the imported
+  workspace (#647).
 
 ## [1.0.0] - 2026-12-04
 
