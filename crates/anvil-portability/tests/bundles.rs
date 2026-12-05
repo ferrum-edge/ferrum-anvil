@@ -1744,6 +1744,7 @@ fn execution_record(workspace_id: Option<Id>) -> ExecutionRecord {
         dispatch: DispatchState::Sent,
         warnings: vec![],
         summary: "ok".into(),
+        redirect_refusal: None,
     };
     ExecutionRecord {
         id: Id::new(),

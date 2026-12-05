@@ -1002,6 +1002,7 @@ async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
         "{message}"
     );
     assert!(!message.contains(&large.to_string()) && !message.contains("/echo"), "no response data: {message}");
+    assert!(!message.contains(&b.addr.to_string()), "not the redirect target: {message}");
     let (json, junit, _) = exports(&r);
     assert!(!json.contains(&"v".repeat(1024)), "the oversized value is not kept");
     let failure = junit_attribute(&junit, "failure");
@@ -1014,6 +1015,44 @@ async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
     let r = anvil_runner::run(&engine, &p, plan(&[(large_id, "LargeRedirect")]), RunOptions::default(), CancellationToken::new())
         .await
         .unwrap();
+    let (_, junit, _) = exports(&r);
+    let error = junit_attribute(&junit, "error");
+    assert!(error.contains("a redirect would resend a body holding a secret") && error.contains("exceeded the 64 KiB limit"), "{error}");
+    assert_eq!(b.log.count_requests(), 0);
+
+    // The cause survives a second discard, and a secret that redacts the
+    // engine's wording of it: it travels as a type, not as words.
+    let mut twice_spec = RequestSpec::http("POST", &format!("http://{large}/start"));
+    twice_spec.body = Body::Raw { text: "password={{pw}}&note={{decoy}}".into(), content_type: None };
+    for variable in ["large_one", "large_two"] {
+        twice_spec.extractions.push(Extraction {
+            variable: variable.into(),
+            source: ExtractionSource::JsonPath { path: "$.body".into() },
+            sensitive: true,
+        });
+    }
+    let twice_id = p.add("TwiceDiscarded", twice_spec);
+    p.inner.steps.get_mut(&twice_id).unwrap().1.var_layers.push(VarLayer {
+        label: "environment".into(),
+        vars: vec![
+            VarEntry { name: "pw".into(), value: "FORM-SECRET-PW".into(), secret: true, literal: false },
+            VarEntry { name: "decoy".into(), value: "307 redirect would resend".into(), secret: true, literal: false },
+        ],
+    });
+    let r = anvil_runner::run(&engine, &p, plan(&[(twice_id, "TwiceDiscarded")]), RunOptions::default(), CancellationToken::new())
+        .await
+        .unwrap();
+    let step = &r.iterations[0].steps[0];
+    assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Transport, OutcomeDimension::Application]);
+    let message = step.message.as_deref().unwrap_or_default();
+    assert!(
+        message.starts_with(
+            "The redirect was not followed: a redirect would resend a body holding a secret to another origin. Nothing was sent"
+        ),
+        "{message}"
+    );
+    assert!(message.contains("exceeded the 64 KiB limit"), "{message}");
+    assert!(!message.contains(&b.addr.to_string()) && !message.contains(&large.to_string()), "{message}");
     let (_, junit, _) = exports(&r);
     let error = junit_attribute(&junit, "error");
     assert!(error.contains("a redirect would resend a body holding a secret") && error.contains("exceeded the 64 KiB limit"), "{error}");

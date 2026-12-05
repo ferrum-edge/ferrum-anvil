@@ -308,7 +308,10 @@ impl Run {
                     out.record.outcome.protocol_status = ProtocolStatus::None;
                     // The response data goes, but a refused redirect stays a
                     // fact of the step, in fixed words.
-                    let refused = refused_redirect(&out.record.outcome).map(|w| RedirectRefusal::named_in(&w.message));
+                    // The cause comes from the outcome's type, which a
+                    // redaction or an earlier discard does not change.
+                    let o = &out.record.outcome;
+                    let refused = refused_redirect(o).map(|w| o.redirect_refusal.or_else(|| RedirectRefusal::named_in(&w.message)));
                     out.record.outcome.warnings.clear();
                     if let Some(cause) = refused {
                         out.record.outcome.warnings.push(anvil_domain::outcome::OutcomeWarning {

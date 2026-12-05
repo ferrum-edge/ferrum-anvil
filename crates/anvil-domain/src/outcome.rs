@@ -358,6 +358,11 @@ pub struct ExecutionOutcome {
     pub warnings: Vec<OutcomeWarning>,
     /// One-line human summary (derived; not authoritative).
     pub summary: String,
+    /// Why the response is a redirect Anvil refused to follow, as a type:
+    /// in memory only (never stored or exported), so a step that discards
+    /// its response data can still name the cause in fixed words.
+    #[serde(skip)]
+    pub redirect_refusal: Option<RedirectRefusal>,
 }
 
 #[cfg(test)]

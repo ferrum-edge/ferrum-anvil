@@ -38,9 +38,10 @@ pub struct Assembly<'a> {
     pub last: AttemptOutput,
     pub trust: FerrumTrust,
     pub credentials_stripped: bool,
-    /// Why the redirect that is the final response was not followed, and
-    /// the authority it pointed to, when Anvil refused to follow it.
-    pub redirect_not_followed: Option<(String, String)>,
+    /// Why the redirect that is the final response was not followed (as a
+    /// type and in words), and the authority it pointed to, when Anvil
+    /// refused to follow it.
+    pub redirect_not_followed: Option<(anvil_domain::outcome::RedirectRefusal, String, String)>,
     pub protocol_fallback_from: Option<String>,
     pub redactor: &'a Redactor,
     pub extra_findings: Vec<anvil_diagnostics::Draft>,
@@ -419,7 +420,7 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
         );
         warnings.push(OutcomeWarning { code: WarningCode::PartialVisibility, message: redactor.text_any_case(&message) });
     }
-    if let Some((why, target)) = &a.redirect_not_followed {
+    if let Some((_, why, target)) = &a.redirect_not_followed {
         let status = response.as_ref().map(|r| format!("{} ", r.status)).unwrap_or_default();
         // The refusal and its cause come first: the target authority is the
         // response's text, of any length, and a shortened message keeps them.
@@ -532,6 +533,7 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
             dispatch,
             warnings,
             summary,
+            redirect_refusal: a.redirect_not_followed.as_ref().map(|(refusal, ..)| *refusal),
         },
         assertion_results,
         extracted,
@@ -708,6 +710,7 @@ pub fn local_failure_with(
             dispatch: DispatchState::NotDispatched,
             warnings: diag.warnings,
             summary: format!("Not sent — {summary}"),
+            redirect_refusal: None,
         },
         assertion_results: vec![],
         extracted: vec![],
