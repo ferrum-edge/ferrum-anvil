@@ -28,8 +28,8 @@
 // (all seven keys); a release missing an updater file (say the MSI) exits 1
 // and writes nothing, so no install format is left without an update.
 //
-// The manifest is served from releases/latest/download/latest.json, which
-// resolves only once the owner publishes the draft release.
+// The manifest is served from releases/latest/download/latest.json once the
+// release job publishes the non-prerelease GitHub release.
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";

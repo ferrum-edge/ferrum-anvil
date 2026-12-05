@@ -5,9 +5,9 @@
 #
 # The jobs that download the build artifacts by the pattern `release-*`
 # (sign-updater, publish) would otherwise go on with whatever is still there:
-# an artifact that expired while a deployment approval waited, or was deleted,
-# would silently drop a platform from the release. Lists every missing or
-# unexpected target and fails; the fix is to re-run all jobs of the workflow.
+# an artifact that expired before a delayed re-run, or was deleted, would
+# silently drop a platform from the release. Lists every missing or unexpected
+# target and fails; the fix is to re-run all jobs of the workflow.
 set -euo pipefail
 dist="${1:?usage: check-targets.sh <dist>}"
 # Keep in step with the build matrix and bundle-windows/check-windows in

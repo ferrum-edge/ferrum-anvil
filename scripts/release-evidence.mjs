@@ -229,7 +229,7 @@ const updaterEvidence = {
   key_id: updaterSigned ? keyId : null,
   platforms: manifest ? Object.keys(manifest.platforms ?? {}).sort() : [],
   detail: updaterSigned
-    ? `minisign signatures and signed versions verified against the public key compiled into the app (key ${keyId}); in-app updates resolve releases/latest/download/latest.json only after this draft is published`
+    ? `minisign signatures and signed versions verified against the public key compiled into the app (key ${keyId}); in-app updates resolve releases/latest/download/latest.json once published`
     : manifest || signedFiles.size > 0
       ? "unverified — see problems"
       : "not configured — owner updater key (TAURI_SIGNING_PRIVATE_KEY, ANVIL_UPDATER_PUBKEY) not set; no updater artifacts, the app links to the release page",
@@ -265,8 +265,8 @@ const evidence = {
     version: workspaceVersion,
     app_version: tauriConf.version,
     tag: arg("--tag") ?? null,
-    // Releases are only ever created as drafts; publishing is a manual owner step.
-    publication: arg("--tag") ? "draft" : "dry run — not published",
+    // Tagged releases are published automatically by the release job once all gates pass.
+    publication: arg("--tag") ? "automatic" : "dry run — not published",
   },
   source: {
     repository: env.GITHUB_REPOSITORY ?? null,

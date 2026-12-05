@@ -10,10 +10,9 @@
 // heading, upgrade notes repeating its Breaking section, and the build line
 // with links to the CHANGELOG and the security advisories index.
 //
-// The release workflow creates the draft with exactly this body, so the body
-// that gets published is never a draft placeholder. Draft-only text ("this
-// draft is not published", review reminders) belongs in the workflow run
-// summary, never here: the script refuses to write notes that contain it.
+// The release workflow publishes the release with exactly this body, so the
+// published body is never a draft placeholder. Draft-only text ("this draft is
+// not published", review reminders) is refused here and by the release job.
 //
 // --check only verifies that CHANGELOG.md has a usable section for --version
 // (a summary, only known ### headings, a non-empty Breaking section), so
@@ -37,8 +36,8 @@ const PLATFORM_OF_OS = { macOS: "macos", Windows: "windows", Linux: "linux" };
 const UNSIGNED_EFFECT = { macos: "macOS Gatekeeper will warn", windows: "Windows SmartScreen will warn" };
 // Text that marks a draft placeholder body, as a case-insensitive POSIX ERE.
 // None of it may reach a release body. This is the only definition: the
-// release job (DRAFT_TEXT in release.yml) and the owner checklist in
-// docs/release.md grep with exactly this pattern, and a test keeps them equal.
+// release job (DRAFT_TEXT in release.yml) and docs/release.md grep with
+// exactly this pattern, and a test keeps them equal.
 export const DRAFT_TEXT = "draft release of|this draft is not published|review the evidence .* before publishing";
 const DRAFT_MARKER = new RegExp(DRAFT_TEXT, "i");
 // The ### headings a version section may use: Keep a Changelog's and Breaking.

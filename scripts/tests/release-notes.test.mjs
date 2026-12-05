@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -104,7 +104,7 @@ function baseEvidence(overrides = {}) {
   return {
     format: "anvil-release-evidence",
     version: 2,
-    release: { version: "1.2.0", tag: "anvil-v1.2.0", publication: "draft" },
+    release: { version: "1.2.0", tag: "anvil-v1.2.0", publication: "automatic" },
     source: { repository: "ferrum-edge/ferrum-anvil", commit: COMMIT, ref: "refs/tags/anvil-v1.2.0" },
     build: { workflow: "Release", run_id: 37859968362, run_attempt: 1, run_url: RUN_URL },
     signed: false,
@@ -561,7 +561,7 @@ test("the updater private key reaches only sign-updater, which runs no bundler",
   assert.ok(!config.includes("createUpdaterArtifacts"), "the bundler creates no updater artifact");
 });
 
-test("sign-updater signs or self-tests only when it can: a tagged run without the updater key still reaches the draft", () => {
+test("sign-updater signs or self-tests only when it can: a tagged run without the updater key still reaches the release", () => {
   const steps = jobSteps(workflowJobs()["sign-updater"]);
   const cond = (s) => /\n        if: (.*)\n/.exec(s)?.[1] ?? "";
   // Each step's condition for the three kinds of run.
@@ -582,7 +582,7 @@ test("sign-updater signs or self-tests only when it can: a tagged run without th
       s.replace(/^ {6}#.*$/gm, '')
     );
   // A tagged run without the key signs nothing, builds no manifest, uploads
-  // nothing and fails no step: publish and the draft release follow.
+  // nothing and fails no step: publish and the release follow.
   assert.deepEqual(ran(runs.taggedWithoutKey).filter(signs), []);
   assert.ok(ran(runs.taggedWithoutKey).some((s) => s.includes("::warning::no owner updater key")));
   // The self-test (throwaway key, all seven entries) runs in every dry run and only there.
@@ -606,9 +606,348 @@ test("check-targets.sh expects exactly the release matrix's targets, and both do
   const expected = /^expected=\(([^)]*)\)$/m.exec(script)[1].split(/\s+/).sort();
   assert.deepEqual(expected, matrix);
   for (const job of ["sign-updater", "publish"]) assert.match(jobs[job], /bash scripts\/release\/check-targets\.sh dist/, `${job} checks the targets`);
-  // Every build artifact outlives the longest approval wait (30 days).
+  // Every build artifact outlives GitHub's 30-day workflow re-run window.
   const retention = [...readFileSync(join(root, ".github", "workflows", "release.yml"), "utf8").matchAll(/retention-days: (\d+)/g)].map((m) => Number(m[1]));
   assert.ok(retention.every((d) => d >= 35 || d === 7), `retention days ${retention.join(", ")}`);
+});
+
+test("the release job publishes automatically after preflight, publish and website succeed, and stays idempotent on reruns", () => {
+  const workflow = readFileSync(join(root, ".github", "workflows", "release.yml"), "utf8");
+  assert.match(workflow, /concurrency:\n  group: release-\$\{\{ github\.ref \}\}\n  cancel-in-progress: false/);
+  const jobs = workflowJobs();
+  assert.match(jobs.preflight, /\^anvil-v\(0\|\[1-9\]\[0-9\]\{0,2\}\)\\\.\(0\|\[1-9\]\[0-9\]\{0,2\}\)\\\.\(0\|\[1-9\]\[0-9\]\{0,4\}\)\$/);
+  assert.match(jobs.preflight, /10#\$\{BASH_REMATCH\[1\]\} > 255 \|\| 10#\$\{BASH_REMATCH\[2\]\} > 255 \|\| 10#\$\{BASH_REMATCH\[3\]\} > 65535/);
+  const rel = jobs.release;
+  assert.ok(rel, "release job exists");
+  assert.match(rel, /if: needs\.preflight\.outputs\.tag != ''/);
+  assert.match(rel, /needs: \[preflight, publish, website\]/);
+  const writers = Object.entries(jobs)
+    .filter(([, text]) => /^\s+contents: write/m.test(text))
+    .map(([name]) => name);
+  assert.deepEqual(writers, ["release"], "only the release job has contents: write");
+  assert.ok(!/environment:|secrets\./.test(rel), "the release job holds no signing environment or secret");
+  // Stages assets via REST API, verifies digests before flipping draft=false, and never
+  // calls gh release create/upload/edit or HTTP DELETE (avoiding gh's cleanup DELETE race).
+  const relCode = rel.replace(/^\s*#.*$/gm, "");
+  assert.ok(!/gh release (create|upload|edit)\b|DELETE/.test(relCode), "release job uses REST API without DELETE or in-place mutation");
+  const evScript = readFileSync(join(root, "scripts", "release-evidence.mjs"), "utf8");
+  assert.match(evScript, /publication: arg\("--tag"\) \? "automatic" : "dry run — not published"/);
+
+  // Extract the actual Publish GitHub release and Verify published release step scripts from release.yml.
+  const extractRunBlock = (stepName) => {
+    const step = jobSteps(rel).find((s) => s.startsWith(`      - name: ${stepName}\n`));
+    assert.ok(step, `step ${stepName} not found`);
+    const m = /\n        run: \|\n([\s\S]*)$/.exec(step);
+    assert.ok(m, `step ${stepName} has a block run script`);
+    return m[1].replace(/^ {10}/gm, "");
+  };
+  const publishScript = extractRunBlock("Publish GitHub release");
+  const verifyScript = extractRunBlock("Verify published release");
+
+  // Fake `gh` CLI exercising fresh creation, non-mutating published reruns, rollback preservation,
+  // draft recovery with stale-asset pruning before publish, duplicate refusal, API failure handling,
+  // and full body + SHA-256 read-back verification.
+  const fakeGhSource = `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+
+const statePath = process.env.FAKE_GH_STATE;
+const logPath = process.env.FAKE_GH_LOG;
+const args = process.argv.slice(2);
+fs.appendFileSync(logPath, JSON.stringify(args) + "\\n");
+const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+const save = () => fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
+const digestOf = (file) => {
+  const buf = fs.readFileSync(file);
+  return { name: path.basename(file), state: "uploaded", size: buf.length, digest: "sha256:" + crypto.createHash("sha256").update(buf).digest("hex") };
+};
+
+if (args[0] === "api") {
+  let method = "GET";
+  let paginate = false;
+  let jqExpr = null;
+  let inputFile = null;
+  const fields = [];
+  const positional = [];
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "-X") method = args[++i];
+    else if (args[i] === "--paginate" || args[i] === "--slurp") paginate = true;
+    else if (args[i] === "--jq") jqExpr = args[++i];
+    else if (args[i] === "--input") inputFile = args[++i];
+    else if (args[i] === "-H") i++;
+    else if (args[i] === "-F") fields.push(args[++i]);
+    else if (args[i] === "--silent") continue;
+    else positional.push(args[i]);
+  }
+  const ep = positional[0];
+  if (method === "GET" && ep.includes("/commits/")) {
+    if (!ep.endsWith("/commits/refs%2Ftags%2F" + state.tag)) {
+      console.error("unexpected ref endpoint: " + ep);
+      process.exit(1);
+    }
+    if (jqExpr === ".sha") process.stdout.write(state.tagCommit + "\\n");
+    else process.stdout.write(JSON.stringify({ sha: state.tagCommit }) + "\\n");
+    process.exit(0);
+  }
+  if (method === "GET" && ep.endsWith("/releases?per_page=100") && paginate) {
+    if (state.failReleasesLookup) {
+      process.stdout.write("[]\\n");
+      process.stderr.write("simulated connection failure\\n");
+      process.exit(1);
+    }
+    process.stdout.write(JSON.stringify([state.releases]) + "\\n");
+    process.exit(0);
+  }
+  if (method === "POST" && ep.endsWith("/releases")) {
+    const payload = JSON.parse(fs.readFileSync(inputFile, "utf8"));
+    const id = 100 + state.releases.length;
+    const relObj = {
+      id,
+      tag_name: payload.tag_name,
+      name: payload.name,
+      body: payload.body,
+      draft: payload.draft,
+      prerelease: payload.prerelease,
+      published_at: payload.draft ? null : "2026-12-05T10:00:00Z",
+      url: "https://github.com/ferrum-edge/ferrum-anvil/releases/tag/" + payload.tag_name,
+      upload_url: "https://uploads.github.com/repos/ferrum-edge/ferrum-anvil/releases/" + id + "/assets{?name,label}",
+      assets: [],
+    };
+    state.releases.push(relObj);
+    save();
+    process.stdout.write(JSON.stringify(relObj) + "\\n");
+    process.exit(0);
+  }
+  const uploadMatch = /^https:\\/\\/uploads\\.github\\.com\\/repos\\/[^/]+\\/[^/]+\\/releases\\/(\\d+)\\/assets\\?name=(.+)$/.exec(ep);
+  if (method === "POST" && uploadMatch) {
+    const r = state.releases.find((x) => x.id === Number(uploadMatch[1]));
+    if (!r) process.exit(1);
+    const name = decodeURIComponent(uploadMatch[2]);
+    if (r.assets.some((a) => a.name === name)) {
+      console.error("already_exists: " + name);
+      process.exit(1);
+    }
+    const item = { id: 900 + r.assets.length, ...digestOf(inputFile), name };
+    r.assets.push(item);
+    if (state.publishDuringUpload) {
+      r.draft = false;
+      r.published_at = "2026-12-05T10:01:00Z";
+    }
+    save();
+    process.exit(0);
+  }
+  const relMatch = /\\/releases\\/(\\d+)$/.exec(ep);
+  if (method === "GET" && relMatch) {
+    const r = state.releases.find((x) => x.id === Number(relMatch[1]));
+    if (!r) process.exit(1);
+    if (state.publishOnGetRelease) {
+      r.draft = false;
+      r.published_at = r.published_at || "2026-12-05T10:02:00Z";
+      save();
+    }
+    process.stdout.write(JSON.stringify(r) + "\\n");
+    process.exit(0);
+  }
+  if (method === "PATCH" && relMatch) {
+    const r = state.releases.find((x) => x.id === Number(relMatch[1]));
+    if (!r) process.exit(1);
+    // Only draft=false is ever sent by the workflow; never mutates name/body/prerelease.
+    if (fields.length !== 1 || fields[0] !== "draft=false") {
+      console.error("unexpected PATCH fields: " + JSON.stringify(fields));
+      process.exit(1);
+    }
+    r.draft = false;
+    r.published_at = r.published_at || "2026-12-05T10:05:00Z";
+    save();
+    process.exit(0);
+  }
+  console.error("unhandled gh api: " + JSON.stringify(args));
+  process.exit(2);
+}
+
+if (args[0] === "release" && args[1] === "view") {
+  const tag = args[2];
+  const r = state.releases.find((x) => x.tag_name === tag && !x.draft) ?? state.releases.find((x) => x.tag_name === tag);
+  if (!r) process.exit(1);
+  process.stdout.write(
+    JSON.stringify({
+      name: r.name,
+      body: r.body,
+      isDraft: r.draft,
+      isPrerelease: r.prerelease,
+      publishedAt: r.published_at,
+      url: r.url,
+      assets: r.assets,
+    }) + "\\n",
+  );
+  process.exit(0);
+}
+
+console.error("unhandled gh args: " + JSON.stringify(args));
+process.exit(2);
+`;
+
+  const runScenario = (initialState, scriptToRun = "both") => {
+    const dir = mkdtempSync(join(tmpdir(), "release-pub-"));
+    try {
+      const binDir = join(dir, "bin");
+      const uploadDir = join(dir, "upload");
+      const notesDir = join(dir, "notes");
+      const runnerTemp = join(dir, "temp");
+      mkdirSync(binDir);
+      mkdirSync(uploadDir);
+      mkdirSync(notesDir);
+      mkdirSync(runnerTemp);
+      writeFileSync(join(binDir, "gh"), fakeGhSource);
+      chmodSync(join(binDir, "gh"), 0o755);
+
+      const assetBody = "binary-payload-v1.2.0\n";
+      const sumsBody = `${createHash("sha256").update(assetBody).digest("hex")}  anvil-cli-1.2.0.tar.gz\n`;
+      writeFileSync(join(uploadDir, "anvil-cli-1.2.0.tar.gz"), assetBody);
+      writeFileSync(join(uploadDir, "SHA256SUMS"), sumsBody);
+      const notesBody = `**Signing:** signed.\n\nBuilt from \`${COMMIT}\` by [run 1](${RUN_URL}).\n`;
+      writeFileSync(join(notesDir, "notes.md"), notesBody);
+
+      const statePath = join(dir, "state.json");
+      const logPath = join(dir, "gh.log");
+      const summaryPath = join(dir, "summary.md");
+      writeFileSync(statePath, JSON.stringify({ tag: "anvil-v1.2.0", tagCommit: COMMIT, releases: [], ...initialState }, null, 2));
+      writeFileSync(logPath, "");
+      writeFileSync(summaryPath, "");
+
+      const env = {
+        PATH: `${binDir}:${process.env.PATH}`,
+        VERSION: "1.2.0",
+        TAG: "anvil-v1.2.0",
+        RELEASE_COMMIT: COMMIT,
+        GITHUB_REPOSITORY: "ferrum-edge/ferrum-anvil",
+        DRAFT_TEXT,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_STEP_SUMMARY: summaryPath,
+        FAKE_GH_STATE: statePath,
+        FAKE_GH_LOG: logPath,
+      };
+      const execBash = (script) => spawnSync("bash", ["-e", "-c", script], { cwd: dir, env, encoding: "utf8" });
+      const pub = scriptToRun === "verify" ? { status: 0, stdout: "", stderr: "" } : execBash(publishScript);
+      const ver = pub.status === 0 && scriptToRun !== "publish" ? execBash(verifyScript) : null;
+      const calls = readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      const finalState = JSON.parse(readFileSync(statePath, "utf8"));
+      return { pub, ver, calls, finalState, assetBody, sumsBody, notesBody };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const makeAsset = (id, name, content) => ({
+    id,
+    name,
+    state: "uploaded",
+    size: Buffer.byteLength(content),
+    digest: `sha256:${createHash("sha256").update(content).digest("hex")}`,
+  });
+
+  // 1. Fresh tag: stages draft, uploads all assets, verifies digests, publishes via PATCH draft=false only, and passes read-back.
+  const fresh = runScenario({});
+  assert.equal(fresh.pub.status, 0, fresh.pub.stdout + fresh.pub.stderr);
+  assert.equal(fresh.ver.status, 0, fresh.ver.stdout + fresh.ver.stderr);
+  assert.equal(fresh.finalState.releases.length, 1);
+  assert.equal(fresh.finalState.releases[0].draft, false);
+  assert.ok(fresh.calls.some((c) => c[0] === "api" && c.includes("PATCH") && c.includes("draft=false")));
+  assert.ok(!fresh.calls.some((c) => c.includes("DELETE")));
+
+  // 1b. Concurrent UI publication during upload aborts before PATCH and NEVER issues DELETE.
+  const uiRace = runScenario({ publishDuringUpload: true }, "publish");
+  assert.notEqual(uiRace.pub.status, 0);
+  assert.match(uiRace.pub.stdout + uiRace.pub.stderr, /no longer a draft/);
+  assert.ok(!uiRace.calls.some((c) => c.includes("PATCH") || c.includes("DELETE")));
+  assert.equal(uiRace.finalState.releases.length, 1, "concurrently published release is never deleted");
+
+  // 2. Idempotent rerun of matching published release: ZERO mutations, passes verification.
+  const matchedRelease = fresh.finalState.releases[0];
+  const rerunOk = runScenario({ releases: [structuredClone(matchedRelease)] });
+  assert.equal(rerunOk.pub.status, 0, rerunOk.pub.stdout + rerunOk.pub.stderr);
+  assert.equal(rerunOk.ver.status, 0, rerunOk.ver.stdout + rerunOk.ver.stderr);
+  assert.ok(!rerunOk.calls.some((c) => c.includes("POST") || c.includes("PATCH") || c.includes("DELETE")));
+
+  // 3. Rerun after post-publish rollback (prerelease + Known issues + asset removed): ZERO mutations, fails verification.
+  const rolledBack = structuredClone(matchedRelease);
+  rolledBack.prerelease = true;
+  rolledBack.body += "\nKnown issues: broken package.\n";
+  rolledBack.assets = rolledBack.assets.slice(0, 1);
+  const rerunRollback = runScenario({ releases: [structuredClone(rolledBack)] });
+  assert.equal(rerunRollback.pub.status, 0, "publish step does not mutate an existing published release");
+  assert.notEqual(rerunRollback.ver.status, 0, "verify step reports rollback mismatch");
+  assert.deepEqual(rerunRollback.finalState.releases[0], rolledBack, "existing published release is completely untouched");
+
+  // 4. Any pre-existing draft (single or duplicate, or alongside a published release) fails closed with zero mutations.
+  const draft = {
+    id: 55,
+    tag_name: "anvil-v1.2.0",
+    name: "Ferrum Anvil 1.2.0",
+    body: "old",
+    draft: true,
+    prerelease: false,
+    published_at: null,
+    url: "https://github.com/ferrum-edge/ferrum-anvil/releases/tag/anvil-v1.2.0",
+    assets: [makeAsset(777, "latest.json", '{"stale":true}\n'), makeAsset(778, "SHA256SUMS", "old\n")],
+  };
+  for (const releases of [[draft], [draft, { ...draft, id: 56 }], [structuredClone(matchedRelease), draft]]) {
+    const res = runScenario({ releases: structuredClone(releases) }, "publish");
+    assert.notEqual(res.pub.status, 0);
+    assert.match(res.pub.stdout + res.pub.stderr, /existing draft\/duplicate releases/);
+    assert.ok(!res.calls.some((c) => c.includes("POST") || c.includes("PATCH") || c.includes("DELETE")));
+    assert.deepEqual(res.finalState.releases, releases, "existing drafts/releases are untouched");
+  }
+
+  // 5. Failed release lookup (printing [] and exiting 1) fails immediately and never creates a release.
+  const lookupErr = runScenario({ failReleasesLookup: true }, "publish");
+  assert.notEqual(lookupErr.pub.status, 0);
+  assert.ok(!lookupErr.calls.some((c) => c.includes("POST") || c.includes("PATCH") || c.includes("DELETE")));
+
+  // 6a. Read-back rejects tampered body even when it keeps the Built from line.
+  const badBody = structuredClone(matchedRelease);
+  badBody.body = `Different release body.\n\nBuilt from \`${COMMIT}\` by [run 1](${RUN_URL}).\n`;
+  const badBodyRes = runScenario({ releases: [badBody] }, "verify");
+  assert.notEqual(badBodyRes.ver.status, 0);
+  assert.match(badBodyRes.ver.stdout + badBodyRes.ver.stderr, /body does not match/);
+
+  // 6b. Read-back rejects a title with trailing newline and a body with embedded bare CR.
+  const badTitle = structuredClone(matchedRelease);
+  badTitle.name = "Ferrum Anvil 1.2.0\n";
+  assert.notEqual(runScenario({ releases: [badTitle] }, "verify").ver.status, 0);
+  const badCr = structuredClone(matchedRelease);
+  badCr.body = badCr.body.replace("signed.", "sign\red.");
+  assert.notEqual(runScenario({ releases: [badCr] }, "verify").ver.status, 0);
+
+  // 6c. Read-back rejects tampered asset with the same name and exact same byte size but different SHA-256 digest.
+  const badBytes = structuredClone(matchedRelease);
+  const alteredPayload = "binary-payload-v1.2.X\n";
+  assert.equal(Buffer.byteLength(alteredPayload), Buffer.byteLength(fresh.assetBody));
+  badBytes.assets = badBytes.assets.map((a) => (a.name === "anvil-cli-1.2.0.tar.gz" ? makeAsset(a.id, a.name, alteredPayload) : a));
+  const badBytesRes = runScenario({ releases: [badBytes] }, "verify");
+  assert.notEqual(badBytesRes.ver.status, 0);
+  assert.match(badBytesRes.ver.stdout + badBytesRes.ver.stderr, /expected 'uploaded:/);
+
+  // 7. Preflight tag check enforces stable numeric X.Y.Z versions within Windows MSI limits (including >64-bit overflow values).
+  const preflightTagCheck = /if \[ -n "\$source_tag" \]; then[\s\S]*?^\s{10}fi$/m.exec(jobs.preflight)?.[0];
+  assert.ok(preflightTagCheck, "preflight stable tag check found");
+  const checkTag = (tag) =>
+    spawnSync("bash", ["-e", "-c", `source_tag="$1"; version="\${source_tag#anvil-v}";\n${preflightTagCheck}`, "_", tag], { encoding: "utf8" }).status;
+  for (const okTag of ["anvil-v1.0.0", "anvil-v0.1.9", "anvil-v255.255.65535"]) assert.equal(checkTag(okTag), 0, `${okTag} should pass`);
+  for (const badTag of [
+    "anvil-v1.2.3-rc.1",
+    "anvil-v1.2.3+meta",
+    "anvil-v01.0.0",
+    "anvil-v256.0.0",
+    "anvil-v1.256.0",
+    "anvil-v1.2.65536",
+    "anvil-v9223372036854775808.0.0",
+    "anvil-v1.9223372036854775808.0",
+    "anvil-v1.2.9223372036854775808",
+  ]) {
+    assert.notEqual(checkTag(badTag), 0, `${badTag} should fail`);
+  }
 });
 
 test("the performance harness takes only its own app's ui_ready line, and buckets launches by index", () => {
