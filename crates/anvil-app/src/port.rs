@@ -845,13 +845,22 @@ fn workspace_names(
     };
     let mut names =
         crate::workspace::ImportedNames::new(existing.iter().filter(|(id, _)| !overwritten.contains(*id)).map(|(_, n)| n.as_str()));
-    incoming
+    // Every row that can keep its own name reserves it first, so a suffix
+    // given to another row never takes it (a workspace's name never moves
+    // to another id); then the others get the first free imported form.
+    let mut out: Vec<Option<String>> = incoming
         .iter()
         .map(|w| match existing.get(&w.meta.id).filter(|_| skip(&w.meta.id)) {
-            Some(stored) => stored.clone(),
-            None => names.claim(&w.name),
+            Some(stored) => Some(stored.clone()),
+            None => names.reserve(&w.name),
         })
-        .collect()
+        .collect();
+    for (slot, w) in out.iter_mut().zip(incoming) {
+        if slot.is_none() {
+            *slot = Some(names.claim(&w.name));
+        }
+    }
+    out.into_iter().flatten().collect()
 }
 
 #[cfg(test)]

@@ -120,3 +120,32 @@ fn preview_and_import_agree_on_names_and_merge_keeps_stored_names() {
     names.sort();
     assert_eq!(names, ["Team (imported 2)", "Team (imported)", "team"]);
 }
+
+/// Replace keeps every workspace's name with its id: a row that can keep its
+/// incoming name reserves it before another row is given a suffix.
+#[test]
+fn replace_never_moves_a_name_to_another_workspace() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let a = src.create_workspace("Team").unwrap().meta.id;
+    let b = src.create_workspace("Team (imported)").unwrap().meta.id;
+    let (bundle, _) = src.export_with_standards(None, ExportMode::ShareSafely, None, false, false).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    app.create_workspace("team").unwrap();
+    let name_of = |app: &App, id| app.workspaces().unwrap().into_iter().find(|w| w.meta.id == id).unwrap().name;
+    // First import: B keeps its name, so A is renamed past it.
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Merge).unwrap();
+    app.import_approved(&bundle, None, ConflictPolicy::Merge, &ImportApproval::default()).unwrap();
+    assert_eq!((name_of(&app, a), name_of(&app, b)), ("Team (imported 2)".into(), "Team (imported)".into()));
+    assert_eq!(preview.workspaces, ["Team (imported 2)", "Team (imported)"]);
+
+    // Replacing both: each keeps the name it has, and the preview agrees.
+    let approval = ImportApproval::for_file(&bundle, vec![a, b]);
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Replace).unwrap();
+    let done = app.import_approved(&bundle, None, ConflictPolicy::Replace, &approval).unwrap();
+    assert_eq!(done.workspaces, preview.workspaces);
+    assert_eq!((name_of(&app, a), name_of(&app, b)), ("Team (imported 2)".into(), "Team (imported)".into()));
+    assert_eq!(app.workspaces().unwrap().len(), 3);
+}

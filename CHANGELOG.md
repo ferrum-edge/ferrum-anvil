@@ -18,8 +18,8 @@ and the [security and support policy](SECURITY.md#supported-versions).
   whichever came first. `workspace create` and `profile create` say when the
   name is already taken, and an import that adds a workspace whose name the
   profile already has stores it as `Name (imported)`, then
-  `Name (imported 2)` and so on, as the import preview shows, so every copy
-  stays reachable by name (#647).
+  `Name (imported 2)` and so on (`anvil import --dry-run` lists the names),
+  so every copy stays reachable by name (#647).
 
 ## [1.0.0] - 2026-12-04
 

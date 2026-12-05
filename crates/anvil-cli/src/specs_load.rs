@@ -97,22 +97,19 @@ pub fn import_spec(app: &App, a: &ImportSpecArgs) -> Result<i32> {
         server_index: a.server,
         ..ImportOptions::default()
     };
-    // A target named on a dry run must name one workspace, as it would for
-    // the import itself.
-    if let Some(ws) = a.workspace.as_deref().filter(|_| !a.new_workspace) {
-        app.find_workspace(ws)?;
-    }
+    // Resolved once, before a dry run too: a named target must name one
+    // workspace, as it would for the import itself.
+    let target = match (a.new_workspace, a.workspace.as_deref()) {
+        (true, _) => Some(SpecTarget::NewWorkspace),
+        (false, Some(ws)) => Some(SpecTarget::Workspace { workspace_id: app.find_workspace(ws)?.meta.id }),
+        (false, None) => None,
+    };
     if a.dry_run {
         let p = app.spec_preview(&bytes, &opts)?;
         println!("{}", json_safe(&serde_json::to_string_pretty(&p)?));
         return Ok(0);
     }
-    let target = if a.new_workspace {
-        SpecTarget::NewWorkspace
-    } else {
-        let ws = a.workspace.as_deref().ok_or_else(|| anyhow!("name a workspace or pass --new-workspace"))?;
-        SpecTarget::Workspace { workspace_id: app.find_workspace(ws)?.meta.id }
-    };
+    let target = target.ok_or_else(|| anyhow!("name a workspace or pass --new-workspace"))?;
     let r = app.spec_import(&bytes, &name, &opts, target)?;
     // The import is committed: what follows only reads for display, and a
     // failed read is a note, never a failed command a script would retry.

@@ -50,7 +50,7 @@ fn a_shared_workspace_name_is_refused_by_every_command() {
     let second = anvil(&data, &["workspace", "create", "team"]);
     assert!(second.status.success(), "{}", stderr(&second));
     let second_id = stdout(&second).trim().to_string();
-    assert!(stderr(&second).contains("1 other workspace(s) are already named 'team'"), "{}", stderr(&second));
+    assert!(stderr(&second).contains("1 other workspace(s) are also named 'team'"), "{}", stderr(&second));
     assert!(stderr(&second).contains(&second_id), "{}", stderr(&second));
 
     let bundle = dir.path().join("team.anvil");
@@ -109,7 +109,7 @@ fn a_shared_profile_name_is_refused_with_their_ids() {
     assert!(!stderr(&out).contains("note:"), "{}", stderr(&out));
     let out = anvil(&data, &["profile", "create", "E3"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stderr(&out).contains("1 other profile(s) are already named 'E3'"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("1 other profile(s) are also named 'E3'"), "{}", stderr(&out));
 
     let out = anvil(&data, &["--profile", "e3", "workspace", "list"]);
     assert_eq!(out.status.code(), Some(3));

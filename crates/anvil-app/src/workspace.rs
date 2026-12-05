@@ -97,6 +97,11 @@ impl ImportedNames {
         ImportedNames { taken: names.into_iter().map(str::to_lowercase).collect(), next: Default::default() }
     }
 
+    /// `name` if it is free, taken from then on; `None` if it is taken.
+    pub(crate) fn reserve(&mut self, name: &str) -> Option<String> {
+        self.taken.insert(name.to_lowercase()).then(|| name.to_string())
+    }
+
     /// `name` if it is free, else the first free imported form of it; the
     /// name returned is taken from then on.
     pub(crate) fn claim(&mut self, name: &str) -> String {
@@ -1490,6 +1495,10 @@ mod tests {
         assert_eq!(names.claim("new"), "new (imported)");
         assert_eq!(names.claim("SAME"), "SAME (imported 2)");
         assert_eq!(names.claim("Same"), "Same (imported 3)");
+        // A reserved name is skipped by later suffixes.
+        assert_eq!(names.reserve("Other (imported)"), Some("Other (imported)".into()));
+        assert_eq!(names.reserve("other (imported)"), None);
+        assert_eq!(names.claim("Other"), "Other (imported 2)");
     }
 
     /// Many incoming workspaces with one name: each search resumes where the

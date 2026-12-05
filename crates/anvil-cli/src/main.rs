@@ -989,22 +989,26 @@ async fn run(cli: Cli) -> Result<i32> {
                     }
                 }
                 ProfileCmd::Create { name, keychain } => {
-                    let same_name = pm.list().iter().filter(|p| names_match(&p.display_name, name)).count();
-                    if same_name > 0 {
-                        eprintln!(
-                            "note: {same_name} other profile(s) are already named '{}'; name this one by its id with --profile",
-                            terminal_safe(name)
-                        );
-                    }
-                    if *keychain {
+                    let created = if *keychain {
                         let (s, _) = pm.create_keychain(name)?;
                         println!("created keychain-protected profile {} ({})", s.display_name, s.profile_id);
+                        s.profile_id
                     } else {
                         let p = passphrase(cli.passphrase_stdin, "ANVIL_PASSPHRASE")?
                             .ok_or_else(|| anyhow!("provide the new passphrase with --passphrase-stdin or ANVIL_PASSPHRASE"))?;
                         let (s, _, recovery) = pm.create_passphrase(name, &p, KdfParams::interactive())?;
                         println!("created passphrase-protected profile {} ({})", s.display_name, s.profile_id);
                         println!("RECOVERY KEY (shown once; store it offline): {}", recovery.as_str());
+                        s.profile_id
+                    };
+                    // Counted after the profile exists, so one created
+                    // meanwhile with the same name is counted too.
+                    let same_name = pm.list().iter().filter(|p| p.profile_id != created && names_match(&p.display_name, name)).count();
+                    if same_name > 0 {
+                        eprintln!(
+                            "note: {same_name} other profile(s) are also named '{}'; name this one by its id ({created}) with --profile",
+                            terminal_safe(name)
+                        );
                     }
                 }
             }
@@ -1174,12 +1178,20 @@ async fn run_with_app(cli: &Cli) -> Result<i32> {
                 Ok(0)
             }
             WorkspaceCmd::Create { name } => {
-                let same_name = app.workspaces()?.iter().filter(|w| names_match(&w.name, name.trim())).count();
                 let w = app.create_workspace(name)?;
                 println!("{}", w.meta.id);
+                // Counted after the workspace exists, so one created
+                // meanwhile with the same name is counted too.
+                let same_name = match app.workspaces() {
+                    Ok(all) => all.iter().filter(|o| o.meta.id != w.meta.id && names_match(&o.name, &w.name)).count(),
+                    Err(e) => {
+                        eprintln!("note: the other workspaces could not be listed ({})", terminal_safe(&format!("{e:#}")));
+                        0
+                    }
+                };
                 if same_name > 0 {
                     eprintln!(
-                        "note: {same_name} other workspace(s) are already named '{}'; commands that take a workspace need this one's id ({})",
+                        "note: {same_name} other workspace(s) are also named '{}'; commands that take a workspace need this one's id ({})",
                         terminal_safe(&w.name),
                         w.meta.id
                     );
