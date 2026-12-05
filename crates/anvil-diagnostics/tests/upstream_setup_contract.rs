@@ -10,7 +10,9 @@
 //!   live tunnel is not reproduced;
 //! * UP-018 on the pooled lanes (direct H1 / H2 / H3 / mesh HTTP pools):
 //!   the ceiling answers 503 and a connect timeout 504, both `connection_failure`
-//!   (native gRPC returns HTTP 200 with `grpc-status: 14` (`UNAVAILABLE`)).
+//!   (native gRPC returns HTTP 200 with `grpc-status: 14` (`UNAVAILABLE`) for the
+//!   connection ceiling and `grpc-status: 4` (`DEADLINE_EXCEEDED`) for a connect
+//!   timeout).
 //!   The HTTP/1.1 lane runs in `anvil-lab run admission`.
 //!
 //! These are NOT live reproductions and NOT hook-based tests: they feed only
