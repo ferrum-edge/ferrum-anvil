@@ -147,11 +147,6 @@ pub struct Outcome {
     /// literal `'ferrum-edge'`). A response's scheme no outcome of the release
     /// names is unknown to the audit and rules nothing out.
     pub challenge_mentions: Vec<String>,
-    /// For a merged record whose challenge alternatives each name the plugin
-    /// that sends them (`Bearer error="invalid_request" (jwks_auth) | hmac
-    /// realm="ferrum-edge" (hmac_auth)`): each alternative's scheme and
-    /// plugin. Empty otherwise.
-    pub challenge_mechanisms: Vec<(String, String)>,
 }
 
 /// A JSON-RPC error as an outcome's catalog body shows it.
@@ -416,7 +411,6 @@ pub fn load(raw: &str) -> Result<FerrumCatalog, serde_json::Error> {
                 jsonrpc: parse_jsonrpc(&o.id, sig.get("body_shape").unwrap_or(&serde_json::Value::Null)),
                 challenge_schemes: parse_challenge_schemes(sig),
                 challenge_mentions: challenge_mentions(sig),
-                challenge_mechanisms: challenge_mechanisms(sig),
             }
         })
         .collect();
@@ -467,23 +461,6 @@ fn one_challenge_scheme(text: &str) -> Option<String> {
         [one] => Some(one.scheme.clone()),
         _ => None,
     }
-}
-
-/// See [`Outcome::challenge_mechanisms`]: only when every alternative names
-/// a plugin (an identifier such as `hmac_auth`) and they name more than one.
-fn challenge_mechanisms(sig: &serde_json::Value) -> Vec<(String, String)> {
-    let Some(value) = catalog_challenge(sig) else { return vec![] };
-    let mut out = Vec::new();
-    for alt in value.split(" | ") {
-        let Some((challenge, note)) = alt.split_once(" (") else { return vec![] };
-        let label = note.strip_suffix(')').unwrap_or("");
-        let plugin =
-            !label.is_empty() && label.contains('_') && label.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
-        let Some(scheme) = one_challenge_scheme(challenge.trim()).filter(|_| plugin) else { return vec![] };
-        out.push((scheme, label.to_string()));
-    }
-    let first = out.first().map(|(_, p)| p.clone());
-    if out.iter().all(|(_, p)| Some(p) == first.as_ref()) { vec![] } else { out }
 }
 
 /// See [`Outcome::challenge_mentions`]: the parsed schemes, or else the

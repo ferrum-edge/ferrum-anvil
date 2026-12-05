@@ -497,10 +497,13 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
             .ev(E::Configuration, "catalog.compatibility_id", cat.compatibility_id.clone())
             .var("outcome", o.id.clone())
             .var("release", release.clone());
+        let mut diagnosis = o.minimum_truthful_diagnosis.clone();
         if narrowed_by_challenge {
             d = d.ev_at(E::HttpHeader, "header.www-authenticate.schemes", ctx.excerpt(&offered.join(", "), 160), idx);
+            diagnosis.push_str(CHALLENGE_DECIDED);
+            d.extra_does_not_prove.push(CHALLENGE_NOT_PROOF.into());
         }
-        d.catalog_text = Some((catalog_title(&o.id), diagnosis_for_challenge(o, &offered)));
+        d.catalog_text = Some((catalog_title(&o.id), diagnosis));
         d.extra_does_not_prove.extend(o.must_not_claim.iter().cloned());
         d.extra_does_not_prove.push("That the gateway (rather than a backend returning identical bytes) authored this body.".into());
         d.extra_remediation.extend(o.remediation.iter().map(|t| Remediation { text: t.clone(), owner: owner_from(&o.owner) }));
@@ -525,6 +528,7 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
         .var("release", release.clone());
         if narrowed_by_challenge {
             d = d.ev_at(E::HttpHeader, "header.www-authenticate.schemes", ctx.excerpt(&offered.join(", "), 160), idx);
+            d.extra_does_not_prove.push(CHALLENGE_NOT_PROOF.into());
         }
         for id in &ids {
             if let Some(o) = cat.outcome(id) {
@@ -748,29 +752,15 @@ fn offered_schemes(value: &str, cat: &FerrumCatalog) -> Vec<String> {
     schemes
 }
 
-/// The diagnosis of `o` for a response offering `offered`. A merged record
-/// whose challenges tell its plugins apart ([`ferrum::Outcome::challenge_mechanisms`])
-/// names the one plugin whose challenge the response offers instead of all of
-/// them (`its jwks_auth,hmac_auth plugin` becomes `its hmac_auth plugin`).
-fn diagnosis_for_challenge(o: &ferrum::Outcome, offered: &[String]) -> String {
-    let mut all: Vec<&str> = Vec::new();
-    let mut fit: Vec<&str> = Vec::new();
-    for (scheme, plugin) in &o.challenge_mechanisms {
-        if !all.contains(&plugin.as_str()) {
-            all.push(plugin);
-        }
-        if offered.contains(scheme) && !fit.contains(&plugin.as_str()) {
-            fit.push(plugin);
-        }
-    }
-    let merged = format!("its {} plugin ", all.join(","));
-    match fit.as_slice() {
-        [one] if o.minimum_truthful_diagnosis.contains(&merged) => {
-            o.minimum_truthful_diagnosis.replacen(&merged, &format!("its {one} plugin "), 1)
-        }
-        _ => o.minimum_truthful_diagnosis.clone(),
-    }
-}
+/// Appended to the diagnosis of an outcome the response's challenge singled
+/// out: the attribution holds only if the challenge is the one the rejecting
+/// plugin sent.
+const CHALLENGE_DECIDED: &str = " The response's WWW-Authenticate challenge singled out this outcome among others with the same status and body; \
+     that holds only if the gateway sent the challenge its rejecting plugin set, since a gateway response-header policy can replace it.";
+
+/// What a challenge that narrowed the candidates does not prove.
+const CHALLENGE_NOT_PROOF: &str = "That the plugin whose challenge the response carries rejected the request: a gateway response-header policy \
+     (such as security_headers) can set or replace WWW-Authenticate. A bound diagnostic record or the gateway's log names the rejecting plugin.";
 
 /// What holds for every outcome in `ids` (`first` is the first match): their
 /// diagnosis when they all state the same one; otherwise only that one of
@@ -1561,32 +1551,61 @@ mod tests {
         }
     }
 
-    /// jwks_auth and hmac_auth share one catalog record for a malformed
-    /// Authorization field, but answer with different challenges: under
-    /// `hmac` the finding names hmac_auth alone, under `Bearer` the
-    /// oauth2_introspection look-alike stays a candidate, and with both the
-    /// conclusion claims neither (#651).
+    /// jwks_auth and hmac_auth answer a malformed Authorization field with
+    /// the same status and body but different challenges, and the catalog
+    /// has a record for each: the finding's ID, explanation and alternatives
+    /// follow the challenge alike. Under `hmac` it is hmac_auth's, qualified
+    /// on the challenge being the plugin's own; under `Bearer`, jwks_auth's
+    /// and its oauth2_introspection look-alike stay candidates; with Basic and
+    /// hmac, basic_auth's and hmac_auth's (#651).
     #[test]
-    fn a_merged_record_names_the_plugin_whose_challenge_was_offered() {
+    fn a_malformed_authorization_field_is_told_apart_by_its_challenge() {
         let body = br#"{"error":"Invalid Authorization header"}"#;
+        let outcomes = |a: &DiagnosticFinding| a.alternatives.iter().filter(|x| x.contains("(plugin.")).count();
         // Edge v1.0.1, a single-plugin hmac_auth route.
         let hmac = response(401, "application/json", &[("www-authenticate", r#"hmac realm="ferrum-edge""#)]);
         let f = diagnose(Protocol::Http, &hmac, body);
         let o = find(&f, "ferrum.outcome").unwrap_or_else(|| panic!("{:?}", codes(&f)));
+        assert_eq!(evidence(o, "catalog.outcome"), Some("plugin.hmac_auth.invalid_authorization_header"));
         assert!(o.explanation.contains("its hmac_auth plugin produced this outcome"), "{}", o.explanation);
+        assert!(o.explanation.contains("a gateway response-header policy can replace it"), "{}", o.explanation);
         assert!(!o.explanation.contains("jwks_auth"), "{}", o.explanation);
-        for header in [r#"Bearer error="invalid_request""#, r#"Bearer error="invalid_request", hmac realm="ferrum-edge""#] {
+        assert!(o.does_not_prove.iter().any(|t| t.contains("security_headers")), "{:?}", o.does_not_prove);
+        let cases = [
+            (
+                r#"Bearer error="invalid_request""#,
+                "plugin.jwks_auth.invalid_authorization_header, plugin.oauth2_introspection.invalid_authorization_header",
+                "hmac",
+            ),
+            (
+                r#"Basic realm="ferrum-edge", hmac realm="ferrum-edge""#,
+                "plugin.basic_auth.invalid_authorization_header, plugin.hmac_auth.invalid_authorization_header",
+                "jwks",
+            ),
+        ];
+        for (header, want, absent) in cases {
             let r = response(401, "application/json", &[("www-authenticate", header)]);
             let f = diagnose(Protocol::Http, &r, body);
             let a = find(&f, "ferrum.outcome_ambiguous").unwrap_or_else(|| panic!("{header}: {:?}", codes(&f)));
-            let candidates = evidence(a, "catalog.candidates").unwrap();
-            assert!(candidates.contains("plugin.jwks_auth.invalid_authorization_header"), "{candidates}");
-            assert!(candidates.contains("plugin.oauth2_introspection.invalid_authorization_header"), "{candidates}");
+            let mut got: Vec<&str> = evidence(a, "catalog.candidates").unwrap().split(", ").collect();
+            got.sort_unstable();
+            assert_eq!(got.join(", "), want, "{header}");
+            assert!(a.alternatives.iter().all(|x| !x.contains(absent)), "{header}: {:?}", a.alternatives);
+            assert_eq!(outcomes(a), 2, "{header}: {:?}", a.alternatives);
             assert!(a.explanation.contains("one of the outcomes listed as alternatives produced it"), "{}", a.explanation);
+            assert!(a.does_not_prove.iter().any(|t| t.contains("security_headers")), "{:?}", a.does_not_prove);
         }
-        let cat = crate::ferrum::catalog_for("ferrum-edge-1.0.1").expect("embedded catalog");
-        let merged: Vec<&str> = cat.outcomes.iter().filter(|o| !o.challenge_mechanisms.is_empty()).map(|o| o.id.as_str()).collect();
-        assert_eq!(merged, ["plugin.jwks_auth.invalid_authorization_header"]);
+        // Both challenges: every record whose challenge is offered.
+        let r = response(401, "application/json", &[("www-authenticate", r#"Bearer error="invalid_request", hmac realm="ferrum-edge""#)]);
+        let f = diagnose(Protocol::Http, &r, body);
+        let a = find(&f, "ferrum.outcome_ambiguous").unwrap_or_else(|| panic!("{:?}", codes(&f)));
+        assert_eq!(outcomes(a), 3, "{:?}", a.alternatives);
+        // No challenge: nothing is ruled out, and nothing is qualified on one.
+        let r = response(401, "application/json", &[]);
+        let f = diagnose(Protocol::Http, &r, body);
+        let a = find(&f, "ferrum.outcome_ambiguous").unwrap_or_else(|| panic!("{:?}", codes(&f)));
+        assert!(outcomes(a) >= 4, "{:?}", a.alternatives);
+        assert!(a.does_not_prove.iter().all(|t| !t.contains("security_headers")), "{:?}", a.does_not_prove);
     }
 
     #[test]

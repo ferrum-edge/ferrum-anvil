@@ -15,9 +15,14 @@ and the [security and support policy](SECURITY.md#supported-versions).
   challenge (when the field follows the RFC 9110 challenge grammar and
   offers a scheme the audited release's catalog names) to rule out
   outcomes, and their look-alikes, that answer with another scheme; the
-  finding cites the deciding scheme names, and a catalog record merging
-  plugins with different challenges names only the plugin whose challenge
-  was offered. An ambiguous finding's common conclusion is a diagnosis only
+  finding cites the deciding scheme names. The `ferrum-edge-1.0.1` catalog's
+  merged jwks_auth/hmac_auth record for a malformed `Authorization` field is
+  split into `plugin.jwks_auth.invalid_authorization_header` and the new
+  `plugin.hmac_auth.invalid_authorization_header`, whose challenges differ,
+  so the outcome ID and the alternatives follow the challenge as the
+  explanation does. Because a gateway response-header policy can replace the
+  challenge, an attribution the challenge decided is stated as depending on
+  it. An ambiguous finding's common conclusion is a diagnosis only
   when every candidate states it; otherwise it says one of the listed
   outcomes produced the response, instead of repeating the first one's
   diagnosis (#651).

@@ -673,7 +673,7 @@
     ],
     "AUTH-018": [
       "proxy.request_body_prebuffer_too_large",
-      "plugin.jwks_auth.invalid_authorization_header",
+      "plugin.hmac_auth.invalid_authorization_header",
       "plugin.hmac_auth.invalid_hmac_format",
       "plugin.hmac_auth.malformed_parameters",
       "plugin.hmac_auth.duplicate_parameter",
@@ -698,7 +698,7 @@
     ],
     "AUTH-019": [
       "proxy.request_body_prebuffer_too_large",
-      "plugin.jwks_auth.invalid_authorization_header",
+      "plugin.hmac_auth.invalid_authorization_header",
       "plugin.hmac_auth.invalid_hmac_format",
       "plugin.hmac_auth.malformed_parameters",
       "plugin.hmac_auth.duplicate_parameter",
@@ -723,7 +723,7 @@
     ],
     "AUTH-020": [
       "proxy.request_body_prebuffer_too_large",
-      "plugin.jwks_auth.invalid_authorization_header",
+      "plugin.hmac_auth.invalid_authorization_header",
       "plugin.hmac_auth.invalid_hmac_format",
       "plugin.hmac_auth.malformed_parameters",
       "plugin.hmac_auth.duplicate_parameter",
@@ -751,7 +751,7 @@
     ],
     "AUTH-022": [
       "proxy.request_body_prebuffer_too_large",
-      "plugin.jwks_auth.invalid_authorization_header",
+      "plugin.hmac_auth.invalid_authorization_header",
       "plugin.hmac_auth.invalid_hmac_format",
       "plugin.hmac_auth.malformed_parameters",
       "plugin.hmac_auth.duplicate_parameter",
@@ -776,7 +776,7 @@
     ],
     "AUTH-023": [
       "proxy.request_body_prebuffer_too_large",
-      "plugin.jwks_auth.invalid_authorization_header",
+      "plugin.hmac_auth.invalid_authorization_header",
       "plugin.hmac_auth.invalid_hmac_format",
       "plugin.hmac_auth.malformed_parameters",
       "plugin.hmac_auth.duplicate_parameter",
@@ -9817,7 +9817,7 @@
         "AUTH-027",
         "AUTH-028"
       ],
-      "notes": "Merged record. Public reason detail: Header malformed. Distinguishability: basic_auth and ldap_auth are byte-identical. Same body without a challenge = plugin.jwks_auth.invalid_authorization_header (jwks/hmac); with 'Bearer error=\"invalid_request\"' = oauth2_introspection. gRPC status derived from src/proxy/grpc_proxy.rs:3040 mapping."
+      "notes": "Merged record. Public reason detail: Header malformed. Distinguishability: basic_auth and ldap_auth are byte-identical. Same body with 'Bearer error=\"invalid_request\"' = plugin.jwks_auth.invalid_authorization_header or oauth2_introspection; with an hmac challenge = plugin.hmac_auth.invalid_authorization_header. gRPC status derived from src/proxy/grpc_proxy.rs:3040 mapping."
     },
     {
       "id": "plugin.basic_auth.invalid_basic_format",
@@ -10298,7 +10298,51 @@
           "line": 170,
           "symbol": "extract_authorization_dpop",
           "sha": "a2974b9"
+        }
+      ],
+      "condition": "Authorization field line present but not visible ASCII.",
+      "error_class": null,
+      "public_signal": {
+        "http_status": 401,
+        "x_gateway_error": null,
+        "other_headers": {
+          "WWW-Authenticate": "Bearer error=\"invalid_request\"",
+          "Content-Type": "application/json"
         },
+        "body_shape": "{\"error\":\"Invalid Authorization header\"}",
+        "grpc_status": 16,
+        "ws_close_code": null,
+        "transport": "complete HTTP response"
+      },
+      "evidence_visibility": "public",
+      "shared_signal_with": [
+        "plugin.oauth2_introspection.invalid_authorization_header"
+      ],
+      "minimum_truthful_diagnosis": "If the response came from a Ferrum Edge gateway, its jwks_auth plugin produced this outcome; the condition is: Authorization field line present but not visible ASCII.",
+      "must_not_claim": "That the backend application produced this response (unless the destination is not a trusted Ferrum endpoint, in which case the body alone proves nothing); that an identity provider/directory/policy dependency is down, or a more specific credential defect than the body states.",
+      "remediation": "Caller: present a valid credential of the type this route expects (check header/location, scheme, expiry, signature, key id); do not retry unchanged.",
+      "owner": "caller",
+      "fixture_ids": [
+        "AUTH-008",
+        "AUTH-009",
+        "AUTH-010",
+        "AUTH-024",
+        "AUTH-025",
+        "AUTH-026"
+      ],
+      "notes": "Public reason detail: Header malformed. Distinguishability: same body as plugin.hmac_auth.invalid_authorization_header (hmac challenge) and basic/ldap (Basic challenge); the same Bearer error=\"invalid_request\" challenge as oauth2_introspection. Split from a jwks_auth,hmac_auth merged record, whose two plugins answer with different challenges from v0.9.19. gRPC status derived from src/proxy/grpc_proxy.rs:3040 mapping. v0.9.19 (#6779): the 401 now carries a challenge: jwks_auth answers Bearer error=\"invalid_request\" (src/plugins/jwks_auth.rs:1731), the same signal as oauth2_introspection; hmac_auth answers hmac realm=\"ferrum-edge\" (src/plugins/hmac_auth.rs:2372), so jwks and hmac are now told apart by the challenge. An authentication-phase 401 lists the rejecting mechanism's challenge first, then every other applicable auth plugin's advertised challenge (src/proxy/mod.rs:35874); a single-plugin route sends exactly the value above."
+    },
+    {
+      "id": "plugin.hmac_auth.invalid_authorization_header",
+      "family": "auth",
+      "protocols": [
+        "http1",
+        "http2",
+        "http3",
+        "grpc",
+        "ws"
+      ],
+      "source": [
         {
           "path": "src/plugins/hmac_auth.rs",
           "line": 2237,
@@ -10312,7 +10356,7 @@
         "http_status": 401,
         "x_gateway_error": null,
         "other_headers": {
-          "WWW-Authenticate": "Bearer error=\"invalid_request\" (jwks_auth) | hmac realm=\"ferrum-edge\" (hmac_auth)",
+          "WWW-Authenticate": "hmac realm=\"ferrum-edge\"",
           "Content-Type": "application/json"
         },
         "body_shape": "{\"error\":\"Invalid Authorization header\"}",
@@ -10321,20 +10365,12 @@
         "transport": "complete HTTP response"
       },
       "evidence_visibility": "public",
-      "shared_signal_with": [
-        "plugin.oauth2_introspection.invalid_authorization_header"
-      ],
-      "minimum_truthful_diagnosis": "If the response came from a Ferrum Edge gateway, its jwks_auth,hmac_auth plugin produced this outcome; the condition is: Authorization field line present but not visible ASCII.",
+      "shared_signal_with": [],
+      "minimum_truthful_diagnosis": "If the response came from a Ferrum Edge gateway, its hmac_auth plugin produced this outcome; the condition is: Authorization field line present but not visible ASCII.",
       "must_not_claim": "That the backend application produced this response (unless the destination is not a trusted Ferrum endpoint, in which case the body alone proves nothing); that an identity provider/directory/policy dependency is down, or a more specific credential defect than the body states.",
       "remediation": "Caller: present a valid credential of the type this route expects (check header/location, scheme, expiry, signature, key id); do not retry unchanged.",
       "owner": "caller",
       "fixture_ids": [
-        "AUTH-008",
-        "AUTH-009",
-        "AUTH-010",
-        "AUTH-024",
-        "AUTH-025",
-        "AUTH-026",
         "AUTH-018",
         "AUTH-019",
         "AUTH-020",
@@ -10342,7 +10378,7 @@
         "AUTH-022",
         "AUTH-023"
       ],
-      "notes": "Merged record. Public reason detail: Header malformed. Distinguishability: jwks_auth and hmac_auth identical (no challenge); basic/ldap add a Basic challenge; oauth2 adds Bearer error=\"invalid_request\". gRPC status derived from src/proxy/grpc_proxy.rs:3040 mapping. v0.9.19 (#6779): the 401 now carries a challenge: jwks_auth answers Bearer error=\"invalid_request\" (src/plugins/jwks_auth.rs:1731), the same signal as oauth2_introspection; hmac_auth answers hmac realm=\"ferrum-edge\" (src/plugins/hmac_auth.rs:2372), so jwks and hmac are now told apart by the challenge. An authentication-phase 401 lists the rejecting mechanism's challenge first, then every other applicable auth plugin's advertised challenge (src/proxy/mod.rs:35874); a single-plugin route sends exactly the value above."
+      "notes": "Public reason detail: Header malformed. Distinguishability: same body as plugin.jwks_auth.invalid_authorization_header (Bearer challenge) and basic/ldap (Basic challenge); told apart by the challenge. gRPC status derived from src/proxy/grpc_proxy.rs:3040 mapping. v0.9.19 (#6779): the 401 carries hmac realm=\"ferrum-edge\" (src/plugins/hmac_auth.rs:2372). An authentication-phase 401 lists the rejecting mechanism's challenge first, then every other applicable auth plugin's advertised challenge (src/proxy/mod.rs:35874); a single-plugin route sends exactly the value above. Split from a jwks_auth,hmac_auth merged record."
     },
     {
       "id": "plugin.jwks_auth.empty_dpop_token",

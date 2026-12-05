@@ -279,7 +279,7 @@ supported release; pre-1.0 (`0.9.x`) catalogs have been retired.
 
 | Compatibility id | Release | Outcomes | Audit |
 |---|---|---|---|
-| `ferrum-edge-1.0.1` (default) | v1.0.1, `a2974b9` | **629** (verified across `v0.9.21` → `v1.0.1` delta) | [audit/gateway-1.0.1-delta.md](audit/gateway-1.0.1-delta.md) (source delta; [qualification status](audit/gateway-1.0.1-delta.md#qualification-status)) |
+| `ferrum-edge-1.0.1` (default) | v1.0.1, `a2974b9` | **630** (verified across `v0.9.21` → `v1.0.1` delta) | [audit/gateway-1.0.1-delta.md](audit/gateway-1.0.1-delta.md) (source delta; [qualification status](audit/gateway-1.0.1-delta.md#qualification-status)) |
 
 Each catalog inventories the release's client-observable outcomes, the **9** public
 `X-Gateway-Error` tokens, the **19**
@@ -359,9 +359,15 @@ both answer 401 `{"error":"Invalid credentials"}`, with `Basic realm=…` and
 catalog challenge scheme it does not offer is ruled out, and the
 `header.www-authenticate.schemes` evidence names the offered schemes the
 release knows, which decided it (scheme names only, never text cut out of
-the field). A catalog record that merges plugins whose challenges differ
+the field). Outcomes whose challenges differ have records of their own
 (jwks_auth's `Bearer` and hmac_auth's `hmac` for a malformed `Authorization`
-field) names only the plugin whose challenge the response offers. An outcome whose catalog describes its
+field), so the outcome ID, the explanation and the alternatives all follow
+the challenge. A challenge only points to a plugin: a gateway response-header
+policy (`security_headers`) can set or replace `WWW-Authenticate` on the
+gateway's own rejection, so an outcome the challenge singled out says that
+its attribution holds only if the challenge is the rejecting plugin's own,
+and the finding lists that as something it does not prove; a bound
+diagnostic record or the gateway's log names the rejecting plugin. An outcome whose catalog describes its
 challenge rather than giving one (a route's merged challenge list) is never
 ruled out this way. The schemes the release names are those of its catalog
 challenges and of the complete quoted challenges in its descriptions. Nothing
