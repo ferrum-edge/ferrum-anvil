@@ -526,8 +526,9 @@ pub struct WireChallenge<'a> {
 /// fields joined with `, `), parsed by the grammar of RFC 9110 §11.2-11.3 and
 /// §5.6: `auth-scheme [ 1*SP ( token68 / #auth-param ) ]`, with only SP and
 /// HTAB as whitespace, `BWS "=" BWS` in an auth-param, no auth-param name
-/// twice in one challenge (case-insensitively), no control character in a
-/// quoted-string, and empty list elements allowed. `None` when the value does
+/// twice in one challenge (case-insensitively), no control character other
+/// than HTAB in a quoted-string (RFC 9110 §5.6.4 allows HTAB in quoted text
+/// and quoted pairs), and empty list elements allowed. `None` when the value does
 /// not parse or holds no challenge.
 pub fn wire_challenges(value: &str) -> Option<Vec<WireChallenge<'_>>> {
     let b = value.as_bytes();

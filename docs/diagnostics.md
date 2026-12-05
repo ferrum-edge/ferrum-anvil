@@ -364,17 +364,20 @@ the field). Outcomes whose challenges differ have records of their own
 field), so the outcome ID, the explanation and the alternatives all follow
 the challenge. A challenge only points to a plugin: a gateway response-header
 policy (`security_headers`) can set or replace `WWW-Authenticate` on the
-gateway's own rejection, so an outcome the challenge singled out says that
-its attribution holds only if the challenge is the rejecting plugin's own,
-and the finding lists that as something it does not prove; a bound
-diagnostic record or the gateway's log names the rejecting plugin. An outcome whose catalog describes its
+gateway's own response, so an outcome the challenge singled out says that
+its attribution holds only if the challenge Edge generated for the response
+(a rejecting plugin's, or the route's when the authentication phase answers
+a request without a credential) reached Anvil unchanged, and the finding
+lists that as something it does not prove; a bound diagnostic record or the
+gateway's log shows which outcome it was. An outcome whose catalog describes its
 challenge rather than giving one (a route's merged challenge list) is never
 ruled out this way. The schemes the release names are those of its catalog
 challenges and of the complete quoted challenges in its descriptions. Nothing
 is ruled out when the response has no challenge (a hop may remove it), when
 the field does not follow the challenge grammar of RFC 9110 (whitespace other
 than spaces and tabs, no space between a scheme and its auth-params, an
-auth-param named twice in one challenge, a control octet in a quoted string,
+auth-param named twice in one challenge, a control octet other than HTAB in
+a quoted string,
 or any other malformed challenge), when it
 offers only schemes no outcome of the audited release names (such as
 `Negotiate`), or when the challenge would rule out every candidate. A route with several authentication plugins, whose
@@ -386,7 +389,11 @@ When several outcomes remain, `ferrum.outcome_ambiguous` lists them as
 alternatives and states only what holds for all of them: their diagnosis
 when they all state the same one, and otherwise that one of the listed
 outcomes produced the response, never one of them by name, even for
-look-alikes the catalog groups (`shared_signal_with`).
+look-alikes the catalog groups (`shared_signal_with`). When the challenge
+narrowed the list, that conclusion is itself conditional on the response
+carrying the challenge Edge generated for it: under a response-header policy
+that replaced it, an outcome the challenge ruled out may have produced the
+response.
 
 ### JSON-RPC outcomes (MCP and A2A gateways)
 

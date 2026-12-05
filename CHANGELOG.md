@@ -21,8 +21,9 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `plugin.hmac_auth.invalid_authorization_header`, whose challenges differ,
   so the outcome ID and the alternatives follow the challenge as the
   explanation does. Because a gateway response-header policy can replace the
-  challenge, an attribution the challenge decided is stated as depending on
-  it. An ambiguous finding's common conclusion is a diagnosis only
+  challenge, an attribution or a list of alternatives the challenge decided
+  is stated as holding only if the response carries the challenge Edge
+  generated for it. An ambiguous finding's common conclusion is a diagnosis only
   when every candidate states it; otherwise it says one of the listed
   outcomes produced the response, instead of repeating the first one's
   diagnosis (#651).

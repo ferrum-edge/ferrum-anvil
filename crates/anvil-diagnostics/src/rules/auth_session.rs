@@ -54,7 +54,7 @@ fn oidc_realm(challenge: &str) -> bool {
 /// element opens a new challenge; a `name = value` element (whitespace
 /// allowed around `=`) continues the current one. Commas inside quoted
 /// strings are not separators.
-pub(super) fn challenges(value: &str) -> Vec<String> {
+fn challenges(value: &str) -> Vec<String> {
     let mut elements = Vec::new();
     let (mut cur, mut quoted, mut escaped) = (String::new(), false, false);
     for ch in value.chars() {

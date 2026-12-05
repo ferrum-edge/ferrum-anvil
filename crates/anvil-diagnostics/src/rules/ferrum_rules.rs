@@ -536,7 +536,7 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
             }
         }
         // The common, always-true statement for the group.
-        d = d.var("common", common_conclusion(cat, exact[0], &ids));
+        d = d.var("common", common_conclusion(cat, exact[0], &ids, narrowed_by_challenge));
         if relayed_ws_refusal {
             d = relayed_ws_refusal_caveat(d, &release);
         }
@@ -635,7 +635,7 @@ fn jsonrpc_outcomes(ctx: &Ctx<'_>, cat: &FerrumCatalog, s: &JsonRpcSignal<'_>, c
     } else {
         let (scope, owner) = (SourceScope::Unknown, Owner::GatewayOperator);
         let d = Draft::new("ferrum.outcome_ambiguous", "ferrum.catalog", Confidence::Unknown, scope, owner, Severity::Error);
-        d.var("count", ids.len().to_string()).var("common", common_conclusion(cat, candidates[0], &ids))
+        d.var("count", ids.len().to_string()).var("common", common_conclusion(cat, candidates[0], &ids, false))
     };
     d = evidence(d).ev(E::Configuration, "catalog.candidates", ids.join(", ")).var("release", release);
     for id in &ids {
@@ -756,26 +756,35 @@ fn offered_schemes(value: &str, cat: &FerrumCatalog) -> Vec<String> {
 /// out: the attribution holds only if the challenge is the one the rejecting
 /// plugin sent.
 const CHALLENGE_DECIDED: &str = " The response's WWW-Authenticate challenge singled out this outcome among others with the same status and body; \
-     that holds only if the gateway sent the challenge its rejecting plugin set, since a gateway response-header policy can replace it.";
+     that holds only if the challenge Edge generated for this response reached Anvil unchanged, since a gateway response-header policy can \
+     set or replace it.";
 
 /// What a challenge that narrowed the candidates does not prove.
-const CHALLENGE_NOT_PROOF: &str = "That the plugin whose challenge the response carries rejected the request: a gateway response-header policy \
-     (such as security_headers) can set or replace WWW-Authenticate. A bound diagnostic record or the gateway's log names the rejecting plugin.";
+const CHALLENGE_NOT_PROOF: &str = "That the response carries the WWW-Authenticate challenge Edge generated for it: a gateway response-header \
+     policy (such as security_headers) can set or replace that field, and then an outcome the challenge ruled out may have produced the \
+     response. A bound diagnostic record or the gateway's log shows which outcome it was.";
+
+/// The condition on a list of alternatives a challenge narrowed.
+const CHALLENGE_NARROWED: &str = "That holds only if the response carries the WWW-Authenticate challenge Edge generated for it: a gateway \
+     response-header policy can set or replace that field, and then an outcome the challenge ruled out may have produced the response.";
 
 /// What holds for every outcome in `ids` (`first` is the first match): their
 /// diagnosis when they all state the same one; otherwise only that one of
 /// them, listed as the finding's alternatives, produced the response. Never
 /// the diagnosis of one of several outcomes whose diagnoses differ, even
 /// when the catalog names them as look-alikes (`shared_signal_with`).
-fn common_conclusion(cat: &FerrumCatalog, first: &ferrum::Outcome, ids: &[String]) -> String {
+/// When the response's challenge `narrowed` the list, the conclusion is
+/// conditional on that challenge being the one Edge generated.
+fn common_conclusion(cat: &FerrumCatalog, first: &ferrum::Outcome, ids: &[String], narrowed: bool) -> String {
     let diagnoses: Vec<&str> = ids.iter().filter_map(|id| cat.outcome(id)).map(|o| o.minimum_truthful_diagnosis.as_str()).collect();
     let same = diagnoses.len() == ids.len() && diagnoses.iter().all(|d| *d == first.minimum_truthful_diagnosis);
-    if same {
+    let common = if same {
         first.minimum_truthful_diagnosis.clone()
     } else {
         "If the response came from a Ferrum Edge gateway, one of the outcomes listed as alternatives produced it; the response does not show which."
             .to_string()
-    }
+    };
+    if narrowed { format!("{common} {CHALLENGE_NARROWED}") } else { common }
 }
 
 #[cfg(test)]
@@ -1568,7 +1577,7 @@ mod tests {
         let o = find(&f, "ferrum.outcome").unwrap_or_else(|| panic!("{:?}", codes(&f)));
         assert_eq!(evidence(o, "catalog.outcome"), Some("plugin.hmac_auth.invalid_authorization_header"));
         assert!(o.explanation.contains("its hmac_auth plugin produced this outcome"), "{}", o.explanation);
-        assert!(o.explanation.contains("a gateway response-header policy can replace it"), "{}", o.explanation);
+        assert!(o.explanation.contains("the challenge Edge generated for this response reached Anvil unchanged"), "{}", o.explanation);
         assert!(!o.explanation.contains("jwks_auth"), "{}", o.explanation);
         assert!(o.does_not_prove.iter().any(|t| t.contains("security_headers")), "{:?}", o.does_not_prove);
         let cases = [
@@ -1593,6 +1602,15 @@ mod tests {
             assert!(a.alternatives.iter().all(|x| !x.contains(absent)), "{header}: {:?}", a.alternatives);
             assert_eq!(outcomes(a), 2, "{header}: {:?}", a.alternatives);
             assert!(a.explanation.contains("one of the outcomes listed as alternatives produced it"), "{}", a.explanation);
+            // The conclusion itself is conditional on the challenge: a
+            // response-header policy can replace it (on an hmac_auth route,
+            // with `Bearer`, hmac_auth produced the response).
+            assert!(
+                a.explanation.contains("That holds only if the response carries the WWW-Authenticate challenge Edge generated"),
+                "{}",
+                a.explanation
+            );
+            assert!(a.explanation.contains("an outcome the challenge ruled out may have produced the response"), "{}", a.explanation);
             assert!(a.does_not_prove.iter().any(|t| t.contains("security_headers")), "{:?}", a.does_not_prove);
         }
         // Both challenges: every record whose challenge is offered.
@@ -1606,6 +1624,25 @@ mod tests {
         let a = find(&f, "ferrum.outcome_ambiguous").unwrap_or_else(|| panic!("{:?}", codes(&f)));
         assert!(outcomes(a) >= 4, "{:?}", a.alternatives);
         assert!(a.does_not_prove.iter().all(|t| !t.contains("security_headers")), "{:?}", a.does_not_prove);
+        assert!(!a.explanation.contains("That holds only if"), "{}", a.explanation);
+    }
+
+    /// No plugin rejects a request without a credential: Edge's
+    /// authentication phase answers it with the route's challenge. The
+    /// condition on that challenge names Edge's challenge for the response,
+    /// never a rejecting plugin's (#651).
+    #[test]
+    fn a_missing_credential_decided_by_its_challenge_is_conditioned_on_edges_challenge() {
+        let missing = br#"{"error":"Authentication required"}"#;
+        let r = response(401, "application/json", &[("www-authenticate", r#"hmac realm="ferrum-edge""#)]);
+        let f = diagnose(Protocol::Http, &r, missing);
+        let o = find(&f, "ferrum.outcome").unwrap_or_else(|| panic!("{:?}", codes(&f)));
+        assert_eq!(evidence(o, "catalog.outcome"), Some("proxy.auth_phase.missing_credential"));
+        assert_eq!(evidence(o, "header.www-authenticate.schemes"), Some("hmac"));
+        assert!(o.explanation.contains("the challenge Edge generated for this response reached Anvil unchanged"), "{}", o.explanation);
+        for text in std::iter::once(&o.explanation).chain(&o.does_not_prove) {
+            assert!(!text.contains("rejecting plugin") && !text.contains("rejected the request"), "{text}");
+        }
     }
 
     #[test]
