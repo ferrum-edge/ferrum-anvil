@@ -42,85 +42,85 @@
   "headers": [
     {
       "name": "X-Gateway-Error",
-      "writer": "src/proxy/mod.rs:29514 x_gateway_error_for_response and final authoritative builders; src/http3/server.rs:12849 finalize_h3_response_gateway_headers; src/proxy/headers.rs:1344 gateway-owned strip list; src/plugins/adaptive_concurrency.rs:27; src/proxy/mod.rs:36194 proxy_hop_limit_refusal_response; src/proxy/mod.rs:326 LOOP_DETECTED_REJECT_HEADERS",
-      "semantics": "Closed 9-token vocabulary (src/retry.rs:211-250, list at :240): connection_failure, backend_timeout, request_timeout, backend_error, circuit_breaker_open, overload, config_stale, concurrency_limit, loop_detected (v0.9.17, #6127). On backend-dispatch responses derived from (connection_error, final status): connection_error -> connection_failure; status 504 -> backend_timeout; status >=500 -> backend_error; else absent (src/retry.rs:282). Two overrides (src/proxy/mod.rs:29514 x_gateway_error_for_response): overload on the response-transformer output-ceiling 502, and request_timeout (new in v0.9.8, #5762) on the route-deadline 504 {\"error\":\"Request timeout\"} when the recorded route-timeout phase is not dispatch (before_dispatch, retry_backoff, or an HTTP/3 upload still being buffered): no backend held the request. backend_timeout means the backend dispatch attempt did not answer before its deadline; a route-total expiry after dispatch began counts even while TCP/TLS setup is still in progress, so it does not prove a backend received the request (docs/error_classification.md:526, :538; #6073 docs). Never on 2xx/3xx/4xx from the gateway core; never on native-gRPC trailers-only siblings of the overload/config_stale fences. v0.9.8 writes the token on every HTTP/3 response path (native and bridged, buffered and streamed) and on the H1/H2 native gRPC builders after the last response hook (#5783, #5798, #5807), so a backend 5xx relayed over HTTP/3 or by a gRPC backend now reads backend_error. v0.9.13 (#6008): the same request_timeout 504 also ends an early (pre-before_proxy) body collection bounded by a previewed route total (src/proxy/mod.rs:34208). v0.9.14 (#6022): a reqwest read timeout while buffering a larger or limited response is 504 backend_timeout; other buffered read errors are 502 backend_error. No token, spelling or class-to-token mapping changed. v0.9.15: src/retry.rs is byte-identical; the new route_protocol_admission 403 (gateway.routing.protocol_not_permitted) carries no token because token_for_rejection_phase maps that phase to none, and the WebSocket non-GET 405 carries none either. v0.9.17 (#6127): the hop-limit 508 {\"error\":\"Proxy hop limit exceeded\"} carries loop_detected (src/proxy/mod.rs:36224; HTTP/3 src/http3/server.rs:20487 via loop_detected_reject_headers); native gRPC gets FAILED_PRECONDITION without a token; an outer Ferrum hop relaying that 508 writes backend_error and never retries it (src/retry.rs:2020). v0.9.19 (#6777): a backend connect timeout is 504 Backend timeout with connection_failure (connection_error wins over status in src/retry.rs:282), and DestinationRule maxConnections refusals are 503 Backend connection limit exceeded with connection_failure on every transport. No other token, spelling or mapping changed; plugin reject maps are still not stripped.",
+      "writer": "src/proxy/mod.rs:30820 x_gateway_error_for_response and final authoritative builders; src/http3/server.rs:12883 finalize_h3_response_gateway_headers; src/proxy/headers.rs:1428 gateway-owned strip list; src/plugins/adaptive_concurrency.rs:27; src/proxy/mod.rs:37527 proxy_hop_limit_refusal_response; src/proxy/mod.rs:328 LOOP_DETECTED_REJECT_HEADERS",
+      "semantics": "Closed 9-token vocabulary (src/retry.rs:211-250, list at :240): connection_failure, backend_timeout, request_timeout, backend_error, circuit_breaker_open, overload, config_stale, concurrency_limit, loop_detected (v0.9.17, #6127). On backend-dispatch responses derived from (connection_error, final status): connection_error -> connection_failure; status 504 -> backend_timeout; status >=500 -> backend_error; else absent (src/retry.rs:282). Two overrides (src/proxy/mod.rs:30820 x_gateway_error_for_response): overload on the response-transformer output-ceiling 502, and request_timeout (new in v0.9.8, #5762) on the route-deadline 504 {\"error\":\"Request timeout\"} when the recorded route-timeout phase is not dispatch (before_dispatch, retry_backoff, or an HTTP/3 upload still being buffered): no backend held the request. backend_timeout means the backend dispatch attempt did not answer before its deadline; a route-total expiry after dispatch began counts even while TCP/TLS setup is still in progress, so it does not prove a backend received the request (docs/error_classification.md:526, :538; #6073 docs). Never on 2xx/3xx/4xx from the gateway core; never on native-gRPC trailers-only siblings of the overload/config_stale fences. v0.9.8 writes the token on every HTTP/3 response path (native and bridged, buffered and streamed) and on the H1/H2 native gRPC builders after the last response hook (#5783, #5798, #5807), so a backend 5xx relayed over HTTP/3 or by a gRPC backend now reads backend_error. v0.9.13 (#6008): the same request_timeout 504 also ends an early (pre-before_proxy) body collection bounded by a previewed route total (src/proxy/mod.rs:35514). v0.9.14 (#6022): a reqwest read timeout while buffering a larger or limited response is 504 backend_timeout; other buffered read errors are 502 backend_error. No token, spelling or class-to-token mapping changed. v0.9.15: src/retry.rs is byte-identical; the new route_protocol_admission 403 (gateway.routing.protocol_not_permitted) carries no token because token_for_rejection_phase maps that phase to none, and the WebSocket non-GET 405 carries none either. v0.9.17 (#6127): the hop-limit 508 {\"error\":\"Proxy hop limit exceeded\"} carries loop_detected (src/proxy/mod.rs:37557; HTTP/3 src/http3/server.rs:20521 via loop_detected_reject_headers); native gRPC gets FAILED_PRECONDITION without a token; an outer Ferrum hop relaying that 508 writes backend_error and never retries it (src/retry.rs:2020). v0.9.19 (#6777): a backend connect timeout is 504 Backend timeout with connection_failure (connection_error wins over status in src/retry.rs:282), and DestinationRule maxConnections refusals are 503 Backend connection limit exceeded with connection_failure on every transport. No other token, spelling or mapping changed; plugin reject maps are still not stripped.",
       "spoofable_by_backend": true,
-      "spoofing_notes": "Hardened in v0.9.8 (#5759): X-Gateway-Error and X-Gateway-Upstream-Status (and, from v0.9.9, X-Ferrum-Diagnostic-Ref) are one gateway-owned list (src/proxy/headers.rs:1344 GATEWAY_OWNED_DIAGNOSTIC_RESPONSE_HEADERS); every backend response boundary strips a backend copy in headers or trailers (src/proxy/headers.rs:1301 is_backend_response_strip_header: reqwest, direct HTTP/2, native gRPC, native HTTP/3, the HTTP/3 bridge, serverless functions), and the H1/H2 builder, the native gRPC builders and every HTTP/3 response replace a hook- or plugin-written copy with the gateway's own value. Still NOT stripped from plugin reject header maps (only the adaptive_concurrency and CB/transformer paths restore it authoritatively), so an operator/custom plugin or reject-path header decorator can emit any value on a gateway rejection (lab GW-019 reject-decorated), and any non-Ferrum endpoint can send it. The gateway's own CHANGELOG says the headers are still unauthenticated."
+      "spoofing_notes": "Hardened in v0.9.8 (#5759): X-Gateway-Error and X-Gateway-Upstream-Status (and, from v0.9.9, X-Ferrum-Diagnostic-Ref) are one gateway-owned list (src/proxy/headers.rs:1428 GATEWAY_OWNED_DIAGNOSTIC_RESPONSE_HEADERS); every backend response boundary strips a backend copy in headers or trailers (src/proxy/headers.rs:1385 is_backend_response_strip_header: reqwest, direct HTTP/2, native gRPC, native HTTP/3, the HTTP/3 bridge, serverless functions), and the H1/H2 builder, the native gRPC builders and every HTTP/3 response replace a hook- or plugin-written copy with the gateway's own value. Still NOT stripped from plugin reject header maps (only the adaptive_concurrency and CB/transformer paths restore it authoritatively), so an operator/custom plugin or reject-path header decorator can emit any value on a gateway rejection (lab GW-019 reject-decorated), and any non-Ferrum endpoint can send it. The gateway's own CHANGELOG says the headers are still unauthenticated."
     },
     {
       "name": "X-Gateway-Upstream-Status",
-      "writer": "src/proxy/mod.rs:48242 (builder .header when upstream_is_fallback, after the :48225 strip); src/http3/server.rs:12794-12810 (finalize_h3_response_routing_headers: strip on every response, insert only when is_fallback)",
+      "writer": "src/proxy/mod.rs:50138 (builder .header when upstream_is_fallback, after the :50121 strip); src/http3/server.rs:12828-12844 (finalize_h3_response_routing_headers: strip on every response, insert only when is_fallback)",
       "semantics": "Only value 'degraded': load balancer used the all-unhealthy (or unhealthy-subset -> parent) fallback. May accompany any status including 2xx.",
       "spoofable_by_backend": true,
-      "spoofing_notes": "v0.9.8 (#5759): a backend- or hook-written copy is stripped on the H1/H2 backend-response builder (src/proxy/mod.rs:48225) and on every HTTP/3 response (src/http3/server.rs:12800), so on those paths only the gateway's own 'degraded' reaches the client and never twice. Plugin reject paths do not strip it, and any non-Ferrum endpoint can send it."
+      "spoofing_notes": "v0.9.8 (#5759): a backend- or hook-written copy is stripped on the H1/H2 backend-response builder (src/proxy/mod.rs:50121) and on every HTTP/3 response (src/http3/server.rs:12834), so on those paths only the gateway's own 'degraded' reaches the client and never twice. Plugin reject paths do not strip it, and any non-Ferrum endpoint can send it."
     },
     {
       "name": "gateway-error-reason",
-      "writer": "src/proxy/mod.rs:4010 (backend_tls_sni_requires_direct_h2), :46123/:44472/:44524/:49560 (mesh dispatch); src/http3/server.rs and src/http3/cross_protocol.rs mesh/egress refusal builders; src/http3/websocket.rs:1005",
+      "writer": "src/proxy/mod.rs:4019 (backend_tls_sni_requires_direct_h2), :47892/:46224/:46276/:51467 (mesh dispatch); src/http3/server.rs and src/http3/cross_protocol.rs mesh/egress refusal builders; src/http3/websocket.rs:1004",
       "semantics": "Undocumented gateway-authored reason on some DispatchPolicyRejected 502s. Values seen: 'backend_tls_sni_requires_direct_h2', 'backend-egress-policy-denied' (H3 bridge only), mesh reasons such as 'mesh transport dispatch required for this backend target', 'Unix socket retry dispatch is unavailable', 'HBONE transport or gateway identity is unavailable for retry target'.",
       "spoofable_by_backend": true,
-      "spoofing_notes": "Not in any strip list (src/proxy/headers.rs:1301 is_backend_response_strip_header)."
+      "spoofing_notes": "Not in any strip list (src/proxy/headers.rs:1385 is_backend_response_strip_header)."
     },
     {
       "name": "Via",
-      "writer": "src/proxy/mod.rs:8324 via_header_for_backend_response_body; src/proxy/mod.rs backend-response builder; src/http3/server.rs:12794 finalize_h3_response_routing_headers",
+      "writer": "src/proxy/mod.rs:8483 via_header_for_backend_response_body; src/proxy/mod.rs backend-response builder; src/http3/server.rs:12828 finalize_h3_response_routing_headers",
       "semantics": "'1.1 ferrum-edge' / '2.0 ferrum-edge' / '3.0 ferrum-edge' (protocol of the upstream response). Written on responses that pass through the backend-response builder, including gateway-synthesized 502/504 backend failures (buffered => '1.1 <pseudonym>'); NOT written on pre-dispatch gateway rejections built by build_response / build_response_from_normalized_reject (404, 401, 405, 431, 503 overload/config_stale, CB 503). Backend Via hops are retained and the gateway hop appended. v0.9.11: streamed direct-H1, Unix-socket and HBONE inner HTTP/1.1 responses use their actual HTTP/1.1 version (previously the StreamingH2 arm gave Unix/HBONE HTTP/2 Via). Still only a correlation/protocol hint, never proof of origin. v0.9.19 (#6777): FERRUM_VIA_PSEUDONYM must be an RFC 9110 token (optionally :<port>) and is validated at startup.",
       "spoofable_by_backend": true,
       "spoofing_notes": "A backend can send 'Via: 1.1 ferrum-edge' itself; operators can rename or disable it."
     },
     {
       "name": "Alt-Svc",
-      "writer": "src/proxy/mod.rs:48252 via ProxyState::alt_svc_for_frontend_port (src/proxy/mod.rs:12040; value 'h3=\":<FERRUM_PROXY_HTTPS_PORT>\"; ma=86400' when HTTP/3 enabled)",
+      "writer": "src/proxy/mod.rs:50151 via ProxyState::alt_svc_for_frontend_port (src/proxy/mod.rs:12216; value 'h3=\":<FERRUM_PROXY_HTTPS_PORT>\"; ma=86400' when HTTP/3 enabled)",
       "semantics": "Advertises HTTP/3 on backend-path responses when enable_http3. v0.9.7 withheld it on frontend ports serving a route rule with request/attempt timeouts; v0.9.8 enforces those timeouts on native HTTP/3 and advertises HTTP/3 on those ports again (#5646, #5729; RouteTimeoutAltSvc removed).",
       "spoofable_by_backend": true,
       "spoofing_notes": "Backend alt-svc is not stripped; gateway value is appended."
     },
     {
       "name": "Allow",
-      "writer": "src/proxy/mod.rs:29458 restore_authoritative_allow_header (route 405); src/proxy/mod.rs:29496 PROTOCOL_LEVEL_405_ALLOW (TRACE/CONNECT 405); src/proxy/mod.rs:58356 build_method_not_allowed_response_with_allow (Allow: GET on the HTTP/1.1 WebSocket non-GET 405, v0.9.15)",
+      "writer": "src/proxy/mod.rs:30764 restore_authoritative_allow_header (route 405); src/proxy/mod.rs:30802 PROTOCOL_LEVEL_405_ALLOW (TRACE/CONNECT 405); src/proxy/mod.rs:60431 build_method_not_allowed_response_with_allow (Allow: GET on the HTTP/1.1 WebSocket non-GET 405, v0.9.15)",
       "semantics": "Route 405: route allowed_methods uppercased, ', '-joined, config order. Protocol 405: 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS'. v0.9.15 (#6080): a non-GET HTTP/1.1 WebSocket upgrade gets 405 with Allow: GET (gateway.routing.websocket_upgrade_requires_get).",
       "spoofable_by_backend": false,
       "spoofing_notes": "Only on gateway-built 405s; policy cannot alter it. A backend's own 405 Allow passes through untouched."
     },
     {
       "name": "Connection: close",
-      "writer": "src/proxy/mod.rs:48273 (drain / keepalive pressure / RED shedding on any response); src/proxy/mod.rs:36269 (framing observer 400); src/proxy/mod.rs:36085 (retired-listener 421, every flavor from v0.9.20); src/proxy/h1_framing_guard.rs:83-85 (parse envelopes)",
+      "writer": "src/proxy/mod.rs:50169 (drain / keepalive pressure / RED shedding on any response); src/proxy/mod.rs:37602 (framing observer 400); src/proxy/mod.rs:37418 (retired-listener 421, every flavor from v0.9.20); src/proxy/h1_framing_guard.rs:83-85 (parse envelopes)",
       "semantics": "HTTP/1.1 only. On ordinary responses indicates gateway drain or overload pressure (probabilistic under RED), not an error.",
       "spoofable_by_backend": "unknown",
-      "spoofing_notes": "Hop-by-hop; backend Connection header is stripped (src/proxy/headers.rs:1293) so a close seen by the client comes from the gateway or an intermediary."
+      "spoofing_notes": "Hop-by-hop; backend Connection header is stripped (src/proxy/headers.rs:1377) so a close seen by the client comes from the gateway or an intermediary."
     },
     {
       "name": "x-adaptive-concurrency-limit / x-adaptive-concurrency-inflight",
-      "writer": "src/plugins/adaptive_concurrency.rs:161-168",
+      "writer": "src/plugins/adaptive_concurrency.rs:165-172",
       "semantics": "Only when the adaptive_concurrency plugin has expose_headers enabled and a TargetLimit rejection occurs.",
       "spoofable_by_backend": true,
       "spoofing_notes": "Plain names, not stripped from backend responses."
     },
     {
       "name": "WWW-Authenticate",
-      "writer": "src/plugins/utils/auth_flow.rs:686 auth_rejection (401 + mechanism challenge); src/proxy/mod.rs:34467 missing_authentication_reject; src/proxy/mod.rs:34595 ensure_unauthorized_response_challenge (repairs any gateway/plugin 401 lacking a well-formed challenge); src/plugins/basic_auth.rs:227; src/plugins/ldap_auth.rs:142; src/plugins/oauth2_introspection.rs:1666; src/proxy/mod.rs:58300 (client trust withdrawn); src/proxy/mod.rs:61238 (authorization expiry)",
+      "writer": "src/plugins/utils/auth_flow.rs:686 auth_rejection (401 + mechanism challenge); src/proxy/mod.rs:35773 missing_authentication_reject; src/proxy/mod.rs:35901 ensure_unauthorized_response_challenge (repairs any gateway/plugin 401 lacking a well-formed challenge); src/plugins/basic_auth.rs:226; src/plugins/ldap_auth.rs:142; src/plugins/oauth2_introspection.rs:1676; src/proxy/mod.rs:60375 (client trust withdrawn); src/proxy/mod.rs:63352 (authorization expiry)",
       "semantics": "v0.9.19 (#6779, issue #6774): on every gateway-generated 401. Values: 'ApiKey realm=\"ferrum-edge\"' (key_auth), 'Bearer' / 'Bearer error=\"invalid_request\"' / 'Bearer error=\"invalid_token\"' (jwt_auth, jwks_auth, oauth2_introspection), 'DPoP' / 'DPoP error=\"invalid_dpop_proof\"' / 'DPoP error=\"invalid_token\"' (jwks_auth), 'hmac realm=\"ferrum-edge\"' (hmac_auth), 'Basic realm=\"ferrum-edge\", charset=\"UTF-8\"' (basic_auth, ldap_auth), 'ClientCertificate realm=\"ferrum-edge\"' (mtls_auth, client-trust withdrawal), 'WS-Security realm=\"ferrum-edge\"' (soap_ws_security), 'Bearer realm=\"oidc\"' / 'Bearer realm=\"oidc\", error=\"invalid_token\"' (oidc_relying_party). An authentication-phase 401 lists every rejecting and applicable mechanism's challenge in one field joined by ', '; the literal 'ferrum-edge' is used only when no applicable mechanism advertises one (src/plugins/utils/auth_flow.rs:615). Origin-authored 401s (backend, cache/dedup replays, serverless, federated providers) pass through untouched. Through v0.9.15: On 401 only. Values seen: 'Basic realm=\"ferrum-edge\", charset=\"UTF-8\"' (basic_auth, ldap_auth), 'Bearer' (oauth2_introspection), and the literal fallback 'ferrum-edge' when no credential was presented and no applicable mechanism advertises a challenge (body {\"error\":\"Authentication required\"}). DPoP/jwks challenges: see plugin outcomes.",
       "spoofable_by_backend": true,
       "spoofing_notes": "Backend WWW-Authenticate passes through on proxied 401s; realm ferrum-edge / bare 'ferrum-edge' is a strong but forgeable Ferrum-like marker."
     },
     {
       "name": "x-request-id (request id)",
-      "writer": "src/plugins/correlation_id.rs:113 (default header_name), :131 (echo_downstream default true), :406 (applies_after_proxy_on_reject); src/proxy/mod.rs:37771 (global policy on route-miss 404)",
+      "writer": "src/plugins/correlation_id.rs:113 (default header_name), :131 (echo_downstream default true), :406 (applies_after_proxy_on_reject); src/proxy/mod.rs:39425 (global policy on route-miss 404)",
       "semantics": "No request-id header is emitted by the gateway core. Only when the correlation_id plugin is enabled on the route: header x-request-id by default (configurable header_name), echoed on responses including plugin rejections by default. Accepts an incoming value from the client if present (not audited in detail). v0.9.19: inbound_policy preserve (default, keeps a well-formed client value) or generate (always mints a UUID v4) (#6876); a GLOBAL correlation_id also decorates unmatched-route 404s on HTTP/1.1, HTTP/2 and HTTP/3 (#6938). x-geo-country and x-real-ip are refused as header_name.",
       "spoofable_by_backend": "unknown",
       "spoofing_notes": "Only a correlation aid; not a provenance or authorization token."
     },
     {
       "name": "Content-Type: application/json",
-      "writer": "src/proxy/mod.rs:58330 build_response; src/proxy/mod.rs:30027 normalize_reject_response_with_provenance default",
-      "semantics": "All gateway JSON errors use {\"error\":\"...\"} bodies (some add \"limit\" or \"message\"). Not a Ferrum identifier by itself. Exception: the backend-failure bodies built by the backend-dispatch builders (502 Backend unavailable / Backend DNS resolution failed / Backend response body read failed / Backend response body exceeds maximum size, 503 Response buffering capacity exceeded / Backend connection limit exceeded, 504 Backend timeout, and the route-deadline 504 Request timeout) carry no Content-Type header on the HTTP/1.1 / HTTP/2 path (empty header map; lab-observed over HTTP/1.1 on 0.9.5 and 0.9.7). Plugin rejects and admission fences do carry application/json. v0.9.19 (#6777): a response the builder rejects falls back to internal_error_fallback_response (src/proxy/mod.rs:58311): 500 with application/json (text/plain for a non-JSON body), never Response::new's 200.",
+      "writer": "src/proxy/mod.rs:60405 build_response; src/proxy/mod.rs:31333 normalize_reject_response_with_provenance default",
+      "semantics": "All gateway JSON errors use {\"error\":\"...\"} bodies (some add \"limit\" or \"message\"). Not a Ferrum identifier by itself. Exception: the backend-failure bodies built by the backend-dispatch builders (502 Backend unavailable / Backend DNS resolution failed / Backend response body read failed / Backend response body exceeds maximum size, 503 Response buffering capacity exceeded / Backend connection limit exceeded, 504 Backend timeout, and the route-deadline 504 Request timeout) carry no Content-Type header on the HTTP/1.1 / HTTP/2 path (empty header map; lab-observed over HTTP/1.1 on 0.9.5 and 0.9.7). Plugin rejects and admission fences do carry application/json. v0.9.19 (#6777): a response the builder rejects falls back to internal_error_fallback_response (src/proxy/mod.rs:60386): 500 with application/json (text/plain for a non-JSON body), never Response::new's 200.",
       "spoofable_by_backend": true,
       "spoofing_notes": ""
     },
     {
       "name": "grpc-status / grpc-message (gateway-generated)",
       "writer": "src/proxy/grpc_proxy.rs:5134 finalize_grpc_error_response_headers; src/proxy/grpc_proxy.rs:5158 build_grpc_error_response_with_policy",
-      "semantics": "Trailers-Only HTTP 200, content-type application/grpc, empty body. HTTP reject status mapped by src/proxy/grpc_proxy.rs:3040. v0.9.19/v0.9.20 (#6940, #6965): H1/H2 pre-routing refusals answer native gRPC Trailers-Only with fixed messages (pre_routing_refusal_response, src/proxy/mod.rs:36127) and gRPC-Web with framed trailers; the hop-limit refusal uses FAILED_PRECONDITION / INVALID_ARGUMENT.",
+      "semantics": "Trailers-Only HTTP 200, content-type application/grpc, empty body. HTTP reject status mapped by src/proxy/grpc_proxy.rs:3040. v0.9.19/v0.9.20 (#6940, #6965): H1/H2 pre-routing refusals answer native gRPC Trailers-Only with fixed messages (pre_routing_refusal_response, src/proxy/mod.rs:37460) and gRPC-Web with framed trailers; the hop-limit refusal uses FAILED_PRECONDITION / INVALID_ARGUMENT.",
       "spoofable_by_backend": true,
       "spoofing_notes": "Backends legitimately send grpc-status; no provenance marker distinguishes gateway-authored gRPC errors."
     },
@@ -133,7 +133,7 @@
     },
     {
       "name": "X-Ferrum-Diagnostic-Ref",
-      "writer": "src/diagnostic_ref.rs:1816 stamp_response_headers (the last step before the response head; name at src/diagnostic_ref.rs:82); backend copies stripped with the gateway-owned list (src/proxy/headers.rs:1344), plugin copies at the final client boundary (src/diagnostic_ref.rs:1728 strip_response_header)",
+      "writer": "src/diagnostic_ref.rs:1814 stamp_response_headers (the last step before the response head; name at src/diagnostic_ref.rs:82); backend copies stripped with the gateway-owned list (src/proxy/headers.rs:1428), plugin copies at the final client boundary (src/diagnostic_ref.rs:1726 strip_response_header)",
       "semantics": "New in v0.9.9 (#5767; PRs #5845, #5857, #5862, #5868). Opaque reference fd1_<32 hex> (fd2_<8 hex replica>_<32 hex> with FERRUM_DIAGNOSTIC_REF_REPLICA_TAG=true): 128 random bits with no embedded cause, route, backend or tenant. FERRUM_DIAGNOSTIC_REFS=off (default) sends none; errors marks the responses that carry the gateway's own X-Gateway-Error; all adds plugin rejections, gateway policy fences and routing 404s (gRPC trailers-only included). A backend's own error response, relayed or replayed by a plugin, never gets one (#5860, PR #5862). The detail (ferrum.diagnostic_ref.v1) is only available from the admin GET /diagnostics/v1/refs/{ref} with a diagnostics:read scope and an ns claim, on the process that minted it.",
       "spoofable_by_backend": false,
       "spoofing_notes": "Gateway-owned whatever FERRUM_DIAGNOSTIC_REFS says: a backend or serverless-function copy, in headers or trailers, is stripped at every backend response boundary, and a plugin- or hook-written copy at the final client boundary. A non-Ferrum endpoint can still send the header; only a successful authenticated lookup proves a reference is the gateway's. Anvil uses it only through a trusted profile's lookup, and only a record that binds to the response (docs/diagnostics.md, G01)."
@@ -141,20 +141,20 @@
     {
       "name": "X-Ferrum-Hops",
       "writer": "src/proxy/hop_limit.rs:242 stamp_proxy_hops (frontend, before plugins; re-asserted after every request-phase plugin pass); src/proxy/hop_limit.rs:297 stamp_plugin_call_proxy_hops (request-scoped plugin calls, #6132)",
-      "semantics": "REQUEST header only, never on client responses. New in v0.9.17 (#6127). Each Ferrum hop forwards received+1 (absent = 0) to the backend on every HTTP-family transport; FERRUM_MAX_PROXY_HOPS (default 10, 0 disables) bounds it with 508 loop_detected; a malformed or repeated value is 400 Invalid X-Ferrum-Hops header. A client may only raise it. A Connection nomination cannot remove it (src/proxy/headers.rs:649). An echo backend therefore sees a Ferrum fingerprint.",
+      "semantics": "REQUEST header only, never on client responses. New in v0.9.17 (#6127). Each Ferrum hop forwards received+1 (absent = 0) to the backend on every HTTP-family transport; FERRUM_MAX_PROXY_HOPS (default 10, 0 disables) bounds it with 508 loop_detected; a malformed or repeated value is 400 Invalid X-Ferrum-Hops header. A client may only raise it. A Connection nomination cannot remove it (src/proxy/headers.rs:732). An echo backend therefore sees a Ferrum fingerprint.",
       "spoofable_by_backend": false,
       "spoofing_notes": "Clients can send it (only to raise the count or get refused); backends never see the client's value. Not a response marker."
     },
     {
       "name": "X-Ferrum-*",
       "writer": "none on client responses",
-      "semantics": "X-Ferrum-* names in the source are admin-API (e.g. X-Ferrum-Namespace-Unserved, src/admin/mod.rs:2633), internal plugin handoff markers stripped before the wire (x-ferrum-original-content-encoding, grpc-web bridge markers), or mesh request markers. None is a client-facing proxy response header at v0.9.8; v0.9.9 adds X-Ferrum-Diagnostic-Ref (its own entry). Also the mesh-only x-ferrum-mesh-tunnel-reuse: fenced on an HBONE CONNECT 200 (v0.9.6+, src/proxy/hbone_proxy.rs:1784, name at src/modes/mesh/hbone.rs:46), which only a peer mesh proxy sees; it advertises a capability and is not a diagnostic marker. v0.9.17 adds x-ferrum-hops, a gateway-owned REQUEST header backends see (own entry); still no X-Ferrum-* response header besides X-Ferrum-Diagnostic-Ref.",
+      "semantics": "X-Ferrum-* names in the source are admin-API (e.g. X-Ferrum-Namespace-Unserved, src/admin/mod.rs:3551), internal plugin handoff markers stripped before the wire (x-ferrum-original-content-encoding, grpc-web bridge markers), or mesh request markers. None is a client-facing proxy response header at v0.9.8; v0.9.9 adds X-Ferrum-Diagnostic-Ref (its own entry). Also the mesh-only x-ferrum-mesh-tunnel-reuse: fenced on an HBONE CONNECT 200 (v0.9.6+, src/proxy/hbone_proxy.rs:1790, name at src/modes/mesh/hbone.rs:46), which only a peer mesh proxy sees; it advertises a capability and is not a diagnostic marker. v0.9.17 adds x-ferrum-hops, a gateway-owned REQUEST header backends see (own entry); still no X-Ferrum-* response header besides X-Ferrum-Diagnostic-Ref.",
       "spoofable_by_backend": "unknown",
       "spoofing_notes": ""
     },
     {
       "name": "Content-Security-Policy",
-      "writer": "src/plugins/spec_expose.rs:1055-1058 spec_response (value SPEC_RESPONSE_CSP, :748)",
+      "writer": "src/plugins/spec_expose.rs:1059-1062 spec_response (value SPEC_RESPONSE_CSP, :748)",
       "semantics": "v0.9.6+ (released v0.9.7): \"default-src 'none'; sandbox\" on spec documents served by spec_expose (also on HEAD); not on its fetch-error responses. Not a diagnostic marker.",
       "spoofable_by_backend": true,
       "spoofing_notes": "Any backend can send a Content-Security-Policy on its own responses; only its presence on a spec_expose document is gateway-authored."
@@ -1484,11 +1484,11 @@
     "tokens": {
       "backend_timeout": {
         "explanation": "On Ferrum Edge 1.0.1 the gateway's backend dispatch attempt did not answer before its deadline: a backend read/write timeout, or a route's total request timeout that expired after dispatch began (even while the TCP/TLS connection was still being set up, so it does not prove a backend received the request). A route total that expires before dispatch carries request_timeout, and a backend connect timeout is a 504 with connection_failure. A backend's own 504 also carries this value.",
-        "source": "src/retry.rs:282; src/proxy/mod.rs:29514 x_gateway_error_for_response; docs/error_classification.md:526, :538; src/proxy/mod.rs:51899"
+        "source": "src/retry.rs:282; src/proxy/mod.rs:30820 x_gateway_error_for_response; docs/error_classification.md:526, :538; src/proxy/mod.rs:53826"
       },
       "request_timeout": {
         "explanation": "On Ferrum Edge 1.0.1 this value means the matched route's total request timeout (Gateway API HTTPRoute timeouts.request) expired before backend dispatch began: while the client upload was still being received, during gateway processing or admission, or while waiting to retry after an earlier failed attempt.",
-        "source": "src/retry.rs:222 OBS_REQUEST_TIMEOUT; src/proxy/mod.rs:29514; docs/error_classification.md:532"
+        "source": "src/retry.rs:222 OBS_REQUEST_TIMEOUT; src/proxy/mod.rs:30820; docs/error_classification.md:532"
       },
       "backend_error": {
         "explanation": "On Ferrum Edge 1.0.1 it is attached to 5xx responses the backend returned itself (over every protocol, including HTTP/3 and gRPC backends, and a 508 relayed from an inner Ferrum hop), to failures the gateway observed talking to the backend after the request was sent, and to some gateway-only refusals (response-buffer capacity, HTTP/1.1 in-flight limits, egress-policy denials, response-phase policy rejections).",
@@ -1503,16 +1503,16 @@
           "How many gateways the request actually passed through.",
           "That a routing loop exists."
         ],
-        "source": "src/retry.rs:228 OBS_LOOP_DETECTED; src/proxy/hop_limit.rs:211 decide_proxy_hops (reads the received header); src/proxy/mod.rs:36194; outcome gateway.admission.proxy_hop_limit"
+        "source": "src/retry.rs:228 OBS_LOOP_DETECTED; src/proxy/hop_limit.rs:211 decide_proxy_hops (reads the received header); src/proxy/mod.rs:37527; outcome gateway.admission.proxy_hop_limit"
       },
       "connection_failure": {
-        "explanation": "On Ferrum Edge 1.0.1 the gateway could not get the request onto a backend connection: refused, reset during setup, DNS, TLS setup or pool failure (502), a backend connect timeout (504), or a DestinationRule maxConnections refusal before dialing (503). The request was not sent.",
-        "source": "src/retry.rs:282 (connection_error wins over status); src/proxy/mod.rs:51899; docs/error_classification.md:525"
+        "explanation": "On Ferrum Edge 1.0.1 the gateway could not get the request onto a backend connection: refused, reset during setup, DNS, TLS setup or pool failure (502), a backend connect timeout (504), or a DestinationRule maxConnections refusal before dialing (503). The final backend attempt did not send the request (earlier retry attempts may still have reached a backend).",
+        "source": "src/retry.rs:282 (connection_error wins over status); src/proxy/mod.rs:53826; docs/error_classification.md:525"
       }
     },
     "absent": {
-      "explanation": "On Ferrum Edge 1.0.1 plugin rejections carry no X-Gateway-Error value; nor do gateway client-error refusals such as the malformed X-Ferrum-Hops 400, or a backend's own 3xx-5xx refusal of a WebSocket upgrade, which the gateway now relays.",
-      "source": "src/proxy/mod.rs:30027 normalize_reject_response_with_provenance (unchanged); src/retry.rs:319; src/proxy/mod.rs:16792 websocket_backend_refusal (v0.9.21 #7414)"
+      "explanation": "On Ferrum Edge 1.0.1 most plugin rejections carry no X-Gateway-Error value (exceptions such as adaptive_concurrency's 503 concurrency_limit emit their own token); nor do gateway client-error refusals such as the malformed X-Ferrum-Hops 400, or a backend's own 3xx-5xx refusal of a WebSocket upgrade, which the gateway relays.",
+      "source": "src/proxy/mod.rs:31333 normalize_reject_response_with_provenance (unchanged); src/retry.rs:319; src/proxy/mod.rs:17135 websocket_backend_refusal (v0.9.21 #7414)"
     }
   },
   "removed_outcomes": [],
@@ -32040,7 +32040,7 @@
         },
         {
           "path": "vendor/hyper-1.10.0-ferrum-patched/src/proto/h2/mod.rs",
-          "line": 636,
+          "line": 295,
           "symbol": "RST_STREAM(CANCEL) on a closed-window response stall",
           "sha": "a2974b9"
         }
@@ -34746,7 +34746,7 @@
       "change_id": "citation_remap_1_0_1",
       "kind": "mechanical",
       "refs": "v0.9.21 -> v1.0.1",
-      "client_visible_effect": "None: line moves only across the v0.9.21 -> v1.0.1 delta; all 9 public X-Gateway-Error tokens, 19 ErrorClass values, class-to-token mappings, and rejection-phase mappings remain unchanged (contracts-edge-1.0.1).",
+      "client_visible_effect": "The 9 public X-Gateway-Error tokens, 19 ErrorClass values, class-to-token mappings, rejection-phase mappings, and cataloged public failure signals remain unchanged across v0.9.21 -> v1.0.1 (contracts-edge-1.0.1); other Edge 1.0.0 behavior changes (such as forwarding literal '^' in request paths as '%5E', strict config closure, and forwarded-client header hardening) are outside this failure-signal vocabulary delta.",
       "evidence": "git diff v0.9.21 v1.0.1 (142 commits); contracts-edge-1.0.1 (fe3d066)",
       "anvil_impact": "All 1,827 structured citations remapped to a2974b9 (759 unchanged, 1,060 remapped identically, 8 inside changed hunks repointed by hand).",
       "outcome_ids": []

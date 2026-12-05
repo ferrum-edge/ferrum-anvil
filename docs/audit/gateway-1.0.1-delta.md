@@ -48,7 +48,7 @@ release binaries and multi-arch container images.
   - `src/proxy/mod.rs:39500` (`check_routed_path_parameters`)
   - `src/proxy/mod.rs:50121` (`strip_gateway_owned_diagnostic_response_headers`)
   - `src/proxy/mod.rs:50138` (`X-Gateway-Upstream-Status: degraded`)
-  - `vendor/hyper-1.10.0-ferrum-patched/src/proto/h2/mod.rs:636` (`body_tx.send_reset`)
+  - `vendor/hyper-1.10.0-ferrum-patched/src/proto/h2/mod.rs:295` (`body_tx.reset_if_queued_stalled`)
 
 ## Lab profiles and pins
 

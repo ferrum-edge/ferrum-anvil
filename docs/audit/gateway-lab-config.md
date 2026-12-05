@@ -30,10 +30,12 @@ MeshPolicy name its own denied identity (MESH-007). The previous v0.9.20 default
 [`gateway-0.9.20-delta.md`](gateway-0.9.20-delta.md), [hosted Anvil qualification](gateway-0.9.20-delta.md#qualification-status) recorded; no lab
 profile key, value or `FERRUM_*` setting is refused, renamed or reinterpreted, and keys added
 after v0.9.15 are not used by the profiles yet (v0.9.5 to v0.9.15 were retired, so such keys may
-be added once checked at v0.9.20). The current v0.9.21 default is audited in
+be added once checked at v0.9.20). The previous v0.9.21 default is audited in
 [`gateway-0.9.21-delta.md`](gateway-0.9.21-delta.md): it refuses two inputs the profiles carried
 (scope-less native PeerAuthentication and `mcp_gateway` `discovery.hide_denied_items`), both fixed
-with the adoption, and the lint no longer accepts `pool_max_requests_per_connection`. v0.9.20's refusal of a bare
+with the adoption, and the lint no longer accepts `pool_max_requests_per_connection`. The current
+v1.0.1 default is audited in [`gateway-1.0.1-delta.md`](gateway-1.0.1-delta.md), retiring all
+pre-1.0 locks and catalogs. v0.9.20's refusal of a bare
 CONNECT to a sidecar HTTP port (v0.9.17) made MESH-008 relay to a workload-only `tcp` port 17808.
 The historical observations and original profile assertions below remain unchanged. The lab
 runs as described in [`../lab/README.md`](../lab/README.md).

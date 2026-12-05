@@ -56,8 +56,9 @@ existing `0.1.x` profile.
 - **Release and updater signing pipeline:** Updater artifact signing runs in a
   dedicated job isolated from platform bundlers (#630), and the `REL-003`
   updater E2E suite exercises TLS delivery and the published `latest.json`
-  manifest shape against release-profile bundles on macOS, Linux, and Windows
-  NSIS/MSI installs (#629, #632, #633).
+  manifest shape against release-profile bundles on Linux AppImage and Windows
+  NSIS/MSI installs, alongside the instrumented `e2e` bundle lane on macOS
+  (#629, #632, #633).
 - **Dependency and runtime updates:** Updated `jsonwebtoken` to `12.0.0` (#618),
   `jsonschema` to `0.63.2` (#639), and refreshed Rust, desktop, and
   third-party license notices (#619, #638, #640, #641, #642).
