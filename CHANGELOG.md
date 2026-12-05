@@ -14,8 +14,10 @@ and the [security and support policy](SECURITY.md#supported-versions).
   prepared), the outcome now carries a `redirect_not_followed` warning naming
   the target and the reason, shown by `anvil send` and the desktop; the
   application outcome is `not_evaluated` instead of `success`; and a
-  collection-runner step (`anvil run`, JUnit, HTML) fails on its application
-  dimension with the reason as its message (#649).
+  collection-runner step (`anvil run`, JUnit, HTML) records a failed
+  application dimension with the reason as its message, which fails the step
+  under the default `FailOn` (#649). A hop that is refused this way is no
+  longer reported as having been sent without credentials.
 
 ## [1.0.0] - 2026-12-04
 

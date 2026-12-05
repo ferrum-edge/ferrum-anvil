@@ -119,8 +119,10 @@ Each executed step keeps the engine's three independent dimensions:
 | application | `outcome.application` is `failure` (HTTP ≥ 400, gRPC non-OK, SOAP fault, GraphQL errors, WebSocket error close), or the response is a redirect Anvil refused to follow (`redirect_not_followed` warning, application `not_evaluated`: the API the redirect points to was never called) |
 | assertions | `outcome.assertions` is `fail` (an enabled assertion failed or could not be evaluated) |
 
-A step's `message` is its last attempt's failure or, failing that, the
-reason a redirect was not followed.
+A step's `message` is its last attempt's failure and the reason a redirect
+was not followed (either one, or both joined by `; `); failing both, the
+first extraction misses. A JUnit failure for a refused redirect carries the
+reason in its `message` attribute too.
 
 `failed_dimensions` lists every dimension that failed. `FailOn { transport,
 application, assertions }` decides which of them make the step **failed**;

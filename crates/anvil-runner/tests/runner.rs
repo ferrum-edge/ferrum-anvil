@@ -867,6 +867,41 @@ async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
         assert!(text.contains("not followed"), "{name} names the refused redirect");
         assert!(!text.contains("FORM-SECRET-PW"), "{name} never holds the secret");
     }
+    // The JUnit failure's message attribute (what CI summaries show) says why.
+    let attribute = junit.split("<failure ").nth(1).and_then(|f| f.split("message=\"").nth(1)).and_then(|m| m.split('"').next());
+    let attribute = attribute.unwrap_or_else(|| panic!("{junit}"));
+    assert!(attribute.contains("application failure") && attribute.contains("not followed"), "{attribute}");
+
+    // A redirect response whose body is cut short: the step names both the
+    // read failure and the refused redirect.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cut = listener.local_addr().unwrap();
+    let location = b.url("/echo");
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let _ = s.read(&mut buf).await;
+            let head = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 100\r\n\r\npartial");
+            let _ = s.write_all(head.as_bytes()).await;
+        }
+    });
+    let mut cut_spec = RequestSpec::http("POST", &format!("http://{cut}/start"));
+    cut_spec.body = Body::Raw { text: "password={{pw}}".into(), content_type: None };
+    let cut_id = p.add("CutRedirect", cut_spec);
+    p.inner.steps.get_mut(&cut_id).unwrap().1.var_layers.push(VarLayer {
+        label: "environment".into(),
+        vars: vec![VarEntry { name: "pw".into(), value: "FORM-SECRET-PW".into(), secret: true, literal: false }],
+    });
+    let r =
+        anvil_runner::run(&engine, &p, plan(&[(cut_id, "CutRedirect")]), RunOptions::default(), CancellationToken::new()).await.unwrap();
+    let step = &r.iterations[0].steps[0];
+    assert_eq!(step.status, RunStepStatus::Failed);
+    assert!(step.failed_dimensions.contains(&OutcomeDimension::Application), "{:?}", step.failed_dimensions);
+    let message = step.message.as_deref().unwrap_or_default();
+    assert!(message.contains("not followed"), "{message}");
+    assert!(message.contains("; The response is the 307 redirect itself"), "both reasons: {message}");
+    assert_eq!(b.log.count_requests(), 0);
 
     // Counted only when application failures are.
     let opts = RunOptions { fail_on: FailOn { application: false, ..FailOn::default() }, ..Default::default() };

@@ -528,19 +528,23 @@ impl Run {
         // Keep the diagnostics engine's order (severity, then hop-specific
         // before generic status explanations) so every surface agrees.
         let findings: Vec<&anvil_domain::diagnostics::DiagnosticFinding> = rec.findings.iter().collect();
-        let message = rec
-            .attempts
-            .last()
-            .and_then(|a| a.failure.as_ref())
-            .map(|f| clip(&sec.text(&f.message), MAX_TEXT))
-            .or_else(|| refused_redirect(o).map(|w| clip(&sec.text(&w.message), MAX_TEXT)))
-            .or_else(|| {
-                // Extraction misses are warnings on an otherwise complete step;
-                // surface them because the next step will depend on them.
-                let misses: Vec<&str> =
-                    o.warnings.iter().filter(|w| w.message.starts_with("extraction for")).map(|w| w.message.as_str()).take(3).collect();
-                if misses.is_empty() { None } else { Some(clip(&sec.text(&misses.join("; ")), MAX_TEXT)) }
-            });
+        let failure = rec.attempts.last().and_then(|a| a.failure.as_ref()).map(|f| f.message.as_str());
+        // A refused redirect is named even when reading the redirect
+        // response itself failed too: both explain the step.
+        let refused = refused_redirect(o).map(|w| w.message.as_str());
+        let message = match (failure, refused) {
+            (Some(f), Some(w)) => Some(format!("{f}; {w}")),
+            (Some(m), None) | (None, Some(m)) => Some(m.to_string()),
+            (None, None) => None,
+        }
+        .map(|m| clip(&sec.text(&m), MAX_TEXT))
+        .or_else(|| {
+            // Extraction misses are warnings on an otherwise complete step;
+            // surface them because the next step will depend on them.
+            let misses: Vec<&str> =
+                o.warnings.iter().filter(|w| w.message.starts_with("extraction for")).map(|w| w.message.as_str()).take(3).collect();
+            if misses.is_empty() { None } else { Some(clip(&sec.text(&misses.join("; ")), MAX_TEXT)) }
+        });
         RunStep {
             index: pos,
             request_id: step.request_id,

@@ -1169,6 +1169,10 @@ pub(crate) async fn execute_viewing(
                             headers.retain(|(n, _)| !n.eq_ignore_ascii_case("content-type") && !n.eq_ignore_ascii_case("content-length"));
                         }
                         let mut with_credentials = current.with_credentials;
+                        // Recorded once the hop is prepared: a hop refused
+                        // below sends nothing, so it strips nothing either.
+                        let mut stripped_here = false;
+                        let mut withheld_note = None;
                         if cross_origin && !prep.settings.redirects.forward_credentials_cross_origin {
                             // Configured credential headers (including a manual
                             // `Cookie` header) are removed, and auth (headers,
@@ -1204,10 +1208,10 @@ pub(crate) async fn execute_viewing(
                             });
                             if !withheld.is_empty() {
                                 let list = withheld.join(", ");
-                                prep.inferred.push(format!("credential headers withheld on the redirect to {}: {list}", t.authority));
+                                withheld_note = Some(format!("credential headers withheld on the redirect to {}: {list}", t.authority));
                             }
                             with_credentials = false;
-                            credentials_stripped = true;
+                            stripped_here = true;
                         }
                         let mut hop_notes = vec![];
                         let proxy = match proxy_for(engine, epoch, ctx, &prep.settings, &t, &mut hop_notes) {
@@ -1246,6 +1250,10 @@ pub(crate) async fn execute_viewing(
                         } else {
                             (None, None)
                         };
+                        if stripped_here {
+                            credentials_stripped = true;
+                            prep.inferred.extend(withheld_note);
+                        }
                         for n in hop_notes {
                             if !prep.inferred.contains(&n) {
                                 prep.inferred.push(n);

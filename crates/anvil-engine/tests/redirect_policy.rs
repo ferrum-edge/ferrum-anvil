@@ -308,6 +308,7 @@ async fn explicit_cross_origin_forwarding_forwards_configured_credentials() {
         assert!(has_header(&headers, h), "{h} is forwarded when the policy explicitly allows it");
     }
     assert!(!stripped_warning(&o));
+    assert!(not_refused(&o));
 }
 
 fn post(ctx: &mut ExecutionContext, text: &str) {
@@ -387,6 +388,8 @@ async fn redirect_that_would_resend_an_encoded_secret_body_to_another_origin_is_
             assert_eq!(b.log.count_requests(), 0, "{kind} {status}: ground truth: the body never reached the other origin");
             let note = inferred(&o).iter().any(|i| i.contains("not followed") && i.contains("body holding a secret"));
             assert!(note, "{kind} {status}: {:?}", inferred(&o));
+            assert_refused_outcome(&o, &format!("a {status} redirect would resend a body holding a secret to another origin"));
+            assert!(!stripped_warning(&o), "{kind} {status}: nothing was sent without its credentials");
         }
     }
 }
@@ -420,6 +423,7 @@ async fn redirect_that_would_resend_a_sensitive_form_field_to_another_origin_is_
         assert_eq!(b.log.count_requests(), 0, "{status}: ground truth: the body never reached the other origin");
         let note = inferred(&o).iter().any(|i| i.contains("not followed") && i.contains("body holding a secret"));
         assert!(note, "{status}: the refusal is recorded");
+        assert_refused_outcome(&o, &format!("a {status} redirect would resend a body holding a secret to another origin"));
     }
 
     // Allowed explicitly, the body follows the redirect.
@@ -427,6 +431,7 @@ async fn redirect_that_would_resend_a_sensitive_form_field_to_another_origin_is_
     let o = run(&e, &ctx_with(307, true)).await;
     assert_eq!(o.record.attempts.len(), 2);
     assert_eq!(b.log.count_requests(), 1, "the policy allows forwarding the body");
+    assert!(not_refused(&o));
 }
 
 #[tokio::test]
@@ -450,6 +455,7 @@ async fn redirect_that_would_resend_a_credential_named_form_field_is_not_followe
             "{status}: {:?}",
             inferred(&o)
         );
+        assert_refused_outcome(&o, &format!("a {status} redirect would resend a body holding a secret to another origin"));
     }
 }
 
@@ -614,6 +620,22 @@ async fn https_redirect_whose_tls_settings_cannot_be_prepared_is_not_followed() 
     assert_eq!(o.record.response.as_ref().unwrap().status, 302, "the redirect response stays the final response");
     assert!(b.log.entries().is_empty(), "ground truth: the https target was never contacted");
     assert!(inferred(&o).iter().any(|i| i.contains("not followed") && i.contains("TLS settings")), "{:?}", inferred(&o));
+    assert_refused_outcome(&o, "its TLS settings could not be prepared");
+    assert!(!stripped_warning(&o), "the refused hop sent nothing, so it stripped nothing");
+    assert!(!inferred(&o).iter().any(|i| i.contains("withheld")), "{:?}", inferred(&o));
+
+    // An earlier hop that crossed origins was sent without the credentials:
+    // that warning stays next to the refusal of the later hop.
+    let c = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let via_c = c.url(&format!("/redirect?to={}", url_encode(&b.url("/echo"))));
+    let mut ctx = ctx_for(&a.url(&format!("/redirect?to={}", url_encode(&via_c))));
+    with_configured_credentials(&mut ctx);
+    settings(&mut ctx, SettingsOverrides { tls_profile_id: Some(Id::new()), ..Default::default() });
+    let o = run(&e, &ctx).await;
+    assert_eq!(o.record.attempts.len(), 2);
+    assert_eq!(c.log.count_requests(), 1);
+    assert!(b.log.entries().is_empty(), "ground truth: the https target was never contacted");
+    assert!(stripped_warning(&o), "{:?}", o.record.outcome.warnings);
     assert_refused_outcome(&o, "its TLS settings could not be prepared");
 }
 
@@ -802,6 +824,7 @@ async fn redirect_whose_proxy_route_cannot_be_prepared_is_not_followed() {
     assert_eq!(b.log.count_requests(), 0, "nothing is sent directly instead");
     assert!(o.record.prepared.inferred.iter().any(|i| i.contains("not followed")), "{:?}", o.record.prepared.inferred);
     assert_refused_outcome(&o, "its proxy route could not be prepared");
+    assert!(!stripped_warning(&o), "the refused hop sent nothing, so it stripped nothing");
 }
 
 // ---------------------------------------------------------------- trust ---
