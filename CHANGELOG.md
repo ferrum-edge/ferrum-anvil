@@ -12,9 +12,10 @@ and the [security and support policy](SECURITY.md#supported-versions).
   backlog:** `cargo test --workspace --exclude anvil-desktop` failed on
   macOS 27.2 because the connect-deadline test could not stall a loopback dial
   there (the host resets the connection instead of dropping it). Outside CI
-  the test now skips with a note when the host resets or refuses the probe;
-  with `CI` set it still fails, so a hosted runner that changes the behavior
-  is noticed (#648).
+  the test now skips when the host resets or refuses either probe (the note
+  shows with `-- --show-output`; the harness reports the skip as `ok`); with
+  `CI` set it still fails, so a hosted runner that changes the behavior is
+  noticed (#648).
 
 ## [1.0.0] - 2026-12-04
 

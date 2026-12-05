@@ -231,7 +231,8 @@ async fn local_010_connect_deadline_does_not_claim_firewall_or_backend() {
 /// or refusal instead (seen on macOS 27.2 with default settings, and Linux with
 /// `net.ipv4.tcp_abort_on_overflow=1`). That host cannot stall a loopback
 /// dial at all, so the precondition is missing, not the product behavior:
-/// outside CI the caller skips with a note (`None`). On CI (`CI` set, as on
+/// outside CI, a reset or refusal of either probe makes the caller skip with a
+/// note (`None`). On CI (`CI` set, as on
 /// hosted runners) it stays a failure, so a runner image that changes the
 /// behavior is noticed instead of silently losing this case.
 async fn saturated_loopback_listener() -> Option<(TcpListener, Vec<TcpStream>)> {
@@ -246,26 +247,31 @@ async fn saturated_loopback_listener() -> Option<(TcpListener, Vec<TcpStream>)> 
         assert!(started.elapsed() < Duration::from_secs(5), "listener did not saturate");
         match tokio::time::timeout(deadline, TcpStream::connect(addr)).await {
             Ok(Ok(stream)) => fillers.push(stream),
-            Ok(Err(error))
-                if matches!(error.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused)
-                    && std::env::var_os("CI").is_none() =>
-            {
-                eprintln!(
-                    "skipped: this host answers a full loopback backlog with an immediate \"{error}\" instead of \
-                     dropping the SYN, so no loopback dial can reach the connect deadline (set CI=1 to fail instead)"
-                );
-                return None;
-            }
+            Ok(Err(error)) if skips_on_this_host(&error) => return None,
             Ok(Err(error)) => panic!("saturation probe failed without timing out: {error}"),
             Err(_) => break,
         }
     }
     assert!(!fillers.is_empty(), "listener accepted positive controls before saturating");
-    assert!(
-        tokio::time::timeout(deadline, TcpStream::connect(addr)).await.is_err(),
-        "a second probe must verify that the backlog remains saturated"
-    );
+    match tokio::time::timeout(deadline, TcpStream::connect(addr)).await {
+        Err(_) => {}
+        Ok(Err(error)) if skips_on_this_host(&error) => return None,
+        Ok(outcome) => panic!("a second probe must verify that the backlog remains saturated: {:?}", outcome.map(|_| "connected")),
+    }
     Some((listener, fillers))
+}
+
+/// Whether a probe's immediate reset or refusal skips the case: only outside
+/// CI, with a note saying why.
+fn skips_on_this_host(error: &std::io::Error) -> bool {
+    let skip = matches!(error.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused) && std::env::var_os("CI").is_none();
+    if skip {
+        eprintln!(
+            "skipped: this host answers a full loopback backlog with an immediate \"{error}\" instead of \
+             dropping the SYN, so no loopback dial can reach the connect deadline (set CI=1 to fail instead)"
+        );
+    }
+    skip
 }
 
 #[tokio::test]
