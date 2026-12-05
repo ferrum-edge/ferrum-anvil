@@ -104,7 +104,7 @@ function baseEvidence(overrides = {}) {
   return {
     format: "anvil-release-evidence",
     version: 2,
-    release: { version: "1.2.0", tag: "anvil-v1.2.0", publication: "draft" },
+    release: { version: "1.2.0", tag: "anvil-v1.2.0", publication: "published" },
     source: { repository: "ferrum-edge/ferrum-anvil", commit: COMMIT, ref: "refs/tags/anvil-v1.2.0" },
     build: { workflow: "Release", run_id: 37859968362, run_attempt: 1, run_url: RUN_URL },
     signed: false,
@@ -561,7 +561,7 @@ test("the updater private key reaches only sign-updater, which runs no bundler",
   assert.ok(!config.includes("createUpdaterArtifacts"), "the bundler creates no updater artifact");
 });
 
-test("sign-updater signs or self-tests only when it can: a tagged run without the updater key still reaches the draft", () => {
+test("sign-updater signs or self-tests only when it can: a tagged run without the updater key still reaches the release", () => {
   const steps = jobSteps(workflowJobs()["sign-updater"]);
   const cond = (s) => /\n        if: (.*)\n/.exec(s)?.[1] ?? "";
   // Each step's condition for the three kinds of run.
@@ -582,7 +582,7 @@ test("sign-updater signs or self-tests only when it can: a tagged run without th
       s.replace(/^ {6}#.*$/gm, '')
     );
   // A tagged run without the key signs nothing, builds no manifest, uploads
-  // nothing and fails no step: publish and the draft release follow.
+  // nothing and fails no step: publish and the release follow.
   assert.deepEqual(ran(runs.taggedWithoutKey).filter(signs), []);
   assert.ok(ran(runs.taggedWithoutKey).some((s) => s.includes("::warning::no owner updater key")));
   // The self-test (throwaway key, all seven entries) runs in every dry run and only there.
@@ -606,9 +606,32 @@ test("check-targets.sh expects exactly the release matrix's targets, and both do
   const expected = /^expected=\(([^)]*)\)$/m.exec(script)[1].split(/\s+/).sort();
   assert.deepEqual(expected, matrix);
   for (const job of ["sign-updater", "publish"]) assert.match(jobs[job], /bash scripts\/release\/check-targets\.sh dist/, `${job} checks the targets`);
-  // Every build artifact outlives the longest approval wait (30 days).
+  // Every build artifact outlives GitHub's 30-day workflow re-run window.
   const retention = [...readFileSync(join(root, ".github", "workflows", "release.yml"), "utf8").matchAll(/retention-days: (\d+)/g)].map((m) => Number(m[1]));
   assert.ok(retention.every((d) => d >= 35 || d === 7), `retention days ${retention.join(", ")}`);
+});
+
+test("the release job publishes automatically after preflight, publish and website succeed, and stays idempotent on reruns", () => {
+  const jobs = workflowJobs();
+  const rel = jobs.release;
+  assert.ok(rel, "release job exists");
+  assert.match(rel, /if: needs\.preflight\.outputs\.tag != ''/);
+  assert.match(rel, /needs: \[preflight, publish, website\]/);
+  const writers = Object.entries(jobs)
+    .filter(([, text]) => /^\s+contents: write/m.test(text))
+    .map(([name]) => name);
+  assert.deepEqual(writers, ["release"], "only the release job has contents: write");
+  assert.ok(!/environment:|secrets\./.test(rel), "the release job holds no signing environment or secret");
+  // Publishes directly (never creates a draft), checks remote refs/tags/<tag>, and supports idempotent reruns.
+  assert.ok(!/gh release create[^\n]*--draft\b/.test(rel), "gh release create must publish directly without --draft");
+  assert.match(rel, /gh release create "\$TAG" "\$\{assets\[@\]\}" --verify-tag/);
+  assert.match(rel, /gh release upload "\$TAG" "\$\{assets\[@\]\}" --clobber/);
+  assert.match(rel, /gh release edit "\$TAG"[^\n]*--draft=false/);
+  assert.match(rel, /refs\/tags\/\$TAG/);
+  assert.match(rel, /jq -r \.isDraft "\$RUNNER_TEMP\/release\.json"\)" = "false"/);
+  assert.match(rel, /\.publishedAt \/\/ empty/);
+  const evScript = readFileSync(join(root, "scripts", "release-evidence.mjs"), "utf8");
+  assert.match(evScript, /publication: arg\("--tag"\) \? "published" : "dry run — not published"/);
 });
 
 test("the performance harness takes only its own app's ui_ready line, and buckets launches by index", () => {

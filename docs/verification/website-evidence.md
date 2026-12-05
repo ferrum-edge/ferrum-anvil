@@ -16,8 +16,8 @@ that check it and its own scope.
 The result is `pass` only when the exit code is 0, at least one test passes, and none fails or is cancelled.
 
 `release.yml` calls the workflow from its `website` job on every release run, whether a tag push or a dry run.
-The job runs beside the build. **It does not gate the draft release**: a failure shows in the release run but
-does not block it. The workflow also runs on manual dispatch and on pull requests and pushes to `main` that
+The job runs beside the build and **gates tagged release publishing** (`release` depends on `website`, while dry runs
+still assemble evidence). The workflow also runs on manual dispatch and on pull requests and pushes to `main` that
 change it, which is how a new pin is tried.
 
 ## Current pin

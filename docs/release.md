@@ -1,11 +1,13 @@
 # Releasing Ferrum Anvil
 
-Releases are built by `.github/workflows/release.yml` and always end as a
-**draft** GitHub release whose body is already the final
-[release notes](#release-notes), generated from `CHANGELOG.md`. Publishing the
-draft, announcing it and updating the website are manual owner steps, taken
-only after the [owner checklist](#owner-checklist-before-publishing-a-draft) is met;
-the [after-publishing checks](#after-publishing) follow publication.
+Releases are built by `.github/workflows/release.yml` and, for tagged runs, are
+published automatically as a GitHub release whose body is the final
+[release notes](#release-notes), generated from `CHANGELOG.md`, once preflight,
+all four platform builds, `bundle-windows`, `check-windows`, `sign-updater`,
+`website-evidence` and all `publish` integrity/signature/checksum verifications
+pass. Complete the [release checklist](#release-checklist) before tagging;
+announcing the release, updating the website and the
+[after-publishing checks](#after-publishing) follow publication.
 
 ## Cutting a release
 
@@ -34,7 +36,8 @@ the [after-publishing checks](#after-publishing) follow publication.
    then uploads evidence to the workflow run for inspection. It does not sign
    artifacts, create a GitHub release, or publish release assets. Setting
    `dry_run: false` requires running from a valid release tag.
-4. Review the draft and its body (checklist below), then publish it by hand.
+4. Wait for the release workflow to publish the release automatically, then
+   complete the [after-publishing checks](#after-publishing) and website update.
 
 ## What the workflow does
 
@@ -63,8 +66,8 @@ build produced:
   It records the two binaries' SHA-256 digests and its `rustc -V` / `cargo -V`
   as job outputs, and uploads the binaries and SBOMs as the
   `compiled-x86_64-pc-windows-msvc` artifact (kept 35 days, like every build
-  artifact of the release workflow: longer than GitHub lets a deployment
-  wait for approval, 30 days, and as long as a workflow run can last).
+  artifact of the release workflow: longer than GitHub's 30-day workflow re-run
+  window).
 - **bundle-windows** (Windows 2025, the `release` environment for a tag) is
   the only job with `id-token: write`, which Azure Artifact Signing's OIDC
   route needs. It checks out the same commit and installs only the toolchain
@@ -148,17 +151,16 @@ as `updater-signatures-selftest`; publish checks that each lands beside its
 file's target folder, then discards them. Nothing of the self-test reaches
 `dist/` or a release, and the throwaway key never leaves the job. A tagged
 run without the owner's updater key signs nothing (the job logs a warning):
-its draft has no `latest.json`, and the app's Upgrade button opens the
+its release has no `latest.json`, and the app's Upgrade button opens the
 release page.
 
-**If sign-updater's approval is delayed or denied.** GitHub lets a
-deployment wait at most 30 days for approval, and lets a run's jobs be re-run
+**If sign-updater fails or is re-run late.** GitHub lets a run's jobs be re-run
 only within 30 days of the run's start; the build artifacts it signs are kept
 35 days. A missing input fails it (and publish) with the instruction to re-run
-all jobs, never a release without that platform. A denied, failed or expired
-sign-updater job skips publish and the release job: no draft is created, and
-nothing is half-published. Within 30 days of the run's start, approve it or
-re-run all jobs once the reason is fixed; after that the run cannot be re-run:
+all jobs, never a release without that platform. A failed or cancelled
+sign-updater job skips publish and the release job: no GitHub release is created, and
+nothing is half-published. Within 30 days of the run's start, re-run all jobs
+once the reason is fixed; after that the run cannot be re-run:
 start a fresh full release run from the same tag (Run workflow → *Use workflow from* → Tags → the tag, `dry_run` off, `tag` set to it), which builds, signs and checks every target again.
 
 **Publish** (Ubuntu): an npm SBOM of the UI's production dependencies
@@ -167,19 +169,24 @@ runs for the release commit, `latest.json` (only with signed updater
 artifacts), `SHA256SUMS`, `release-evidence.json` and an uploaded evidence
 bundle, then the [release notes](#release-notes) as a separate artifact (also
 shown in the run summary, so a dry run previews them). For a non-dry-run tag
-only, a separate `release` job (the only job with `contents: write`) downloads
-both, refuses notes that are not a regular file, are empty or over 100 kB,
-contain draft-only text, name another commit or state a signing status other
-than `release-evidence.json`'s `signed`, runs
-`gh release create --draft --verify-tag --notes-file`, and then reads the draft
-back and fails if its body has draft-only text or is not the notes. Draft-only
-reminders ("not published", "review before publishing") go to the run summary,
-never into the release body. The notes artifact is named `notes-<version>`,
-outside the `release-*` pattern publish downloads the builds with.
+only, a separate `release` job (the only job with `contents: write`, needing
+`preflight`, `publish` and `website`) downloads both artifacts, re-verifies
+`SHA256SUMS` and `release-evidence.json`, refuses notes that are not a regular
+file, are empty or over 100 kB, contain draft-only text, name another commit or
+state a signing status other than `release-evidence.json`'s `signed`, confirms
+remote `refs/tags/<tag>` resolves to the release commit, publishes the release
+via `gh release create --verify-tag --notes-file` (passing `--prerelease` for
+prerelease versions containing `-`), and then reads the published release back
+and fails if it is still a draft, has no `publishedAt`, has unexpected
+`isPrerelease`, has draft-only text or the wrong body, or is missing any asset
+or matching byte size. The notes artifact is named `notes-<version>`, outside
+the `release-*` pattern publish downloads the builds with.
 
-If the release job fails after `gh release create` (for example, in the
-read-back step), delete that draft before re-running the job: a re-run creates
-a second draft for the same tag, and `gh release view` may then show either.
+Re-running the `release` job is idempotent when at most one release (or a
+single leftover draft from an interrupted upload) exists for the tag: it
+uploads assets with `gh release upload --clobber` and updates/publishes via
+`gh release edit --verify-tag --draft=false`. If multiple drafts exist for the
+same tag, delete the duplicate drafts before re-running.
 
 ### Release notes
 
@@ -204,14 +211,15 @@ Relative links in the copied CHANGELOG text are rewritten to the repository
 at the tag. It refuses to write notes that contain draft-only text (the
 `DRAFT_TEXT` pattern, which the release job and the checklist below grep for
 too). Tests:
-`node --test scripts/tests/release-notes.test.mjs` (CI, Supply chain job). The
-owner may add highlights to the body before publishing; keep the generated parts.
+`node --test scripts/tests/release-notes.test.mjs` (CI, Supply chain job). If
+the owner adds highlights to the published release body later, keep the
+generated parts and re-check for draft-only text.
 
 ### Release evidence
 
 `release-evidence.json` (written by `scripts/release-evidence.mjs`) records:
 
-- product, version, tag, publication state (`draft` or `dry run — not published`);
+- product, version, tag, publication state (`published` or `dry run — not published`);
 - repository, **source commit**, workflow run id/URL/attempt;
 - per target: OS, architecture, runner, toolchain versions, `signed`,
   `signing_applicable`, `signing`, `signing_detail`, the release-check result
@@ -466,7 +474,7 @@ without `APPLE_API_KEY_P8`, a certificate without notarization credentials,
 `WINDOWS_CERTIFICATE` without its password) fails every build job before
 anything is built, naming the missing secrets or variables (never their
 values). A configured route whose result does not verify fails its job, so no
-draft release is created: a signing, notarization or uninstaller-signing
+release is published: a signing, notarization or uninstaller-signing
 error in `tauri bundle`, a DMG notarization that is not `Accepted`, an
 installer that is not `Valid` from the configured identity, or a macOS app or
 DMG that is not both signed and stapled. A release never falls back to
@@ -647,18 +655,17 @@ route is only for an older certificate you already have.
       never reads the `release` environment, so it cannot test the
       credentials themselves.
 - [ ] **First signed release**: push the `anvil-vX.Y.Z` tag as in
-      [Cutting a release](#cutting-a-release). The run asks for approval of
-      the `release` environment three times: for the four build jobs; after
-      the Windows build, for `bundle-windows`; and, once every target is built
-      and checked, for `sign-updater`. Approve each within 30 days of the
-      run's start (GitHub's limit for a pending approval and for re-running a
-      run's jobs). After that, start a fresh full release run from the same tag (Run workflow → *Use workflow from* → Tags → the tag, `dry_run` off, `tag` set to it), which builds, signs and checks every target again. `check-windows` and publish need no
-      approval. Each **Signing
+      [Cutting a release](#cutting-a-release). The `build`, `bundle-windows`
+      and `sign-updater` jobs run automatically in the `release` environment
+      (protected by the `anvil-v*` tag deployment policy, with no manual
+      reviewer clicks required). Each **Signing
       route** step logs the route chosen per platform within minutes; a
       missing or half-set value fails it there. `bundle-windows` prints its
       OIDC subject before logging in to Azure; if the login fails, compare it
-      with the federated credential. The result is always a draft, never
-      published: check that `release-evidence.json` has `"signed": true`,
+      with the federated credential. Once `preflight`, every build job,
+      `bundle-windows`, `check-windows`, `sign-updater`, `website` and
+      `publish` pass, the `release` job publishes the GitHub release
+      automatically: check that `release-evidence.json` has `"signed": true`,
       `platform_signing` `signed` for macOS and Windows, the macOS targets'
       `signing` containing `+ notarized (app and DMG stapled)` and the
       Windows target's `Authenticode (...)` with the profile EKU in its
@@ -667,8 +674,8 @@ route is only for an older certificate you already have.
       the run fails on signing, fix the values and re-run the failed jobs
       (or run the workflow from the tag with `dry_run: false`); the tag
       itself never needs to change.
-- [ ] Then the clean-install checks in the
-      [owner checklist](#owner-checklist-before-publishing-a-draft).
+- [ ] Then verify the [release checklist](#release-checklist) and
+      [after-publishing checks](#after-publishing).
 
 ## In-app updates
 
@@ -692,15 +699,14 @@ release page instead.
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | secret of the `release` environment | its password (optional; set one) |
 | `ANVIL_UPDATER_PUBKEY` | repository variable | the `.pub` file contents (base64) |
 
-**Protecting the key.** The build jobs and `bundle-windows` of a tagged
+**Protecting the key.** The build jobs, `bundle-windows` and `sign-updater` of a tagged
 release run in the GitHub environment `release`; a dry run runs in none, and the workflow also withholds
 the key (and the Apple and Windows credentials) from any dry run or run without
-a tag. This protection is in place (rechecked in ferrum-edge/ferrum-anvil#2 on
-2026-10-04; the environment's required reviewers and deployment rule were
-read again on 2026-11-27):
+a tag. This protection is in place:
 
-- the `release` environment has required reviewers and a deployment rule of
-  **Ref type: Tag**, pattern `anvil-v*`, and holds the two updater secrets;
+- the `release` environment enforces a deployment policy of **Ref type: Tag**,
+  pattern `anvil-v*` (with manual required reviewers removed so `anvil-v*` tag
+  pushes publish without manual clicks), and holds the two updater secrets;
   the platform signing secrets and variables go there too (see the
   [owner checklist](#owner-checklist-turning-signing-on)), never as
   repository secrets;
@@ -751,9 +757,10 @@ written only for macOS, so an MSI install never receives the NSIS installer.
 `.rpm`, so `latest.json` has no entry for them and those users update from the
 release page.
 
-The app reads `releases/latest/download/latest.json`. GitHub serves it only
-once the draft is published (drafts and pre-releases are never "latest"), so
-publishing the draft is what releases the update. Rotating the key strands
+The app reads `releases/latest/download/latest.json`. GitHub serves it once
+the `release` job publishes a non-prerelease tag (drafts and pre-releases are
+never "latest"), so a tag push makes the update live automatically once all
+checks pass. Rotating the key strands
 installed apps that carry the old public key: they must update from the
 release page once.
 
@@ -1022,12 +1029,18 @@ What it does **not** cover:
   than Ubuntu 26.04 and Fedora 44. GitHub-hosted images are fresh VMs but
   not minimal installs. The Fedora container is minimal.
 
-## Owner checklist before publishing a draft
+## Release checklist
 
-- [ ] Preflight, every build job, `bundle-windows`, `check-windows` and publish succeeded; `release-evidence.json`
-      has an empty `problems` list and every target's `release_check.result` is `pass`.
-- [ ] The CI, Desktop E2E and Lab runs listed under `tests.runs` for the commit
-      concluded `success` on all platforms.
+Complete the pre-tag items before pushing `anvil-vX.Y.Z` (a tag push publishes
+the release automatically once every workflow gate passes), and verify the
+published output immediately afterwards:
+
+- [ ] CI, Desktop E2E and Lab runs on the release commit concluded `success` on
+      all platforms, and advisory ignores in `deny.toml` were re-reviewed.
+- [ ] Preflight, every build job, `bundle-windows`, `check-windows`,
+      `sign-updater`, `website`, `publish` and `release` succeeded;
+      `release-evidence.json` has an empty `problems` list and every target's
+      `release_check.result` is `pass`.
 - [ ] `release-evidence.json` `signed` is `true` (every macOS and Windows
       target signed and verified; `platform_signing` shows `signed` for both
       and `not applicable` for Linux, whose packages have no platform code
@@ -1038,32 +1051,28 @@ What it does **not** cover:
       protected `release` environment, variable `ANVIL_UPDATER_PUBKEY`, and
       the `anvil-v*` tag ruleset), `updater.signed` is `true` and
       `updater.platforms` covers every target; otherwise `updater.manifest` is
-      `null` and users update from the release page. Publishing makes
-      `latest.json` live for every installed app with the key.
-- [ ] Clean-install smoke test of each installer, by hand on the draft's
-      packages: install, first run (through Gatekeeper/SmartScreen if
-      signed), create a profile, send a request, lock/unlock, uninstall;
-      screenshots attached. The automated
-      [release smoke](#clean-install-smoke-rel-001) cannot stand in for this.
-      It tests only published releases: a draft's assets are listed only to
-      tokens with push access, and the smoke keeps `contents: read`. See
-      [After publishing](#after-publishing).
-- [ ] Advisory ignores in `deny.toml` re-reviewed.
-- [ ] The release body is the release notes, not a draft placeholder: it starts
-      with the signing warning (or line), has the summary, upgrade notes and the
-      CHANGELOG and security advisories links, and has no draft-only text.
+      `null` and users update from the release page. Publishing a
+      non-prerelease tag makes `latest.json` live for every installed app with
+      the key.
+- [ ] The published release body is the release notes, not a draft placeholder:
+      it starts with the signing warning (or line), has the summary, upgrade
+      notes and the CHANGELOG and security advisories links, and has no
+      draft-only text.
       `gh release view anvil-vX.Y.Z --json body --jq .body | grep -inE 'draft release of|this draft is not published|review the evidence .* before publishing'`
-      must print nothing. If the body was edited by hand, re-run this check
+      must print nothing. If the body is edited by hand, re-run this check
       after the last edit.
-- [ ] Website changes follow only after publishing and link the exact artifact
-      URLs and checksums.
+- [ ] Clean-install verification of each installer (Gatekeeper/SmartScreen if
+      signed, profile creation, request send, lock/unlock, uninstall) and
+      website updates linking the exact artifact URLs and checksums.
 
 ## After publishing
 
-- [ ] The [release smoke](#clean-install-smoke-rel-001) run that publishing
-      starts (`release: published`) passed for every target. Its summary is in
-      the run's `rel001-summary` artifact. To re-run it:
-      `gh workflow run release-smoke.yml -f tag=anvil-vX.Y.Z`.
+- [ ] Run the [release smoke](#clean-install-smoke-rel-001) against the
+      published release (`gh workflow run release-smoke.yml -f tag=anvil-vX.Y.Z`;
+      GitHub Actions does not trigger `on: release` workflows for releases
+      created with `GITHUB_TOKEN`, though publishing manually in the UI still
+      fires `release: published`) and confirm every target passed in its
+      `rel001-summary` artifact.
 - [ ] If a target failed, read its `failure_class` in the summary first.
       - `harness` or `unclassified`, including a fetch that failed with
         class `harness`: re-run the failed jobs

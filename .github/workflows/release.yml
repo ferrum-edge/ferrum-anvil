@@ -1,10 +1,10 @@
 # Release lane: build installers and CLI binaries per OS/arch from a tag,
 # prove they contain no test hooks, generate checksums, SBOMs, a license
-# report and release evidence, and create a DRAFT GitHub release whose body is
-# already the final release notes (scripts/release-notes.mjs, from CHANGELOG.md).
+# report and release evidence, and publish a GitHub release whose body is
+# the final release notes (scripts/release-notes.mjs, from CHANGELOG.md).
 #
-#   push tag anvil-vX.Y.Z             -> full build + draft release
-#   manual from a tag, dry_run=false  -> full build + draft release
+#   push tag anvil-vX.Y.Z             -> full build + published release
+#   manual from a tag, dry_run=false  -> full build + published release
 #   manual with dry_run=true          -> unsigned artifacts + evidence uploaded to the run only
 #
 # Signing runs only for a tagged release: its build jobs run in the protected
@@ -155,11 +155,11 @@ jobs:
   build:
     name: Build · ${{ matrix.target }}
     needs: preflight
-    # A tagged release runs in the protected `release` environment (required
-    # reviewers, anvil-v* deployment rule; the updater key and the Apple
-    # credentials live there). A dry run uses no environment and never sees a
-    # credential. No build job can request an OIDC token (no id-token
-    # permission): only bundle-windows, which compiles nothing, can.
+    # A tagged release runs in the protected `release` environment (anvil-v*
+    # tag deployment policy; the updater key and the Apple credentials live
+    # there). A dry run uses no environment and never sees a credential. No
+    # build job can request an OIDC token (no id-token permission): only
+    # bundle-windows, which compiles nothing, can.
     environment: ${{ needs.preflight.outputs.tag != '' && 'release' || '' }}
     permissions:
       contents: read
@@ -445,8 +445,8 @@ jobs:
           name: compiled-${{ matrix.target }}
           path: compiled/${{ matrix.target }}/
           if-no-files-found: error
-          # bundle-windows waits for a second `release` approval, which GitHub
-          # allows for up to 30 days; the artifact must outlive that wait.
+          # Keep build artifacts across any delayed workflow re-run (GitHub's
+          # re-run window is 30 days).
           retention-days: 35
 
       - name: Upload build
@@ -891,7 +891,7 @@ jobs:
       # entries. The signatures are uploaded as updater-signatures-selftest so
       # publish checks the handoff layout; they never reach dist/ or a release.
       # A tagged run without the owner's updater key has no macOS updater
-      # archive (collect.sh) and signs nothing: its draft offers the release
+      # archive (collect.sh) and signs nothing: its release offers the release
       # page instead of an in-app update.
       - name: Self-test of signing and latest.json with a throwaway key (dry run)
         if: needs.preflight.outputs.tag == ''
@@ -1063,9 +1063,9 @@ jobs:
 
   # The website's tests at a pinned ferrumedge commit (failure-matrix
   # REL-006/007/008), re-run on every release run. It runs beside the build
-  # and never gates the draft release: a failure (or a missing
-  # FERRUMEDGE_READ_TOKEN, which fails the job rather than skipping it) shows
-  # in the run without blocking publishing.
+  # and gates tagged release publishing: a failure (or a missing
+  # FERRUMEDGE_READ_TOKEN, which fails the job rather than skipping it) blocks
+  # the `release` job while still letting dry runs assemble evidence.
   website:
     name: Website evidence
     needs: preflight
@@ -1077,9 +1077,9 @@ jobs:
       FERRUMEDGE_READ_TOKEN: ${{ secrets.FERRUMEDGE_READ_TOKEN }}
 
   release:
-    name: Create draft release
+    name: Publish release
     if: needs.preflight.outputs.tag != ''
-    needs: [preflight, publish]
+    needs: [preflight, publish, website]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -1097,7 +1097,12 @@ jobs:
           name: release-evidence-${{ needs.preflight.outputs.version }}
           path: upload/
       - name: Verify evidence bundle
-        run: (cd upload && sha256sum -c SHA256SUMS)
+        run: |
+          (cd upload && sha256sum -c SHA256SUMS)
+          [ "$(jq -r '.release.tag // empty' upload/release-evidence.json)" = "$TAG" ] || { echo "::error::release-evidence.json tag does not match $TAG"; exit 1; }
+          [ "$(jq -r '.release.publication // empty' upload/release-evidence.json)" = "published" ] || { echo "::error::release-evidence.json publication is not 'published'"; exit 1; }
+          [ "$(jq -r '.source.commit // empty' upload/release-evidence.json)" = "$RELEASE_COMMIT" ] || { echo "::error::release-evidence.json commit does not match $RELEASE_COMMIT"; exit 1; }
+          [ "$(jq -r '.problems | if type == "array" then length else -1 end' upload/release-evidence.json)" -eq 0 ] || { echo "::error::release-evidence.json reports problems"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notes-${{ needs.preflight.outputs.version }}
@@ -1122,28 +1127,72 @@ jobs:
             false) [ "$first" = '> [!WARNING]' ] && [[ "$(sed -n 2p "$notes")" == '> **Unsigned installers.** '* ]] ;;
             *) false ;;
           esac || { echo "::error::the release notes' signing status does not match release-evidence.json"; exit 1; }
-      - name: Create draft release
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$TAG" upload/* --draft --verify-tag --repo "$GITHUB_REPOSITORY" \
-            --title "Ferrum Anvil $VERSION" --notes-file notes/notes.md
-      - name: Draft body is the release notes
+          shopt -s nullglob
+          assets=(upload/*)
+          [ "${#assets[@]}" -gt 0 ] || { echo "::error::no release assets found in upload/"; exit 1; }
+          # Verify remote refs/tags/$TAG (never a branch) still resolves to this run's commit.
+          encoded_ref="$(jq -rn --arg ref "refs/tags/$TAG" '$ref|@uri')"
+          tag_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$encoded_ref" --jq .sha)"
+          [ "$tag_commit" = "$RELEASE_COMMIT" ] || { echo "::error::remote refs/tags/$TAG resolves to $tag_commit, not $RELEASE_COMMIT"; exit 1; }
+          # Inspect existing releases for this tag so reruns stay idempotent and never create duplicates.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq --arg tag "$TAG" '[.[][] | select(.tag_name == $tag) | {id, draft, prerelease}]' \
+            > "$RUNNER_TEMP/existing-releases.json"
+          published_count="$(jq '[.[] | select(.draft == false)] | length' "$RUNNER_TEMP/existing-releases.json")"
+          draft_count="$(jq '[.[] | select(.draft == true)] | length' "$RUNNER_TEMP/existing-releases.json")"
+          prerelease_create=()
+          prerelease_edit=(--prerelease=false)
+          if [[ "$VERSION" == *-* ]]; then
+            prerelease_create=(--prerelease)
+            prerelease_edit=(--prerelease)
+          fi
+          if [ "$published_count" -eq 0 ] && [ "$draft_count" -eq 0 ]; then
+            gh release create "$TAG" "${assets[@]}" --verify-tag --repo "$GITHUB_REPOSITORY" \
+              --title "Ferrum Anvil $VERSION" --notes-file notes/notes.md "${prerelease_create[@]}"
+          elif { [ "$published_count" -eq 1 ] && [ "$draft_count" -eq 0 ]; } || { [ "$published_count" -eq 0 ] && [ "$draft_count" -eq 1 ]; }; then
+            gh release upload "$TAG" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft=false \
+              --title "Ferrum Anvil $VERSION" --notes-file notes/notes.md "${prerelease_edit[@]}"
+          else
+            echo "::error::unexpected release state for $TAG (published=$published_count, draft=$draft_count); remove duplicate releases/drafts before re-running"
+            cat "$RUNNER_TEMP/existing-releases.json"
+            exit 1
+          fi
+      - name: Verify published release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body,isDraft > "$RUNNER_TEMP/release.json"
-          [ "$(jq -r .isDraft "$RUNNER_TEMP/release.json")" = "true" ] || { echo "::error::$TAG is not a draft"; exit 1; }
+          shopt -s nullglob
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body,isDraft,isPrerelease,publishedAt,url,assets > "$RUNNER_TEMP/release.json"
+          [ "$(jq -r .isDraft "$RUNNER_TEMP/release.json")" = "false" ] || { echo "::error::$TAG is still a draft"; exit 1; }
+          [ -n "$(jq -r '.publishedAt // empty' "$RUNNER_TEMP/release.json")" ] || { echo "::error::$TAG has no publishedAt timestamp"; exit 1; }
+          want_prerelease="false"
+          if [[ "$VERSION" == *-* ]]; then want_prerelease="true"; fi
+          [ "$(jq -r .isPrerelease "$RUNNER_TEMP/release.json")" = "$want_prerelease" ] || { echo "::error::$TAG isPrerelease does not match $VERSION"; exit 1; }
           jq -r .body "$RUNNER_TEMP/release.json" > "$RUNNER_TEMP/body.md"
           if grep -inE "$DRAFT_TEXT" "$RUNNER_TEMP/body.md"; then
-            echo "::error::the draft body contains draft-only text"; exit 1
+            echo "::error::the published release body contains draft-only text"; exit 1
           fi
-          grep -qF "Built from \`$RELEASE_COMMIT\`" "$RUNNER_TEMP/body.md" || { echo "::error::the draft body is not the release notes"; exit 1; }
-          # Draft-only reminders go to the run summary, never into the release body.
+          grep -qF "Built from \`$RELEASE_COMMIT\`" "$RUNNER_TEMP/body.md" || { echo "::error::the published release body is not the release notes"; exit 1; }
+          # Confirm every local asset is attached to the published release with matching size and no stale extras remain.
+          local_count=0
+          for f in upload/*; do
+            [ -f "$f" ] || continue
+            local_count=$((local_count + 1))
+            name="$(basename "$f")"
+            size="$(wc -c < "$f" | tr -d ' ')"
+            got="$(jq -r --arg name "$name" '[.assets[] | select(.name == $name) | .size] | if length == 1 then .[0] | tostring else "count:\(length)" end' "$RUNNER_TEMP/release.json")"
+            [ "$got" = "$size" ] || { echo "::error::published asset $name has size '$got', expected $size"; exit 1; }
+          done
+          remote_count="$(jq '.assets | length' "$RUNNER_TEMP/release.json")"
+          [ "$remote_count" -eq "$local_count" ] || { echo "::error::published release has $remote_count assets, expected $local_count"; exit 1; }
+          url="$(jq -r .url "$RUNNER_TEMP/release.json")"
           {
-            echo "Draft release $TAG of Ferrum Anvil $VERSION created from \`$RELEASE_COMMIT\`. It is not published."
-            echo
-            echo "Its body is the final release notes (below). Review the evidence and the owner checklist in docs/release.md before publishing."
+            echo "Published release $TAG of Ferrum Anvil $VERSION from \`$RELEASE_COMMIT\`: $url"
             echo
             cat notes/notes.md
           } >> "$GITHUB_STEP_SUMMARY"
