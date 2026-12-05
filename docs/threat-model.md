@@ -673,13 +673,14 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   the user confirms natively, for that one send, session or sign-in of that
   context: the dialog names the destination first, then the workspace and what
   differs from the saved request (a saved request with no URL, or only the
-  `https://` a new one starts with, has none; a Host header is named only when
-  one, or an API key that writes one, sets the request authority, even to the
-  URL's own, and its value never; when the draft's URL is known, an authority
-  not known before sending, such as one a header whose name changes per send
-  may set, is named as the request authority, not as a Host header, and a
-  saved request whose authority is not known, or that has no URL, is not
-  compared with), then the secret variables in scope, by name (the first
+  `https://` a new one starts with, has none; a Host header line appears only
+  when the Host headers, or API keys that write one, are known to differ (set
+  by these changes, removed by them, or different, even when only in letter
+  case or when one names the URL's own authority), and a Host value is never
+  shown; when the draft's URL is known, an authority not known before sending,
+  such as one a header whose name changes per send may set, is named as the
+  request authority, not as a Host header, and a saved request whose
+  authority is not known is described only as that), then the secret variables in scope, by name (the first
   five, with a count of the rest), since one in scope is enough to ask even
   when the request uses none. The desktop's send, preview and session
   commands take no per-send settings override (the CLI's `run_override` has no

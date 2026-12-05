@@ -13,12 +13,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   secret variable, it claimed the saved destination was one Anvil "cannot
   work out before sending" and that a Host header named another server,
   though no Host header was set. It now says the saved request has no URL
-  (also when it holds only the `https://` placeholder), names a Host header
-  only when one (or an API key that writes one) sets the request authority,
-  even to the URL's own, calls an authority it cannot work out before sending
-  (for a known URL) the request authority rather than a Host header, does not
-  compare with a saved authority it cannot work out, never shows a Host
-  value, and names the secret variables in scope that made it ask (up to
+  (also when it holds only the `https://` placeholder), has a Host header
+  line only when the Host headers (or API keys that write one) are known to
+  differ, saying that they differ rather than that they name another server,
+  calls an authority it cannot work out before sending (for a known URL) the
+  request authority rather than a Host header, does not compare with a saved
+  authority it cannot work out, never shows a Host value, and names the secret variables in scope that made it ask (up to
   five, with a count of the rest) (#652).
 
 ## [1.0.0] - 2026-12-04

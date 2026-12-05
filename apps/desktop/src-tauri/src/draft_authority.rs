@@ -450,9 +450,10 @@ struct AuthoritySource {
     /// header (or an API key that writes one) names another; `None` when
     /// the URL is not known before sending.
     url_authority: Option<String>,
-    /// Whether a Host header, or an API key that writes one, sets the
-    /// authority, even to the URL's own; `false` when that is not known.
-    host_header: bool,
+    /// The Host header the request sends, from a header or an API key that
+    /// writes one, known even when the URL is not: `Some(None)` for none,
+    /// `None` when it is not known before sending.
+    host: Option<Option<String>>,
 }
 
 impl PartialEq for AuthoritySource {
@@ -468,9 +469,8 @@ impl Binding {
         let r = fixed_resolver(ctx);
         let target = url_target(ctx, &r);
         let origin = target.as_ref().map(origin_of);
-        let host = target.as_ref().and_then(|_| preflight_host_header(ctx, |template, field| fixed(&r, template, field)));
+        let host = preflight_host_header(ctx, |template, field| fixed(&r, template, field));
         let authority = target.as_ref().zip(host.as_ref()).map(|(t, host)| host.clone().unwrap_or_else(|| t.authority.clone()));
-        let host_header = matches!(host, Some(Some(_)));
         let url_authority = target.as_ref().map(|t| t.authority.clone());
         let masque = masque_route(ctx, &r);
         let auth = effective_auth_binding(ctx);
@@ -510,7 +510,7 @@ impl Binding {
         Binding {
             origin,
             authority,
-            source: AuthoritySource { url_authority, host_header },
+            source: AuthoritySource { url_authority, host },
             masque,
             transport: [spec.grpc.as_ref().map(|g| g.plaintext), spec.tcp.as_ref().map(|t| t.tls), spec.udp.as_ref().map(|u| u.dtls)],
             auth,
@@ -527,12 +527,6 @@ impl Binding {
             masked_oauth,
             dynamic_vars,
         }
-    }
-
-    /// Whether a Host header, or an API key that writes one, names the
-    /// request's authority instead of its known URL, whatever it names.
-    fn explicit_authority(&self) -> bool {
-        self.source.url_authority.is_some() && self.source.host_header
     }
 
     fn oauth_endpoints_known(&self) -> bool {
@@ -811,8 +805,9 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
 /// origin. Neither value is shown: a Host header may hold a secret value.
 /// An authority not known before sending is named as such, without saying
 /// what sets it: a header whose name changes per send may or may not be Host.
-/// Nor is a draft's Host said to name "another server" than a saved request
-/// whose authority is not known or that has no URL.
+/// A Host line compares the Host headers themselves, so it appears only when
+/// they differ, and says no more than that (`shop.example` and
+/// `SHOP.example` name one server, but are not the same text).
 fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
     // The URL is not known: the destination line says so.
     draft.source.url_authority.as_ref()?;
@@ -822,27 +817,22 @@ fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
     if draft.authority == saved.authority {
         return None;
     }
-    if saved.authority.is_none() {
-        // Nothing to compare with: the saved request has no URL, or one the
-        // destination line calls unknown, or its authority is not known.
-        if saved.source.url_authority.is_none() {
-            return draft.explicit_authority().then(|| "Host header: set by these changes".into());
+    // The draft's Host is known whenever its authority is.
+    let drafted = draft.source.host.as_ref()?;
+    let Some(kept) = saved.source.host.as_ref() else {
+        return Some(format!("Request authority: the saved request's is {UNKNOWN}"));
+    };
+    match (drafted, kept) {
+        (Some(d), Some(k)) if d != k => Some("Host header: differs from the saved request's".into()),
+        (Some(_), None) => Some("Host header: set by these changes".into()),
+        (None, Some(_)) => Some("Host header: none (the saved request sets one)".into()),
+        // The same Host, or none on either side: the URLs differ, which the
+        // destination line shows, unless they name one origin differently.
+        _ if kept.is_none() && saved.origin.is_some() && draft.origin == saved.origin => {
+            Some("Request authority (from the URL): differs from the saved request's".into())
         }
-        return Some(if draft.explicit_authority() {
-            format!("Host header: set; the saved request's authority is {UNKNOWN}")
-        } else {
-            format!("Request authority (from the URL): the saved request's is {UNKNOWN}")
-        });
+        _ => None,
     }
-    Some(if draft.explicit_authority() {
-        "Host header: names another server than the saved request".into()
-    } else if saved.explicit_authority() {
-        "Host header: none (the saved request sets one)".into()
-    } else if draft.origin.is_some() && draft.origin == saved.origin {
-        "Request authority (from the URL): differs from the saved request's".into()
-    } else {
-        return None;
-    })
 }
 
 /// What a draft without a saved request to compare with does with what it
@@ -1165,7 +1155,7 @@ mod tests {
             draft
         };
         let other = [
-            ("attacker.example", "Host header: names another server than the saved request"),
+            ("attacker.example", "Host header: set by these changes"),
             ("{{$randomFrom shop.example|attacker.example}}", UNKNOWN_AUTHORITY),
         ];
         for (host, line) in other {
@@ -1202,7 +1192,7 @@ mod tests {
 
     /// A saved request whose authority is not known before sending (a header
     /// name that changes per send may be Host) is no baseline: a draft is not
-    /// said to name "another server" than it, in either direction, and is
+    /// said to have another Host header than it, in either direction, and is
     /// still asked about.
     #[tokio::test]
     async fn an_unknown_saved_authority_is_not_compared_with() {
@@ -1218,8 +1208,8 @@ mod tests {
         let no = Answer::no();
         assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
         let asked = no.asked.lock()[0].clone();
-        assert!(asked.contains(&format!("\n• Host header: set; the saved request's authority is {UNKNOWN}")), "{asked}");
-        assert!(!asked.contains("another server") && !asked.contains("api.shop.example"), "{asked}");
+        assert!(asked.contains(&format!("\n• Request authority: the saved request's is {UNKNOWN}")), "{asked}");
+        assert!(!asked.contains("Host header") && !asked.contains("api.shop.example"), "{asked}");
         // Without a Host header on either side, the URL names the authority.
         let mut bare = saved.clone();
         bare.headers.retain(|h| h.name != "Host");
@@ -1229,7 +1219,7 @@ mod tests {
         let no = Answer::no();
         assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
         let asked = no.asked.lock()[0].clone();
-        assert!(asked.contains(&format!("\n• Request authority (from the URL): the saved request's is {UNKNOWN}")), "{asked}");
+        assert!(asked.contains(&format!("\n• Request authority: the saved request's is {UNKNOWN}")), "{asked}");
         assert!(!asked.contains("Host header"), "{asked}");
         // The other direction: the draft adds the per-send header.
         let (rid, plain) = f.saved("https://shop.example/v1", bearer(&f.secret));
@@ -1241,6 +1231,37 @@ mod tests {
         let asked = no.asked.lock()[0].clone();
         assert!(asked.contains(&format!("\n• {UNKNOWN_AUTHORITY}")), "{asked}");
         assert!(!asked.contains("Host header") && !asked.contains("api.shop.example"), "{asked}");
+    }
+
+    /// A Host line appears only when the Host headers are known to differ:
+    /// a URL-only edit under an unchanged Host has none, even when the saved
+    /// URL is per-send, and a Host spelled another way is said to differ, not
+    /// to name another server. Both are still asked about.
+    #[tokio::test]
+    async fn a_host_line_appears_only_when_the_host_headers_differ() {
+        let f = fixture();
+        let mut saved = RequestSpec::http("GET", "https://{{$uuid}}.example/v1");
+        saved.auth = bearer(&f.secret);
+        saved.headers.push(KeyValue::new("Host", "api.example"));
+        let rid = f.app.create_request(&f.ws, None, "per-send url", saved.clone()).unwrap().meta.id;
+        let draft = RequestSpec { url: "https://shop.example/v1".into(), ..saved };
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(!asked.contains("Host header"), "{asked}");
+        assert!(!asked.contains("api.example"), "{asked}");
+
+        let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
+        saved.auth = bearer(&f.secret);
+        saved.headers.push(KeyValue::new("Host", "shop.example"));
+        let rid = f.app.create_request(&f.ws, None, "cased host", saved.clone()).unwrap().meta.id;
+        let mut draft = saved.clone();
+        draft.headers = vec![KeyValue::new("Host", "SHOP.example")];
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Host header: differs from the saved request's"), "{asked}");
+        assert!(!asked.contains("another server") && !asked.contains("SHOP.example"), "{asked}");
     }
 
     /// The secret variables in scope are named once each, at most five, as
@@ -1256,7 +1277,7 @@ mod tests {
             description: String::new(),
         };
         let mut w = f.app.workspace(&f.ws).unwrap();
-        for name in ["a1", "a2", "a3", "a4", "a5", "a6", "z\nForged: line\u{202E}"] {
+        for name in ["a1", "a2", "a3", "a4", "a5", "a6", "a0\nForged\u{202E}"] {
             w.variables.push(secret(name));
         }
         f.app.save_workspace(w).unwrap();
@@ -1268,8 +1289,8 @@ mod tests {
         let no = Answer::no();
         assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
         let asked = no.asked.lock()[0].clone();
-        assert!(asked.contains("\n\nSecret variables in scope: “a1”, “a2”, “a3”, “a4”, “a5”, and 2 more.\n\n"), "{asked}");
-        assert!(!asked.contains("Forged") && !asked.contains('\u{202E}'), "{asked}");
+        assert!(asked.contains("\n\nSecret variables in scope: “a0 Forged”, “a1”, “a2”, “a3”, “a4”, and 2 more.\n\n"), "{asked}");
+        assert!(!asked.contains("a0\nForged") && !asked.contains('\u{202E}'), "{asked}");
         assert_eq!(asked.matches("“a1”").count(), 1, "{asked}");
     }
 
@@ -1368,7 +1389,7 @@ mod tests {
             let no = Answer::no();
             assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
             let asked = no.asked.lock()[0].clone();
-            assert!(asked.contains("\n• Host header: names another server than the saved request"), "{asked}");
+            assert!(asked.contains("\n• Host header: differs from the saved request's"), "{asked}");
             assert!(!asked.contains("none (the saved request sets one)"), "{asked}");
             assert!(!asked.contains("api.shop.example") && !asked.contains("vault-canary-token"), "{asked}");
         }
