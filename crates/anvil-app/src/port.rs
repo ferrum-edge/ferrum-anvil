@@ -313,9 +313,15 @@ impl App {
         let workspaces = workspace_names(&graph.workspaces, &existing.workspaces, policy, &skip);
         let named: Vec<Workspace> =
             graph.workspaces.iter().zip(&workspaces).map(|(w, name)| Workspace { name: name.clone(), ..w.clone() }).collect();
-        warnings.extend(crate::device_identity::sealed_note(&named));
-        warnings.extend(shadowed_names(&named, &existing.workspaces, policy, &skip));
-        warnings.extend(uncreatable_workspaces(&named, &existing.workspaces, &skip).map(|e| format!("{e}; the import will be refused")));
+        // An import that will be refused changes no selector and seals no
+        // workspace: it says only why it is refused.
+        match uncreatable_workspaces(&named, &existing.workspaces, &skip) {
+            Some(e) => warnings.push(format!("{e}; the import will be refused")),
+            None => {
+                warnings.extend(crate::device_identity::sealed_note(&named));
+                warnings.extend(shadowed_names(&named, &existing.workspaces, policy, &skip));
+            }
+        }
         if policy == ConflictPolicy::Duplicate {
             let mut hashes: HashSet<String> = local_rulesets.iter().map(|r| hex::encode(Sha256::digest(r.text.as_bytes()))).collect();
             let before = graph.rulesets.len();
@@ -861,25 +867,36 @@ fn workspace_names(
     let mut names = crate::workspace::ImportedNames::new(
         existing.iter().filter(|(id, _)| !overwritten.contains(*id)).map(|(_, n)| n.as_str()).chain(ids.iter().map(String::as_str)),
     );
+    // A name that spells the workspace's own kept id selects that workspace
+    // whichever way a lookup goes, so it keeps it unless a workspace that
+    // stays has that name too. (No other row can take it: the id is taken.)
+    let own_id_name = |w: &Workspace| {
+        policy != ConflictPolicy::Duplicate
+            && anvil_domain::workspace::names_match(&w.name, &w.meta.id.to_string())
+            && !existing
+                .iter()
+                .any(|(id, n)| *id != w.meta.id && !overwritten.contains(id) && anvil_domain::workspace::names_match(n, &w.name))
+    };
     // A workspace keeps its current name first: one Merge skips keeps its
     // stored name, and one Replace overwrites with the name it already has
     // here claims it before any other row. Then every other row whose own
     // name is free reserves it, so a suffix never takes it; the rest get the
     // first free imported form. A workspace's name thus never moves to
     // another id, unless the bundle renames that workspace.
-    let mut out: Vec<Option<String>> = incoming
-        .iter()
-        .map(|w| match existing.get(&w.meta.id) {
-            Some(stored) if skip(&w.meta.id) => Some(stored.clone()),
-            Some(stored) if overwritten.contains(&w.meta.id) && anvil_domain::workspace::names_match(stored, &w.name) => {
-                names.reserve(&w.name)
-            }
-            _ => None,
-        })
-        .collect();
+    let mut out: Vec<Option<String>> =
+        incoming
+            .iter()
+            .map(|w| match existing.get(&w.meta.id) {
+                Some(stored) if skip(&w.meta.id) => Some(stored.clone()),
+                Some(stored) if overwritten.contains(&w.meta.id) && anvil_domain::workspace::names_match(stored, &w.name) => {
+                    if own_id_name(w) { Some(w.name.clone()) } else { names.reserve(&w.name) }
+                }
+                _ => None,
+            })
+            .collect();
     for (slot, w) in out.iter_mut().zip(incoming) {
         if slot.is_none() && !skip(&w.meta.id) {
-            *slot = names.reserve(&w.name);
+            *slot = if own_id_name(w) { Some(w.name.clone()) } else { names.reserve(&w.name) };
         }
     }
     for (slot, w) in out.iter_mut().zip(incoming) {

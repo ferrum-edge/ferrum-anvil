@@ -379,6 +379,87 @@ fn merge_refuses_a_workspace_whose_id_another_stored_object_has() {
     assert!(app.requests(&host).unwrap().is_empty());
 }
 
+/// A Merge refused because of one workspace announces no selector change
+/// for another: with two incoming workspaces, one whose id a stored folder
+/// has and one whose free id a stored workspace has as its name, the preview
+/// gives only the refusal, the import changes nothing, and the name still
+/// selects the stored workspace.
+#[test]
+fn a_refused_merge_announces_no_selector_change_for_another_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    let host = app.create_workspace("Host").unwrap().meta.id;
+    let folder = app.create_folder(&host, None, "Docs").unwrap().meta.id;
+
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let incoming = src.create_workspace("Incoming").unwrap().meta.id;
+    let second = src.create_workspace("Second").unwrap().meta.id;
+    src.create_request(&incoming, None, "List", RequestSpec::http("GET", "https://api.example.test/")).unwrap();
+    let local = app.create_workspace(&second.to_string().to_uppercase()).unwrap().meta.id;
+    let mut g = src.graph(None, false, false).unwrap();
+    for w in &mut g.workspaces {
+        if w.meta.id == incoming {
+            w.meta.id = folder;
+        }
+    }
+    for r in &mut g.requests {
+        if r.workspace_id == incoming {
+            r.workspace_id = folder;
+        }
+    }
+    let opts = anvil_portability::ExportOptions {
+        kind: anvil_portability::BundleKind::Workspace,
+        mode: ExportMode::ShareSafely,
+        passphrase: None,
+        include_history: false,
+        kdf: KdfParams::testing(),
+        app_version: "test",
+    };
+    let (bundle, _) = anvil_portability::bundle::write_redacting(&g, &opts, &[]).unwrap();
+
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Merge).unwrap();
+    let refusal = format!("Merge cannot add the bundle's workspace 'Incoming' ({folder})");
+    assert!(
+        preview.warnings.iter().any(|w| w.starts_with(&refusal) && w.ends_with("the import will be refused")),
+        "{:?}",
+        preview.warnings
+    );
+    assert!(!preview.warnings.iter().any(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE)), "{:?}", preview.warnings);
+    let error = app.import_approved(&bundle, None, ConflictPolicy::Merge, &ImportApproval::default()).unwrap_err();
+    assert!(matches!(&error, AppError::Invalid(m) if m.starts_with(&refusal)), "{error}");
+    assert_eq!(app.find_workspace(&second.to_string()).unwrap().meta.id, local, "the name still selects the stored one");
+    assert_eq!(app.workspaces().unwrap().len(), 2);
+}
+
+/// A workspace named with its own id (in another spelling) keeps that name
+/// through a Replace from its own export: the name selects that workspace
+/// either way, and no other workspace has it.
+#[test]
+fn replace_keeps_a_name_that_spells_the_workspaces_own_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    let id = app.create_workspace("Temp").unwrap().meta.id;
+    let upper = id.to_string().to_uppercase();
+    let mut w = app.workspace(&id).unwrap();
+    w.name = upper.clone();
+    app.save_workspace(w).unwrap();
+    let (bundle, _) = app.export_with_standards(Some(&id), ExportMode::ShareSafely, None, false, false).unwrap();
+    let approval = ImportApproval::for_file(&bundle, vec![id]);
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Replace).unwrap();
+    assert_eq!(preview.workspaces, std::slice::from_ref(&upper));
+    let done = app.import_approved(&bundle, None, ConflictPolicy::Replace, &approval).unwrap();
+    assert_eq!(done.workspaces, std::slice::from_ref(&upper));
+    assert_eq!(app.find_workspace(&upper).unwrap().meta.id, id);
+    // Another workspace's id is still taken: a newcomer named so is renamed.
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    src.create_workspace(&upper).unwrap();
+    let (other, _) = src.export_with_standards(None, ExportMode::ShareSafely, None, false, false).unwrap();
+    let preview = app.import_preview(&other, None, ConflictPolicy::Merge).unwrap();
+    assert_eq!(preview.workspaces, [format!("{upper} (imported)")]);
+}
+
 /// The desktop recognizes the note by its opening words.
 #[test]
 fn the_desktop_knows_the_shadowed_name_note() {
