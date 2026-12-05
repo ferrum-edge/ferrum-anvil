@@ -6,6 +6,17 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The desktop's "Use workspace credentials?" dialog describes the request
+  as it is:** For a new request (saved with no URL) in a workspace with a
+  secret variable, it claimed the saved destination was one Anvil "cannot
+  work out before sending" and that a Host header named another server,
+  though no Host header was set. It now says the saved request has no URL,
+  names a Host header only when one (or an API key that writes one) sets the
+  request authority, never shows its value, and names the secret variables
+  in scope that made it ask (#652).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Anvil (`anvil-v1.0.0`), the local-first desktop

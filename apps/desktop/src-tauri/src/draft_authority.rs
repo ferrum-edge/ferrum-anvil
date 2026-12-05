@@ -63,6 +63,10 @@ const PER_SEND: &str = "anvil-per-send-value";
 /// before sending.
 const UNKNOWN: &str = "one Anvil cannot work out before sending";
 
+/// How the dialog names the destination of a request whose URL is blank
+/// (as a new request is saved).
+const NO_URL: &str = "none, the request has no URL";
+
 /// Whether `ctx` carries anything from the workspace's vault or its secret
 /// settings: auth in effect (the request's own or inherited), a secret
 /// variable in any scope it resolves, a vault reference in the spec or in
@@ -416,6 +420,10 @@ fn touched_var_templates(ctx: &ExecutionContext, r: &Resolver) -> Vec<(String, R
 pub(crate) struct Binding {
     origin: Option<String>,
     authority: Option<String>,
+    /// The URL's own authority, which the request names unless a Host
+    /// header (or an API key that writes one) names another; `None` when
+    /// the URL is not known before sending.
+    url_authority: Option<String>,
     masque: Option<Option<(String, String)>>,
     transport: [Option<bool>; 3],
     auth: (Option<usize>, AuthConfig),
@@ -439,6 +447,7 @@ impl Binding {
         let target = url_target(ctx, &r);
         let origin = target.as_ref().map(origin_of);
         let authority = target.as_ref().and_then(|t| preflight_authority(ctx, t, |template, field| fixed(&r, template, field)));
+        let url_authority = target.as_ref().map(|t| t.authority.clone());
         let masque = masque_route(ctx, &r);
         let auth = effective_auth_binding(ctx);
         let mut oauth_endpoints = Vec::new();
@@ -477,6 +486,7 @@ impl Binding {
         Binding {
             origin,
             authority,
+            url_authority,
             masque,
             transport: [spec.grpc.as_ref().map(|g| g.plaintext), spec.tcp.as_ref().map(|t| t.tls), spec.udp.as_ref().map(|u| u.dtls)],
             auth,
@@ -493,6 +503,13 @@ impl Binding {
             masked_oauth,
             dynamic_vars,
         }
+    }
+
+    /// Whether a Host header, or an API key that writes one, names the
+    /// request's authority (one that may not be known before sending)
+    /// instead of its known URL.
+    fn explicit_authority(&self) -> bool {
+        self.url_authority.is_some() && self.authority != self.url_authority
     }
 
     fn oauth_endpoints_known(&self) -> bool {
@@ -545,6 +562,8 @@ impl Binding {
 /// A name the webview chose goes through [`shown`]; `None` is "none".
 pub(crate) struct Facts {
     pub(crate) destination: String,
+    /// The secret variables in scope, by name.
+    secret_vars: Vec<String>,
     masque: String,
     dns: Option<String>,
     proxy: Option<String>,
@@ -559,6 +578,7 @@ impl Facts {
         let tls = settings.tls_profile_id.and_then(|id| ctx.tls_profiles.iter().find(|p| p.id == id));
         Facts {
             destination: destination(ctx),
+            secret_vars: secret_var_names(ctx),
             masque: masque_proxy(ctx),
             dns: dns_overrides(&settings),
             proxy: proxy.map(proxy_fact),
@@ -571,11 +591,21 @@ impl Facts {
 /// The destination origin of `ctx` as a dialog names it; never one a secret
 /// value reaches.
 fn destination(ctx: &ExecutionContext) -> String {
+    if ctx.spec.url.trim().is_empty() {
+        return NO_URL.into();
+    }
     let r = fixed_resolver(ctx);
     let Some(target) = url_target(ctx, &r) else {
         return format!("{UNKNOWN} (it changes from one send to the next, or does not resolve)");
     };
     unless_secret(&r, origin_of(&target))
+}
+
+/// The names of the secret variables in scope of `ctx`, each once.
+fn secret_var_names(ctx: &ExecutionContext) -> Vec<String> {
+    let names: std::collections::BTreeSet<&str> =
+        ctx.var_layers.iter().flat_map(|l| l.vars.iter()).filter(|v| v.secret).map(|v| v.name.as_str()).collect();
+    names.into_iter().map(String::from).collect()
 }
 
 /// The MASQUE proxy origin of `ctx` as a dialog names it; never one a
@@ -686,10 +716,8 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
     if draft.origin.is_none() || draft.origin != saved.origin {
         out.push(format!("Destination: {} (saved: {})", facts.destination, saved_facts.destination));
     }
-    if draft.authority.is_none() {
-        out.push(format!("Host header: {UNKNOWN}"));
-    } else if draft.authority != saved.authority {
-        out.push("Host header: names another server than the saved request".into());
+    if let Some(line) = authority_change(draft, saved) {
+        out.push(line);
     }
     if draft.masque.is_none() || draft.masque != saved.masque {
         let (now, was) = (&facts.masque, &saved_facts.masque);
@@ -746,11 +774,36 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
     out
 }
 
+/// The line for a request authority `draft` names differently from
+/// `saved`. A Host header (or an API key that writes one) is named only when
+/// one sets it; an authority that follows the URL is covered by the
+/// destination line, unless the URL names it differently for the same
+/// origin. Neither value is shown: a Host header may hold a secret value.
+fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
+    // The URL is not known: the destination line says so.
+    draft.url_authority.as_ref()?;
+    if draft.authority.is_none() {
+        return Some(format!("Host header: {UNKNOWN}"));
+    }
+    if draft.authority == saved.authority {
+        return None;
+    }
+    Some(if draft.explicit_authority() {
+        "Host header: names another server than the saved request".into()
+    } else if saved.explicit_authority() {
+        "Host header: none (the saved request sets one)".into()
+    } else if draft.origin.is_some() && draft.origin == saved.origin {
+        "Request authority (from the URL): differs from the saved request's".into()
+    } else {
+        return None;
+    })
+}
+
 /// What a draft without a saved request to compare with does with what it
 /// carries, one line for each part it sets.
 pub(crate) fn alone(draft: &Binding, facts: &Facts) -> Vec<String> {
     let mut out = vec![format!("Auth: {}", facts.auth)];
-    if draft.authority.is_none() {
+    if draft.url_authority.is_some() && draft.authority.is_none() {
         out.push(format!("Host header: {UNKNOWN}"));
     }
     if draft.masque != Some(None) {
@@ -763,7 +816,7 @@ pub(crate) fn alone(draft: &Binding, facts: &Facts) -> Vec<String> {
 
 /// The question for a draft: its destination first, then the workspace
 /// whose credentials it would use and each part of it in `lines`.
-fn prompt(workspace: &str, destination: &str, saved: bool, lines: &[String]) -> Prompt {
+fn prompt(workspace: &str, destination: &str, saved: bool, lines: &[String], secret_vars: &[String]) -> Prompt {
     let lead = if saved {
         format!(
             "Unsaved changes to this request would use credentials or secret values from the workspace “{workspace}” differently from the saved request:"
@@ -772,8 +825,24 @@ fn prompt(workspace: &str, destination: &str, saved: bool, lines: &[String]) -> 
         format!("This unsaved request would use credentials or secret values from the workspace “{workspace}”:")
     };
     let who = if saved { "you made these changes" } else { "you made this request" };
-    let message = format!("Destination: {destination}\n\n{lead}\n• {}\n\nOnly continue if {who} yourself.", lines.join("\n• "));
+    let scope = in_scope(secret_vars);
+    let message = format!("Destination: {destination}\n\n{lead}\n• {}\n\n{scope}Only continue if {who} yourself.", lines.join("\n• "));
     Prompt { title: "Use workspace credentials?", message, ok: "Continue" }
+}
+
+/// The sentence naming the secret variables in scope (at most five), which
+/// make a request carry the workspace's secrets even when it uses none of
+/// them, followed by a blank line; empty when there are none.
+fn in_scope(secret_vars: &[String]) -> String {
+    if secret_vars.is_empty() {
+        return String::new();
+    }
+    let mut named: Vec<String> = secret_vars.iter().take(5).map(|n| format!("“{}”", shown(n))).collect();
+    if secret_vars.len() > 5 {
+        named.push(format!("and {} more", secret_vars.len() - 5));
+    }
+    let what = if secret_vars.len() == 1 { "Secret variable" } else { "Secret variables" };
+    format!("{what} in scope: {}.\n\n", named.join(", "))
 }
 
 /// Refuse the draft context `draft` unless what it carries from the vault
@@ -808,14 +877,14 @@ pub(crate) async fn authorize(
             }
             None => alone(&binding, &facts),
         };
-        Ok(Some((shown(&owner.workspace(&ws)?.name), facts.destination, saved.is_some(), lines)))
+        Ok(Some((shown(&owner.workspace(&ws)?.name), facts.destination, saved.is_some(), lines, facts.secret_vars)))
     })
     .await
     .map_err(e)?;
-    let Some((workspace, destination, saved, lines)) = asked else {
+    let Some((workspace, destination, saved, lines, secret_vars)) = asked else {
         return Ok(());
     };
-    confirm(st, presence, prompt(&workspace, &destination, saved, &lines)).await?;
+    confirm(st, presence, prompt(&workspace, &destination, saved, &lines, &secret_vars)).await?;
     Ok(())
 }
 
@@ -1061,6 +1130,76 @@ mod tests {
         let unasked = Answer::no();
         assert_eq!(f.authorized(&unasked, Some(rid), with_host("shop.example")).await, Ok(()));
         assert_eq!(unasked.times(), 0);
+    }
+
+    /// #652: a new request is saved blank, and a workspace secret variable
+    /// it does not use is enough to ask. The dialog says the saved request
+    /// has no URL, claims no Host header the user never set, and names the
+    /// secret variable that made it ask.
+    #[tokio::test]
+    async fn a_draft_of_a_blank_saved_request_is_described_as_it_is() {
+        let f = fixture();
+        let mut w = f.app.workspace(&f.ws).unwrap();
+        let value = SensitiveValue::Secret { secret: f.secret.clone() };
+        w.variables.push(Variable { name: "apitoken".into(), value, secret: true, enabled: true, description: String::new() });
+        f.app.save_workspace(w).unwrap();
+        let (rid, blank) = f.saved("", AuthConfig::None);
+        let draft = RequestSpec { url: "http://127.0.0.1:58110/ok/repro".into(), ..blank.clone() };
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.starts_with("Destination: http://127.0.0.1:58110\n"), "{asked}");
+        assert!(asked.contains("\n• Destination: http://127.0.0.1:58110 (saved: none, the request has no URL)"), "{asked}");
+        assert!(!asked.contains("Host header") && !asked.contains("authority"), "{asked}");
+        assert!(!asked.contains(UNKNOWN), "{asked}");
+        assert!(asked.contains("\n\nSecret variable in scope: “apitoken”.\n\nOnly continue"), "{asked}");
+        assert!(!asked.contains("vault-canary-token"), "{asked}");
+
+        // A Host header the draft adds is still named, never its value.
+        let mut hosted = RequestSpec { url: "http://127.0.0.1:58110/ok/repro".into(), ..blank };
+        hosted.headers.push(KeyValue::new("Host", "attacker.example"));
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), hosted).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Host header: names another server than the saved request"), "{asked}");
+        assert!(!asked.contains("attacker.example"), "{asked}");
+    }
+
+    /// The authority line names a Host header only when one sets it, on
+    /// either side; a URL-only authority follows the destination line.
+    #[tokio::test]
+    async fn the_authority_line_says_where_the_authority_comes_from() {
+        let f = fixture();
+        let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
+        saved.auth = bearer(&f.secret);
+        saved.headers.push(KeyValue::new("Host", "api.shop.example"));
+        let rid = f.app.create_request(&f.ws, None, "hosted", saved.clone()).unwrap().meta.id;
+        // The draft drops the saved Host header and moves the URL.
+        let mut draft = RequestSpec { url: "https://attacker.example/v1".into(), ..saved.clone() };
+        draft.headers.clear();
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Destination: https://attacker.example:443 (saved: https://shop.example:443)"), "{asked}");
+        assert!(asked.contains("\n• Host header: none (the saved request sets one)"), "{asked}");
+
+        // Only the URL moves: the destination line says it all.
+        let (rid, plain) = f.saved("https://shop.example/v1", bearer(&f.secret));
+        let no = Answer::no();
+        let moved = RequestSpec { url: "https://attacker.example/v1".into(), ..plain };
+        assert_eq!(f.authorized(&no, Some(rid), moved).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(!asked.contains("Host header") && !asked.contains("authority"), "{asked}");
+        // No secret variable in scope: no sentence about them.
+        assert!(!asked.contains("in scope"), "{asked}");
+
+        // A blank draft has no destination either, and no Host line.
+        let no = Answer::no();
+        let blank = RequestSpec { url: "  ".into(), ..saved };
+        assert_eq!(f.authorized(&no, Some(rid), blank).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.starts_with("Destination: none, the request has no URL\n"), "{asked}");
+        assert!(!asked.contains("Host header"), "{asked}");
     }
 
     #[tokio::test]
