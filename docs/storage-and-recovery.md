@@ -404,8 +404,9 @@ ignored, as names are looked up) is stored as `Name (imported)`, or
 `Name (imported 2)`, `Name (imported 3)` and so on when that is taken too, so
 every import stays reachable by name. A name equal to another workspace's id
 is taken too, since a lookup tries ids first; a name that spells the
-workspace's own id (kept by Merge or Replace) is kept unless a workspace that
-stays has that name, since it selects that workspace either way. Names are given in this order,
+workspace's own id (kept by Merge or Replace) is kept unless another
+workspace keeps that name (it stays, or Replace overwrites it under that
+name), since it selects that workspace either way. Names are given in this order,
 among the bundle's workspaces, after the names of the workspaces the import
 leaves as they are: a stored workspace that Merge keeps keeps its stored
 name, and one that Replace overwrites under the name it already has here
@@ -419,9 +420,11 @@ workspace's name to another workspace, unless the bundle renames that
 workspace (Replace then takes the incoming name, renamed the same way if
 another workspace has it). A full-backup restore keeps the names as they
 are. `anvil import --dry-run` lists the names the import
-will use (`workspaces` in its JSON). An import that will be refused (a Merge
-that cannot add a workspace, below) says only why: no selector change or
-sealed workspace is announced for it. A Merge or Replace import that adds a
+will use (`workspaces` in its JSON). An import the preview can tell will be
+refused (a Merge that cannot add a workspace, below, a Replace that would
+overwrite an object or secret of another workspace, or API standards past the
+profile's limits) says only why: no selector change or sealed workspace is
+announced for it. A Merge or Replace import that adds a
 workspace (one it writes, not one Merge skips) whose id another workspace
 here has as its name (case ignored)
 warns in the dry run and the import, quoting that id: from then on the id,

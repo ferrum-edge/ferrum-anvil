@@ -467,3 +467,95 @@ fn the_desktop_knows_the_shadowed_name_note() {
     let line = format!("const SHADOWED_NAME_NOTE = \"{}\";", anvil_app::port::SHADOWED_NAME_NOTE);
     assert!(dialogs.contains(&line), "{line}");
 }
+
+/// A Replace the preview can already tell will be refused (it would
+/// overwrite an object of another workspace) announces no selector change
+/// and seals nothing: the import changes nothing, and the name still selects
+/// the stored workspace.
+#[test]
+fn a_refused_replace_announces_no_selector_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    let host = app.create_workspace("Host").unwrap().meta.id;
+    let stored = app.create_request(&host, None, "Stored", RequestSpec::http("GET", "https://api.example.test/")).unwrap().meta.id;
+
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let incoming = src.create_workspace("Incoming").unwrap().meta.id;
+    src.create_request(&incoming, None, "List", RequestSpec::http("GET", "https://api.example.test/")).unwrap();
+    let local = app.create_workspace(&incoming.to_string().to_uppercase()).unwrap().meta.id;
+    let mut g = src.graph(None, false, false).unwrap();
+    // The bundle's request claims the id of a request of `Host`.
+    g.requests[0].meta.id = stored;
+    let opts = anvil_portability::ExportOptions {
+        kind: anvil_portability::BundleKind::Workspace,
+        mode: ExportMode::ShareSafely,
+        passphrase: None,
+        include_history: false,
+        kdf: KdfParams::testing(),
+        app_version: "test",
+    };
+    let (bundle, _) = anvil_portability::bundle::write_redacting(&g, &opts, &[]).unwrap();
+    // Merge leaves the stored request where it is and adds the workspace:
+    // the selector change is announced.
+    let merge = app.import_preview(&bundle, None, ConflictPolicy::Merge).unwrap();
+    assert!(merge.warnings.iter().any(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE)), "{:?}", merge.warnings);
+
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Replace).unwrap();
+    assert_eq!(preview.plan.foreign_objects.len(), 1, "{:?}", preview.plan);
+    assert!(!preview.warnings.iter().any(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE)), "{:?}", preview.warnings);
+    let error = app.import_approved(&bundle, None, ConflictPolicy::Replace, &ImportApproval::for_file(&bundle, vec![])).unwrap_err();
+    assert!(
+        matches!(&error, AppError::Invalid(m) if m.starts_with("Replace cannot overwrite objects that belong to another workspace")),
+        "{error}"
+    );
+    assert_eq!(app.find_workspace(&incoming.to_string()).unwrap().meta.id, local, "the name still selects the stored one");
+    assert_eq!(app.workspaces().unwrap().len(), 2);
+}
+
+/// Replace never gives the name of a stored workspace it overwrites under
+/// that same name to a new workspace whose own id the name spells (in
+/// another case): the stored workspace's name does not move to it, and the
+/// name never comes to select the new one.
+#[test]
+fn replace_never_gives_an_unchanged_stored_name_to_a_new_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    let stored = app.create_workspace("Temp").unwrap().meta.id;
+
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let new = src.create_workspace("New").unwrap().meta.id;
+    let upper = new.to_string().to_uppercase();
+    let mut w = app.workspace(&stored).unwrap();
+    w.name = upper.clone();
+    app.save_workspace(w).unwrap();
+    assert_eq!(app.find_workspace(&upper).unwrap().meta.id, stored);
+    // A bundle with the stored workspace, unchanged, and the new one, both
+    // named so.
+    let mut g = src.graph(None, false, false).unwrap();
+    g.workspaces.push(app.workspace(&stored).unwrap());
+    for w in &mut g.workspaces {
+        w.name = upper.clone();
+    }
+    let opts = anvil_portability::ExportOptions {
+        kind: anvil_portability::BundleKind::Workspace,
+        mode: ExportMode::ShareSafely,
+        passphrase: None,
+        include_history: false,
+        kdf: KdfParams::testing(),
+        app_version: "test",
+    };
+    let (bundle, _) = anvil_portability::bundle::write_redacting(&g, &opts, &[]).unwrap();
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Replace).unwrap();
+    let new_at = g.workspaces.iter().position(|w| w.meta.id == new).unwrap();
+    assert_ne!(preview.workspaces[new_at], upper, "{:?}", preview.workspaces);
+    let done = app.import_approved(&bundle, None, ConflictPolicy::Replace, &ImportApproval::for_file(&bundle, vec![stored])).unwrap();
+    assert_eq!(done.workspaces, preview.workspaces);
+    assert_ne!(app.workspace(&new).unwrap().name.to_lowercase(), upper.to_lowercase());
+    // The uppercase spelling never selects the new workspace.
+    match app.find_workspace(&upper) {
+        Ok(w) => assert_eq!(w.meta.id, stored),
+        Err(e) => assert!(matches!(e, AppError::NotFound(_)), "{e}"),
+    }
+}

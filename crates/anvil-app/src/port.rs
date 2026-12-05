@@ -314,13 +314,12 @@ impl App {
         let named: Vec<Workspace> =
             graph.workspaces.iter().zip(&workspaces).map(|(w, name)| Workspace { name: name.clone(), ..w.clone() }).collect();
         // An import that will be refused changes no selector and seals no
-        // workspace: it says only why it is refused.
-        match uncreatable_workspaces(&named, &existing.workspaces, &skip) {
-            Some(e) => warnings.push(format!("{e}; the import will be refused")),
-            None => {
-                warnings.extend(crate::device_identity::sealed_note(&named));
-                warnings.extend(shadowed_names(&named, &existing.workspaces, policy, &skip));
-            }
+        // workspace: it says only why it is refused (these notes are added
+        // below, once every refusal the preview can tell is known).
+        let mut refused = false;
+        if let Some(e) = uncreatable_workspaces(&named, &existing.workspaces, &skip) {
+            warnings.push(format!("{e}; the import will be refused"));
+            refused = true;
         }
         if policy == ConflictPolicy::Duplicate {
             let mut hashes: HashSet<String> = local_rulesets.iter().map(|r| hex::encode(Sha256::digest(r.text.as_bytes()))).collect();
@@ -343,6 +342,7 @@ impl App {
             &local_rulesets,
         ) {
             warnings.push(format!("Imported API standards exceed profile limits: {e}; the import will be refused"));
+            refused = true;
         }
         if let Err(e) = crate::standards::layered_for_port(&combined, include_recommended) {
             warnings.push(format!("Imported API standards would not load: {e}"));
@@ -359,6 +359,13 @@ impl App {
             }
         }
         let plan = plan::plan(&graph, &existing, policy);
+        // Replace refuses to overwrite an object or secret of another
+        // workspace (the plan lists them, and the preview shows them).
+        refused |= policy == ConflictPolicy::Replace && !(plan.foreign_objects.is_empty() && plan.foreign_secrets.is_empty());
+        if !refused {
+            warnings.extend(crate::device_identity::sealed_note(&named));
+            warnings.extend(shadowed_names(&named, &existing.workspaces, policy, &skip));
+        }
         Ok(ImportReport {
             plan,
             warnings,
@@ -867,15 +874,21 @@ fn workspace_names(
     let mut names = crate::workspace::ImportedNames::new(
         existing.iter().filter(|(id, _)| !overwritten.contains(*id)).map(|(_, n)| n.as_str()).chain(ids.iter().map(String::as_str)),
     );
+    // Whether the stored workspace `id` named `name` has that name after the
+    // import as far as the bundle goes: it stays, or Replace overwrites it
+    // under that name.
+    let keeps_name = |id: &Id, name: &str| {
+        !overwritten.contains(id) || incoming.iter().any(|w| w.meta.id == *id && anvil_domain::workspace::names_match(&w.name, name))
+    };
     // A name that spells the workspace's own kept id selects that workspace
-    // whichever way a lookup goes, so it keeps it unless a workspace that
-    // stays has that name too. (No other row can take it: the id is taken.)
+    // whichever way a lookup goes, so it keeps it unless another workspace
+    // has that name and keeps it as far as the bundle goes (no other row can
+    // take it: the id is taken). Taking it then would move that workspace's
+    // name to this one.
     let own_id_name = |w: &Workspace| {
         policy != ConflictPolicy::Duplicate
             && anvil_domain::workspace::names_match(&w.name, &w.meta.id.to_string())
-            && !existing
-                .iter()
-                .any(|(id, n)| *id != w.meta.id && !overwritten.contains(id) && anvil_domain::workspace::names_match(n, &w.name))
+            && !existing.iter().any(|(id, n)| *id != w.meta.id && keeps_name(id, n) && anvil_domain::workspace::names_match(n, &w.name))
     };
     // A workspace keeps its current name first: one Merge skips keeps its
     // stored name, and one Replace overwrites with the name it already has
