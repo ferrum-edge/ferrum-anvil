@@ -1008,7 +1008,7 @@ async fn run(cli: Cli) -> Result<i32> {
                     let same_name = pm.list().iter().filter(|p| p.profile_id != created && names_match(&p.display_name, name)).count();
                     if same_name > 0 {
                         eprintln!(
-                            "note: {same_name} other profile(s) are also named '{}'; name this one by its id ({created}) with --profile",
+                            "note: {same_name} other profile(s) are also named '{}'; name this one by its id, printed above, with --profile",
                             terminal_safe(name)
                         );
                     }

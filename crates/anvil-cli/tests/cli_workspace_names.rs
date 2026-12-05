@@ -109,7 +109,8 @@ fn a_shared_profile_name_is_refused_with_their_ids() {
     assert!(!stderr(&out).contains("note:"), "{}", stderr(&out));
     let out = anvil(&data, &["profile", "create", "E3"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stderr(&out).contains("1 other profile(s) are also named 'E3'"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("1 other profile(s) are also named 'E3'; name this one by its id, printed above"), "{}", stderr(&out));
+    assert!(stdout(&out).contains("created passphrase-protected profile E3 ("), "{}", stdout(&out));
 
     let out = anvil(&data, &["--profile", "e3", "workspace", "list"]);
     assert_eq!(out.status.code(), Some(3));
