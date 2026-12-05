@@ -295,6 +295,44 @@ fn a_stored_name_an_imported_id_shadows_is_noted() {
     assert!(!preview.warnings.iter().any(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE)), "{:?}", preview.warnings);
 }
 
+/// A Replace that also overwrites the stored workspace, and renames it,
+/// describes it by the name it had and the one it gets.
+#[test]
+fn a_shadowed_workspace_that_replace_renames_is_described_by_both_names() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let incoming = src.create_workspace("Incoming").unwrap().meta.id;
+    let upper = incoming.to_string().to_uppercase();
+    let named_like_id = src.create_workspace(&upper).unwrap().meta.id;
+    let (only, _) = src.export_with_standards(Some(&named_like_id), ExportMode::ShareSafely, None, false, false).unwrap();
+    let (both, _) = src.export_with_standards(None, ExportMode::ShareSafely, None, false, false).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    app.import_approved(&only, None, ConflictPolicy::Merge, &ImportApproval::default()).unwrap();
+    assert_eq!(app.find_workspace(&upper).unwrap().meta.id, named_like_id);
+    let preview = app.import_preview(&both, None, ConflictPolicy::Replace).unwrap();
+    let after = preview.workspaces.iter().find(|n| n.as_str() != "Incoming").cloned().unwrap();
+    assert_ne!(after, upper, "the id of the incoming workspace is not free as a name");
+    let note = preview
+        .warnings
+        .iter()
+        .find(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE))
+        .unwrap_or_else(|| panic!("{:?}", preview.warnings));
+    assert!(
+        note.contains(&format!(
+            "'{incoming}' now selects the imported workspace 'Incoming', not the workspace {named_like_id}, named '{upper}' before this import, which names it '{after}'."
+        )),
+        "{note}"
+    );
+    let approval = ImportApproval::for_file(&both, vec![named_like_id]);
+    let done = app.import_approved(&both, None, ConflictPolicy::Replace, &approval).unwrap();
+    assert!(done.warnings.contains(note), "{:?}", done.warnings);
+    assert_eq!(app.find_workspace(&after).unwrap().meta.id, named_like_id, "the new name selects it");
+    assert_eq!(app.find_workspace(&named_like_id.to_string()).unwrap().meta.id, named_like_id);
+    assert_eq!(app.find_workspace(&incoming.to_string()).unwrap().meta.id, incoming);
+}
+
 /// The desktop recognizes the note by its opening words.
 #[test]
 fn the_desktop_knows_the_shadowed_name_note() {

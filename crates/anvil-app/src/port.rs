@@ -893,8 +893,10 @@ pub const SHADOWED_NAME_NOTE: &str = "An imported workspace's id is another work
 /// Notes for stored workspaces whose name equals (case ignored) the id of a
 /// workspace the import adds: a lookup tries the exact id first, so after
 /// the import that id selects the new workspace. Merge and Replace keep the
-/// bundle's ids; Duplicate gives new ones, so it shadows nothing. One pass
-/// over each side.
+/// bundle's ids; Duplicate gives new ones, so it shadows nothing. `incoming`
+/// carries the names the import gives: a stored workspace that Replace
+/// overwrites takes its incoming name, and the note says so when that
+/// differs. One pass over each side.
 fn shadowed_names(incoming: &[Workspace], existing: &HashMap<Id, String>, policy: ConflictPolicy) -> Vec<String> {
     if policy == ConflictPolicy::Duplicate {
         return vec![];
@@ -904,14 +906,27 @@ fn shadowed_names(incoming: &[Workspace], existing: &HashMap<Id, String>, policy
     if added.is_empty() {
         return vec![];
     }
+    let replaced: HashMap<Id, &str> = if policy == ConflictPolicy::Replace {
+        incoming.iter().filter(|w| existing.contains_key(&w.meta.id)).map(|w| (w.meta.id, w.name.as_str())).collect()
+    } else {
+        HashMap::new()
+    };
     let mut notes: Vec<String> = existing
         .iter()
         .filter_map(|(local, name)| {
             let w = added.get(&name.to_lowercase())?;
-            Some(format!(
-                "{SHADOWED_NAME_NOTE}: '{}' now selects the imported workspace '{}', not the workspace named '{name}' ({local}), since ids are matched first. Select that one by its id {local} or rename it, or import with Duplicate, which gives the imported workspaces new ids.",
-                w.meta.id, w.name
-            ))
+            let after = replaced.get(local).copied().unwrap_or(name);
+            Some(if after == name {
+                format!(
+                    "{SHADOWED_NAME_NOTE}: '{}' now selects the imported workspace '{}', not the workspace named '{name}' ({local}), since ids are matched first. Select that one by its id {local} or rename it, or import with Duplicate, which gives the imported workspaces new ids.",
+                    w.meta.id, w.name
+                )
+            } else {
+                format!(
+                    "{SHADOWED_NAME_NOTE}: '{}' now selects the imported workspace '{}', not the workspace {local}, named '{name}' before this import, which names it '{after}'. Select that one by its id {local} or that name, or import with Duplicate, which gives the imported workspaces new ids.",
+                    w.meta.id, w.name
+                )
+            })
         })
         .collect();
     notes.sort();
