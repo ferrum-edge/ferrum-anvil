@@ -220,3 +220,71 @@ fn an_imported_name_never_equals_another_workspaces_id() {
     assert_ne!(found.meta.id, local, "the assigned name finds the imported workspace");
     assert_eq!(app.find_workspace(&local.to_string()).unwrap().name, "Local", "the id still finds its own workspace");
 }
+
+/// Duplicate gives the bundle's workspaces new ids, so their source ids are
+/// not taken: the preview names them as the import does, in its list and its
+/// notes. Merge keeps the ids, so a name equal to one is renamed.
+#[test]
+fn a_name_equal_to_a_source_id_is_named_alike_in_preview_and_import() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let alpha = src.create_workspace("Alpha").unwrap().meta.id;
+    src.create_workspace(&alpha.to_string()).unwrap();
+    let (bundle, _) = src.export_with_standards(None, ExportMode::ShareSafely, None, false, false).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Duplicate).unwrap();
+    let mut listed = preview.workspaces.clone();
+    listed.sort();
+    assert_eq!(listed, [alpha.to_string(), "Alpha".to_string()]);
+    let note = preview.warnings.iter().find(|w| w.contains("workload identity")).expect("device-identity note").clone();
+    let done = app.import_approved(&bundle, None, ConflictPolicy::Duplicate, &ImportApproval::default()).unwrap();
+    assert_eq!(done.workspaces, preview.workspaces);
+    assert_eq!(done.warnings.iter().find(|w| w.contains("workload identity")), Some(&note));
+    let copy = app.find_workspace(&alpha.to_string()).unwrap();
+    assert_ne!(copy.meta.id, alpha, "the copy has a new id");
+    assert_eq!(copy.name, alpha.to_string());
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Merge).unwrap();
+    let renamed = format!("{alpha} (imported)");
+    assert!(preview.workspaces.contains(&renamed), "{:?}", preview.workspaces);
+    let done = app.import_approved(&bundle, None, ConflictPolicy::Merge, &ImportApproval::default()).unwrap();
+    assert_eq!(done.workspaces, preview.workspaces);
+    assert_eq!(app.find_workspace(&alpha.to_string()).unwrap().name, "Alpha", "the id finds its own workspace");
+    assert_ne!(app.find_workspace(&renamed).unwrap().meta.id, alpha);
+}
+
+/// A stored workspace named like the id of a workspace Merge or Replace adds
+/// would be selected by that string no more: the preview and the import say
+/// so. Duplicate adds new ids and says nothing.
+#[test]
+fn a_stored_name_an_imported_id_shadows_is_noted() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let incoming = src.create_workspace("Incoming").unwrap().meta.id;
+    let (bundle, _) = src.export_with_standards(Some(&incoming), ExportMode::ShareSafely, None, false, false).unwrap();
+
+    for policy in [ConflictPolicy::Merge, ConflictPolicy::Replace] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = new_app(dir.path());
+        let local = app.create_workspace(&incoming.to_string().to_uppercase()).unwrap().meta.id;
+        let preview = app.import_preview(&bundle, None, policy).unwrap();
+        let note = preview
+            .warnings
+            .iter()
+            .find(|w| w.contains("is named like the id"))
+            .unwrap_or_else(|| panic!("{policy:?}: {:?}", preview.warnings));
+        assert!(note.contains(&local.to_string()) && note.contains("'Incoming'") && note.contains("Duplicate"), "{note}");
+        let done = app.import_approved(&bundle, None, policy, &ImportApproval::default()).unwrap();
+        assert!(done.warnings.contains(note), "{policy:?}: {:?}", done.warnings);
+        assert_eq!(app.find_workspace(&local.to_string()).unwrap().meta.id, local, "its id still finds it");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    app.create_workspace(&incoming.to_string()).unwrap();
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Duplicate).unwrap();
+    assert!(!preview.warnings.iter().any(|w| w.contains("is named like the id")), "{:?}", preview.warnings);
+}

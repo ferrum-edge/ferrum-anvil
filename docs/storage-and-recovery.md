@@ -403,14 +403,21 @@ taken too, since a lookup tries ids first. Names are given in this order,
 among the bundle's workspaces, after the names of the workspaces the import
 leaves as they are: a stored workspace that Merge keeps keeps its stored
 name, and one that Replace overwrites under the name it already has here
-keeps that name if no workspace outside the bundle has it, even when a new
-workspace in the bundle has it too; then every other workspace whose own
-name is free keeps it; the rest are renamed. An import thus never gives a
+keeps that name, even when a new workspace in the bundle has it too, if it is
+still free after the ids, the names of the workspaces that stay and the
+names kept by earlier such rows (a name equal to the id of another workspace
+in the bundle is renamed); then every other workspace whose own name is free
+keeps it; the rest are renamed. Duplicate gives the bundle's workspaces new
+ids, so only the ids already stored here are taken then. An import thus never gives a
 workspace's name to another workspace, unless the bundle renames that
 workspace (Replace then takes the incoming name, renamed the same way if
 another workspace has it). A full-backup restore keeps the names as they
 are. `anvil import --dry-run` lists the names the import
-will use (`workspaces` in its JSON). `anvil import-spec --new-workspace` names
+will use (`workspaces` in its JSON). A Merge or Replace import that adds a
+workspace whose id another workspace here has as its name warns in the dry
+run and the import: from then on that string selects the imported workspace
+(ids are matched first), so select the other one by its id or rename it, or
+import with Duplicate. `anvil import-spec --new-workspace` names
 its new workspace by the same rule; its dry run shows the spec's title, not
 the name the workspace will get.
 

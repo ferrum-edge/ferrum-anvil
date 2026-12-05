@@ -314,6 +314,7 @@ impl App {
         let named: Vec<Workspace> =
             graph.workspaces.iter().zip(&workspaces).map(|(w, name)| Workspace { name: name.clone(), ..w.clone() }).collect();
         warnings.extend(crate::device_identity::sealed_note(&named));
+        warnings.extend(shadowed_names(&named, &existing.workspaces, policy));
         if policy == ConflictPolicy::Duplicate {
             let mut hashes: HashSet<String> = local_rulesets.iter().map(|r| hex::encode(Sha256::digest(r.text.as_bytes()))).collect();
             let before = graph.rulesets.len();
@@ -528,6 +529,7 @@ impl App {
             for (w, name) in g.workspaces.iter_mut().zip(names) {
                 w.name = name;
             }
+            notes.extend(shadowed_names(&g.workspaces, &existing.workspaces, policy));
             for w in &g.workspaces {
                 if !skip(&w.meta.id) {
                     s.put(kind::WORKSPACE, &w.meta.id, None, None, 0.0, w)?;
@@ -848,8 +850,10 @@ fn workspace_names(
         incoming.iter().map(|w| w.meta.id).filter(|id| !skip(id) && existing.contains_key(id)).collect()
     };
     // A workspace id is taken too: a lookup tries ids first, so a name equal
-    // to another workspace's id would select that workspace.
-    let ids: Vec<String> = existing.keys().chain(incoming.iter().map(|w| &w.meta.id)).map(Id::to_string).collect();
+    // to another workspace's id would select that workspace. Duplicate gives
+    // the bundle's workspaces new ids, so only theirs here are not.
+    let kept_ids = incoming.iter().map(|w| &w.meta.id).filter(|_| policy != ConflictPolicy::Duplicate);
+    let ids: Vec<String> = existing.keys().chain(kept_ids).map(Id::to_string).collect();
     let mut names = crate::workspace::ImportedNames::new(
         existing.iter().filter(|(id, _)| !overwritten.contains(*id)).map(|(_, n)| n.as_str()).chain(ids.iter().map(String::as_str)),
     );
@@ -880,6 +884,28 @@ fn workspace_names(
         }
     }
     out.into_iter().flatten().collect()
+}
+
+/// Notes for stored workspaces whose name equals the id of a workspace the
+/// import adds: a lookup tries ids first, so after the import that string
+/// selects the new workspace. Merge and Replace keep the bundle's ids;
+/// Duplicate gives new ones, so it shadows nothing.
+fn shadowed_names(incoming: &[Workspace], existing: &HashMap<Id, String>, policy: ConflictPolicy) -> Vec<String> {
+    if policy == ConflictPolicy::Duplicate {
+        return vec![];
+    }
+    let mut notes = vec![];
+    for w in incoming.iter().filter(|w| !existing.contains_key(&w.meta.id)) {
+        let id = w.meta.id.to_string();
+        for (local, name) in existing.iter().filter(|(_, name)| anvil_domain::workspace::names_match(name, &id)) {
+            notes.push(format!(
+                "The workspace '{name}' ({local}) is named like the id of the imported workspace '{}'; after this import that name selects the imported workspace, since ids are matched first. Name '{name}' by its id {local} or rename it, or import with Duplicate, which gives the imported workspaces new ids.",
+                w.name
+            ));
+        }
+    }
+    notes.sort();
+    notes
 }
 
 #[cfg(test)]
