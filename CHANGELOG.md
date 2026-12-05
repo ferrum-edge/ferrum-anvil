@@ -8,11 +8,11 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
-- **CLI errors print each sentence once:** When an error's message already
-  is its cause's message, or ends with it after a colon (a wrong profile
-  passphrase, a modified bundle, a wrong export passphrase, a bundle that does
-  not match its schema, an I/O error), the CLI no longer prints that cause
-  again after a colon. Other causes are still printed (#650).
+- **CLI errors print each sentence once:** When an error's message is
+  exactly its cause's message (a wrong profile passphrase, a modified bundle,
+  a wrong export passphrase, a bundle that does not match its schema), the
+  CLI no longer prints that cause again after a colon. Every other cause is
+  still printed (#650).
 
 ## [1.0.0] - 2026-12-04
 
