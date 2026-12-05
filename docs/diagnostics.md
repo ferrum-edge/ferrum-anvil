@@ -360,15 +360,19 @@ catalog challenge scheme it does not offer is ruled out, and the
 `header.www-authenticate` evidence shows the challenge that decided it. An
 outcome whose catalog describes its challenge rather than giving one (a
 route's merged challenge list) is never ruled out this way. Nothing is ruled
-out when the response has no challenge (a hop may remove it) or when the
-challenge would rule out every candidate, and a route with several
-authentication plugins, whose challenges are merged, can stay ambiguous.
+out when the response has no challenge (a hop may remove it), when any of
+its challenges is malformed, when it offers only schemes no outcome of the
+audited release names (such as `Negotiate`), or when the challenge would rule
+out every candidate. A route with several authentication plugins, whose
+challenges are merged, can stay ambiguous. The catalog's look-alikes of a
+match (`shared_signal_with`) are ruled out the same way, and when one outcome
+is left it is reported as `ferrum.outcome`.
 
 When several outcomes remain, `ferrum.outcome_ambiguous` lists them as
 alternatives and states only what holds for all of them: their diagnosis
-when they share one, the first outcome's when the catalog groups the others
-with it as look-alikes (`shared_signal_with`), and otherwise that one of the
-listed outcomes produced the response, never one of them by name.
+when they all state the same one, and otherwise that one of the listed
+outcomes produced the response, never one of them by name, even for
+look-alikes the catalog groups (`shared_signal_with`).
 
 ### JSON-RPC outcomes (MCP and A2A gateways)
 

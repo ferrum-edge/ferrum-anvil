@@ -436,10 +436,26 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
     // both answer 401 "Invalid credentials"). The challenge the response
     // offers rules out a candidate whose catalog challenge it does not carry.
     let www_authenticate = r.header_values("www-authenticate").join(", ");
-    let offered = offered_schemes(&www_authenticate);
+    let offered = offered_schemes(&www_authenticate, cat);
     let before = exact.len();
-    let exact = ferrum::narrow_by_challenge(exact, &offered);
-    let narrowed_by_challenge = exact.len() < before;
+    let (exact, challenge_applies) = ferrum::narrow_by_challenge(exact, &offered);
+    // The authored look-alikes of the matches (`shared_signal_with`) are
+    // candidates too, unless the challenge rules them out as it does matches.
+    let mut ids: Vec<String> = exact.iter().map(|o| o.id.clone()).collect();
+    let mut sibling_ruled_out = false;
+    for o in &exact {
+        for s in &o.shared_signal_with {
+            if ids.contains(s) {
+                continue;
+            }
+            if challenge_applies && cat.outcome(s).is_some_and(|x| !ferrum::challenge_consistent(x, &offered)) {
+                sibling_ruled_out = true;
+            } else {
+                ids.push(s.clone());
+            }
+        }
+    }
+    let narrowed_by_challenge = exact.len() < before || sibling_ruled_out;
     // Ferrum Edge v0.9.21 relays a backend's own 3xx-5xx answer to a
     // WebSocket upgrade unchanged and without X-Gateway-Error (#7414), so a
     // tokenless handshake refusal through such a release can be the backend's
@@ -470,7 +486,7 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
         grpc_status_outcomes(ctx, cat, r.status, grpc_status.unwrap_or_default(), &status_only, out);
         return;
     }
-    if exact.len() == 1 && exact[0].shared_signal_with.is_empty() {
+    if exact.len() == 1 && ids.len() == 1 {
         let o = exact[0];
         let (confidence, owner) =
             if relayed_ws_refusal { (Confidence::Unknown, Owner::Unknown) } else { (body_ceiling, owner_from(&o.owner)) };
@@ -493,17 +509,6 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
         }
         out.push(d);
     } else if !exact.is_empty() {
-        let mut ids: Vec<String> = exact.iter().map(|o| o.id.clone()).collect();
-        for o in &exact {
-            for s in &o.shared_signal_with {
-                // A sibling whose catalog challenge the response does not
-                // carry is ruled out as the exact matches are.
-                let contradicted = narrowed_by_challenge && cat.outcome(s).is_some_and(|x| !ferrum::challenge_consistent(x, &offered));
-                if !ids.contains(s) && !contradicted {
-                    ids.push(s.clone());
-                }
-            }
-        }
         let mut d = Draft::new(
             "ferrum.outcome_ambiguous",
             "ferrum.catalog",
@@ -728,12 +733,16 @@ fn catalog_title(id: &str) -> String {
 }
 
 /// The lowercase auth-schemes of the challenges in a `WWW-Authenticate`
-/// field value (all of the response's fields joined with `, `).
-fn offered_schemes(value: &str) -> Vec<String> {
+/// field value (all of the response's fields joined with `, `) that the
+/// release's catalog recognizes. Nothing when any challenge is malformed:
+/// a field that does not parse is no evidence to rule a candidate out by.
+fn offered_schemes(value: &str, cat: &FerrumCatalog) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for c in super::auth_session::challenges(value) {
-        let scheme: String = c.chars().take_while(|ch| !ch.is_whitespace()).collect::<String>().to_ascii_lowercase();
-        if !scheme.is_empty() && !scheme.contains('=') && !out.contains(&scheme) {
+        let Some(scheme) = ferrum::wire_challenge_scheme(&c) else {
+            return vec![];
+        };
+        if cat.knows_challenge_scheme(&scheme) && !out.contains(&scheme) {
             out.push(scheme);
         }
     }
@@ -741,17 +750,14 @@ fn offered_schemes(value: &str) -> Vec<String> {
 }
 
 /// What holds for every outcome in `ids` (`first` is the first match): their
-/// diagnosis when they all state the same one; `first`'s when the catalog
-/// groups the others with it (`shared_signal_with` names each of them: an
-/// authored group of look-alikes whose first outcome states what they have
-/// in common); otherwise only that one of them, listed as the finding's
-/// alternatives, produced the response. Never the diagnosis of one of
-/// several outcomes the catalog keeps apart, which the others contradict.
+/// diagnosis when they all state the same one; otherwise only that one of
+/// them, listed as the finding's alternatives, produced the response. Never
+/// the diagnosis of one of several outcomes whose diagnoses differ, even
+/// when the catalog names them as look-alikes (`shared_signal_with`).
 fn common_conclusion(cat: &FerrumCatalog, first: &ferrum::Outcome, ids: &[String]) -> String {
     let diagnoses: Vec<&str> = ids.iter().filter_map(|id| cat.outcome(id)).map(|o| o.minimum_truthful_diagnosis.as_str()).collect();
     let same = diagnoses.len() == ids.len() && diagnoses.iter().all(|d| *d == first.minimum_truthful_diagnosis);
-    let grouped = ids.iter().all(|id| *id == first.id || first.shared_signal_with.contains(id));
-    if same || grouped {
+    if same {
         first.minimum_truthful_diagnosis.clone()
     } else {
         "If the response came from a Ferrum Edge gateway, one of the outcomes listed as alternatives produced it; the response does not show which."
@@ -1391,6 +1397,63 @@ mod tests {
         assert!(find(&f, "ferrum.outcome_ambiguous").is_some(), "{:?}", codes(&f));
     }
 
+    /// jwks_auth and oauth2_introspection refuse an mTLS-bound token alike
+    /// under `Bearer`; their diagnoses differ, so the conclusion names
+    /// neither. Under `DPoP` only jwks_auth answers, so it is the outcome.
+    #[test]
+    fn a_challenge_both_bearer_plugins_send_keeps_both_and_claims_neither() {
+        let body = br#"{"error":"mTLS binding mismatch"}"#;
+        let bearer = response(401, "application/json", &[("www-authenticate", r#"Bearer error="invalid_token""#)]);
+        let f = diagnose(Protocol::Http, &bearer, body);
+        let a = find(&f, "ferrum.outcome_ambiguous").expect("ambiguous finding");
+        let candidates = evidence(a, "catalog.candidates").unwrap();
+        assert!(candidates.contains("plugin.jwks_auth.mtls_binding_mismatch"), "{candidates}");
+        assert!(candidates.contains("plugin.oauth2_introspection.mtls_binding_mismatch"), "{candidates}");
+        assert!(a.explanation.contains("one of the outcomes listed as alternatives produced it"), "{}", a.explanation);
+        assert!(!a.explanation.contains("jwks_auth plugin produced"), "{}", a.explanation);
+
+        let dpop = response(401, "application/json", &[("www-authenticate", r#"DPoP error="invalid_token""#)]);
+        let f = diagnose(Protocol::Http, &dpop, body);
+        assert!(find(&f, "ferrum.outcome_ambiguous").is_none(), "{:?}", codes(&f));
+        let o = find(&f, "ferrum.outcome").expect("one outcome");
+        assert_eq!(evidence(o, "catalog.outcome"), Some("plugin.jwks_auth.mtls_binding_mismatch"));
+        assert_eq!(evidence(o, "header.www-authenticate"), Some(r#"DPoP error="invalid_token""#));
+    }
+
+    /// Only a well-formed challenge of a scheme the release's catalog knows
+    /// rules a candidate out; an unknown scheme or a malformed field narrows
+    /// nothing, also when unconstrained candidates would survive.
+    #[test]
+    fn only_a_known_well_formed_challenge_narrows() {
+        let missing = br#"{"error":"Authentication required"}"#;
+        let plain = diagnose(Protocol::Http, &response(401, "application/json", &[]), missing);
+        let base = find(&plain, "ferrum.outcome_ambiguous").map(|a| evidence(a, "catalog.candidates").unwrap().to_string());
+        for header in ["Negotiate", "Negotiate YIIBhgYGKwYBBQUC==", "Basic ??"] {
+            let f = diagnose(Protocol::Http, &response(401, "application/json", &[("www-authenticate", header)]), missing);
+            let got = find(&f, "ferrum.outcome_ambiguous").map(|a| evidence(a, "catalog.candidates").unwrap().to_string());
+            assert_eq!(got, base, "{header}: {:?}", codes(&f));
+            assert!(
+                f.iter().filter(|x| x.code.starts_with("ferrum.")).all(|x| evidence(x, "header.www-authenticate").is_none()),
+                "{header}"
+            );
+        }
+        let invalid = br#"{"error":"Invalid credentials"}"#;
+        let f = diagnose(Protocol::Http, &response(401, "application/json", &[("www-authenticate", "Basic ??")]), invalid);
+        assert!(find(&f, "ferrum.outcome_ambiguous").is_some(), "malformed: {:?}", codes(&f));
+        // Combined fields and a quoted comma still parse.
+        let r = response(
+            401,
+            "application/json",
+            &[("www-authenticate", r#"hmac realm="a, b""#), ("www-authenticate", r#"Basic realm="ferrum-edge", charset="UTF-8""#)],
+        );
+        let f = diagnose(Protocol::Http, &r, invalid);
+        let a = find(&f, "ferrum.outcome_ambiguous").expect("both offered");
+        assert!(evidence(a, "catalog.candidates").unwrap().contains("plugin.hmac_auth.invalid_credentials"));
+        assert_eq!(crate::ferrum::wire_challenge_scheme("Negotiate YIIBhgYGKwYBBQUC=="), Some("negotiate".into()));
+        assert_eq!(crate::ferrum::wire_challenge_scheme("Basic ??"), None);
+        assert_eq!(crate::ferrum::wire_challenge_scheme(r#"Bearer realm="x", error="invalid_token""#), Some("bearer".into()));
+    }
+
     #[test]
     fn catalog_challenges_parse_only_as_challenges() {
         let cat = crate::ferrum::catalog_for("ferrum-edge-1.0.1").expect("embedded catalog");
@@ -1413,8 +1476,9 @@ mod tests {
     /// form of a gateway-generated (plugin short-circuit) response the
     /// retained-response budget refused. Core budget refusals (for example
     /// ai_response_guard's redact window) send it with no OpenAPI validation
-    /// involved, so the safe common conclusion is the capacity-only outcome: it
-    /// names no plugin, no decompression and no backend handoff.
+    /// involved. The two candidates' diagnoses differ, so the common conclusion
+    /// claims neither: it names no plugin, no decompression and no backend
+    /// handoff, and the capacity-only outcome is listed as an alternative.
     #[test]
     fn synthetic_capacity_refusal_renders_a_capacity_only_common_conclusion() {
         let compat = "ferrum-edge-1.0.1";
@@ -1423,7 +1487,8 @@ mod tests {
         let a = find(&f, "ferrum.outcome_ambiguous").expect("ambiguous finding");
         let cat = crate::ferrum::catalog_for(compat).expect("embedded catalog");
         let core = cat.outcome("gateway.capacity.synthetic_response_buffer").expect("core synthetic outcome");
-        assert!(a.explanation.contains(&core.minimum_truthful_diagnosis), "{}", a.explanation);
+        assert!(a.explanation.contains("one of the outcomes listed as alternatives produced it"), "{}", a.explanation);
+        assert!(a.alternatives.iter().any(|x| x.contains(&core.minimum_truthful_diagnosis)), "{:?}", a.alternatives);
         let lower = a.explanation.to_lowercase();
         for claim in ["decompress", "openapi", "backend answered"] {
             assert!(!lower.contains(claim), "{claim:?} in {}", a.explanation);

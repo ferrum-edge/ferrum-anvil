@@ -141,6 +141,12 @@ pub struct Outcome {
     /// of them. `None` when the catalog names no challenge, or describes it
     /// in prose rather than as a challenge (a route's merged challenge list).
     pub challenge_schemes: Option<Vec<String>>,
+    /// Every auth-scheme (lowercase) the catalog's `WWW-Authenticate` value
+    /// for the outcome names: its [`Self::challenge_schemes`], or the quoted
+    /// challenges of a description (`'ApiKey realm="ferrum-edge"'`, the
+    /// literal `'ferrum-edge'`). A response's scheme no outcome of the release
+    /// names is unknown to the audit and rules nothing out.
+    pub challenge_mentions: Vec<String>,
 }
 
 /// A JSON-RPC error as an outcome's catalog body shows it.
@@ -404,6 +410,7 @@ pub fn load(raw: &str) -> Result<FerrumCatalog, serde_json::Error> {
                 fixture_ids: o.fixture_ids.clone(),
                 jsonrpc: parse_jsonrpc(&o.id, sig.get("body_shape").unwrap_or(&serde_json::Value::Null)),
                 challenge_schemes: parse_challenge_schemes(sig),
+                challenge_mentions: challenge_mentions(sig),
             }
         })
         .collect();
@@ -442,6 +449,28 @@ fn parse_challenge_schemes(sig: &serde_json::Value) -> Option<Vec<String>> {
         }
     }
     (!schemes.is_empty()).then_some(schemes)
+}
+
+/// See [`Outcome::challenge_mentions`].
+fn challenge_mentions(sig: &serde_json::Value) -> Vec<String> {
+    if let Some(s) = parse_challenge_schemes(sig) {
+        return s;
+    }
+    let Some(headers) = sig.get("other_headers").and_then(|h| h.as_object()) else {
+        return vec![];
+    };
+    let Some(value) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("www-authenticate")).and_then(|(_, v)| v.as_str()) else {
+        return vec![];
+    };
+    let mut out: Vec<String> = Vec::new();
+    for quoted in value.split('\'').skip(1).step_by(2) {
+        let end = quoted.find(|c: char| !is_tchar(c)).unwrap_or(quoted.len());
+        let scheme = quoted[..end].to_ascii_lowercase();
+        if end > 0 && !out.contains(&scheme) {
+            out.push(scheme);
+        }
+    }
+    out
 }
 
 fn is_tchar(c: char) -> bool {
@@ -498,6 +527,23 @@ fn single_challenge_scheme(challenge: &str) -> Option<String> {
         }
     }
     Some(scheme.to_ascii_lowercase())
+}
+
+/// The lowercase scheme of one challenge as a response sends it: a scheme
+/// alone, with a token68 (`Negotiate YIIB…==`), or with auth-params. `None`
+/// for anything that is not a well-formed challenge.
+pub fn wire_challenge_scheme(challenge: &str) -> Option<String> {
+    let end = challenge.find(|c: char| !is_tchar(c)).unwrap_or(challenge.len());
+    if end > 0
+        && let Some(rest) = challenge[end..].strip_prefix(' ')
+    {
+        let t = rest.trim_start();
+        let body = t.find(|c: char| !(c.is_ascii_alphanumeric() || "-._~+/".contains(c))).unwrap_or(t.len());
+        if body > 0 && t[body..].trim_end().chars().all(|c| c == '=') {
+            return Some(challenge[..end].to_ascii_lowercase());
+        }
+    }
+    single_challenge_scheme(challenge)
 }
 
 /// Observable signals of an HTTP-family response.
@@ -613,12 +659,16 @@ impl FerrumCatalog {
 /// every candidate would be dropped. A route with several authentication
 /// plugins merges their challenges, so each candidate whose scheme is
 /// offered stays.
-pub fn narrow_by_challenge<'c>(candidates: Vec<&'c Outcome>, offered: &[String]) -> Vec<&'c Outcome> {
+///
+/// Also returns whether the challenge applies: it offers a scheme and some
+/// candidate is consistent with it. Only then does it rule out anything,
+/// such as an authored sibling of a match.
+pub fn narrow_by_challenge<'c>(candidates: Vec<&'c Outcome>, offered: &[String]) -> (Vec<&'c Outcome>, bool) {
     if offered.is_empty() {
-        return candidates;
+        return (candidates, false);
     }
     let kept: Vec<&Outcome> = candidates.iter().copied().filter(|o| challenge_consistent(o, offered)).collect();
-    if kept.is_empty() { candidates } else { kept }
+    if kept.is_empty() { (candidates, false) } else { (kept, true) }
 }
 
 /// Whether `o` can have produced a response offering the challenges
@@ -629,6 +679,12 @@ pub fn challenge_consistent(o: &Outcome, offered: &[String]) -> bool {
 }
 
 impl FerrumCatalog {
+    /// Whether some outcome of the release answers with a challenge of
+    /// `scheme` (lowercase): a scheme the audit recognizes.
+    pub fn knows_challenge_scheme(&self, scheme: &str) -> bool {
+        self.outcomes.iter().any(|o| o.challenge_mentions.iter().any(|x| x == scheme))
+    }
+
     /// The outcomes whose body is a JSON-RPC error consistent with `s`.
     /// These bodies echo the request's id, so they are matched on status,
     /// error code, message and the `data.gateway` marker instead of the body
