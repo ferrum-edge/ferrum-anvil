@@ -446,10 +446,6 @@ pub(crate) struct Binding {
 /// two bindings differ: a confirmation's fingerprint compares what is sent.
 #[derive(Debug, Clone)]
 struct AuthoritySource {
-    /// The URL's own authority, which the request names unless a Host
-    /// header (or an API key that writes one) names another; `None` when
-    /// the URL is not known before sending.
-    url_authority: Option<String>,
     /// The Host header the request sends, from a header or an API key that
     /// writes one, known even when the URL is not: `Some(None)` for none,
     /// `None` when it is not known before sending.
@@ -481,7 +477,6 @@ impl Binding {
             preflight_host_header(ctx, |template, field| fixed(&words, template, field))
         };
         let authority = target.as_ref().zip(host.as_ref()).map(|(t, host)| host.clone().unwrap_or_else(|| t.authority.clone()));
-        let url_authority = target.as_ref().map(|t| t.authority.clone());
         // Raw TCP and UDP send no headers: whatever Host the request
         // configures, the dialog names none. The binding still compares
         // `authority` as before.
@@ -524,7 +519,7 @@ impl Binding {
         Binding {
             origin,
             authority,
-            source: AuthoritySource { url_authority, host },
+            source: AuthoritySource { host },
             masque,
             transport: [spec.grpc.as_ref().map(|g| g.plaintext), spec.tcp.as_ref().map(|t| t.tls), spec.udp.as_ref().map(|u| u.dtls)],
             auth,
@@ -755,7 +750,7 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
         out.push(format!("Destination: {} (saved: {})", facts.destination, saved_facts.destination));
     }
     // A draft with no URL goes nowhere: it has no authority to compare.
-    if let Some(line) = authority_change(draft, saved).filter(|_| facts.destination != NO_URL) {
+    if let Some(line) = authority_change(draft, saved, saved_facts.destination != NO_URL).filter(|_| facts.destination != NO_URL) {
         out.push(line);
     }
     if draft.masque.is_none() || draft.masque != saved.masque {
@@ -824,10 +819,13 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
 /// but are not the same text). An authority not known before sending is
 /// named as such, without saying what sets it: a header whose name changes
 /// per send may or may not be Host. A protocol that sends no headers (raw
-/// TCP or UDP) has no Host ([`Binding::of`]).
-fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
-    let url_known = draft.source.url_authority.is_some();
-    if url_known && draft.authority.is_none() {
+/// TCP or UDP) has no Host ([`Binding::of`]), so its authority is the URL's
+/// whatever Host it configures. A saved request with no URL
+/// (`saved_has_url` false) has no authority to call unknown: the
+/// destination line says it has no URL.
+fn authority_change(draft: &Binding, saved: &Binding, saved_has_url: bool) -> Option<String> {
+    let url_known = draft.origin.is_some();
+    if url_known && draft.source.host.is_none() {
         return Some(UNKNOWN_AUTHORITY.into());
     }
     // When the draft's URL is not known, the destination line says so, but
@@ -835,7 +833,8 @@ fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
     // the change made.
     let drafted = draft.source.host.as_ref()?;
     let Some(kept) = saved.source.host.as_ref() else {
-        return (url_known && draft.authority != saved.authority).then(|| format!("Request authority: the saved request's is {UNKNOWN}"));
+        return (url_known && saved_has_url && draft.authority != saved.authority)
+            .then(|| format!("Request authority: the saved request's is {UNKNOWN}"));
     };
     match (drafted, kept) {
         (Some(d), Some(k)) if d != k => Some("Host header: differs from the saved request's".into()),
@@ -851,7 +850,7 @@ fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
 /// carries, one line for each part it sets.
 pub(crate) fn alone(draft: &Binding, facts: &Facts) -> Vec<String> {
     let mut out = vec![format!("Auth: {}", facts.auth)];
-    if draft.source.url_authority.is_some() && draft.authority.is_none() {
+    if draft.origin.is_some() && draft.source.host.is_none() {
         out.push(UNKNOWN_AUTHORITY.into());
     }
     if draft.masque != Some(None) {
@@ -1329,11 +1328,20 @@ mod tests {
         draft.protocol = Protocol::Tcp;
         draft.tcp = Some(serde_json::from_value(serde_json::json!({"payloads": []})).unwrap());
         draft.headers.push(KeyValue::new("Host", "attacker.example"));
-        let no = Answer::no();
-        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
-        let asked = no.asked.lock()[0].clone();
-        assert!(asked.starts_with("Destination: tcp://service.example:62408\n"), "{asked}");
-        assert!(!asked.contains("Host header") && !asked.contains("attacker.example"), "{asked}");
+        // A Host that changes per send changes nothing either: the socket's
+        // peer is the URL's, so the authority is known.
+        let mut per_send = draft.clone();
+        per_send.headers = vec![KeyValue::new("Host", "{{$randomFrom a.example|b.example}}")];
+        for draft in [draft, per_send] {
+            for request_id in [Some(rid), None] {
+                let no = Answer::no();
+                assert_eq!(f.authorized(&no, request_id, draft.clone()).await, Err(NOT_CONFIRMED.to_string()), "{request_id:?}");
+                let asked = no.asked.lock()[0].clone();
+                assert!(asked.starts_with("Destination: tcp://service.example:62408\n"), "{asked}");
+                assert!(!asked.contains("Host header") && !asked.contains("attacker.example"), "{asked}");
+                assert!(!asked.contains("authority") && !asked.contains(UNKNOWN), "{request_id:?}: {asked}");
+            }
+        }
     }
 
     /// The secret variables in scope are named once each, at most five, as
@@ -1406,6 +1414,24 @@ mod tests {
                 assert!(!asked.contains(UNKNOWN) && !asked.contains("attacker.example"), "{placeholder:?}: {asked}");
             }
         }
+        // A blank request whose inherited API key writes a header whose name
+        // changes per send (so its Host is not known): a draft that gives it
+        // a URL and no auth is not said to leave an unknown authority, since
+        // the saved request has no URL to have one.
+        let mut w = f.app.workspace(&f.ws).unwrap();
+        let value = SensitiveValue::Secret { secret: f.secret.clone() };
+        w.auth = AuthConfig::ApiKey { name: "X-Trace-{{$uuid}}".into(), value, location: Default::default() };
+        f.app.save_workspace(w).unwrap();
+        let (rid, blank) = f.saved("", AuthConfig::Inherit);
+        let draft = RequestSpec { url: "http://127.0.0.1:58110/ok/repro".into(), auth: AuthConfig::None, ..blank };
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Destination: http://127.0.0.1:58110 (saved: none, the request has no URL)"), "{asked}");
+        assert!(!asked.contains("authority") && !asked.contains(UNKNOWN) && !asked.contains("Host header"), "{asked}");
+        let mut w = f.app.workspace(&f.ws).unwrap();
+        w.auth = AuthConfig::None;
+        f.app.save_workspace(w).unwrap();
         let (rid, blank) = f.saved("", AuthConfig::None);
 
         // A Host header the draft adds is still named, never its value.

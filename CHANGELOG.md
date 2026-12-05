@@ -16,10 +16,11 @@ and the [security and support policy](SECURITY.md#supported-versions).
   (also when it holds only the `https://` placeholder), has a Host header
   line only when the Host headers (or API keys that write one) are known to
   differ (also when the authority they give is unchanged; raw TCP and UDP
-  send no Host), saying that they differ rather than that they name another server,
+  send no Host, so even a per-send Host leaves their authority known), saying that they differ rather than that they name another server,
   calls an authority it cannot work out before sending (for a known URL) the
   request authority rather than a Host header, does not compare with a saved
-  authority it cannot work out, never shows a Host value, and names the secret variables in scope that made it ask (up to
+  authority it cannot work out (nor call one unknown for a saved request with
+  no URL), never shows a Host value, and names the secret variables in scope that made it ask (up to
   five, with a count of the rest) (#652).
 
 ## [1.0.0] - 2026-12-04

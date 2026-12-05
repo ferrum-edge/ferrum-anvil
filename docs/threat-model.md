@@ -677,11 +677,13 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   when the Host headers, or API keys that write one, are known to differ (set
   by these changes, removed by them, or different, even when only in letter
   case or when one names the URL's own authority, and also when the authority
-  they give is unchanged; raw TCP and UDP send no Host, so none is named), and
+  they give is unchanged; raw TCP and UDP send no Host, so none is named and
+  their authority is the URL's even when a configured Host changes per send), and
   a Host value is never shown; when the draft's URL is known, an authority not known before sending,
   such as one a header whose name changes per send may set, is named as the
   request authority, not as a Host header, and a saved request whose
-  authority is not known is described only as that), then the secret variables in scope, by name (the first
+  authority is not known is described only as that, unless it has no URL at
+  all, which the destination line already says), then the secret variables in scope, by name (the first
   five, with a count of the rest), since one in scope is enough to ask even
   when the request uses none. The desktop's send, preview and session
   commands take no per-send settings override (the CLI's `run_override` has no
