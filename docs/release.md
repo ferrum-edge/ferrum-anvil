@@ -41,7 +41,7 @@ announcing the release, updating the website and the
 
 ## What the workflow does
 
-**Preflight** (Ubuntu): the tag must equal `anvil-v<version>` and the three
+**Preflight** (Ubuntu): the tag must equal `anvil-v<version>` with a stable numeric `X.Y.Z` version (matching Windows MSI packaging and `release-smoke.yml`) and the three
 version fields must agree; `cargo deny check`; `node scripts/licenses.mjs --check`;
 `scripts/release-check.sh` (dependency graph); the diagnostic catalog drift test;
 `node scripts/release-notes.mjs --version <version> --check` (the version has a
@@ -175,18 +175,26 @@ only, a separate `release` job (the only job with `contents: write`, needing
 file, are empty or over 100 kB, contain draft-only text, name another commit or
 state a signing status other than `release-evidence.json`'s `signed`, confirms
 remote `refs/tags/<tag>` resolves to the release commit, publishes the release
-via `gh release create --verify-tag --notes-file` (passing `--prerelease` for
-prerelease versions containing `-`), and then reads the published release back
-and fails if it is still a draft, has no `publishedAt`, has unexpected
-`isPrerelease`, has draft-only text or the wrong body, or is missing any asset
-or matching byte size. The notes artifact is named `notes-<version>`, outside
-the `release-*` pattern publish downloads the builds with.
+via `gh release create --verify-tag --notes-file`, and then reads the published
+release back and fails if it is still a draft, is marked as a prerelease, has
+no `publishedAt`, has a different title or body than `notes/notes.md`, has
+draft-only text, or differs from any local asset in name, `uploaded` state,
+byte size or SHA-256 digest. The notes artifact is named `notes-<version>`,
+outside the `release-*` pattern publish downloads the builds with.
 
-Re-running the `release` job is idempotent when at most one release (or a
-single leftover draft from an interrupted upload) exists for the tag: it
-uploads assets with `gh release upload --clobber` and updates/publishes via
-`gh release edit --verify-tag --draft=false`. If multiple drafts exist for the
-same tag, delete the duplicate drafts before re-running.
+Re-running the `release` job is safe and idempotent:
+- If a published release already exists for the tag, the job never mutates it
+  (avoiding deleting live assets with `--clobber` or overwriting a post-publish
+  rollback) and simply runs read-back verification, succeeding if it matches
+  and failing loudly without modifying it otherwise.
+- If a single leftover draft exists for the tag (for example from an
+  interrupted upload), the job removes any stale draft assets not in `upload/`,
+  uploads all current assets with `--clobber`, verifies the draft's exact asset
+  set and SHA-256 digests **before** flipping `--draft=false`, and then
+  publishes it via `gh release edit --verify-tag --draft=false --prerelease=false`.
+- If multiple drafts exist for the same tag (or both a published release and a
+  draft exist), the job fails without modifying anything; delete the duplicate
+  drafts before re-running.
 
 ### Release notes
 
@@ -219,7 +227,7 @@ generated parts and re-check for draft-only text.
 
 `release-evidence.json` (written by `scripts/release-evidence.mjs`) records:
 
-- product, version, tag, publication state (`published` or `dry run — not published`);
+- product, version, tag, publication mode (`automated — published by release job` or `dry run — not published`);
 - repository, **source commit**, workflow run id/URL/attempt;
 - per target: OS, architecture, runner, toolchain versions, `signed`,
   `signing_applicable`, `signing`, `signing_detail`, the release-check result
@@ -758,9 +766,9 @@ written only for macOS, so an MSI install never receives the NSIS installer.
 release page.
 
 The app reads `releases/latest/download/latest.json`. GitHub serves it once
-the `release` job publishes a non-prerelease tag (drafts and pre-releases are
-never "latest"), so a tag push makes the update live automatically once all
-checks pass. Rotating the key strands
+the `release` job publishes the tag (drafts and pre-releases are never
+"latest"), so a tag push makes the update live automatically once all checks
+pass. Rotating the key strands
 installed apps that carry the old public key: they must update from the
 release page once.
 
@@ -930,8 +938,10 @@ architecture and package. Nothing is built: each job takes the exact release
 asset, checks it against the release's `SHA256SUMS`, installs it natively,
 launches the installed app, imports the example workspace and makes a
 loopback call. It runs on demand (`gh workflow run release-smoke.yml -f
-tag=anvil-vX.Y.Z`; no tag means the latest published release), when an
-`anvil-v*` release is published, and on PRs that change the workflow or
+tag=anvil-vX.Y.Z`; no tag means the latest published release — required after
+automated `release.yml` publication because `GITHUB_TOKEN` does not trigger
+`on: release` workflows), when an `anvil-v*` release is published manually in
+the UI (`release: published`), and on PRs that change the workflow or
 `scripts/release-smoke/`.
 
 | Target | Runner | Package and install |
