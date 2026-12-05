@@ -79,17 +79,41 @@ fn check_console_link(p: &IntegrationProfile) -> Result<()> {
     Ok(())
 }
 
-/// The name an imported workspace gets when a local workspace already has
-/// its name ([`names_match`]): `"{name} (imported)"`, or `"{name} (imported N)"`
-/// with the smallest N from 2 that `taken` does not hold, so a second import
-/// of the same bundle does not create another workspace a name cannot tell
-/// apart.
-pub(crate) fn imported_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let first = format!("{name} (imported)");
-    if !taken(&first) {
-        return first;
+/// Gives imported workspaces names no other workspace has, case ignored as
+/// names are looked up ([`names_match`]): a name already taken becomes
+/// `"{name} (imported)"`, or `"{name} (imported N)"` with the smallest N from 2
+/// that is free, so a second import of the same bundle does not create
+/// another workspace a name cannot tell apart. Names are kept by their
+/// lowercase form, and each base name remembers where its search stopped,
+/// so many incoming workspaces with one name cost linear work.
+pub(crate) struct ImportedNames {
+    taken: HashSet<String>,
+    next: std::collections::HashMap<String, u64>,
+}
+
+impl ImportedNames {
+    /// An allocator with `names` taken.
+    pub(crate) fn new<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        ImportedNames { taken: names.into_iter().map(str::to_lowercase).collect(), next: Default::default() }
     }
-    (2u64..).map(|n| format!("{name} (imported {n})")).find(|c| !taken(c)).expect("a free name")
+
+    /// `name` if it is free, else the first free imported form of it; the
+    /// name returned is taken from then on.
+    pub(crate) fn claim(&mut self, name: &str) -> String {
+        if self.taken.insert(name.to_lowercase()) {
+            return name.to_string();
+        }
+        let base = name.to_lowercase();
+        let mut n = self.next.get(&base).copied().unwrap_or(1);
+        loop {
+            let candidate = if n == 1 { format!("{name} (imported)") } else { format!("{name} (imported {n})") };
+            n += 1;
+            if self.taken.insert(candidate.to_lowercase()) {
+                self.next.insert(base, n);
+                return candidate;
+            }
+        }
+    }
 }
 
 pub fn spec_hash(spec: &RequestSpec) -> String {
@@ -1453,4 +1477,30 @@ pub(crate) fn attachment_index_id(sha: &str) -> Id {
     let mut b = [0u8; 16];
     b.copy_from_slice(&d[..16]);
     Id(uuid::Builder::from_custom_bytes(b).into_uuid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ImportedNames;
+
+    #[test]
+    fn imported_names_skip_taken_forms_case_ignored() {
+        let mut names = ImportedNames::new(["Same", "same (IMPORTED)", "Other"]);
+        assert_eq!(names.claim("New"), "New");
+        assert_eq!(names.claim("new"), "new (imported)");
+        assert_eq!(names.claim("SAME"), "SAME (imported 2)");
+        assert_eq!(names.claim("Same"), "Same (imported 3)");
+    }
+
+    /// Many incoming workspaces with one name: each search resumes where the
+    /// last one for that name stopped, so this stays linear.
+    #[test]
+    fn many_workspaces_with_one_name_get_distinct_names() {
+        let mut names = ImportedNames::new(["Same", "same (imported)"]);
+        let got: Vec<String> = (0..20_000).map(|_| names.claim("Same")).collect();
+        assert_eq!(got[0], "Same (imported 2)");
+        assert_eq!(got[19_999], "Same (imported 20001)");
+        let distinct: std::collections::HashSet<&String> = got.iter().collect();
+        assert_eq!(distinct.len(), got.len());
+    }
 }

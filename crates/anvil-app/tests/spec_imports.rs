@@ -1369,3 +1369,22 @@ fn previews_and_imports_keep_no_key_or_reference_as_written() {
         assert!(!shown.contains("digest_key"), "{label}: the key is shown");
     }
 }
+
+/// A new workspace from a spec gets a name no other workspace has, case
+/// ignored, skipping imported forms that are taken.
+#[test]
+fn a_new_workspace_from_a_spec_gets_a_name_of_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let app = new_app(root.path());
+    let first = import(&app, CURL, SpecTarget::NewWorkspace);
+    let name = app.workspace(&first.workspace_id).unwrap().name;
+    app.create_workspace(&format!("{} (IMPORTED)", name.to_uppercase())).unwrap();
+    let second = import(&app, CURL, SpecTarget::NewWorkspace);
+    let third = import(&app, CURL, SpecTarget::NewWorkspace);
+    assert_eq!(app.workspace(&second.workspace_id).unwrap().name, format!("{name} (imported 2)"));
+    assert_eq!(app.workspace(&third.workspace_id).unwrap().name, format!("{name} (imported 3)"));
+    for ws in [first.workspace_id, second.workspace_id, third.workspace_id] {
+        let w = app.workspace(&ws).unwrap();
+        assert_eq!(app.find_workspace(&w.name).unwrap().meta.id, ws, "{}", w.name);
+    }
+}

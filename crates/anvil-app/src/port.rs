@@ -6,7 +6,7 @@ use crate::{App, AppError, Result};
 use anvil_domain::Id;
 use anvil_domain::execution::ExecutionRecord;
 use anvil_domain::integration::{IntegrationKind, IntegrationProfile};
-use anvil_domain::workspace::{Workspace, names_match};
+use anvil_domain::workspace::Workspace;
 use anvil_portability::bundle::{self, BundleKind, ExportMode, ExportOptions, ExportPreview};
 use anvil_portability::plan::{self, ConflictPolicy, Existing, ImportPlan};
 use anvil_portability::validate::{self, UncarriedAttachment};
@@ -345,6 +345,8 @@ impl App {
             }
         }
         let plan = plan::plan(&graph, &existing, policy);
+        let skip = |id: &Id| policy == ConflictPolicy::Merge && existing.objects.contains(id);
+        let workspaces = workspace_names(&graph.workspaces, &existing.workspaces, policy, &skip);
         Ok(ImportReport {
             plan,
             warnings,
@@ -352,7 +354,7 @@ impl App {
             missing_secrets: missing_secrets(&graph),
             linked_files: graph.linked_files(),
             checkpoint: None,
-            workspaces: graph.workspaces.iter().map(|w| w.name.clone()).collect(),
+            workspaces,
             workspace_ids: vec![],
             full_backup: false,
             api_standards_count: graph.rulesets.len(),
@@ -517,18 +519,10 @@ impl App {
             // A different workspace with the same name (case ignored, as
             // names are looked up) would be indistinguishable in the UI and
             // ambiguous to the CLI; label the incoming copy with a name no
-            // other workspace has.
-            let mut assigned: Vec<String> = Vec::new();
-            for w in &mut g.workspaces {
-                let own = w.meta.id;
-                let taken = |n: &str| {
-                    existing.workspaces.iter().any(|(id, name)| names_match(name, n) && *id != own)
-                        || assigned.iter().any(|a| names_match(a, n))
-                };
-                if taken(&w.name) {
-                    w.name = crate::workspace::imported_name(&w.name, taken);
-                }
-                assigned.push(w.name.clone());
+            // other workspace has. The preview names them the same way.
+            let names = workspace_names(&g.workspaces, &existing.workspaces, policy, &skip);
+            for (w, name) in g.workspaces.iter_mut().zip(names) {
+                w.name = name;
             }
             for w in &g.workspaces {
                 if !skip(&w.meta.id) {
@@ -829,6 +823,35 @@ fn missing_secrets(g: &PortableGraph) -> Vec<String> {
 fn gateway_hosts_overlap(a: &IntegrationProfile, b: &IntegrationProfile) -> bool {
     let (IntegrationKind::FerrumGateway { hosts: x, .. }, IntegrationKind::FerrumGateway { hosts: y, .. }) = (&a.kind, &b.kind);
     x.iter().any(|h| y.iter().any(|k| h.host.eq_ignore_ascii_case(&k.host) && (h.port.is_none() || k.port.is_none() || h.port == k.port)))
+}
+
+/// The names the bundle's workspaces `incoming` have once `policy` applies,
+/// in order: a workspace Merge keeps (`skip`) keeps its stored name; every
+/// other one keeps its own name unless a workspace that stays, or one named
+/// before it, already has it (case ignored), in which case it gets an
+/// imported form of it ([`crate::workspace::ImportedNames`]). A stored
+/// workspace Replace overwrites does not keep its name taken; Duplicate
+/// overwrites none (its copies get new ids).
+fn workspace_names(
+    incoming: &[Workspace],
+    existing: &HashMap<Id, String>,
+    policy: ConflictPolicy,
+    skip: &dyn Fn(&Id) -> bool,
+) -> Vec<String> {
+    let overwritten: HashSet<Id> = if policy == ConflictPolicy::Duplicate {
+        HashSet::new()
+    } else {
+        incoming.iter().map(|w| w.meta.id).filter(|id| !skip(id) && existing.contains_key(id)).collect()
+    };
+    let mut names =
+        crate::workspace::ImportedNames::new(existing.iter().filter(|(id, _)| !overwritten.contains(*id)).map(|(_, n)| n.as_str()));
+    incoming
+        .iter()
+        .map(|w| match existing.get(&w.meta.id).filter(|_| skip(&w.meta.id)) {
+            Some(stored) => stored.clone(),
+            None => names.claim(&w.name),
+        })
+        .collect()
 }
 
 #[cfg(test)]

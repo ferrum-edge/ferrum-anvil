@@ -85,3 +85,38 @@ fn importing_a_bundle_again_gives_each_copy_a_name_of_its_own() {
         assert_eq!(&app.find_workspace(name).unwrap().name, name);
     }
 }
+
+/// The preview names the workspaces as the import will; a workspace Merge
+/// keeps keeps its stored name, and nothing is renamed twice.
+#[test]
+fn preview_and_import_agree_on_names_and_merge_keeps_stored_names() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let team = src.create_workspace("Team").unwrap();
+    let (team_bundle, _) = src.export_with_standards(Some(&team.meta.id), ExportMode::ShareSafely, None, false, false).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    app.create_workspace("team").unwrap();
+    // Duplicate: the copy is renamed, and the preview says so first.
+    let preview = app.import_preview(&team_bundle, None, ConflictPolicy::Duplicate).unwrap();
+    assert_eq!(preview.workspaces, ["Team (imported)"]);
+    let done = app.import_approved(&team_bundle, None, ConflictPolicy::Duplicate, &ImportApproval::default()).unwrap();
+    assert_eq!(done.workspaces, preview.workspaces);
+
+    // Merge the original (same id) into this profile: a new workspace, so it
+    // is renamed past both taken forms.
+    let preview = app.import_preview(&team_bundle, None, ConflictPolicy::Merge).unwrap();
+    assert_eq!(preview.workspaces, ["Team (imported 2)"]);
+    let done = app.import_approved(&team_bundle, None, ConflictPolicy::Merge, &ImportApproval::default()).unwrap();
+    assert_eq!(done.workspaces, preview.workspaces);
+    // Merged again, it already exists: Merge keeps it and its stored name.
+    let approval = ImportApproval::for_file(&team_bundle, vec![team.meta.id]);
+    let preview = app.import_preview(&team_bundle, None, ConflictPolicy::Merge).unwrap();
+    assert_eq!(preview.workspaces, ["Team (imported 2)"]);
+    let done = app.import_approved(&team_bundle, None, ConflictPolicy::Merge, &approval).unwrap();
+    assert_eq!(done.workspaces, ["Team (imported 2)"]);
+    let mut names: Vec<String> = app.workspaces().unwrap().into_iter().map(|w| w.name).collect();
+    names.sort();
+    assert_eq!(names, ["Team (imported 2)", "Team (imported)", "team"]);
+}

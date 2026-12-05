@@ -69,8 +69,12 @@ fn a_shared_workspace_name_is_refused_by_every_command() {
         vec!["import-spec", "Team", "--file", spec.to_str().unwrap()],
         vec!["load", "list", "Team"],
         vec!["scenario", "list", "Team"],
+        vec!["import-spec", "Team", "--file", spec.to_str().unwrap(), "--dry-run"],
         vec!["env", "create", "Team", "local"],
         vec!["gateway", "list", "Team"],
+        vec!["workspace", "allow-device-identity", "Team"],
+        vec!["workspace", "delete", "Team", "--confirm-delete"],
+        vec!["workspace", "delete", "team", "--confirm-delete"],
     ];
     for args in &refused {
         let out = anvil(&data, args);
@@ -80,6 +84,7 @@ fn a_shared_workspace_name_is_refused_by_every_command() {
         assert!(err.contains(&first) && err.contains(&second_id), "{args:?}: {err}");
     }
     assert!(!bundle.exists(), "nothing was exported");
+    assert_eq!(open(&data).workspaces().unwrap().len(), 2, "nothing was deleted");
     let app = open(&data);
     for ws in app.workspaces().unwrap() {
         assert!(app.tree(&ws.meta.id).unwrap().is_empty(), "nothing was written into {}", ws.name);
@@ -109,10 +114,32 @@ fn a_shared_profile_name_is_refused_with_their_ids() {
     let out = anvil(&data, &["--profile", "e3", "workspace", "list"]);
     assert_eq!(out.status.code(), Some(3));
     assert!(stderr(&out).contains("2 profiles are named 'e3'; name the one you mean by its id"), "{}", stderr(&out));
+    // Key rotation says which profiles the name matches too.
+    let out = anvil(&data, &["--profile", "e3", "profile", "rotate-key", "--confirm-rotation"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(stderr(&out).contains("2 profiles are named 'e3'"), "{}", stderr(&out));
     let ids: Vec<String> = ProfileManager::new(&data).list().into_iter().map(|p| p.profile_id).collect();
     for id in &ids {
         assert!(stderr(&out).contains(id.as_str()), "{}", stderr(&out));
         let out = anvil(&data, &["--profile", id, "workspace", "list"]);
         assert!(out.status.success(), "{}", stderr(&out));
     }
+}
+
+#[test]
+fn delete_and_device_identity_take_the_exact_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    ProfileManager::new(&data).create_passphrase("me", PASS, KdfParams::testing()).unwrap();
+    let out = anvil(&data, &["workspace", "create", "Solo"]);
+    let id = stdout(&out).trim().to_string();
+    for args in [&["workspace", "delete", "solo", "--confirm-delete"][..], &["workspace", "allow-device-identity", "SOLO"]] {
+        let out = anvil(&data, args);
+        assert_eq!(out.status.code(), Some(3), "{args:?}");
+        assert!(stderr(&out).contains("no workspace has the id or the exact name"), "{}", stderr(&out));
+        assert!(stderr(&out).contains(&id), "{}", stderr(&out));
+    }
+    let out = anvil(&data, &["workspace", "delete", "Solo", "--confirm-delete"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(open(&data).workspaces().unwrap().is_empty());
 }

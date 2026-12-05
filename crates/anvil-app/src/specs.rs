@@ -8,7 +8,7 @@ use crate::{App, AppError, Result};
 use anvil_domain::Id;
 use anvil_domain::auth::AuthConfig;
 use anvil_domain::request::AttachmentRef;
-use anvil_domain::workspace::{Environment, Folder, Meta, RequestDefinition, RequestRevision, Workspace, names_match};
+use anvil_domain::workspace::{Environment, Folder, Meta, RequestDefinition, RequestRevision, Workspace};
 use anvil_import::{
     Detected, ImportOptions, ImportReport, ImportResult, ImportedScope, ImportedSource, ReimportApproval, ReimportPlan, ScopeDiff,
     request_unit_hashes,
@@ -311,10 +311,7 @@ impl App {
                 None => {
                     let mut w = r.workspace.clone();
                     let local: Vec<Workspace> = s.list(kind::WORKSPACE, None)?;
-                    let taken = |n: &str| local.iter().any(|x| names_match(&x.name, n));
-                    if taken(&w.name) {
-                        w.name = crate::workspace::imported_name(&w.name, taken);
-                    }
+                    w.name = crate::workspace::ImportedNames::new(local.iter().map(|x| x.name.as_str())).claim(&w.name);
                     s.put(kind::WORKSPACE, &w.meta.id, None, None, 0.0, &w)?;
                     w.meta.id
                 }

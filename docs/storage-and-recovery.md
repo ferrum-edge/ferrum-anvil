@@ -395,10 +395,13 @@ object, secret and history record that shares an id with one already stored.
   under another workspace (or none). The preview lists them, and a Replace
   import that would overwrite one is refused and changes nothing.
 
-An imported workspace whose name another stored workspace already has (case
+An imported workspace whose name another workspace already has (case
 ignored, as names are looked up) is stored as `Name (imported)`, or
 `Name (imported 2)`, `Name (imported 3)` and so on when that is taken too, so
-every import stays reachable by name. The same applies to
+every import stays reachable by name; the preview shows the names the import
+will use. A stored workspace that Merge keeps keeps its stored name, and one
+that Replace overwrites takes the incoming name (renamed the same way if
+another workspace has it). The same applies to
 `anvil import-spec --new-workspace`.
 
 ### Writing into a stored workspace
@@ -1096,8 +1099,8 @@ transaction, whenever a profile opens.
 A workspace is deleted in the desktop app from the workspace picker
 (**Delete this workspace…**, confirmed by typing its name; open sessions and
 requests in flight in it are stopped first), or with
-`anvil workspace delete <workspace> --confirm-delete` (its id, or an exact
-name no other workspace has). Deleting a workspace deletes its items and, in the same write transaction,
+`anvil workspace delete <workspace> --confirm-delete` (its id, or its exact
+name when no other workspace has that name, case ignored). Deleting a workspace deletes its items and, in the same write transaction,
 releases every stored file they referenced that no item of another
 workspace still references, except a file a user attached within the grace
 period (below; a mark without a time counts as recent until the cleanup at

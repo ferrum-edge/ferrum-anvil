@@ -254,14 +254,16 @@ enum WorkspaceCmd {
     },
     /// Let requests in a workspace that a bundle import or backup restore
     /// wrote into use this device's workload identity (JWT-SVID or
-    /// X.509-SVID) again. Name the workspace by its id or its exact,
-    /// unshared name. Only for workspaces you trust.
+    /// X.509-SVID) again. Name the workspace by its id, or by its exact name
+    /// when no other workspace has that name (case ignored). Only for
+    /// workspaces you trust.
     AllowDeviceIdentity {
         workspace: String,
     },
     /// Delete a workspace and everything in it: requests, folders,
     /// environments, profiles, secrets, load plans and history. Name the
-    /// workspace by its id or its exact, unshared name. It cannot be undone.
+    /// workspace by its id, or by its exact name when no other workspace has
+    /// that name (case ignored). It cannot be undone.
     Delete {
         workspace: String,
         /// Confirm deleting the workspace and everything in it.
@@ -632,20 +634,25 @@ fn kv(h: &str) -> Result<KeyValue> {
     Ok(KeyValue::new(n.trim(), v.trim_start()))
 }
 
-/// The workspace `id_or_name` names exactly: its id, or a name (case
-/// included) that no other workspace has. A seal is never lifted, nor a
+/// The workspace `id_or_name` names exactly: its id, or its name spelled
+/// exactly (case included) when no other workspace has that name, case
+/// ignored ([`App::find_workspace`]). A seal is never lifted, nor a
 /// workspace deleted, on a guess.
 fn exact_workspace(app: &App, id_or_name: &str) -> Result<Workspace> {
-    let all = app.workspaces()?;
-    if let Some(w) = all.iter().find(|w| w.meta.id.to_string() == id_or_name) {
-        return Ok(w.clone());
+    let w = match app.find_workspace(id_or_name) {
+        Err(AppError::NotFound(_)) => {
+            bail!("no workspace has the id or the exact name '{id_or_name}' (`anvil workspace list` shows them)")
+        }
+        other => other?,
+    };
+    if w.meta.id.to_string() != id_or_name && w.name != id_or_name {
+        bail!(
+            "no workspace has the id or the exact name '{id_or_name}'; name '{}' exactly, or by its id {}",
+            terminal_safe(&w.name),
+            w.meta.id
+        );
     }
-    let mut named: Vec<Workspace> = all.into_iter().filter(|w| w.name == id_or_name).collect();
-    match named.len() {
-        1 => Ok(named.remove(0)),
-        0 => bail!("no workspace has the id or the exact name '{id_or_name}' (`anvil workspace list` shows them)"),
-        n => bail!("{n} workspaces are named '{id_or_name}'; name the one you mean by its id (`anvil workspace list`)"),
-    }
+    Ok(w)
 }
 
 /// WebSocket extension negotiation and compression evidence, one fact per line.
@@ -924,7 +931,10 @@ async fn run(cli: Cli) -> Result<i32> {
                     let keychain = !new_passphrase_stdin
                         && !recovery_key_stdin
                         && match &cli.profile {
-                            Some(p) => pm.find(p).ok(),
+                            // A name several profiles share is refused here,
+                            // with their ids, not taken for "not a keychain
+                            // profile".
+                            Some(p) => Some(pm.find(p)?),
                             None => pm.list().into_iter().next(),
                         }
                         .is_some_and(|s| s.protection == anvil_domain::workspace::ProtectionMode::OsKeychain);

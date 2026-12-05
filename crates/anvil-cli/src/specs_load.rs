@@ -97,6 +97,11 @@ pub fn import_spec(app: &App, a: &ImportSpecArgs) -> Result<i32> {
         server_index: a.server,
         ..ImportOptions::default()
     };
+    // A target named on a dry run must name one workspace, as it would for
+    // the import itself.
+    if let Some(ws) = a.workspace.as_deref().filter(|_| !a.new_workspace) {
+        app.find_workspace(ws)?;
+    }
     if a.dry_run {
         let p = app.spec_preview(&bytes, &opts)?;
         println!("{}", json_safe(&serde_json::to_string_pretty(&p)?));
