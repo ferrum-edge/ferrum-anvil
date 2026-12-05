@@ -8,8 +8,9 @@
 //!   transports when an accepted trust publication withdraws an authority;
 //!   the mesh lab has no control plane publishing trust, so a withdrawal on a
 //!   live tunnel is not reproduced;
-//! * UP-018 on the pooled lanes (direct H1 / H2 / gRPC / H3 / mesh pools):
-//!   the ceiling answers 503 and a connect timeout 504, both `connection_failure`.
+//! * UP-018 on the pooled lanes (direct H1 / H2 / H3 / mesh HTTP pools):
+//!   the ceiling answers 503 and a connect timeout 504, both `connection_failure`
+//!   (native gRPC returns HTTP 200 with `grpc-status: 14` (`UNAVAILABLE`)).
 //!   The HTTP/1.1 lane runs in `anvil-lab run admission`.
 //!
 //! These are NOT live reproductions and NOT hook-based tests: they feed only

@@ -5,7 +5,7 @@
 | Baseline | `v0.9.20`, `e4a606a00352674daaef08636e3e359e6c48ba18` (source-audited and hosted-qualified in [gateway-0.9.20-delta.md](gateway-0.9.20-delta.md)) |
 | Audited target | `v0.9.21`, `f9915358c8032214f4034a17c28cdf72d14006c3` (merge of Edge #7472), [release 454250773][release], published 2026-11-22T06:29:03Z |
 | Contracts | Published `contracts-edge-0.9.21`, `92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f` |
-| Catalog | [`ferrum-edge-0.9.21/outcomes.json`](../../catalog/ferrum/ferrum-edge-0.9.21/outcomes.json), 629 outcome IDs: the 620 of 0.9.20 − 1 removed + 10 new |
+| Catalog | [`ferrum-edge-0.9.21/outcomes.json`](https://github.com/ferrum-edge/ferrum-anvil/blob/ac6c872e27ace97021762ddc241a289260b1cee7/catalog/ferrum/ferrum-edge-0.9.21/outcomes.json) (retired in Anvil 1.0.0), 629 outcome IDs: the 620 of 0.9.20 − 1 removed + 10 new |
 | Lab selection | `lab/gateway/RELEASE.lock` and `lab/gateway/releases/v0.9.21.lock`; the only supported release. v0.9.20 was retired with this adoption ([why](#v0920-is-retired)) |
 | Hosted qualification | All-profile Lab run 45974458935 on the adoption branch at `db543c01`: Ubuntu 554/0/21, macOS 558/0/19; with the EXT-E21 scenarios for the new outcomes, run 46069656125 at `59859d06`: Ubuntu 578/0/21, macOS 582/0/19 ([details](#qualification-status)) |
 | Audit date | 2026-11-27 |
