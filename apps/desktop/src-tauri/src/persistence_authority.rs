@@ -1761,6 +1761,23 @@ mod tests {
         assert_eq!(save_request(&f.st, &race, moved).await, Err(CHANGED_MEANWHILE.to_string()));
         assert_eq!(f.app.request(&saved.meta.id).unwrap().spec.url, "https://other.example/v1");
 
+        // A concurrent save that only spells out the authority the URL
+        // already gives (a Host header equal to it) changes nothing sent:
+        // the confirmed change still holds.
+        let current = f.app.request(&saved.meta.id).unwrap();
+        let mut hosted = current.clone();
+        hosted.spec.headers.push(KeyValue::new("Host", "api.other.example"));
+        let app_for_race = f.app.clone();
+        let race_saved = current.clone();
+        let race = Answer::with(true, move || {
+            let mut other = race_saved.clone();
+            other.spec.headers.push(KeyValue::new("Host", "other.example"));
+            app_for_race.save_request(other).unwrap();
+        });
+        assert!(save_request(&f.st, &race, hosted).await.is_ok());
+        assert_eq!(race.times(), 1);
+        assert_eq!(f.app.request(&saved.meta.id).unwrap().spec.headers, vec![KeyValue::new("Host", "api.other.example")]);
+
         // Lock while dialog is open -> refused with LOCKED.
         let mut moved_again = f.app.request(&saved.meta.id).unwrap();
         moved_again.spec.url = "https://attacker.example/v1".into();

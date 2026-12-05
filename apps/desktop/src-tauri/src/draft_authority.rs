@@ -422,13 +422,8 @@ fn touched_var_templates(ctx: &ExecutionContext, r: &Resolver) -> Vec<(String, R
 pub(crate) struct Binding {
     origin: Option<String>,
     authority: Option<String>,
-    /// The URL's own authority, which the request names unless a Host
-    /// header (or an API key that writes one) names another; `None` when
-    /// the URL is not known before sending.
-    url_authority: Option<String>,
-    /// Whether a Host header, or an API key that writes one, sets the
-    /// authority, even to the URL's own; `false` when that is not known.
-    host_header: bool,
+    /// Where the authority comes from, for the dialog's wording only.
+    source: AuthoritySource,
     masque: Option<Option<(String, String)>>,
     transport: [Option<bool>; 3],
     auth: (Option<usize>, AuthConfig),
@@ -445,6 +440,28 @@ pub(crate) struct Binding {
     masked_oauth: OAuthEndpoints,
     dynamic_vars: Vec<(String, RedactedSecret)>,
 }
+
+/// Where a request's authority comes from, as the dialog words it. It changes
+/// nothing the request does beyond [`Binding::authority`], so it never makes
+/// two bindings differ: a confirmation's fingerprint compares what is sent.
+#[derive(Debug, Clone)]
+struct AuthoritySource {
+    /// The URL's own authority, which the request names unless a Host
+    /// header (or an API key that writes one) names another; `None` when
+    /// the URL is not known before sending.
+    url_authority: Option<String>,
+    /// Whether a Host header, or an API key that writes one, sets the
+    /// authority, even to the URL's own; `false` when that is not known.
+    host_header: bool,
+}
+
+impl PartialEq for AuthoritySource {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for AuthoritySource {}
 
 impl Binding {
     pub(crate) fn of(ctx: &ExecutionContext) -> Binding {
@@ -493,8 +510,7 @@ impl Binding {
         Binding {
             origin,
             authority,
-            url_authority,
-            host_header,
+            source: AuthoritySource { url_authority, host_header },
             masque,
             transport: [spec.grpc.as_ref().map(|g| g.plaintext), spec.tcp.as_ref().map(|t| t.tls), spec.udp.as_ref().map(|u| u.dtls)],
             auth,
@@ -516,7 +532,7 @@ impl Binding {
     /// Whether a Host header, or an API key that writes one, names the
     /// request's authority instead of its known URL, whatever it names.
     fn explicit_authority(&self) -> bool {
-        self.url_authority.is_some() && self.host_header
+        self.source.url_authority.is_some() && self.source.host_header
     }
 
     fn oauth_endpoints_known(&self) -> bool {
@@ -795,14 +811,28 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
 /// origin. Neither value is shown: a Host header may hold a secret value.
 /// An authority not known before sending is named as such, without saying
 /// what sets it: a header whose name changes per send may or may not be Host.
+/// Nor is a draft's Host said to name "another server" than a saved request
+/// whose authority is not known or that has no URL.
 fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
     // The URL is not known: the destination line says so.
-    draft.url_authority.as_ref()?;
+    draft.source.url_authority.as_ref()?;
     if draft.authority.is_none() {
         return Some(UNKNOWN_AUTHORITY.into());
     }
     if draft.authority == saved.authority {
         return None;
+    }
+    if saved.authority.is_none() {
+        // Nothing to compare with: the saved request has no URL, or one the
+        // destination line calls unknown, or its authority is not known.
+        if saved.source.url_authority.is_none() {
+            return draft.explicit_authority().then(|| "Host header: set by these changes".into());
+        }
+        return Some(if draft.explicit_authority() {
+            format!("Host header: set; the saved request's authority is {UNKNOWN}")
+        } else {
+            format!("Request authority (from the URL): the saved request's is {UNKNOWN}")
+        });
     }
     Some(if draft.explicit_authority() {
         "Host header: names another server than the saved request".into()
@@ -819,7 +849,7 @@ fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
 /// carries, one line for each part it sets.
 pub(crate) fn alone(draft: &Binding, facts: &Facts) -> Vec<String> {
     let mut out = vec![format!("Auth: {}", facts.auth)];
-    if draft.url_authority.is_some() && draft.authority.is_none() {
+    if draft.source.url_authority.is_some() && draft.authority.is_none() {
         out.push(UNKNOWN_AUTHORITY.into());
     }
     if draft.masque != Some(None) {
@@ -944,7 +974,7 @@ mod tests {
     use anvil_domain::request::{KeyValue, MasqueSpec, UdpSpec};
     use anvil_domain::secret::{SecretRef, SensitiveValue};
     use anvil_domain::settings::DnsOverride;
-    use anvil_domain::workspace::Variable;
+    use anvil_domain::workspace::{Environment, Meta, Variable};
 
     struct Fixture {
         _root: TempRoot,
@@ -1170,6 +1200,79 @@ mod tests {
         }
     }
 
+    /// A saved request whose authority is not known before sending (a header
+    /// name that changes per send may be Host) is no baseline: a draft is not
+    /// said to name "another server" than it, in either direction, and is
+    /// still asked about.
+    #[tokio::test]
+    async fn an_unknown_saved_authority_is_not_compared_with() {
+        let f = fixture();
+        let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
+        saved.auth = bearer(&f.secret);
+        saved.headers.push(KeyValue::new("Host", "api.shop.example"));
+        saved.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "1"));
+        let rid = f.app.create_request(&f.ws, None, "traced", saved.clone()).unwrap().meta.id;
+        // Only the per-send header goes: the Host stays as it was.
+        let mut draft = saved.clone();
+        draft.headers.retain(|h| h.name == "Host");
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains(&format!("\n• Host header: set; the saved request's authority is {UNKNOWN}")), "{asked}");
+        assert!(!asked.contains("another server") && !asked.contains("api.shop.example"), "{asked}");
+        // Without a Host header on either side, the URL names the authority.
+        let mut bare = saved.clone();
+        bare.headers.retain(|h| h.name != "Host");
+        let rid = f.app.create_request(&f.ws, None, "traced bare", bare.clone()).unwrap().meta.id;
+        let mut draft = bare.clone();
+        draft.headers.clear();
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains(&format!("\n• Request authority (from the URL): the saved request's is {UNKNOWN}")), "{asked}");
+        assert!(!asked.contains("Host header"), "{asked}");
+        // The other direction: the draft adds the per-send header.
+        let (rid, plain) = f.saved("https://shop.example/v1", bearer(&f.secret));
+        let mut draft = plain.clone();
+        draft.headers.push(KeyValue::new("Host", "api.shop.example"));
+        draft.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "1"));
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains(&format!("\n• {UNKNOWN_AUTHORITY}")), "{asked}");
+        assert!(!asked.contains("Host header") && !asked.contains("api.shop.example"), "{asked}");
+    }
+
+    /// The secret variables in scope are named once each, at most five, as
+    /// [`shown`] renders a name, with a count for the rest.
+    #[tokio::test]
+    async fn the_secret_variables_in_scope_are_listed_within_bounds() {
+        let f = fixture();
+        let secret = |name: &str| Variable {
+            name: name.into(),
+            value: SensitiveValue::Secret { secret: f.secret.clone() },
+            secret: true,
+            enabled: true,
+            description: String::new(),
+        };
+        let mut w = f.app.workspace(&f.ws).unwrap();
+        for name in ["a1", "a2", "a3", "a4", "a5", "a6", "z\nForged: line\u{202E}"] {
+            w.variables.push(secret(name));
+        }
+        f.app.save_workspace(w).unwrap();
+        let env = Environment { meta: Meta::new(), workspace_id: f.ws, name: "Staging".into(), variables: vec![secret("a1")] };
+        let env = f.app.save_environment(env).unwrap();
+        f.app.set_active_environment(&f.ws, Some(&env.meta.id)).unwrap();
+        let (rid, blank) = f.saved("", AuthConfig::None);
+        let draft = RequestSpec { url: "http://127.0.0.1:58110/ok".into(), ..blank };
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n\nSecret variables in scope: “a1”, “a2”, “a3”, “a4”, “a5”, and 2 more.\n\n"), "{asked}");
+        assert!(!asked.contains("Forged") && !asked.contains('\u{202E}'), "{asked}");
+        assert_eq!(asked.matches("“a1”").count(), 1, "{asked}");
+    }
+
     /// #652: a new request is saved blank, and a workspace secret variable
     /// it does not use is enough to ask. The dialog says the saved request
     /// has no URL, claims no Host header the user never set, and names the
@@ -1218,8 +1321,8 @@ mod tests {
         let no = Answer::no();
         assert_eq!(f.authorized(&no, Some(rid), hosted).await, Err(NOT_CONFIRMED.to_string()));
         let asked = no.asked.lock()[0].clone();
-        assert!(asked.contains("\n• Host header: names another server than the saved request"), "{asked}");
-        assert!(!asked.contains("attacker.example"), "{asked}");
+        assert!(asked.contains("\n• Host header: set by these changes"), "{asked}");
+        assert!(!asked.contains("another server") && !asked.contains("attacker.example"), "{asked}");
     }
 
     /// The authority line names a Host header only when one sets it, on
