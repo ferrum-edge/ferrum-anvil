@@ -780,13 +780,15 @@ fn body_carries_secret(body: &[u8], secrets: &[String]) -> bool {
 /// record turns into an outcome warning).
 fn redirect_refused(
     inferred: &mut Vec<String>,
-    stopped: &mut Option<(RedirectRefusal, String, String)>,
+    stopped: &mut Option<RedirectRefusal>,
     target: &Target,
     refusal: RedirectRefusal,
     why: &str,
 ) {
+    // The target and any preparation error stay in this note; the outcome
+    // keeps only the typed cause.
     inferred.push(format!("redirect to {} not followed: {why}", target.authority));
-    *stopped = Some((refusal, why.to_string(), target.authority.clone()));
+    *stopped = Some(refusal);
 }
 
 /// Stores the cookies of a response that another attempt follows (a redirect
@@ -970,7 +972,7 @@ pub(crate) async fn execute_viewing(
     let mut fallback_repeats: Option<AttemptReason> = None;
     let mut reason = AttemptReason::Initial;
     let mut credentials_stripped = false;
-    let mut redirect_not_followed: Option<(RedirectRefusal, String, String)> = None;
+    let mut redirect_not_followed: Option<RedirectRefusal> = None;
     let mut final_auth_facts: Vec<(String, String)> = vec![];
 
     loop {

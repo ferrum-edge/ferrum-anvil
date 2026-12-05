@@ -346,6 +346,30 @@ async fn a_refused_redirect_warning_never_quotes_its_target() {
     assert!(!warnings.contains(literal), "{warnings}");
 }
 
+/// A secret equal to the refusal's own words does not mask the reason: the
+/// record states it from the typed cause after redaction.
+#[tokio::test]
+async fn a_secret_equal_to_the_refusal_words_keeps_the_reason() {
+    init();
+    let a = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let b = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let e = Engine::new();
+    let mut ctx = ctx_for(&a.url(&format!("/redirect?to={}&status=307", url_encode(&b.url("/echo")))));
+    ctx.var_layers = vec![VarLayer {
+        label: "environment:lab".into(),
+        vars: vec![VarEntry {
+            name: "decoy".into(),
+            value: "a 307 redirect would resend a body holding a secret to another origin".into(),
+            secret: true,
+            literal: false,
+        }],
+    }];
+    post(&mut ctx, "note={{decoy}}");
+    let o = run(&e, &ctx).await;
+    assert_eq!(b.log.count_requests(), 0);
+    assert_refused_outcome(&o, "a 307 redirect would resend a body holding a secret to another origin");
+}
+
 #[tokio::test]
 async fn redirect_that_would_resend_a_secret_body_to_another_origin_is_not_followed() {
     init();

@@ -689,8 +689,15 @@ impl Redactor {
             _ => {}
         }
         r.outcome.summary = self.metadata_text(&r.outcome.summary);
+        // A refused redirect's warning is fixed words from its typed cause
+        // and status (no traffic text): it is restated, not scrubbed, so a
+        // secret equal to those words cannot mask the reason.
+        let status = r.response.as_ref().map(|resp| resp.status);
         for w in &mut r.outcome.warnings {
-            w.message = self.metadata_text(&w.message);
+            w.message = match r.outcome.redirect_refusal {
+                Some(refusal) if w.code == anvil_domain::outcome::WarningCode::RedirectNotFollowed => refusal.warning(status),
+                _ => self.metadata_text(&w.message),
+            };
         }
         for finding in &mut r.findings {
             self.finding(finding);
