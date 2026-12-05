@@ -333,6 +333,52 @@ fn a_shadowed_workspace_that_replace_renames_is_described_by_both_names() {
     assert_eq!(app.find_workspace(&incoming.to_string()).unwrap().meta.id, incoming);
 }
 
+/// Merge keeps every stored object, so a bundle workspace whose id a stored
+/// folder has is skipped: the preview says the import will be refused and
+/// notes no name it would shadow, and the import is refused before writing
+/// anything, leaving every selector as it was.
+#[test]
+fn merge_refuses_a_workspace_whose_id_another_stored_object_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    let host = app.create_workspace("Host").unwrap().meta.id;
+    let folder = app.create_folder(&host, None, "Docs").unwrap().meta.id;
+    let upper = folder.to_string().to_uppercase();
+    let named_like_id = app.create_workspace(&upper).unwrap().meta.id;
+
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let incoming = src.create_workspace("Incoming").unwrap().meta.id;
+    src.create_request(&incoming, None, "List", RequestSpec::http("GET", "https://api.example.test/")).unwrap();
+    let mut g = src.graph(Some(&incoming), false, false).unwrap();
+    g.workspaces[0].meta.id = folder;
+    for r in &mut g.requests {
+        r.workspace_id = folder;
+    }
+    let opts = anvil_portability::ExportOptions {
+        kind: anvil_portability::BundleKind::Workspace,
+        mode: ExportMode::ShareSafely,
+        passphrase: None,
+        include_history: false,
+        kdf: KdfParams::testing(),
+        app_version: "test",
+    };
+    let (bundle, _) = anvil_portability::bundle::write_redacting(&g, &opts, &[]).unwrap();
+
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Merge).unwrap();
+    let refusal = format!("Merge cannot add the bundle's workspace 'Incoming' ({folder})");
+    assert!(
+        preview.warnings.iter().any(|w| w.starts_with(&refusal) && w.ends_with("the import will be refused")),
+        "{:?}",
+        preview.warnings
+    );
+    assert!(!preview.warnings.iter().any(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE)), "{:?}", preview.warnings);
+    let error = app.import_approved(&bundle, None, ConflictPolicy::Merge, &ImportApproval::default()).unwrap_err();
+    assert!(matches!(&error, AppError::Invalid(m) if m.starts_with(&refusal) && m.contains("nothing was imported")), "{error}");
+    assert_eq!(app.find_workspace(&folder.to_string()).unwrap().meta.id, named_like_id, "the name still selects the stored one");
+    assert!(app.requests(&host).unwrap().is_empty());
+}
+
 /// The desktop recognizes the note by its opening words.
 #[test]
 fn the_desktop_knows_the_shadowed_name_note() {

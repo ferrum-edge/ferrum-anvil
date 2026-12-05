@@ -314,7 +314,8 @@ impl App {
         let named: Vec<Workspace> =
             graph.workspaces.iter().zip(&workspaces).map(|(w, name)| Workspace { name: name.clone(), ..w.clone() }).collect();
         warnings.extend(crate::device_identity::sealed_note(&named));
-        warnings.extend(shadowed_names(&named, &existing.workspaces, policy));
+        warnings.extend(shadowed_names(&named, &existing.workspaces, policy, &skip));
+        warnings.extend(uncreatable_workspaces(&named, &existing.workspaces, &skip).map(|e| format!("{e}; the import will be refused")));
         if policy == ConflictPolicy::Duplicate {
             let mut hashes: HashSet<String> = local_rulesets.iter().map(|r| hex::encode(Sha256::digest(r.text.as_bytes()))).collect();
             let before = graph.rulesets.len();
@@ -529,7 +530,10 @@ impl App {
             for (w, name) in g.workspaces.iter_mut().zip(names) {
                 w.name = name;
             }
-            notes.extend(shadowed_names(&g.workspaces, &existing.workspaces, policy));
+            if let Some(e) = uncreatable_workspaces(&g.workspaces, &existing.workspaces, &skip) {
+                return Ok(Err(AppError::Invalid(format!("{e}; nothing was imported. Import as copies instead."))));
+            }
+            notes.extend(shadowed_names(&g.workspaces, &existing.workspaces, policy, &skip));
             for w in &g.workspaces {
                 if !skip(&w.meta.id) {
                     s.put(kind::WORKSPACE, &w.meta.id, None, None, 0.0, w)?;
@@ -897,12 +901,22 @@ pub const SHADOWED_NAME_NOTE: &str = "An imported workspace's id is another work
 /// carries the names the import gives: a stored workspace that Replace
 /// overwrites takes its incoming name, and the note says so when that
 /// differs. One pass over each side.
-fn shadowed_names(incoming: &[Workspace], existing: &HashMap<Id, String>, policy: ConflictPolicy) -> Vec<String> {
+fn shadowed_names(
+    incoming: &[Workspace],
+    existing: &HashMap<Id, String>,
+    policy: ConflictPolicy,
+    skip: &dyn Fn(&Id) -> bool,
+) -> Vec<String> {
     if policy == ConflictPolicy::Duplicate {
         return vec![];
     }
-    let added: HashMap<String, &Workspace> =
-        incoming.iter().filter(|w| !existing.contains_key(&w.meta.id)).map(|w| (w.meta.id.to_string().to_lowercase(), w)).collect();
+    // Only a workspace the import writes is added: Merge skips one whose id
+    // any stored object has.
+    let added: HashMap<String, &Workspace> = incoming
+        .iter()
+        .filter(|w| !existing.contains_key(&w.meta.id) && !skip(&w.meta.id))
+        .map(|w| (w.meta.id.to_string().to_lowercase(), w))
+        .collect();
     if added.is_empty() {
         return vec![];
     }
@@ -931,6 +945,24 @@ fn shadowed_names(incoming: &[Workspace], existing: &HashMap<Id, String>, policy
         .collect();
     notes.sort();
     notes
+}
+
+/// Why the import cannot add a bundle workspace: Merge keeps every stored
+/// object, so one whose id another kind of stored object has (a folder, a
+/// request) is skipped, and what the bundle puts in it would have no
+/// workspace. `None` when every workspace is written or already stored.
+fn uncreatable_workspaces(incoming: &[Workspace], existing: &HashMap<Id, String>, skip: &dyn Fn(&Id) -> bool) -> Option<String> {
+    let clashing: Vec<String> = incoming
+        .iter()
+        .filter(|w| skip(&w.meta.id) && !existing.contains_key(&w.meta.id))
+        .map(|w| format!("'{}' ({})", w.name, w.meta.id))
+        .collect();
+    (!clashing.is_empty()).then(|| {
+        format!(
+            "Merge cannot add the bundle's workspace {}: another kind of object stored here has its id, and Merge keeps what is stored",
+            clashing.join(", ")
+        )
+    })
 }
 
 #[cfg(test)]

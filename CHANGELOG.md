@@ -23,7 +23,10 @@ and the [security and support policy](SECURITY.md#supported-versions).
   so every copy stays reachable by name; a Merge or Replace import that adds
   a workspace whose id is another workspace's name (case ignored) says so in
   its preview and result, quoting the id, which then selects the imported
-  workspace (#647).
+  workspace. A Merge import whose bundle workspace has the id of another
+  kind of stored object, which Merge cannot add, now says in its preview
+  that it will be refused and is refused cleanly, instead of failing with
+  "not found" (#647).
 
 ## [1.0.0] - 2026-12-04
 

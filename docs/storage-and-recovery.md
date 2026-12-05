@@ -388,7 +388,11 @@ object, secret and history record that shares an id with one already stored.
   other working. Load plans and history records get new ids too and follow
   the copied requests, dataset, environment and workspace. A copy whose
   bundle left a secret out does not use the source's secret either.
-- **Merge** keeps objects, revisions and secrets that already exist.
+- **Merge** keeps objects, revisions and secrets that already exist. A
+  bundle workspace whose id another kind of stored object has (a folder or
+  a request) cannot be added that way: the preview says the import will be
+  refused, and the import is refused and changes nothing (import as copies
+  instead).
 - **Replace** overwrites them, but never a secret that a workspace outside
   the bundle (or no workspace) owns, an object stored in a different
   workspace from the one the bundle gives it, or a history record stored
@@ -414,7 +418,8 @@ workspace (Replace then takes the incoming name, renamed the same way if
 another workspace has it). A full-backup restore keeps the names as they
 are. `anvil import --dry-run` lists the names the import
 will use (`workspaces` in its JSON). A Merge or Replace import that adds a
-workspace whose id another workspace here has as its name (case ignored)
+workspace (one it writes, not one Merge skips) whose id another workspace
+here has as its name (case ignored)
 warns in the dry run and the import, quoting that id: from then on the id,
 spelled exactly, selects the imported workspace (ids are matched first; while
 the other workspace keeps that name and no other workspace has it, the name
