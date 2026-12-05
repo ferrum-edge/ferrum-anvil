@@ -774,9 +774,13 @@ fn body_carries_secret(body: &[u8], secrets: &[String]) -> bool {
 }
 
 /// Records why a redirect was not followed; the redirect response stays the
-/// final response and nothing is sent to its target.
-fn redirect_refused(inferred: &mut Vec<String>, target: &Target, why: &str) {
-    inferred.push(format!("redirect to {} not followed: {why}", target.authority));
+/// final response and nothing is sent to its target. The note goes to the
+/// prepared request's notes and, as the reason, to `stopped` (which the
+/// record turns into an outcome warning).
+fn redirect_refused(inferred: &mut Vec<String>, stopped: &mut Option<String>, target: &Target, why: &str) {
+    let note = format!("redirect to {} not followed: {why}", target.authority);
+    inferred.push(note.clone());
+    *stopped = Some(note);
 }
 
 /// Stores the cookies of a response that another attempt follows (a redirect
@@ -960,6 +964,7 @@ pub(crate) async fn execute_viewing(
     let mut fallback_repeats: Option<AttemptReason> = None;
     let mut reason = AttemptReason::Initial;
     let mut credentials_stripped = false;
+    let mut redirect_not_followed: Option<String> = None;
     let mut final_auth_facts: Vec<(String, String)> = vec![];
 
     loop {
@@ -1182,7 +1187,7 @@ pub(crate) async fn execute_viewing(
                             // allows forwarding credentials cross-origin.
                             if !body.is_empty() && (prep.http.body_uses_secret || body_carries_secret(&body, &secrets)) {
                                 let why = format!("a {status} redirect would resend a body holding a secret to another origin");
-                                redirect_refused(&mut prep.inferred, &t, &why);
+                                redirect_refused(&mut prep.inferred, &mut redirect_not_followed, &t, &why);
                                 last = Some(out);
                                 break;
                             }
@@ -1209,7 +1214,7 @@ pub(crate) async fn execute_viewing(
                             Ok(p) => p,
                             Err(f) => {
                                 let why = format!("its proxy route could not be prepared: {}", f.message);
-                                redirect_refused(&mut prep.inferred, &t, &why);
+                                redirect_refused(&mut prep.inferred, &mut redirect_not_followed, &t, &why);
                                 last = Some(out);
                                 break;
                             }
@@ -1233,7 +1238,7 @@ pub(crate) async fn execute_viewing(
                                 Ok((tls, name, _)) => (Some(tls), name),
                                 Err(f) => {
                                     let why = format!("its TLS settings could not be prepared: {}", f.message);
-                                    redirect_refused(&mut prep.inferred, &t, &why);
+                                    redirect_refused(&mut prep.inferred, &mut redirect_not_followed, &t, &why);
                                     last = Some(out);
                                     break;
                                 }
@@ -1437,6 +1442,7 @@ pub(crate) async fn execute_viewing(
         last,
         trust,
         credentials_stripped,
+        redirect_not_followed,
         protocol_fallback_from: fallback_from,
         redactor: &redactor,
         extra_findings,

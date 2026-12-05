@@ -483,7 +483,10 @@ impl Run {
             if o.transport != TransportState::Completed {
                 dims.push(OutcomeDimension::Transport);
             }
-            if o.application == ApplicationState::Failure {
+            // A redirect Anvil refused to follow never reached the API the
+            // step calls: its application outcome is not evaluated, and the
+            // step does not pass as if the call had succeeded.
+            if o.application == ApplicationState::Failure || refused_redirect(o).is_some() {
                 dims.push(OutcomeDimension::Application);
             }
             if o.assertions == AssertionState::Fail {
@@ -525,13 +528,19 @@ impl Run {
         // Keep the diagnostics engine's order (severity, then hop-specific
         // before generic status explanations) so every surface agrees.
         let findings: Vec<&anvil_domain::diagnostics::DiagnosticFinding> = rec.findings.iter().collect();
-        let message = rec.attempts.last().and_then(|a| a.failure.as_ref()).map(|f| clip(&sec.text(&f.message), MAX_TEXT)).or_else(|| {
-            // Extraction misses are warnings on an otherwise complete step;
-            // surface them because the next step will depend on them.
-            let misses: Vec<&str> =
-                o.warnings.iter().filter(|w| w.message.starts_with("extraction for")).map(|w| w.message.as_str()).take(3).collect();
-            if misses.is_empty() { None } else { Some(clip(&sec.text(&misses.join("; ")), MAX_TEXT)) }
-        });
+        let message = rec
+            .attempts
+            .last()
+            .and_then(|a| a.failure.as_ref())
+            .map(|f| clip(&sec.text(&f.message), MAX_TEXT))
+            .or_else(|| refused_redirect(o).map(|w| clip(&sec.text(&w.message), MAX_TEXT)))
+            .or_else(|| {
+                // Extraction misses are warnings on an otherwise complete step;
+                // surface them because the next step will depend on them.
+                let misses: Vec<&str> =
+                    o.warnings.iter().filter(|w| w.message.starts_with("extraction for")).map(|w| w.message.as_str()).take(3).collect();
+                if misses.is_empty() { None } else { Some(clip(&sec.text(&misses.join("; ")), MAX_TEXT)) }
+            });
         RunStep {
             index: pos,
             request_id: step.request_id,
@@ -644,4 +653,10 @@ fn splitmix64(mut x: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
+}
+
+/// The warning that the step's final response is a redirect Anvil refused to
+/// follow, if it is.
+fn refused_redirect(o: &anvil_domain::outcome::ExecutionOutcome) -> Option<&anvil_domain::outcome::OutcomeWarning> {
+    o.warnings.iter().find(|w| w.code == anvil_domain::outcome::WarningCode::RedirectNotFollowed)
 }

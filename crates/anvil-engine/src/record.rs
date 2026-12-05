@@ -38,6 +38,9 @@ pub struct Assembly<'a> {
     pub last: AttemptOutput,
     pub trust: FerrumTrust,
     pub credentials_stripped: bool,
+    /// Why the redirect that is the final response was not followed (the
+    /// prepared-request note), when Anvil refused to follow it.
+    pub redirect_not_followed: Option<String>,
     pub protocol_fallback_from: Option<String>,
     pub redactor: &'a Redactor,
     pub extra_findings: Vec<anvil_diagnostics::Draft>,
@@ -402,7 +405,9 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
     let body_complete = body_complete && undetermined.is_none();
     // A redirect into an interactive login (AUTH-017) never evaluated the API,
     // even when the login page itself answered 200.
-    let application = if diagnosis.stopped_at_login {
+    // Nor did a redirect Anvil refused to follow: the response is the
+    // redirect itself, and its target never received the request.
+    let application = if diagnosis.stopped_at_login || a.redirect_not_followed.is_some() {
         ApplicationState::NotEvaluated
     } else {
         anvil_diagnostics::assess_application(&protocol_status, &diagnosis.body, body_complete)
@@ -413,6 +418,13 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
             "The application outcome was not determined: a SOAP fault or GraphQL error is reported in the response body, and the complete body was not inspected ({reason})"
         );
         warnings.push(OutcomeWarning { code: WarningCode::PartialVisibility, message: redactor.text_any_case(&message) });
+    }
+    if let Some(note) = &a.redirect_not_followed {
+        let status = response.as_ref().map(|r| format!("{} ", r.status)).unwrap_or_default();
+        let message = format!(
+            "The response is the {status}redirect itself: {note}. Nothing was sent to the redirect target, so the API it points to was not called."
+        );
+        warnings.push(OutcomeWarning { code: WarningCode::RedirectNotFollowed, message: redactor.text_any_case(&message) });
     }
     if let Some(l) = &a.lint_bypassed {
         warnings.push(OutcomeWarning { code: WarningCode::LintBypassed, message: format!("Sent despite a lint error: {l}") });
@@ -866,6 +878,7 @@ mod tests {
             },
             trust: FerrumTrust::NotConfigured,
             credentials_stripped: false,
+            redirect_not_followed: None,
             protocol_fallback_from: None,
             redactor: &redactor,
             extra_findings: vec![],

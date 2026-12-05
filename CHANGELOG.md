@@ -6,6 +6,17 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A redirect Anvil refuses to follow no longer reads as a successful call:**
+  When a redirect is not followed (it would resend a body holding a secret to
+  another origin, or its hop's proxy route or TLS settings cannot be
+  prepared), the outcome now carries a `redirect_not_followed` warning naming
+  the target and the reason, shown by `anvil send` and the desktop; the
+  application outcome is `not_evaluated` instead of `success`; and a
+  collection-runner step (`anvil run`, JUnit, HTML) fails on its application
+  dimension with the reason as its message (#649).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Anvil (`anvil-v1.0.0`), the local-first desktop

@@ -836,3 +836,41 @@ async fn sensitive_header_extractions_scrub_metadata_and_preserve_identity_body_
         }
     }
 }
+
+#[tokio::test]
+async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
+    init();
+    let a = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let b = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let mut p = Recording::default();
+    let to: String = url::form_urlencoded::byte_serialize(b.url("/echo").as_bytes()).collect();
+    let mut spec = RequestSpec::http("POST", &a.url(&format!("/redirect?to={to}&status=307")));
+    spec.body = Body::Raw { text: "password={{pw}}".into(), content_type: None };
+    let id = p.add("FormRedirect", spec);
+    p.inner.steps.get_mut(&id).unwrap().1.var_layers.push(VarLayer {
+        label: "environment".into(),
+        vars: vec![VarEntry { name: "pw".into(), value: "FORM-SECRET-PW".into(), secret: true, literal: false }],
+    });
+    let engine = Engine::new();
+    let r = anvil_runner::run(&engine, &p, plan(&[(id, "FormRedirect")]), RunOptions::default(), CancellationToken::new()).await.unwrap();
+    assert_eq!(b.log.count_requests(), 0, "ground truth: the body never reached the other origin");
+    assert!(!r.passed(), "{r:#?}");
+    let step = &r.iterations[0].steps[0];
+    assert_eq!(step.status, RunStepStatus::Failed);
+    assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Application]);
+    assert_eq!(step.application, Some(ApplicationState::NotEvaluated));
+    assert_eq!(step.http_status, Some(307));
+    let message = step.message.as_deref().unwrap_or_default();
+    assert!(message.contains("not followed") && message.contains("body holding a secret"), "{message}");
+    let (json, junit, html) = exports(&r);
+    for (name, text) in [("json", &json), ("junit", &junit), ("html", &html)] {
+        assert!(text.contains("not followed"), "{name} names the refused redirect");
+        assert!(!text.contains("FORM-SECRET-PW"), "{name} never holds the secret");
+    }
+
+    // Counted only when application failures are.
+    let opts = RunOptions { fail_on: FailOn { application: false, ..FailOn::default() }, ..Default::default() };
+    let r = anvil_runner::run(&engine, &p, plan(&[(id, "FormRedirect")]), opts, CancellationToken::new()).await.unwrap();
+    assert!(r.passed());
+    assert_eq!(r.iterations[0].steps[0].failed_dimensions, vec![OutcomeDimension::Application], "the dimension is still reported");
+}

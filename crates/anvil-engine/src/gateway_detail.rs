@@ -525,6 +525,7 @@ mod tests {
                 channel_authenticated: false,
             },
             credentials_stripped: false,
+            redirect_not_followed: None,
             protocol_fallback_from: None,
             redactor: &redactor,
             extra_findings: vec![],

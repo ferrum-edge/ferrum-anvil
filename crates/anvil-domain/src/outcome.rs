@@ -49,6 +49,10 @@ pub enum WarningCode {
     ReusedConnection,
     ClockSkewSuspected,
     ResponseIsUntrustedContent,
+    // The response is a redirect Anvil refused to follow (a body holding a
+    // secret would go to another origin, or the hop's route or TLS settings
+    // could not be prepared): nothing was sent to its target.
+    RedirectNotFollowed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

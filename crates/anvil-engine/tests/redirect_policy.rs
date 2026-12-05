@@ -63,6 +63,21 @@ fn stripped_warning(o: &ExecutionOutput) -> bool {
     o.record.outcome.warnings.iter().any(|w| w.code == WarningCode::CredentialsStrippedOnRedirect)
 }
 
+/// The outcome says the redirect was not followed and why, and does not read
+/// as a successful call: the API the redirect points to was never reached.
+fn assert_refused_outcome(o: &ExecutionOutput, why: &str) {
+    let w: Vec<&OutcomeWarning> = o.record.outcome.warnings.iter().filter(|w| w.code == WarningCode::RedirectNotFollowed).collect();
+    assert_eq!(w.len(), 1, "{:?}", o.record.outcome.warnings);
+    assert!(w[0].message.contains("not followed") && w[0].message.contains(why), "{}", w[0].message);
+    assert!(w[0].message.contains("Nothing was sent to the redirect target"), "{}", w[0].message);
+    assert_eq!(o.record.outcome.application, ApplicationState::NotEvaluated);
+    assert!(o.record.outcome.summary.contains("application not evaluated"), "{}", o.record.outcome.summary);
+}
+
+fn not_refused(o: &ExecutionOutput) -> bool {
+    !o.record.outcome.warnings.iter().any(|w| w.code == WarningCode::RedirectNotFollowed)
+}
+
 fn settings(ctx: &mut ExecutionContext, s: SettingsOverrides) {
     ctx.settings_layers.push(("run".into(), s));
 }
@@ -318,6 +333,7 @@ async fn redirect_that_would_resend_a_secret_body_to_another_origin_is_not_follo
         assert_eq!(b.log.count_requests(), 0, "{status}: ground truth: the body never reached the other origin");
         assert!(inferred(&o).iter().any(|i| i.contains("not followed") && i.contains("body holding a secret")), "{:?}", inferred(&o));
         assert!(!stripped_warning(&o), "nothing was sent without its credentials");
+        assert_refused_outcome(&o, &format!("a {status} redirect would resend a body holding a secret to another origin"));
     }
 
     // A body without a secret follows the 307, without the credential headers.
@@ -328,6 +344,8 @@ async fn redirect_that_would_resend_a_secret_body_to_another_origin_is_not_follo
     assert_eq!(o.record.attempts.len(), 2);
     assert_eq!(b.log.count_requests(), 1);
     assert!(stripped_warning(&o));
+    assert!(not_refused(&o));
+    assert_eq!(o.record.outcome.application, ApplicationState::Success);
 }
 
 /// A secret in a form field or in GraphQL variables is encoded in the body, so
@@ -447,6 +465,7 @@ async fn secret_body_follows_a_same_origin_redirect() {
     assert_eq!(o.record.attempts.len(), 2);
     assert_eq!(a.log.count_requests(), 2);
     assert_eq!(o.record.response.as_ref().unwrap().status, 200);
+    assert!(not_refused(&o));
 }
 
 // --------------------------------------------------------- scheme / TLS ---
@@ -595,6 +614,7 @@ async fn https_redirect_whose_tls_settings_cannot_be_prepared_is_not_followed() 
     assert_eq!(o.record.response.as_ref().unwrap().status, 302, "the redirect response stays the final response");
     assert!(b.log.entries().is_empty(), "ground truth: the https target was never contacted");
     assert!(inferred(&o).iter().any(|i| i.contains("not followed") && i.contains("TLS settings")), "{:?}", inferred(&o));
+    assert_refused_outcome(&o, "its TLS settings could not be prepared");
 }
 
 // ---------------------------------------------------------------- proxy ---
@@ -781,6 +801,7 @@ async fn redirect_whose_proxy_route_cannot_be_prepared_is_not_followed() {
     assert_eq!(o.record.response.as_ref().unwrap().status, 302, "the redirect response stays the final response");
     assert_eq!(b.log.count_requests(), 0, "nothing is sent directly instead");
     assert!(o.record.prepared.inferred.iter().any(|i| i.contains("not followed")), "{:?}", o.record.prepared.inferred);
+    assert_refused_outcome(&o, "its proxy route could not be prepared");
 }
 
 // ---------------------------------------------------------------- trust ---

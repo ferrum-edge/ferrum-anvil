@@ -116,8 +116,11 @@ Each executed step keeps the engine's three independent dimensions:
 | Dimension | Failed when |
 |---|---|
 | transport | `outcome.transport` is not `completed` (failed before a response, incomplete body, local preparation failure, unknown) |
-| application | `outcome.application` is `failure` (HTTP ≥ 400, gRPC non-OK, SOAP fault, GraphQL errors, WebSocket error close) |
+| application | `outcome.application` is `failure` (HTTP ≥ 400, gRPC non-OK, SOAP fault, GraphQL errors, WebSocket error close), or the response is a redirect Anvil refused to follow (`redirect_not_followed` warning, application `not_evaluated`: the API the redirect points to was never called) |
 | assertions | `outcome.assertions` is `fail` (an enabled assertion failed or could not be evaluated) |
+
+A step's `message` is its last attempt's failure or, failing that, the
+reason a redirect was not followed.
 
 `failed_dimensions` lists every dimension that failed. `FailOn { transport,
 application, assertions }` decides which of them make the step **failed**;
