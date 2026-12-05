@@ -357,13 +357,17 @@ only in their `WWW-Authenticate` challenge (`basic_auth` and `hmac_auth`
 both answer 401 `{"error":"Invalid credentials"}`, with `Basic realm=…` and
 `hmac realm=…`). When the response offers a challenge, an outcome whose
 catalog challenge scheme it does not offer is ruled out, and the
-`header.www-authenticate` evidence shows the challenge that decided it. An
-outcome whose catalog describes its challenge rather than giving one (a
-route's merged challenge list) is never ruled out this way. Nothing is ruled
-out when the response has no challenge (a hop may remove it), when any of
-its challenges is malformed, when it offers only schemes no outcome of the
-audited release names (such as `Negotiate`), or when the challenge would rule
-out every candidate. A route with several authentication plugins, whose
+`header.www-authenticate` evidence shows the offered challenges of schemes
+the release names, which decided it. An outcome whose catalog describes its
+challenge rather than giving one (a route's merged challenge list) is never
+ruled out this way. The schemes the release names are those of its catalog
+challenges and of the complete quoted challenges in its descriptions. Nothing
+is ruled out when the response has no challenge (a hop may remove it), when
+the field does not follow the challenge grammar of RFC 9110 (whitespace other
+than spaces and tabs, an auth-param named twice in one challenge, a control
+character in a quoted string, or any other malformed challenge), when it
+offers only schemes no outcome of the audited release names (such as
+`Negotiate`), or when the challenge would rule out every candidate. A route with several authentication plugins, whose
 challenges are merged, can stay ambiguous. The catalog's look-alikes of a
 match (`shared_signal_with`) are ruled out the same way, and when one outcome
 is left it is reported as `ferrum.outcome`.

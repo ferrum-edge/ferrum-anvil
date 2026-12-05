@@ -433,17 +433,16 @@ pub fn load(raw: &str) -> Result<FerrumCatalog, serde_json::Error> {
 
 /// The auth-schemes of an outcome's catalog `WWW-Authenticate` value (see
 /// [`Outcome::challenge_schemes`]). Each ` | ` alternative, without a trailing
-/// `(note)` or `[...]` continuation, must be one challenge: a scheme token,
-/// then nothing or comma-separated `name=value` auth-params. Anything else is
-/// a description, and the outcome is not constrained by its challenge.
+/// `(note)` or `[...]` continuation, must be exactly one well-formed
+/// challenge ([`wire_challenges`]). Anything else is a description, and the
+/// outcome is not constrained by its challenge.
 fn parse_challenge_schemes(sig: &serde_json::Value) -> Option<Vec<String>> {
-    let headers = sig.get("other_headers")?.as_object()?;
-    let value = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))?.1.as_str()?;
+    let value = catalog_challenge(sig)?;
     let mut schemes = Vec::new();
     for alt in value.split(" | ") {
         let alt = alt.split(" (").next().unwrap_or(alt);
         let alt = alt.split('[').next().unwrap_or(alt).trim();
-        let scheme = single_challenge_scheme(alt)?;
+        let scheme = one_challenge_scheme(alt)?;
         if !schemes.contains(&scheme) {
             schemes.push(scheme);
         }
@@ -451,24 +450,60 @@ fn parse_challenge_schemes(sig: &serde_json::Value) -> Option<Vec<String>> {
     (!schemes.is_empty()).then_some(schemes)
 }
 
-/// See [`Outcome::challenge_mentions`].
+fn catalog_challenge(sig: &serde_json::Value) -> Option<&str> {
+    let headers = sig.get("other_headers")?.as_object()?;
+    headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))?.1.as_str()
+}
+
+/// The scheme of `text` when it is exactly one well-formed challenge.
+fn one_challenge_scheme(text: &str) -> Option<String> {
+    match wire_challenges(text)?.as_slice() {
+        [one] => Some(one.scheme.clone()),
+        _ => None,
+    }
+}
+
+/// See [`Outcome::challenge_mentions`]: the parsed schemes, or else the
+/// schemes of the description's complete single-quoted literals, each exactly
+/// one well-formed challenge (`'Bearer'`, `'hmac realm="ferrum-edge"'`, the
+/// literal `'ferrum-edge'`). An apostrophe inside a word (`mechanism's`)
+/// opens and closes no literal.
 fn challenge_mentions(sig: &serde_json::Value) -> Vec<String> {
     if let Some(s) = parse_challenge_schemes(sig) {
         return s;
     }
-    let Some(headers) = sig.get("other_headers").and_then(|h| h.as_object()) else {
-        return vec![];
-    };
-    let Some(value) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("www-authenticate")).and_then(|(_, v)| v.as_str()) else {
+    let Some(value) = catalog_challenge(sig) else {
         return vec![];
     };
     let mut out: Vec<String> = Vec::new();
-    for quoted in value.split('\'').skip(1).step_by(2) {
-        let end = quoted.find(|c: char| !is_tchar(c)).unwrap_or(quoted.len());
-        let scheme = quoted[..end].to_ascii_lowercase();
-        if end > 0 && !out.contains(&scheme) {
+    for literal in quoted_literals(value) {
+        if let Some(scheme) = one_challenge_scheme(literal)
+            && !out.contains(&scheme)
+        {
             out.push(scheme);
         }
+    }
+    out
+}
+
+/// The complete single-quoted literals of `text`: an opening `'` not preceded
+/// by a letter or digit, up to the first `'` not followed by one.
+fn quoted_literals(text: &str) -> Vec<&str> {
+    let b = text.as_bytes();
+    let word = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_alphanumeric());
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\'' && (i == 0 || !word(i - 1)) {
+            let open = i + 1;
+            let close = (open..b.len()).find(|&j| b[j] == b'\'' && !word(j + 1));
+            if let Some(close) = close {
+                out.push(&text[open..close]);
+                i = close + 1;
+                continue;
+            }
+        }
+        i += 1;
     }
     out
 }
@@ -477,73 +512,131 @@ fn is_tchar(c: char) -> bool {
     c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
 }
 
-/// The lowercase scheme of `challenge` when it is exactly one challenge with
-/// auth-params (RFC 9110 §11.6.1), e.g. `Basic realm="x", charset="UTF-8"`.
-fn single_challenge_scheme(challenge: &str) -> Option<String> {
-    let end = challenge.find(|c: char| !is_tchar(c)).unwrap_or(challenge.len());
-    if end == 0 {
-        return None;
-    }
-    let (scheme, mut rest) = challenge.split_at(end);
-    if !rest.is_empty() && !rest.starts_with(' ') {
-        return None;
-    }
-    rest = rest.trim_start();
-    while !rest.is_empty() {
-        let name = rest.find(|c: char| !is_tchar(c)).unwrap_or(rest.len());
-        if name == 0 {
-            return None;
-        }
-        rest = rest[name..].trim_start().strip_prefix('=')?.trim_start();
-        if let Some(q) = rest.strip_prefix('"') {
-            let (mut escaped, mut close) = (false, None);
-            for (i, c) in q.char_indices() {
-                match c {
-                    _ if escaped => escaped = false,
-                    '\\' => escaped = true,
-                    '"' => {
-                        close = Some(i);
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            rest = &q[close? + 1..];
-        } else {
-            let v = rest.find(|c: char| !is_tchar(c)).unwrap_or(rest.len());
-            if v == 0 {
-                return None;
-            }
-            rest = &rest[v..];
-        }
-        rest = rest.trim_start();
-        if let Some(r) = rest.strip_prefix(',') {
-            rest = r.trim_start();
-            if rest.is_empty() {
-                return None;
-            }
-        } else if !rest.is_empty() {
-            return None;
-        }
-    }
-    Some(scheme.to_ascii_lowercase())
+/// One challenge of a `WWW-Authenticate` field value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WireChallenge<'a> {
+    /// The auth-scheme, lowercase.
+    pub scheme: String,
+    /// The challenge as the field carries it: its scheme and its token68 or
+    /// auth-params.
+    pub text: &'a str,
 }
 
-/// The lowercase scheme of one challenge as a response sends it: a scheme
-/// alone, with a token68 (`Negotiate YIIB…==`), or with auth-params. `None`
-/// for anything that is not a well-formed challenge.
-pub fn wire_challenge_scheme(challenge: &str) -> Option<String> {
-    let end = challenge.find(|c: char| !is_tchar(c)).unwrap_or(challenge.len());
-    if end > 0
-        && let Some(rest) = challenge[end..].strip_prefix(' ')
-    {
-        let t = rest.trim_start();
-        let body = t.find(|c: char| !(c.is_ascii_alphanumeric() || "-._~+/".contains(c))).unwrap_or(t.len());
-        if body > 0 && t[body..].trim_end().chars().all(|c| c == '=') {
-            return Some(challenge[..end].to_ascii_lowercase());
+/// The challenges of a `WWW-Authenticate` field value (all of a response's
+/// fields joined with `, `), parsed by the grammar of RFC 9110 §11.2-11.3 and
+/// §5.6: `auth-scheme [ 1*SP ( token68 / #auth-param ) ]`, with only SP and
+/// HTAB as whitespace, `BWS "=" BWS` in an auth-param, no auth-param name
+/// twice in one challenge (case-insensitively), no control character in a
+/// quoted-string, and empty list elements allowed. `None` when the value does
+/// not parse or holds no challenge.
+pub fn wire_challenges(value: &str) -> Option<Vec<WireChallenge<'_>>> {
+    let b = value.as_bytes();
+    let ows = |mut i: usize| {
+        while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+            i += 1;
+        }
+        i
+    };
+    let token = |i: usize| {
+        let end = (i..b.len()).find(|&j| !is_tchar(b[j] as char)).unwrap_or(b.len());
+        (end > i).then_some(end)
+    };
+    // A token68 at `i` ending where a list element may end.
+    let token68 = |i: usize| {
+        let mut end = (i..b.len()).find(|&j| !(b[j].is_ascii_alphanumeric() || b"-._~+/".contains(&b[j]))).unwrap_or(b.len());
+        if end == i {
+            return None;
+        }
+        while end < b.len() && b[end] == b'=' {
+            end += 1;
+        }
+        let next = ows(end);
+        (next == b.len() || b[next] == b',').then_some(end)
+    };
+    // The end of the auth-param value at `i`: a token or a quoted-string.
+    let param_value = |i: usize| -> Option<usize> {
+        if b.get(i) != Some(&b'"') {
+            return token(i);
+        }
+        let mut escaped = false;
+        for (j, c) in value[i + 1..].char_indices() {
+            let control = (c.is_control() && c != '\t') || c == '\u{7f}';
+            if control {
+                return None;
+            }
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => return Some(i + 1 + j + 1),
+                _ => {}
+            }
+        }
+        None
+    };
+    let mut found: Vec<(String, usize, usize)> = Vec::new();
+    // The auth-param names of the last challenge; `None` after a token68,
+    // which no auth-param follows.
+    let mut names: Option<Vec<String>> = None;
+    let mut i = 0;
+    loop {
+        i = ows(i);
+        if i == b.len() {
+            break;
+        }
+        if b[i] == b',' {
+            i += 1;
+            continue;
+        }
+        let t = token(i)?;
+        let eq = ows(t);
+        if b.get(eq) == Some(&b'=') {
+            // An auth-param of the last challenge: a scheme is followed by a
+            // space, a comma or the end, never by "=".
+            let names = names.as_mut()?;
+            let name = value[i..t].to_ascii_lowercase();
+            if names.contains(&name) {
+                return None;
+            }
+            names.push(name);
+            i = param_value(ows(eq + 1))?;
+            found.last_mut()?.2 = i;
+        } else {
+            // A new challenge.
+            found.push((value[i..t].to_ascii_lowercase(), i, t));
+            names = Some(Vec::new());
+            i = t;
+            if b.get(i) == Some(&b' ') {
+                let s = (i..b.len()).find(|&j| b[j] != b' ').unwrap_or(b.len());
+                if s == b.len() || b[s] == b',' {
+                    // Nothing after the space: an empty auth-param list.
+                } else if let Some(end) = token68(s) {
+                    // No auth-param follows a token68.
+                    names = None;
+                    i = end;
+                    found.last_mut()?.2 = i;
+                } else {
+                    let n = token(s)?;
+                    let eq = ows(n);
+                    if b.get(eq) != Some(&b'=') {
+                        return None;
+                    }
+                    names = Some(vec![value[s..n].to_ascii_lowercase()]);
+                    i = param_value(ows(eq + 1))?;
+                    found.last_mut()?.2 = i;
+                }
+            }
+        }
+        i = ows(i);
+        if i < b.len() {
+            if b[i] != b',' {
+                return None;
+            }
+            i += 1;
         }
     }
-    single_challenge_scheme(challenge)
+    let out: Vec<WireChallenge<'_>> =
+        found.into_iter().map(|(scheme, start, end)| WireChallenge { scheme, text: &value[start..end] }).collect();
+    (!out.is_empty()).then_some(out)
 }
 
 /// Observable signals of an HTTP-family response.

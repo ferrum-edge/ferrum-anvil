@@ -12,8 +12,8 @@ and the [security and support policy](SECURITY.md#supported-versions).
   A trusted gateway's 401 `Invalid credentials` from `hmac_auth` was reported
   as "Several known causes" with a "common, safe conclusion" that named
   `basic_auth`. Catalog matching now uses the response's `WWW-Authenticate`
-  challenge (when it is well formed and of a scheme the audited release
-  names) to rule out outcomes, and their look-alikes, that answer with
+  challenge (when the field follows the RFC 9110 challenge grammar and
+  offers a scheme the audited release's catalog names) to rule out outcomes, and their look-alikes, that answer with
   another scheme, and an ambiguous finding's common conclusion is a
   diagnosis only when every candidate states it; otherwise it says one of
   the listed outcomes produced the response, instead of repeating the first

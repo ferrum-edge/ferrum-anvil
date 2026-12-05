@@ -436,7 +436,7 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
     // both answer 401 "Invalid credentials"). The challenge the response
     // offers rules out a candidate whose catalog challenge it does not carry.
     let www_authenticate = r.header_values("www-authenticate").join(", ");
-    let offered = offered_schemes(&www_authenticate, cat);
+    let (offered, recognized) = offered_schemes(&www_authenticate, cat);
     let before = exact.len();
     let (exact, challenge_applies) = ferrum::narrow_by_challenge(exact, &offered);
     // The authored look-alikes of the matches (`shared_signal_with`) are
@@ -498,7 +498,7 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
             .var("outcome", o.id.clone())
             .var("release", release.clone());
         if narrowed_by_challenge {
-            d = d.ev_at(E::HttpHeader, "header.www-authenticate", ctx.excerpt(&www_authenticate, 160), idx);
+            d = d.ev_at(E::HttpHeader, "header.www-authenticate", ctx.excerpt(&recognized, 160), idx);
         }
         d.catalog_text = Some((catalog_title(&o.id), o.minimum_truthful_diagnosis.clone()));
         d.extra_does_not_prove.extend(o.must_not_claim.iter().cloned());
@@ -524,7 +524,7 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
         .var("count", ids.len().to_string())
         .var("release", release.clone());
         if narrowed_by_challenge {
-            d = d.ev_at(E::HttpHeader, "header.www-authenticate", ctx.excerpt(&www_authenticate, 160), idx);
+            d = d.ev_at(E::HttpHeader, "header.www-authenticate", ctx.excerpt(&recognized, 160), idx);
         }
         for id in &ids {
             if let Some(o) = cat.outcome(id) {
@@ -734,19 +734,21 @@ fn catalog_title(id: &str) -> String {
 
 /// The lowercase auth-schemes of the challenges in a `WWW-Authenticate`
 /// field value (all of the response's fields joined with `, `) that the
-/// release's catalog recognizes. Nothing when any challenge is malformed:
-/// a field that does not parse is no evidence to rule a candidate out by.
-fn offered_schemes(value: &str, cat: &FerrumCatalog) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for c in super::auth_session::challenges(value) {
-        let Some(scheme) = ferrum::wire_challenge_scheme(&c) else {
-            return vec![];
-        };
-        if cat.knows_challenge_scheme(&scheme) && !out.contains(&scheme) {
-            out.push(scheme);
+/// release's catalog recognizes, and those challenges as the field carries
+/// them, joined with `, `: the part of the field narrowing relies on.
+/// Nothing when the field does not parse ([`ferrum::wire_challenges`]): a
+/// malformed field is no evidence to rule a candidate out by.
+fn offered_schemes(value: &str, cat: &FerrumCatalog) -> (Vec<String>, String) {
+    let (mut schemes, mut texts): (Vec<String>, Vec<&str>) = (Vec::new(), Vec::new());
+    for c in ferrum::wire_challenges(value).unwrap_or_default() {
+        if cat.knows_challenge_scheme(&c.scheme) {
+            if !schemes.contains(&c.scheme) {
+                schemes.push(c.scheme);
+            }
+            texts.push(c.text);
         }
     }
-    out
+    (schemes, texts.join(", "))
 }
 
 /// What holds for every outcome in `ids` (`first` is the first match): their
@@ -1449,9 +1451,115 @@ mod tests {
         let f = diagnose(Protocol::Http, &r, invalid);
         let a = find(&f, "ferrum.outcome_ambiguous").expect("both offered");
         assert!(evidence(a, "catalog.candidates").unwrap().contains("plugin.hmac_auth.invalid_credentials"));
-        assert_eq!(crate::ferrum::wire_challenge_scheme("Negotiate YIIBhgYGKwYBBQUC=="), Some("negotiate".into()));
-        assert_eq!(crate::ferrum::wire_challenge_scheme("Basic ??"), None);
-        assert_eq!(crate::ferrum::wire_challenge_scheme(r#"Bearer realm="x", error="invalid_token""#), Some("bearer".into()));
+    }
+
+    /// The schemes the audit recognizes are the catalog's challenges and the
+    /// complete quoted challenges of its descriptions, never a word of their
+    /// prose (the `s` of "mechanism's").
+    #[test]
+    fn the_known_schemes_are_the_catalogs_challenges() {
+        let cat = crate::ferrum::catalog_for("ferrum-edge-1.0.1").expect("embedded catalog");
+        let mut all: Vec<String> = cat.outcomes.iter().flat_map(|o| o.challenge_mentions.clone()).collect();
+        all.sort();
+        all.dedup();
+        assert_eq!(all, ["apikey", "basic", "bearer", "clientcertificate", "dpop", "ferrum-edge", "hmac", "ws-security"]);
+        assert!(!cat.knows_challenge_scheme("s"));
+    }
+
+    /// A challenge that does not follow the grammar narrows nothing, whether
+    /// the candidates all name a challenge or some name none (#651).
+    #[test]
+    fn a_malformed_challenge_narrows_nothing() {
+        let malformed = [
+            r#"Basic realm="first", REALM="second""#,
+            r#"hmac realm="ferrum-edge", realm="ferrum-edge""#,
+            "Basic \u{a0}realm=\"ferrum-edge\"",
+            "Basic\u{a0}realm=\"ferrum-edge\"",
+            "Basic\trealm=\"ferrum-edge\"",
+            "hmac realm=\"ferrum\u{1}edge\"",
+            r#"Bearer realm="oidc", REALM="oidc""#,
+            "Bearer \u{a0}realm=\"oidc\"",
+            r#"Bearer realm="oidc" error="invalid_token""#,
+        ];
+        let invalid = br#"{"error":"Invalid credentials"}"#;
+        let missing = br#"{"error":"Authentication required"}"#;
+        for body in [&invalid[..], &missing[..]] {
+            let plain = diagnose(Protocol::Http, &response(401, "application/json", &[]), body);
+            let base = evidence(find(&plain, "ferrum.outcome_ambiguous").expect("ambiguous"), "catalog.candidates").unwrap().to_string();
+            for header in malformed {
+                let f = diagnose(Protocol::Http, &response(401, "application/json", &[("www-authenticate", header)]), body);
+                let a = find(&f, "ferrum.outcome_ambiguous").unwrap_or_else(|| panic!("{header:?}: {:?}", codes(&f)));
+                assert_eq!(evidence(a, "catalog.candidates"), Some(base.as_str()), "{header:?}");
+                assert!(
+                    f.iter().filter(|x| x.code.starts_with("ferrum.")).all(|x| evidence(x, "header.www-authenticate").is_none()),
+                    "{header:?}"
+                );
+            }
+        }
+        // An unknown scheme narrows nothing either, and the gateway's own
+        // fallback challenge still does.
+        let f = diagnose(Protocol::Http, &response(401, "application/json", &[("www-authenticate", "S")]), missing);
+        let a = find(&f, "ferrum.outcome_ambiguous").expect("S narrows nothing");
+        let candidates = evidence(a, "catalog.candidates").unwrap();
+        assert_eq!(candidates.split(", ").count(), 3, "{candidates}");
+        assert!(candidates.contains("proxy.auth_phase.missing_credential") && candidates.contains("plugin.oidc_relying_party."));
+        let f = diagnose(Protocol::Http, &response(401, "application/json", &[("www-authenticate", "ferrum-edge")]), missing);
+        let o = find(&f, "ferrum.outcome").expect("the fallback challenge narrows");
+        assert_eq!(evidence(o, "catalog.outcome"), Some("proxy.auth_phase.missing_credential"));
+        assert_eq!(evidence(o, "header.www-authenticate"), Some("ferrum-edge"));
+    }
+
+    /// The header evidence is the challenge that narrowed, not the first
+    /// characters of the field.
+    #[test]
+    fn the_header_evidence_is_the_challenge_that_narrowed() {
+        let negotiate = format!("Negotiate {}==", "YIIBhgYGKwYBBQUC".repeat(20));
+        let value = format!(r#"{negotiate}, hmac realm="ferrum-edge""#);
+        let r = response(401, "application/json", &[("www-authenticate", value.as_str())]);
+        let f = diagnose(Protocol::Http, &r, br#"{"error":"Invalid credentials"}"#);
+        let o = find(&f, "ferrum.outcome").expect("one outcome");
+        assert_eq!(evidence(o, "catalog.outcome"), Some("plugin.hmac_auth.invalid_credentials"));
+        assert_eq!(evidence(o, "header.www-authenticate"), Some(r#"hmac realm="ferrum-edge""#));
+    }
+
+    #[test]
+    fn wire_challenges_follow_the_grammar() {
+        let schemes = |v: &str| {
+            crate::ferrum::wire_challenges(v).map(|c| c.iter().map(|x| (x.scheme.clone(), x.text.to_string())).collect::<Vec<_>>())
+        };
+        let one = |s: &str, t: &str| Some(vec![(s.to_string(), t.to_string())]);
+        assert_eq!(schemes("Negotiate YIIBhgYGKwYBBQUC=="), one("negotiate", "Negotiate YIIBhgYGKwYBBQUC=="));
+        assert_eq!(schemes(r#"Bearer realm="x", error="invalid_token""#), one("bearer", r#"Bearer realm="x", error="invalid_token""#));
+        assert_eq!(schemes(r#"Bearer realm = "a\"b""#), one("bearer", r#"Bearer realm = "a\"b""#));
+        assert_eq!(schemes("ferrum-edge"), one("ferrum-edge", "ferrum-edge"));
+        // A lone word, or one ending in "=", is a token68.
+        assert_eq!(schemes("Basic realm="), one("basic", "Basic realm="));
+        assert_eq!(
+            schemes(r#" , Basic realm="a, b", charset=UTF-8 ,, Bearer , Negotiate abc= "#),
+            Some(vec![
+                ("basic".into(), r#"Basic realm="a, b", charset=UTF-8"#.into()),
+                ("bearer".into(), "Bearer".into()),
+                ("negotiate".into(), "Negotiate abc=".into()),
+            ])
+        );
+        for bad in [
+            "",
+            " , ",
+            "Basic ??",
+            "Basic??",
+            "Basic realm=\"x\"=",
+            r#"Basic realm="x"#,
+            r#"Basic realm="x" charset="y""#,
+            r#"Basic realm="x", REALM="y""#,
+            "Basic \u{a0}realm=x",
+            "Basic\trealm=x",
+            "Basic realm=\"\u{7f}\"",
+            "Negotiate abc, realm=x",
+            "realm=x",
+            "=x",
+        ] {
+            assert_eq!(schemes(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
