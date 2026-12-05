@@ -183,18 +183,14 @@ byte size or SHA-256 digest. The notes artifact is named `notes-<version>`,
 outside the `release-*` pattern publish downloads the builds with.
 
 Re-running the `release` job is safe and idempotent:
-- If a published release already exists for the tag, the job never mutates it
-  (avoiding deleting live assets with `--clobber` or overwriting a post-publish
-  rollback) and simply runs read-back verification, succeeding if it matches
-  and failing loudly without modifying it otherwise.
-- If a single leftover draft exists for the tag (for example from an
-  interrupted upload), the job removes any stale draft assets not in `upload/`,
-  uploads all current assets with `--clobber`, verifies the draft's exact asset
-  set and SHA-256 digests **before** flipping `--draft=false`, and then
-  publishes it via `gh release edit --verify-tag --draft=false --prerelease=false`.
-- If multiple drafts exist for the same tag (or both a published release and a
-  draft exist), the job fails without modifying anything; delete the duplicate
-  drafts before re-running.
+- If a published release already exists for the tag (and no drafts exist), the
+  job never mutates it (avoiding deleting live assets or overwriting a
+  post-publish rollback) and runs read-back verification, succeeding if it
+  matches and failing loudly without modifying it otherwise.
+- If any draft already exists for the tag (for example from an interrupted
+  `gh release create` upload), the job fails closed without modifying or
+  publishing it and prints the release ID(s); inspect and delete the leftover
+  draft(s) before re-running.
 
 ### Release notes
 

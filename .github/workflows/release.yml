@@ -108,8 +108,8 @@ jobs:
             echo "::error::tag $source_tag does not match workspace version $version (expected anvil-v$version)"; exit 1
           fi
           if [ -n "$source_tag" ]; then
-            if ! [[ "$source_tag" =~ ^anvil-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-              echo "::error::tag $source_tag is not a stable release tag (anvil-vX.Y.Z); Windows MSI packaging and release-smoke require numeric X.Y.Z versions"; exit 1
+            if ! [[ "$source_tag" =~ ^anvil-v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$ ]]; then
+              echo "::error::tag $source_tag is not a stable release tag (anvil-vX.Y.Z within Windows MSI bounds)"; exit 1
             fi
             if (( 10#${BASH_REMATCH[1]} > 255 || 10#${BASH_REMATCH[2]} > 255 || 10#${BASH_REMATCH[3]} > 65535 )); then
               echo "::error::version $version exceeds Windows MSI limits (major <= 255, minor <= 255, patch <= 65535)"; exit 1
@@ -1167,42 +1167,11 @@ jobs:
             # live downloads or undoing a post-publish rollback); the next step
             # verifies whether the published release matches this run.
             echo "Published release $TAG already exists; skipping mutation and verifying read-back."
-          elif [ "$published_count" -eq 0 ] && [ "$draft_count" -eq 1 ]; then
-            draft_id="$(jq -r '.[0].id' "$RUNNER_TEMP/existing-releases.json")"
-            [[ "$draft_id" =~ ^[0-9]+$ ]] || { echo "::error::unexpected draft release id '$draft_id'"; exit 1; }
-            # Re-verify the release is still a draft before mutating any assets (guards against concurrent UI publication).
-            gh api "repos/$GITHUB_REPOSITORY/releases/$draft_id" > "$RUNNER_TEMP/draft-before.json"
-            [ "$(jq -r .draft "$RUNNER_TEMP/draft-before.json")" = "true" ] || { echo "::error::release $draft_id for $TAG is no longer a draft; aborting without mutating live release"; exit 1; }
-            jq -r '.assets[]? | "\(.id)\t\(.name)"' "$RUNNER_TEMP/draft-before.json" > "$RUNNER_TEMP/draft-assets.tsv"
-            while IFS=$'\t' read -r asset_id asset_name; do
-              [ -n "$asset_id" ] || continue
-              keep=false
-              for f in "${assets[@]}"; do
-                if [ "$(basename "$f")" = "$asset_name" ]; then keep=true; break; fi
-              done
-              if [ "$keep" != "true" ]; then
-                [[ "$asset_id" =~ ^[0-9]+$ ]] || { echo "::error::unexpected draft asset id '$asset_id'"; exit 1; }
-                echo "Removing stale draft asset $asset_name (id $asset_id)"
-                gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
-              fi
-            done < "$RUNNER_TEMP/draft-assets.tsv"
-            gh release upload "$TAG" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
-            # Verify the release is still a draft and its exact asset set and SHA-256 digests match BEFORE publishing.
-            gh api "repos/$GITHUB_REPOSITORY/releases/$draft_id" > "$RUNNER_TEMP/draft-after.json"
-            [ "$(jq -r .draft "$RUNNER_TEMP/draft-after.json")" = "true" ] || { echo "::error::release $draft_id for $TAG became published during recovery; aborting without editing live release"; exit 1; }
-            for f in "${assets[@]}"; do
-              name="$(basename "$f")"
-              size="$(wc -c < "$f" | tr -d ' ')"
-              sha="$(sha256sum "$f" | awk '{print $1}')"
-              got="$(jq -r --arg name "$name" '[.assets[]? | select(.name == $name) | "\(.state):\(.size):\(.digest // "")"] | if length == 1 then .[0] else "count:\(length)" end' "$RUNNER_TEMP/draft-after.json")"
-              [ "$got" = "uploaded:$size:sha256:$sha" ] || { echo "::error::draft asset $name has '$got', expected 'uploaded:$size:sha256:$sha'"; exit 1; }
-            done
-            draft_asset_count="$(jq '.assets | length' "$RUNNER_TEMP/draft-after.json")"
-            [ "$draft_asset_count" -eq "${#assets[@]}" ] || { echo "::error::draft release has $draft_asset_count assets, expected ${#assets[@]}"; exit 1; }
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft=false --prerelease=false \
-              --title "Ferrum Anvil $VERSION" --notes-file notes/notes.md
           else
-            echo "::error::unexpected release state for $TAG (published=$published_count, draft=$draft_count); remove duplicate releases/drafts before re-running"
+            # Fail closed when any draft already exists for $TAG (or multiple releases
+            # match): GitHub's release API has no compare-and-swap guard against a
+            # concurrent UI publication, so never mutate an existing draft in place.
+            echo "::error::cannot publish $TAG while existing draft/duplicate releases are present (published=$published_count, draft=$draft_count); inspect and delete leftover draft(s) before re-running"
             cat "$RUNNER_TEMP/existing-releases.json"
             exit 1
           fi
