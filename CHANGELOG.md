@@ -15,7 +15,8 @@ and the [security and support policy](SECURITY.md#supported-versions).
   though no Host header was set. It now says the saved request has no URL
   (also when it holds only the `https://` placeholder), has a Host header
   line only when the Host headers (or API keys that write one) are known to
-  differ, saying that they differ rather than that they name another server,
+  differ (also when the authority they give is unchanged; raw TCP and UDP
+  send no Host), saying that they differ rather than that they name another server,
   calls an authority it cannot work out before sending (for a known URL) the
   request authority rather than a Host header, does not compare with a saved
   authority it cannot work out, never shows a Host value, and names the secret variables in scope that made it ask (up to

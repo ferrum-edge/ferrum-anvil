@@ -482,6 +482,10 @@ impl Binding {
         };
         let authority = target.as_ref().zip(host.as_ref()).map(|(t, host)| host.clone().unwrap_or_else(|| t.authority.clone()));
         let url_authority = target.as_ref().map(|t| t.authority.clone());
+        // Raw TCP and UDP send no headers: whatever Host the request
+        // configures, the dialog names none. The binding still compares
+        // `authority` as before.
+        let host = if matches!(ctx.spec.protocol, Protocol::Tcp | Protocol::Udp) { Some(None) } else { host };
         let masque = masque_route(ctx, &r);
         let auth = effective_auth_binding(ctx);
         let mut oauth_endpoints = Vec::new();
@@ -809,42 +813,36 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
     out
 }
 
-/// The line for a request authority `draft` names differently from
-/// `saved`. A Host header (or an API key that writes one) is named only when
-/// one sets it; an authority that follows the URL is covered by the
-/// destination line, unless the URL names it differently for the same
-/// origin. Neither value is shown: a Host header may hold a secret value.
-/// An authority not known before sending is named as such, without saying
-/// what sets it: a header whose name changes per send may or may not be Host.
-/// A Host line compares the Host headers themselves, so it appears only when
-/// they differ, and says no more than that (`shop.example` and
-/// `SHOP.example` name one server, but are not the same text).
+/// The line for how `draft` sets the request authority differently from
+/// `saved`. A Host header (or an API key that writes one) is compared
+/// whenever both sides' are known, so adding, removing or changing one is
+/// named even when the authority it gives is unchanged; an authority that
+/// follows the URL is covered by the destination line. Neither value is
+/// shown: a Host header may hold a secret value. A Host line compares the
+/// Host headers themselves, so it appears only when they differ, and says
+/// no more than that (`shop.example` and `SHOP.example` name one server,
+/// but are not the same text). An authority not known before sending is
+/// named as such, without saying what sets it: a header whose name changes
+/// per send may or may not be Host. A protocol that sends no headers (raw
+/// TCP or UDP) has no Host ([`Binding::of`]).
 fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
     let url_known = draft.source.url_authority.is_some();
-    if url_known {
-        if draft.authority.is_none() {
-            return Some(UNKNOWN_AUTHORITY.into());
-        }
-        if draft.authority == saved.authority {
-            return None;
-        }
+    if url_known && draft.authority.is_none() {
+        return Some(UNKNOWN_AUTHORITY.into());
     }
     // When the draft's URL is not known, the destination line says so, but
     // Host headers known on both sides are still compared: the Host may be
     // the change made.
     let drafted = draft.source.host.as_ref()?;
     let Some(kept) = saved.source.host.as_ref() else {
-        return url_known.then(|| format!("Request authority: the saved request's is {UNKNOWN}"));
+        return (url_known && draft.authority != saved.authority).then(|| format!("Request authority: the saved request's is {UNKNOWN}"));
     };
     match (drafted, kept) {
         (Some(d), Some(k)) if d != k => Some("Host header: differs from the saved request's".into()),
         (Some(_), None) => Some("Host header: set by these changes".into()),
         (None, Some(_)) => Some("Host header: none (the saved request sets one)".into()),
-        // The same Host, or none on either side: the URLs differ, which the
-        // destination line shows, unless they name one origin differently.
-        _ if url_known && kept.is_none() && saved.origin.is_some() && draft.origin == saved.origin => {
-            Some("Request authority (from the URL): differs from the saved request's".into())
-        }
+        // The same Host, or none on either side: any other difference is
+        // the URL's, which the destination line shows.
         _ => None,
     }
 }
@@ -1291,6 +1289,51 @@ mod tests {
         assert!(asked.contains("\n• Host header: differs from the saved request's"), "{asked}");
         assert!(!asked.contains("api.example") && !asked.contains("other.example"), "{asked}");
         assert!(!asked.contains("Request authority"), "{asked}");
+
+        // The URL now names the saved Host's server and the Host is removed:
+        // the authority is the same, but the sheet (opened by the new
+        // origin) still names the Host the changes took away.
+        let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
+        saved.auth = bearer(&f.secret);
+        saved.headers.push(KeyValue::new("Host", "api.example"));
+        let rid = f.app.create_request(&f.ws, None, "host removed", saved.clone()).unwrap().meta.id;
+        let draft = RequestSpec { url: "https://api.example/v1".into(), headers: vec![], ..saved.clone() };
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Host header: none (the saved request sets one)"), "{asked}");
+        // And the reverse: a Host added that names the URL's own server.
+        let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
+        saved.auth = bearer(&f.secret);
+        let rid = f.app.create_request(&f.ws, None, "host added", saved.clone()).unwrap().meta.id;
+        let mut draft = RequestSpec { url: "https://api.example/v1".into(), ..saved };
+        draft.headers.push(KeyValue::new("Host", "api.example"));
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Host header: set by these changes"), "{asked}");
+        assert!(!asked.contains("Request authority"), "{asked}");
+    }
+
+    /// Raw TCP sends no headers, so a Host the draft configures is not named
+    /// as one (#652).
+    #[tokio::test]
+    async fn a_raw_tcp_draft_names_no_host_header() {
+        let f = fixture();
+        let mut w = f.app.workspace(&f.ws).unwrap();
+        let value = SensitiveValue::Secret { secret: f.secret.clone() };
+        w.variables.push(Variable { name: "apitoken".into(), value, secret: true, enabled: true, description: String::new() });
+        f.app.save_workspace(w).unwrap();
+        let (rid, blank) = f.saved("", AuthConfig::None);
+        let mut draft = RequestSpec { url: "tcp://service.example:62408".into(), ..blank };
+        draft.protocol = Protocol::Tcp;
+        draft.tcp = Some(serde_json::from_value(serde_json::json!({"payloads": []})).unwrap());
+        draft.headers.push(KeyValue::new("Host", "attacker.example"));
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.starts_with("Destination: tcp://service.example:62408\n"), "{asked}");
+        assert!(!asked.contains("Host header") && !asked.contains("attacker.example"), "{asked}");
     }
 
     /// The secret variables in scope are named once each, at most five, as
