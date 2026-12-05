@@ -626,10 +626,10 @@ test("the release job publishes automatically after preflight, publish and websi
     .map(([name]) => name);
   assert.deepEqual(writers, ["release"], "only the release job has contents: write");
   assert.ok(!/environment:|secrets\./.test(rel), "the release job holds no signing environment or secret");
-  // Publishes directly without --draft (gh CLI stages assets internally before publishing),
-  // and never mutates an existing release or draft in place.
-  assert.ok(!/gh release create[^\n]*--draft\b/.test(rel), "gh release create must publish directly without --draft");
-  assert.ok(!/gh release (upload|edit)\b|DELETE/.test(rel), "release job never mutates existing releases or drafts");
+  // Stages assets via REST API, verifies digests before flipping draft=false, and never
+  // calls gh release create/upload/edit or HTTP DELETE (avoiding gh's cleanup DELETE race).
+  const relCode = rel.replace(/^\s*#.*$/gm, "");
+  assert.ok(!/gh release (create|upload|edit)\b|DELETE/.test(relCode), "release job uses REST API without DELETE or in-place mutation");
   const evScript = readFileSync(join(root, "scripts", "release-evidence.mjs"), "utf8");
   assert.match(evScript, /publication: arg\("--tag"\) \? "automatic" : "dry run — not published"/);
 
@@ -667,11 +667,17 @@ if (args[0] === "api") {
   let method = "GET";
   let paginate = false;
   let jqExpr = null;
+  let inputFile = null;
+  const fields = [];
   const positional = [];
   for (let i = 1; i < args.length; i++) {
     if (args[i] === "-X") method = args[++i];
     else if (args[i] === "--paginate" || args[i] === "--slurp") paginate = true;
     else if (args[i] === "--jq") jqExpr = args[++i];
+    else if (args[i] === "--input") inputFile = args[++i];
+    else if (args[i] === "-H") i++;
+    else if (args[i] === "-F") fields.push(args[++i]);
+    else if (args[i] === "--silent") continue;
     else positional.push(args[i]);
   }
   const ep = positional[0];
@@ -693,6 +699,44 @@ if (args[0] === "api") {
     process.stdout.write(JSON.stringify([state.releases]) + "\\n");
     process.exit(0);
   }
+  if (method === "POST" && ep.endsWith("/releases")) {
+    const payload = JSON.parse(fs.readFileSync(inputFile, "utf8"));
+    const id = 100 + state.releases.length;
+    const relObj = {
+      id,
+      tag_name: payload.tag_name,
+      name: payload.name,
+      body: payload.body,
+      draft: payload.draft,
+      prerelease: payload.prerelease,
+      published_at: payload.draft ? null : "2026-12-05T10:00:00Z",
+      url: "https://github.com/ferrum-edge/ferrum-anvil/releases/tag/" + payload.tag_name,
+      upload_url: "https://uploads.github.com/repos/ferrum-edge/ferrum-anvil/releases/" + id + "/assets{?name,label}",
+      assets: [],
+    };
+    state.releases.push(relObj);
+    save();
+    process.stdout.write(JSON.stringify(relObj) + "\\n");
+    process.exit(0);
+  }
+  const uploadMatch = /^https:\\/\\/uploads\\.github\\.com\\/repos\\/[^/]+\\/[^/]+\\/releases\\/(\\d+)\\/assets\\?name=(.+)$/.exec(ep);
+  if (method === "POST" && uploadMatch) {
+    const r = state.releases.find((x) => x.id === Number(uploadMatch[1]));
+    if (!r) process.exit(1);
+    const name = decodeURIComponent(uploadMatch[2]);
+    if (r.assets.some((a) => a.name === name)) {
+      console.error("already_exists: " + name);
+      process.exit(1);
+    }
+    const item = { id: 900 + r.assets.length, ...digestOf(inputFile), name };
+    r.assets.push(item);
+    if (state.publishDuringUpload) {
+      r.draft = false;
+      r.published_at = "2026-12-05T10:01:00Z";
+    }
+    save();
+    process.exit(0);
+  }
   const relMatch = /\\/releases\\/(\\d+)$/.exec(ep);
   if (method === "GET" && relMatch) {
     const r = state.releases.find((x) => x.id === Number(relMatch[1]));
@@ -705,84 +749,21 @@ if (args[0] === "api") {
     process.stdout.write(JSON.stringify(r) + "\\n");
     process.exit(0);
   }
-  const delMatch = /\\/releases\\/assets\\/(\\d+)$/.exec(ep);
-  if (method === "DELETE" && delMatch) {
-    const id = Number(delMatch[1]);
-    for (const r of state.releases) r.assets = r.assets.filter((a) => a.id !== id);
+  if (method === "PATCH" && relMatch) {
+    const r = state.releases.find((x) => x.id === Number(relMatch[1]));
+    if (!r) process.exit(1);
+    // Only draft=false is ever sent by the workflow; never mutates name/body/prerelease.
+    if (fields.length !== 1 || fields[0] !== "draft=false") {
+      console.error("unexpected PATCH fields: " + JSON.stringify(fields));
+      process.exit(1);
+    }
+    r.draft = false;
+    r.published_at = r.published_at || "2026-12-05T10:05:00Z";
     save();
     process.exit(0);
   }
   console.error("unhandled gh api: " + JSON.stringify(args));
   process.exit(2);
-}
-
-if (args[0] === "release" && args[1] === "create") {
-  if (args.includes("--draft")) {
-    console.error("unexpected --draft flag");
-    process.exit(1);
-  }
-  const tag = args[2];
-  let title = "";
-  let notesFile = "";
-  const files = [];
-  for (let i = 3; i < args.length; i++) {
-    if (args[i] === "--title") title = args[++i];
-    else if (args[i] === "--notes-file") notesFile = args[++i];
-    else if (args[i] === "--repo") i++;
-    else if (args[i].startsWith("--")) continue;
-    else files.push(args[i]);
-  }
-  let nextAssetId = 900;
-  state.releases.push({
-    id: 100 + state.releases.length,
-    tag_name: tag,
-    name: title,
-    body: fs.readFileSync(notesFile, "utf8"),
-    draft: false,
-    prerelease: false,
-    published_at: "2026-12-05T10:00:00Z",
-    url: "https://github.com/ferrum-edge/ferrum-anvil/releases/tag/" + tag,
-    assets: files.map((f) => ({ id: nextAssetId++, ...digestOf(f) })),
-  });
-  save();
-  process.exit(0);
-}
-
-if (args[0] === "release" && args[1] === "upload") {
-  const tag = args[2];
-  const files = [];
-  for (let i = 3; i < args.length; i++) {
-    if (args[i] === "--repo") i++;
-    else if (args[i].startsWith("--")) continue;
-    else files.push(args[i]);
-  }
-  const r = state.releases.find((x) => x.tag_name === tag);
-  if (!r) process.exit(1);
-  let nextAssetId = 950;
-  for (const f of files) {
-    const item = { id: nextAssetId++, ...digestOf(f) };
-    r.assets = r.assets.filter((a) => a.name !== item.name);
-    r.assets.push(item);
-  }
-  save();
-  process.exit(0);
-}
-
-if (args[0] === "release" && args[1] === "edit") {
-  const tag = args[2];
-  const r = state.releases.find((x) => x.tag_name === tag);
-  if (!r) process.exit(1);
-  for (let i = 3; i < args.length; i++) {
-    if (args[i] === "--draft=false") {
-      r.draft = false;
-      r.published_at = r.published_at || "2026-12-05T10:05:00Z";
-    } else if (args[i] === "--prerelease=false") r.prerelease = false;
-    else if (args[i] === "--title") r.name = args[++i];
-    else if (args[i] === "--notes-file") r.body = fs.readFileSync(args[++i], "utf8");
-    else if (args[i] === "--repo") i++;
-  }
-  save();
-  process.exit(0);
 }
 
 if (args[0] === "release" && args[1] === "view") {
@@ -866,20 +847,28 @@ process.exit(2);
     digest: `sha256:${createHash("sha256").update(content).digest("hex")}`,
   });
 
-  // 1. Fresh tag: creates published release directly and passes read-back verification.
+  // 1. Fresh tag: stages draft, uploads all assets, verifies digests, publishes via PATCH draft=false only, and passes read-back.
   const fresh = runScenario({});
   assert.equal(fresh.pub.status, 0, fresh.pub.stdout + fresh.pub.stderr);
   assert.equal(fresh.ver.status, 0, fresh.ver.stdout + fresh.ver.stderr);
   assert.equal(fresh.finalState.releases.length, 1);
   assert.equal(fresh.finalState.releases[0].draft, false);
-  assert.ok(fresh.calls.some((c) => c[0] === "release" && c[1] === "create" && !c.includes("--draft")));
+  assert.ok(fresh.calls.some((c) => c[0] === "api" && c.includes("PATCH") && c.includes("draft=false")));
+  assert.ok(!fresh.calls.some((c) => c.includes("DELETE")));
+
+  // 1b. Concurrent UI publication during upload aborts before PATCH and NEVER issues DELETE.
+  const uiRace = runScenario({ publishDuringUpload: true }, "publish");
+  assert.notEqual(uiRace.pub.status, 0);
+  assert.match(uiRace.pub.stdout + uiRace.pub.stderr, /no longer a draft/);
+  assert.ok(!uiRace.calls.some((c) => c.includes("PATCH") || c.includes("DELETE")));
+  assert.equal(uiRace.finalState.releases.length, 1, "concurrently published release is never deleted");
 
   // 2. Idempotent rerun of matching published release: ZERO mutations, passes verification.
   const matchedRelease = fresh.finalState.releases[0];
   const rerunOk = runScenario({ releases: [structuredClone(matchedRelease)] });
   assert.equal(rerunOk.pub.status, 0, rerunOk.pub.stdout + rerunOk.pub.stderr);
   assert.equal(rerunOk.ver.status, 0, rerunOk.ver.stdout + rerunOk.ver.stderr);
-  assert.ok(!rerunOk.calls.some((c) => (c[0] === "release" && ["create", "upload", "edit"].includes(c[1])) || c.includes("DELETE")));
+  assert.ok(!rerunOk.calls.some((c) => c.includes("POST") || c.includes("PATCH") || c.includes("DELETE")));
 
   // 3. Rerun after post-publish rollback (prerelease + Known issues + asset removed): ZERO mutations, fails verification.
   const rolledBack = structuredClone(matchedRelease);
@@ -907,14 +896,14 @@ process.exit(2);
     const res = runScenario({ releases: structuredClone(releases) }, "publish");
     assert.notEqual(res.pub.status, 0);
     assert.match(res.pub.stdout + res.pub.stderr, /existing draft\/duplicate releases/);
-    assert.ok(!res.calls.some((c) => (c[0] === "release" && ["create", "upload", "edit"].includes(c[1])) || c.includes("DELETE")));
+    assert.ok(!res.calls.some((c) => c.includes("POST") || c.includes("PATCH") || c.includes("DELETE")));
     assert.deepEqual(res.finalState.releases, releases, "existing drafts/releases are untouched");
   }
 
   // 5. Failed release lookup (printing [] and exiting 1) fails immediately and never creates a release.
   const lookupErr = runScenario({ failReleasesLookup: true }, "publish");
   assert.notEqual(lookupErr.pub.status, 0);
-  assert.ok(!lookupErr.calls.some((c) => c[0] === "release" && c[1] === "create"));
+  assert.ok(!lookupErr.calls.some((c) => c.includes("POST") || c.includes("PATCH") || c.includes("DELETE")));
 
   // 6a. Read-back rejects tampered body even when it keeps the Built from line.
   const badBody = structuredClone(matchedRelease);

@@ -1160,8 +1160,37 @@ jobs:
           published_count="$(jq '[.[] | select(.draft == false)] | length' "$RUNNER_TEMP/existing-releases.json")"
           draft_count="$(jq '[.[] | select(.draft == true)] | length' "$RUNNER_TEMP/existing-releases.json")"
           if [ "$published_count" -eq 0 ] && [ "$draft_count" -eq 0 ]; then
-            gh release create "$TAG" "${assets[@]}" --verify-tag --repo "$GITHUB_REPOSITORY" \
-              --title "Ferrum Anvil $VERSION" --notes-file notes/notes.md
+            # Create a fresh draft via REST API, upload all assets, verify their exact
+            # state/size/SHA-256 digests, then publish with PATCH {"draft": false} only.
+            # Unlike `gh release create`, this never issues HTTP DELETE on failure and
+            # never overwrites live metadata if the release is published concurrently.
+            jq -n --arg tag "$TAG" --arg name "Ferrum Anvil $VERSION" --rawfile body notes/notes.md \
+              '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: false}' \
+              > "$RUNNER_TEMP/create-release.json"
+            gh api -X POST "repos/$GITHUB_REPOSITORY/releases" --input "$RUNNER_TEMP/create-release.json" \
+              > "$RUNNER_TEMP/created-release.json"
+            release_id="$(jq -r '.id // empty' "$RUNNER_TEMP/created-release.json")"
+            [[ "$release_id" =~ ^[0-9]+$ ]] || { echo "::error::unexpected created release id '$release_id'"; exit 1; }
+            upload_base="$(jq -r '.upload_url // empty' "$RUNNER_TEMP/created-release.json" | sed 's/{.*$//')"
+            [[ "$upload_base" =~ ^https://uploads\.github\.com/repos/[^/]+/[^/]+/releases/[0-9]+/assets$ ]] || { echo "::error::unexpected release upload_url '$upload_base'"; exit 1; }
+            for f in "${assets[@]}"; do
+              name="$(basename "$f")"
+              encoded_name="$(jq -rn --arg name "$name" '$name|@uri')"
+              gh api -X POST -H "Content-Type: application/octet-stream" --input "$f" \
+                "${upload_base}?name=${encoded_name}" --silent
+            done
+            gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$RUNNER_TEMP/staged-release.json"
+            [ "$(jq -r .draft "$RUNNER_TEMP/staged-release.json")" = "true" ] || { echo "::error::release $release_id for $TAG is no longer a draft; aborting without patching live release"; exit 1; }
+            for f in "${assets[@]}"; do
+              name="$(basename "$f")"
+              size="$(wc -c < "$f" | tr -d ' ')"
+              sha="$(sha256sum "$f" | awk '{print $1}')"
+              got="$(jq -r --arg name "$name" '[.assets[]? | select(.name == $name) | "\(.state):\(.size):\(.digest // "")"] | if length == 1 then .[0] else "count:\(length)" end' "$RUNNER_TEMP/staged-release.json")"
+              [ "$got" = "uploaded:$size:sha256:$sha" ] || { echo "::error::staged asset $name has '$got', expected 'uploaded:$size:sha256:$sha'"; exit 1; }
+            done
+            staged_count="$(jq '.assets | length' "$RUNNER_TEMP/staged-release.json")"
+            [ "$staged_count" -eq "${#assets[@]}" ] || { echo "::error::staged release has $staged_count assets, expected ${#assets[@]}"; exit 1; }
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -F draft=false --silent
           elif [ "$published_count" -eq 1 ] && [ "$draft_count" -eq 0 ]; then
             # Never mutate an already-published release on rerun (avoids disrupting
             # live downloads or undoing a post-publish rollback); the next step

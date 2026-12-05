@@ -174,13 +174,17 @@ only, a separate `release` job (the only job with `contents: write`, needing
 `SHA256SUMS` and `release-evidence.json`, refuses notes that are not a regular
 file, are empty or over 100 kB, contain draft-only text, name another commit or
 state a signing status other than `release-evidence.json`'s `signed`, confirms
-remote `refs/tags/<tag>` resolves to the release commit, publishes the release
-via `gh release create --verify-tag --notes-file`, and then reads the published
-release back and fails if it is still a draft, is marked as a prerelease, has
-no `publishedAt`, has a different title or body than `notes/notes.md`, has
-draft-only text, or differs from any local asset in name, `uploaded` state,
-byte size or SHA-256 digest. The notes artifact is named `notes-<version>`,
-outside the `release-*` pattern publish downloads the builds with.
+remote `refs/tags/<tag>` resolves to the release commit, stages a fresh draft
+release via the GitHub Releases REST API (`POST /releases`), uploads all
+assets, verifies every staged asset's `uploaded` state, byte size and SHA-256
+digest while still a draft, publishes it with `PATCH /releases/<id>`
+(`draft: false` only, never issuing `DELETE` on failure), and then reads the
+published release back and fails if it is still a draft, is marked as a
+prerelease, has no `publishedAt`, has a different title or body than
+`notes/notes.md`, has draft-only text, or differs from any local asset in name,
+`uploaded` state, byte size or SHA-256 digest. The notes artifact is named
+`notes-<version>`, outside the `release-*` pattern publish downloads the builds
+with.
 
 Re-running the `release` job is safe and idempotent:
 - If a published release already exists for the tag (and no drafts exist), the
@@ -188,9 +192,9 @@ Re-running the `release` job is safe and idempotent:
   post-publish rollback) and runs read-back verification, succeeding if it
   matches and failing loudly without modifying it otherwise.
 - If any draft already exists for the tag (for example from an interrupted
-  `gh release create` upload), the job fails closed without modifying or
-  publishing it and prints the release ID(s); inspect and delete the leftover
-  draft(s) before re-running.
+  upload), the job fails closed without modifying or publishing it and prints
+  the release ID(s); inspect and delete the leftover draft(s) before
+  re-running.
 
 ### Release notes
 
