@@ -672,9 +672,12 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   sending, since each resolution draws it again, and never matches. Otherwise
   the user confirms natively, for that one send, session or sign-in of that
   context: the dialog names the destination first, then the workspace and what
-  differs from the saved request (a saved request with no URL, as a new one is
-  saved, has none; a Host header is named only when one, or an API key that
-  writes one, sets the request authority, and its value never), then the
+  differs from the saved request (a saved request with no URL, or only the
+  `https://` a new one starts with, has none; a Host header is named only when
+  one, or an API key that writes one, sets the request authority, even to the
+  URL's own, and its value never; an authority not known before sending, such
+  as one a header whose name changes per send may set, is named as the request
+  authority, not as a Host header), then the
   secret variables in scope, by name, since one in scope is enough to ask
   even when the request uses none. The desktop's send, preview and session
   commands take no per-send settings override (the CLI's `run_override` has no

@@ -19,7 +19,9 @@
 //! before committing.
 
 use crate::commands::{R, e};
-use crate::draft_authority::{Binding, Facts, ProxyBinding, TlsBinding, alone, carries_vault_authority, changes, names_a_secret};
+use crate::draft_authority::{
+    Binding, Facts, ProxyBinding, TlsBinding, alone, carries_vault_authority, changes, has_no_url, names_a_secret,
+};
 use crate::presence::{Presence, Prompt, confirm, fenced, shown};
 use crate::state::DesktopState;
 use anvil_app::exec::refuse_linked_files;
@@ -342,9 +344,7 @@ impl WorkspaceSnapshot {
 /// anywhere; adding a URL or auth later via `request_save` or a draft send
 /// still requires confirmation.
 fn is_blank_placeholder(spec: &RequestSpec) -> bool {
-    let url = spec.url.trim();
-    let blank_url = url.is_empty() || url.eq_ignore_ascii_case("https://");
-    blank_url
+    has_no_url(&spec.url)
         && spec.protocol == Protocol::Http
         && matches!(spec.auth, AuthConfig::Inherit | AuthConfig::None)
         && matches!(spec.body, Body::None)

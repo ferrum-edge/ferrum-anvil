@@ -45,7 +45,7 @@ use anvil_domain::tls::{
 };
 use anvil_engine::ExecutionOutput;
 use anvil_engine::context::ExecutionContext;
-use anvil_engine::prepare::{Target, parse_target, preflight_authority, split_origin};
+use anvil_engine::prepare::{Target, parse_target, preflight_authority, preflight_host_header, split_origin};
 use anvil_engine::vars::{DEFERRED_SECRET_VALUE, Resolver, VarEntry, is_deferred_secret, mask_dynamic};
 use anvil_transport::recorder::EventCtx;
 use serde_json::Value;
@@ -66,6 +66,8 @@ const UNKNOWN: &str = "one Anvil cannot work out before sending";
 /// How the dialog names the destination of a request whose URL is blank
 /// (as a new request is saved).
 const NO_URL: &str = "none, the request has no URL";
+/// The line for a request authority not known before sending.
+const UNKNOWN_AUTHORITY: &str = "Request authority: one Anvil cannot work out before sending";
 
 /// Whether `ctx` carries anything from the workspace's vault or its secret
 /// settings: auth in effect (the request's own or inherited), a secret
@@ -424,6 +426,9 @@ pub(crate) struct Binding {
     /// header (or an API key that writes one) names another; `None` when
     /// the URL is not known before sending.
     url_authority: Option<String>,
+    /// Whether a Host header, or an API key that writes one, sets the
+    /// authority, even to the URL's own; `false` when that is not known.
+    host_header: bool,
     masque: Option<Option<(String, String)>>,
     transport: [Option<bool>; 3],
     auth: (Option<usize>, AuthConfig),
@@ -446,7 +451,9 @@ impl Binding {
         let r = fixed_resolver(ctx);
         let target = url_target(ctx, &r);
         let origin = target.as_ref().map(origin_of);
-        let authority = target.as_ref().and_then(|t| preflight_authority(ctx, t, |template, field| fixed(&r, template, field)));
+        let host = target.as_ref().and_then(|_| preflight_host_header(ctx, |template, field| fixed(&r, template, field)));
+        let authority = target.as_ref().zip(host.as_ref()).map(|(t, host)| host.clone().unwrap_or_else(|| t.authority.clone()));
+        let host_header = matches!(host, Some(Some(_)));
         let url_authority = target.as_ref().map(|t| t.authority.clone());
         let masque = masque_route(ctx, &r);
         let auth = effective_auth_binding(ctx);
@@ -487,6 +494,7 @@ impl Binding {
             origin,
             authority,
             url_authority,
+            host_header,
             masque,
             transport: [spec.grpc.as_ref().map(|g| g.plaintext), spec.tcp.as_ref().map(|t| t.tls), spec.udp.as_ref().map(|u| u.dtls)],
             auth,
@@ -506,10 +514,9 @@ impl Binding {
     }
 
     /// Whether a Host header, or an API key that writes one, names the
-    /// request's authority (one that may not be known before sending)
-    /// instead of its known URL.
+    /// request's authority instead of its known URL, whatever it names.
     fn explicit_authority(&self) -> bool {
-        self.url_authority.is_some() && self.authority != self.url_authority
+        self.url_authority.is_some() && self.host_header
     }
 
     fn oauth_endpoints_known(&self) -> bool {
@@ -591,7 +598,7 @@ impl Facts {
 /// The destination origin of `ctx` as a dialog names it; never one a secret
 /// value reaches.
 fn destination(ctx: &ExecutionContext) -> String {
-    if ctx.spec.url.trim().is_empty() {
+    if has_no_url(&ctx.spec.url) {
         return NO_URL.into();
     }
     let r = fixed_resolver(ctx);
@@ -599,6 +606,13 @@ fn destination(ctx: &ExecutionContext) -> String {
         return format!("{UNKNOWN} (it changes from one send to the next, or does not resolve)");
     };
     unless_secret(&r, origin_of(&target))
+}
+
+/// Whether `url` is blank, or the scheme-only placeholder a new request
+/// starts with: neither names a destination.
+pub(crate) fn has_no_url(url: &str) -> bool {
+    let url = url.trim();
+    url.is_empty() || url.eq_ignore_ascii_case("https://")
 }
 
 /// The names of the secret variables in scope of `ctx`, each once.
@@ -779,11 +793,13 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
 /// one sets it; an authority that follows the URL is covered by the
 /// destination line, unless the URL names it differently for the same
 /// origin. Neither value is shown: a Host header may hold a secret value.
+/// An authority not known before sending is named as such, without saying
+/// what sets it: a header whose name changes per send may or may not be Host.
 fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
     // The URL is not known: the destination line says so.
     draft.url_authority.as_ref()?;
     if draft.authority.is_none() {
-        return Some(format!("Host header: {UNKNOWN}"));
+        return Some(UNKNOWN_AUTHORITY.into());
     }
     if draft.authority == saved.authority {
         return None;
@@ -804,7 +820,7 @@ fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
 pub(crate) fn alone(draft: &Binding, facts: &Facts) -> Vec<String> {
     let mut out = vec![format!("Auth: {}", facts.auth)];
     if draft.url_authority.is_some() && draft.authority.is_none() {
-        out.push(format!("Host header: {UNKNOWN}"));
+        out.push(UNKNOWN_AUTHORITY.into());
     }
     if draft.masque != Some(None) {
         out.push(format!("MASQUE proxy: {}", facts.masque));
@@ -1118,18 +1134,40 @@ mod tests {
             draft.headers.push(KeyValue::new("Host", value));
             draft
         };
-        let other = [("attacker.example", "names another server"), ("{{$randomFrom shop.example|attacker.example}}", UNKNOWN)];
+        let other = [
+            ("attacker.example", "Host header: names another server than the saved request"),
+            ("{{$randomFrom shop.example|attacker.example}}", UNKNOWN_AUTHORITY),
+        ];
         for (host, line) in other {
             let no = Answer::no();
             assert_eq!(f.authorized(&no, Some(rid), with_host(host)).await, Err(NOT_CONFIRMED.to_string()), "{host}");
             let asked = no.asked.lock()[0].clone();
-            assert!(asked.contains(&format!("• Host header: {line}")), "{host}: {asked}");
+            assert!(asked.contains(&format!("\n• {line}")), "{host}: {asked}");
             assert!(!asked.contains("attacker.example"), "a Host value is never shown: {asked}");
         }
         // The URL's own authority, named explicitly, is where the saved request goes.
         let unasked = Answer::no();
         assert_eq!(f.authorized(&unasked, Some(rid), with_host("shop.example")).await, Ok(()));
         assert_eq!(unasked.times(), 0);
+    }
+
+    /// A header whose name changes from one send to the next may or may not
+    /// be Host: the dialog says the authority is not known, and does not
+    /// claim a Host header sets it, with or without a saved request.
+    #[tokio::test]
+    async fn an_authority_a_per_send_header_name_may_set_is_not_called_a_host_header() {
+        let f = fixture();
+        let (rid, saved) = f.saved("https://shop.example/v1", bearer(&f.secret));
+        let mut draft = saved.clone();
+        draft.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "attacker.example"));
+        for request_id in [Some(rid), None] {
+            let no = Answer::no();
+            assert_eq!(f.authorized(&no, request_id, draft.clone()).await, Err(NOT_CONFIRMED.to_string()), "{request_id:?}");
+            let asked = no.asked.lock()[0].clone();
+            assert!(asked.starts_with("Destination: https://shop.example:443\n"), "{asked}");
+            assert!(asked.contains(&format!("\n• {UNKNOWN_AUTHORITY}")), "{request_id:?}: {asked}");
+            assert!(!asked.contains("Host header") && !asked.contains("attacker.example"), "{request_id:?}: {asked}");
+        }
     }
 
     /// #652: a new request is saved blank, and a workspace secret variable
@@ -1143,17 +1181,36 @@ mod tests {
         let value = SensitiveValue::Secret { secret: f.secret.clone() };
         w.variables.push(Variable { name: "apitoken".into(), value, secret: true, enabled: true, description: String::new() });
         f.app.save_workspace(w).unwrap();
+        // A new request is saved with no URL, or with the scheme-only
+        // placeholder the editor starts with: neither names a destination.
+        for placeholder in ["", "https://", " HTTPS:// "] {
+            let (rid, blank) = f.saved(placeholder, AuthConfig::None);
+            let draft = RequestSpec { url: "http://127.0.0.1:58110/ok/repro".into(), ..blank.clone() };
+            let no = Answer::no();
+            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()), "{placeholder:?}");
+            let asked = no.asked.lock()[0].clone();
+            assert!(asked.starts_with("Destination: http://127.0.0.1:58110\n"), "{asked}");
+            assert!(asked.contains("\n• Destination: http://127.0.0.1:58110 (saved: none, the request has no URL)"), "{asked}");
+            assert!(!asked.contains("Host header") && !asked.contains("authority"), "{asked}");
+            assert!(!asked.contains(UNKNOWN), "{asked}");
+            assert!(asked.contains("\n\nSecret variable in scope: “apitoken”.\n\nOnly continue"), "{asked}");
+            assert!(!asked.contains("vault-canary-token"), "{asked}");
+
+            // A draft still at the placeholder has no destination either.
+            let no = Answer::no();
+            let unchanged = RequestSpec { url: "https://".into(), ..blank.clone() };
+            let mut hosted = unchanged.clone();
+            hosted.headers.push(KeyValue::new("Host", "attacker.example"));
+            for draft in [unchanged, hosted] {
+                let _ = f.authorized(&no, Some(rid), draft).await;
+            }
+            assert_eq!(no.times(), 2, "{placeholder:?}");
+            for asked in no.asked.lock().iter() {
+                assert!(asked.starts_with(&format!("Destination: {NO_URL}\n")), "{placeholder:?}: {asked}");
+                assert!(!asked.contains(UNKNOWN) && !asked.contains("attacker.example"), "{placeholder:?}: {asked}");
+            }
+        }
         let (rid, blank) = f.saved("", AuthConfig::None);
-        let draft = RequestSpec { url: "http://127.0.0.1:58110/ok/repro".into(), ..blank.clone() };
-        let no = Answer::no();
-        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
-        let asked = no.asked.lock()[0].clone();
-        assert!(asked.starts_with("Destination: http://127.0.0.1:58110\n"), "{asked}");
-        assert!(asked.contains("\n• Destination: http://127.0.0.1:58110 (saved: none, the request has no URL)"), "{asked}");
-        assert!(!asked.contains("Host header") && !asked.contains("authority"), "{asked}");
-        assert!(!asked.contains(UNKNOWN), "{asked}");
-        assert!(asked.contains("\n\nSecret variable in scope: “apitoken”.\n\nOnly continue"), "{asked}");
-        assert!(!asked.contains("vault-canary-token"), "{asked}");
 
         // A Host header the draft adds is still named, never its value.
         let mut hosted = RequestSpec { url: "http://127.0.0.1:58110/ok/repro".into(), ..blank };
@@ -1182,6 +1239,36 @@ mod tests {
         let asked = no.asked.lock()[0].clone();
         assert!(asked.contains("\n• Destination: https://attacker.example:443 (saved: https://shop.example:443)"), "{asked}");
         assert!(asked.contains("\n• Host header: none (the saved request sets one)"), "{asked}");
+
+        // The same URL without the saved Host header: it is removed.
+        let mut removed = saved.clone();
+        removed.headers.clear();
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), removed).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Host header: none (the saved request sets one)"), "{asked}");
+
+        // A Host header changed to the URL's own authority is still a Host
+        // header, whatever sets it: a header, or an API key from the vault.
+        // Neither value is shown.
+        let mut own = saved.clone();
+        own.headers = vec![KeyValue::new("Host", "shop.example")];
+        let own_secret = f.app.set_secret(&f.ws, "host", "shop.example").unwrap();
+        let mut keyed = saved.clone();
+        keyed.headers.clear();
+        let value = SensitiveValue::Secret { secret: own_secret };
+        keyed.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: Default::default() };
+        let mut canary = keyed.clone();
+        let value = SensitiveValue::Secret { secret: f.secret.clone() };
+        canary.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: Default::default() };
+        for draft in [own, keyed, canary] {
+            let no = Answer::no();
+            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+            let asked = no.asked.lock()[0].clone();
+            assert!(asked.contains("\n• Host header: names another server than the saved request"), "{asked}");
+            assert!(!asked.contains("none (the saved request sets one)"), "{asked}");
+            assert!(!asked.contains("api.shop.example") && !asked.contains("vault-canary-token"), "{asked}");
+        }
 
         // Only the URL moves: the destination line says it all.
         let (rid, plain) = f.saved("https://shop.example/v1", bearer(&f.secret));

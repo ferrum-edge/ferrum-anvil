@@ -57,6 +57,14 @@ pub fn preflight_authority(
     target: &Target,
     resolve: impl Fn(&str, &str) -> Option<String>,
 ) -> Option<String> {
+    preflight_host_header(ctx, resolve).map(|host| host.unwrap_or_else(|| target.authority.clone()))
+}
+
+/// The Host header value the request sends, from its headers (or gRPC
+/// metadata) or an API key that writes one, as [`preflight_authority`]
+/// resolves it: `Some(None)` when none is set, so the URL names the
+/// authority, and `None` when it is not known before sending.
+pub fn preflight_host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Option<String>) -> Option<Option<String>> {
     use anvil_domain::auth::{AuthConfig, KeyLocation};
 
     fn auth_host(
@@ -102,7 +110,7 @@ pub fn preflight_authority(
     }
     let (_, auth) = ctx.effective_auth();
     auth_host(&auth, ctx, &resolve, &mut headers)?;
-    Some(request_authority(&headers, target))
+    Some(headers.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("host")).map(|(_, value)| value))
 }
 
 #[derive(Debug, Clone)]
@@ -799,6 +807,40 @@ mod tests {
         let r = Resolver::new(vec![crate::vars::VarLayer { label: "environment:test".into(), vars }], Some(1));
         let attachments = crate::context::MemoryAttachments::default();
         prepare_http(spec, &r, &attachments, &EffectiveSettings::default(), false, &["https"]).unwrap()
+    }
+
+    /// The Host header source is reported apart from the authority it
+    /// gives: a Host header equal to the URL's authority is still one.
+    #[test]
+    fn preflight_host_header_tells_a_host_header_from_the_url() {
+        use anvil_domain::auth::{AuthConfig, KeyLocation};
+        use anvil_domain::request::KeyValue;
+        use anvil_domain::secret::SensitiveValue;
+        let resolve = |template: &str, _: &str| (!template.contains("{{")).then(|| template.to_string());
+        let mut inf = vec![];
+        let target = parse_target("https://shop.example/v1", &["https", "http"], &mut inf).unwrap();
+        let spec = RequestSpec::http("GET", "https://shop.example/v1");
+        let ctx = crate::ExecutionContext::standalone(spec.clone());
+        assert_eq!(preflight_host_header(&ctx, resolve), Some(None));
+        assert_eq!(preflight_authority(&ctx, &target, resolve).as_deref(), Some("shop.example"));
+
+        let mut own = spec.clone();
+        own.headers.push(KeyValue::new("Host", "shop.example"));
+        let ctx = crate::ExecutionContext::standalone(own);
+        assert_eq!(preflight_host_header(&ctx, resolve), Some(Some("shop.example".into())));
+        assert_eq!(preflight_authority(&ctx, &target, resolve).as_deref(), Some("shop.example"));
+
+        let mut keyed = spec.clone();
+        let value = SensitiveValue::Template { value: "api.shop.example".into() };
+        keyed.auth = AuthConfig::ApiKey { name: "host".into(), value, location: KeyLocation::Header };
+        let ctx = crate::ExecutionContext::standalone(keyed);
+        assert_eq!(preflight_host_header(&ctx, resolve), Some(Some("api.shop.example".into())));
+
+        let mut dynamic = spec;
+        dynamic.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "v"));
+        let ctx = crate::ExecutionContext::standalone(dynamic);
+        assert_eq!(preflight_host_header(&ctx, resolve), None);
+        assert_eq!(preflight_authority(&ctx, &target, resolve), None);
     }
 
     fn holds(body: &[u8], s: &str) -> bool {
