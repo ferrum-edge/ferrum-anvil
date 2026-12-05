@@ -52,12 +52,11 @@ use tauri_plugin_updater::UpdaterExt;
 /// case at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
 
-const OFFERED: &str = "0.2.0";
 const MANIFEST: &str = "/latest.json";
 const ARTIFACT: &str = "/anvil-update.tar.gz";
 const INSTALLED_EXE: &[u8] = b"ferrum-anvil installed build\n";
-const UPDATE_EXE: &[u8] = b"ferrum-anvil 0.2.0 signed update\n";
-const TAMPERED_EXE: &[u8] = b"ferrum-anvil 0.2.0 tampered build\n";
+const UPDATE_EXE: &[u8] = b"ferrum-anvil signed update\n";
+const TAMPERED_EXE: &[u8] = b"ferrum-anvil tampered build\n";
 
 /// What the plugin replaces (relative to the install folder) and the
 /// executable the updater is pointed at, as the plugin derives one from the other.
@@ -300,7 +299,7 @@ struct Outcome {
 
 /// Offer an update (made with the trusted key) through the real updater path
 /// and record what it changed.
-fn offer_update(make: impl FnOnce(&Key) -> Offer) -> Outcome {
+fn offer_update(make: impl FnOnce(&Key, &str) -> Offer) -> Outcome {
     let _serial = SERIAL.lock();
     let key = Key::generate();
     let root = TempRoot::new();
@@ -320,23 +319,26 @@ fn offer_update(make: impl FnOnce(&Key) -> Offer) -> Outcome {
     }
 
     let server = Server::start();
-    let offer = make(&key);
+    let app = app(&key.pubkey(), &server.url(MANIFEST));
+    let current = app.package_info().version.clone();
+    // Next major so the updater always sees a newer version at 0.x and 1.x+.
+    let offered = Version::new(current.major + 1, 0, 0);
+    let offered_str = offered.to_string();
+    let offer = make(&key, &offered_str);
     let target = tauri_plugin_updater::target().unwrap();
     let manifest = serde_json::json!({
-        "version": OFFERED,
+        "version": offered_str,
         "notes": "REL-003",
         "pub_date": "2026-10-31T00:00:00Z",
         "platforms": { target: { "signature": offer.signature, "url": server.url(ARTIFACT) } },
     });
     server.serve(MANIFEST, serde_json::to_vec(&manifest).unwrap());
     server.serve(ARTIFACT, offer.artifact);
-    let app = app(&key.pubkey(), &server.url(MANIFEST));
-    let current = app.package_info().version.clone();
     let updater = build_updater(app.updater_builder().executable_path(install.join(EXE)).no_proxy()).unwrap();
 
     let before = (snapshot(&install), snapshot(&data), updater_staging());
     let mut downloaded = 0u64;
-    let result = tauri::async_runtime::block_on(install_offered(&updater, &Version::parse(OFFERED).unwrap(), &current, |chunk, _| {
+    let result = tauri::async_runtime::block_on(install_offered(&updater, &offered, &current, |chunk, _| {
         downloaded += chunk as u64;
     }));
     let after = (snapshot(&install), snapshot(&data), updater_staging());
@@ -372,7 +374,7 @@ fn assert_refused(case: &str, o: &Outcome, artifact_len: usize, why: &str) {
 fn rel_003_a_validly_signed_update_verifies_and_installs() {
     let artifact = artifact(UPDATE_EXE);
     let len = artifact.len();
-    let o = offer_update(|key| Offer { signature: key.sign(&artifact, OFFERED).manifest_value(), artifact });
+    let o = offer_update(|key, offered| Offer { signature: key.sign(&artifact, offered).manifest_value(), artifact });
     assert_eq!(o.result, Ok(()));
     assert_eq!(o.requests, [MANIFEST, ARTIFACT]);
     assert_eq!(o.downloaded, len as u64);
@@ -389,26 +391,26 @@ fn rel_003_a_validly_signed_update_verifies_and_installs() {
 fn rel_003_an_update_with_a_wrong_or_invalid_signature_is_refused_without_changes() {
     let artifact = artifact(UPDATE_EXE);
     let len = artifact.len();
-    type MakeSig = fn(&Key, &[u8]) -> String;
+    type MakeSig = fn(&Key, &[u8], &str) -> String;
     let cases: [(&str, MakeSig, &str); 5] = [
         (
             "signed by another key",
-            |_, data| Key::generate().sign(data, OFFERED).manifest_value(),
+            |_, data, offered| Key::generate().sign(data, offered).manifest_value(),
             "The signature was created with a different key than the one provided",
         ),
         (
             "signed by another key under the configured key id",
-            |key, data| {
+            |key, data, offered| {
                 let other = Key::generate();
-                Sig::new(&other.pair, key.id, data, format!("timestamp:1790000000\tfile:anvil-update.tar.gz\tversion:{OFFERED}"))
+                Sig::new(&other.pair, key.id, data, format!("timestamp:1790000000\tfile:anvil-update.tar.gz\tversion:{offered}"))
                     .manifest_value()
             },
             "The signature verification failed",
         ),
         (
             "configured key's signature with a flipped bit",
-            |key, data| {
-                let mut sig = key.sign(data, OFFERED);
+            |key, data, offered| {
+                let mut sig = key.sign(data, offered);
                 sig.signature[17] ^= 0x01;
                 sig.manifest_value()
             },
@@ -416,18 +418,22 @@ fn rel_003_an_update_with_a_wrong_or_invalid_signature_is_refused_without_change
         ),
         (
             "configured key's signature with an edited trusted comment",
-            |key, data| {
-                let mut sig = key.sign(data, OFFERED);
+            |key, data, offered| {
+                let mut sig = key.sign(data, offered);
                 sig.trusted_comment = sig.trusted_comment.replace("file:anvil-update", "file:other-update");
                 sig.manifest_value()
             },
             "The signature verification failed",
         ),
-        ("not a minisign signature", |_, _| B64.encode("untrusted comment: none\nnot a signature\n"), "Invalid encoding in minisign data"),
+        (
+            "not a minisign signature",
+            |_, _, _| B64.encode("untrusted comment: none\nnot a signature\n"),
+            "Invalid encoding in minisign data",
+        ),
     ];
     for (case, make, why) in cases {
         let artifact = artifact.clone();
-        let o = offer_update(|key| Offer { signature: make(key, &artifact), artifact });
+        let o = offer_update(|key, offered| Offer { signature: make(key, &artifact, offered), artifact });
         assert_refused(case, &o, len, why);
     }
 }
@@ -454,7 +460,7 @@ fn rel_003_an_update_altered_after_signing_is_refused_without_changes() {
         let served = alter(signed.clone());
         assert_ne!(served, signed, "{case}");
         let len = served.len();
-        let o = offer_update(|key| Offer { signature: key.sign(&signed, OFFERED).manifest_value(), artifact: served });
+        let o = offer_update(|key, offered| Offer { signature: key.sign(&signed, offered).manifest_value(), artifact: served });
         assert_refused(case, &o, len, "The signature verification failed");
     }
 }
