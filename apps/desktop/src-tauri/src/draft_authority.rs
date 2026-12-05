@@ -469,7 +469,17 @@ impl Binding {
         let r = fixed_resolver(ctx);
         let target = url_target(ctx, &r);
         let origin = target.as_ref().map(origin_of);
-        let host = preflight_host_header(ctx, |template, field| fixed(&r, template, field));
+        // With a known URL the authority depends on the Host header, so its
+        // lookup is part of the binding. Without one the binding does not
+        // read the Host: the dialog does, for its wording only, through a
+        // resolver of its own, so the variables it reads add nothing to what
+        // the binding depends on (and to what a save must confirm).
+        let host = if target.is_some() {
+            preflight_host_header(ctx, |template, field| fixed(&r, template, field))
+        } else {
+            let words = fixed_resolver(ctx);
+            preflight_host_header(ctx, |template, field| fixed(&words, template, field))
+        };
         let authority = target.as_ref().zip(host.as_ref()).map(|(t, host)| host.clone().unwrap_or_else(|| t.authority.clone()));
         let url_authority = target.as_ref().map(|t| t.authority.clone());
         let masque = masque_route(ctx, &r);
@@ -740,7 +750,8 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
     if draft.origin.is_none() || draft.origin != saved.origin {
         out.push(format!("Destination: {} (saved: {})", facts.destination, saved_facts.destination));
     }
-    if let Some(line) = authority_change(draft, saved) {
+    // A draft with no URL goes nowhere: it has no authority to compare.
+    if let Some(line) = authority_change(draft, saved).filter(|_| facts.destination != NO_URL) {
         out.push(line);
     }
     if draft.masque.is_none() || draft.masque != saved.masque {
@@ -809,18 +820,21 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
 /// they differ, and says no more than that (`shop.example` and
 /// `SHOP.example` name one server, but are not the same text).
 fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
-    // The URL is not known: the destination line says so.
-    draft.source.url_authority.as_ref()?;
-    if draft.authority.is_none() {
-        return Some(UNKNOWN_AUTHORITY.into());
+    let url_known = draft.source.url_authority.is_some();
+    if url_known {
+        if draft.authority.is_none() {
+            return Some(UNKNOWN_AUTHORITY.into());
+        }
+        if draft.authority == saved.authority {
+            return None;
+        }
     }
-    if draft.authority == saved.authority {
-        return None;
-    }
-    // The draft's Host is known whenever its authority is.
+    // When the draft's URL is not known, the destination line says so, but
+    // Host headers known on both sides are still compared: the Host may be
+    // the change made.
     let drafted = draft.source.host.as_ref()?;
     let Some(kept) = saved.source.host.as_ref() else {
-        return Some(format!("Request authority: the saved request's is {UNKNOWN}"));
+        return url_known.then(|| format!("Request authority: the saved request's is {UNKNOWN}"));
     };
     match (drafted, kept) {
         (Some(d), Some(k)) if d != k => Some("Host header: differs from the saved request's".into()),
@@ -828,7 +842,7 @@ fn authority_change(draft: &Binding, saved: &Binding) -> Option<String> {
         (None, Some(_)) => Some("Host header: none (the saved request sets one)".into()),
         // The same Host, or none on either side: the URLs differ, which the
         // destination line shows, unless they name one origin differently.
-        _ if kept.is_none() && saved.origin.is_some() && draft.origin == saved.origin => {
+        _ if url_known && kept.is_none() && saved.origin.is_some() && draft.origin == saved.origin => {
             Some("Request authority (from the URL): differs from the saved request's".into())
         }
         _ => None,
@@ -1262,6 +1276,21 @@ mod tests {
         let asked = no.asked.lock()[0].clone();
         assert!(asked.contains("\n• Host header: differs from the saved request's"), "{asked}");
         assert!(!asked.contains("another server") && !asked.contains("SHOP.example"), "{asked}");
+
+        // A per-send URL on both sides: the Host is still compared, and the
+        // change made is named, without either value.
+        let mut saved = RequestSpec::http("GET", "https://{{$uuid}}.example/v1");
+        saved.auth = bearer(&f.secret);
+        saved.headers.push(KeyValue::new("Host", "api.example"));
+        let rid = f.app.create_request(&f.ws, None, "per-send both", saved.clone()).unwrap().meta.id;
+        let mut draft = saved.clone();
+        draft.headers = vec![KeyValue::new("Host", "other.example")];
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Host header: differs from the saved request's"), "{asked}");
+        assert!(!asked.contains("api.example") && !asked.contains("other.example"), "{asked}");
+        assert!(!asked.contains("Request authority"), "{asked}");
     }
 
     /// The secret variables in scope are named once each, at most five, as

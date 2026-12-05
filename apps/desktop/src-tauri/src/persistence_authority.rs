@@ -1430,6 +1430,38 @@ mod tests {
         assert!(attacker.hits()[0].contains(CANARY));
     }
 
+    /// The Host of a saved request whose URL does not resolve is read for
+    /// the dialog's wording only: the variable it names adds nothing to what
+    /// the request depends on, so a workspace save that edits it is not
+    /// asked about, as before the dialog read it.
+    #[tokio::test]
+    async fn a_host_read_only_for_wording_adds_no_dependency_to_a_workspace_save() {
+        let f = fixture();
+        let plain = |value: &str| Variable {
+            name: "vhost".into(),
+            value: SensitiveValue::Template { value: value.into() },
+            secret: false,
+            enabled: true,
+            description: String::new(),
+        };
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        ws.variables.push(plain("a.example"));
+        f.app.save_workspace(ws).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://{{missing}}/v1");
+        spec.auth = bearer(&f.secret);
+        spec.headers.push(KeyValue::new("Host", "{{vhost}}"));
+        f.app.create_request(&f.ws, None, "unresolved", spec).unwrap();
+
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        ws.variables.retain(|v| v.name != "vhost");
+        ws.variables.push(plain("b.example"));
+        let no = Answer::no();
+        save_workspace(&f.st, &no, ws).await.unwrap();
+        assert_eq!(no.times(), 0, "{:?}", no.asked.lock());
+        let vhost = f.app.workspace(&f.ws).unwrap().variables.into_iter().find(|v| v.name == "vhost").unwrap();
+        assert_eq!(vhost.value, SensitiveValue::Template { value: "b.example".into() });
+    }
+
     #[tokio::test]
     async fn workspace_save_adding_dns_override_fails_unless_confirmed() {
         let f = fixture();
