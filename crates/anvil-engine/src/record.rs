@@ -424,7 +424,8 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
         // The refusal and its cause come first: the target authority is the
         // response's text, of any length, and a shortened message keeps them.
         let message = format!(
-            "The redirect was not followed: {why}. Nothing was sent to the redirect target, so the API it points to was not called; the response is the {status}redirect itself (to {target})."
+            "{}{why}. Nothing was sent to the redirect target, so the API it points to was not called; the response is the {status}redirect itself (to {target}).",
+            anvil_domain::outcome::REDIRECT_NOT_FOLLOWED
         );
         warnings.push(OutcomeWarning { code: WarningCode::RedirectNotFollowed, message: redactor.text_any_case(&message) });
     }

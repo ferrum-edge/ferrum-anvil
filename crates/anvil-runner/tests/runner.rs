@@ -916,6 +916,43 @@ async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
     assert!(error.contains("not followed") && error.contains(failure), "{error}");
     assert_eq!(b.log.count_requests(), 0);
 
+    // The same with a redirect target long enough to fill the message: the
+    // read failure is still there, after the refusal.
+    let failure = failure.to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let long_cut = listener.local_addr().unwrap();
+    let long_host = vec!["a".repeat(60); 22].join(".");
+    let location = format!("http://{long_host}:9/echo");
+    assert!(location.len() > 1_300);
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let _ = s.read(&mut buf).await;
+            let head = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 100\r\n\r\npartial");
+            let _ = s.write_all(head.as_bytes()).await;
+        }
+    });
+    let mut long_spec = RequestSpec::http("POST", &format!("http://{long_cut}/start"));
+    long_spec.body = Body::Raw { text: "password={{pw}}".into(), content_type: None };
+    let long_id = p.add("LongCutRedirect", long_spec);
+    p.inner.steps.get_mut(&long_id).unwrap().1.var_layers.push(VarLayer {
+        label: "environment".into(),
+        vars: vec![VarEntry { name: "pw".into(), value: "FORM-SECRET-PW".into(), secret: true, literal: false }],
+    });
+    let r = anvil_runner::run(&engine, &p, plan(&[(long_id, "LongCutRedirect")]), RunOptions::default(), CancellationToken::new())
+        .await
+        .unwrap();
+    let step = &r.iterations[0].steps[0];
+    assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Transport, OutcomeDimension::Application]);
+    let message = step.message.as_deref().unwrap_or_default();
+    assert!(message.starts_with("The redirect was not followed: a 307 redirect would resend a body"), "{message}");
+    assert!(message.ends_with(&format!("; {failure}")), "{message}");
+    assert!(message.len() <= 1_024, "{}", message.len());
+    let (_, junit, _) = exports(&r);
+    let error = junit_attribute(&junit, "error");
+    assert!(error.contains("not followed") && error.contains(&failure), "{error}");
+
     // A 307 whose body an oversized sensitive extraction discards: the step
     // still records the refused redirect, in fixed words.
     let big = format!(r#"{{"body":"{}"}}"#, "v".repeat(65_537));
@@ -951,10 +988,35 @@ async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
     let step = &r.iterations[0].steps[0];
     assert!(!r.passed(), "the application dimension still fails the step");
     assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Transport, OutcomeDimension::Application]);
+    // The cause in fixed words, then the discarded response's reason.
     let message = step.message.as_deref().unwrap_or_default();
-    assert!(message.starts_with("The redirect was not followed. Nothing was sent to the redirect target"), "{message}");
-    let (json, ..) = exports(&r);
+    assert!(
+        message.starts_with(
+            "The redirect was not followed: a redirect would resend a body holding a secret to another origin. Nothing was sent to the redirect target"
+        ),
+        "{message}"
+    );
+    assert!(message.contains("(its details were discarded with the response data)"), "{message}");
+    assert!(
+        message.ends_with("; Sensitive extraction 'large_secret' exceeded the 64 KiB limit; response data was discarded."),
+        "{message}"
+    );
+    assert!(!message.contains(&large.to_string()) && !message.contains("/echo"), "no response data: {message}");
+    let (json, junit, _) = exports(&r);
     assert!(!json.contains(&"v".repeat(1024)), "the oversized value is not kept");
+    let failure = junit_attribute(&junit, "failure");
+    assert!(
+        failure.contains("a redirect would resend a body holding a secret") && failure.contains("exceeded the 64 KiB limit"),
+        "{failure}"
+    );
+    // Transport failures counted too (the default): the step is an error
+    // that keeps both reasons.
+    let r = anvil_runner::run(&engine, &p, plan(&[(large_id, "LargeRedirect")]), RunOptions::default(), CancellationToken::new())
+        .await
+        .unwrap();
+    let (_, junit, _) = exports(&r);
+    let error = junit_attribute(&junit, "error");
+    assert!(error.contains("a redirect would resend a body holding a secret") && error.contains("exceeded the 64 KiB limit"), "{error}");
     assert_eq!(b.log.count_requests(), 0);
 
     // Counted only when application failures are.

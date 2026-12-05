@@ -15,6 +15,7 @@ use anvil_domain::Timestamp;
 use anvil_domain::auth::{AuthConfig, XmlSigningIdentity};
 use anvil_domain::execution::*;
 use anvil_domain::integration::{DiagnosticDetailAccess, IntegrationKind, IntegrationProfile};
+use anvil_domain::outcome::RedirectRefusal;
 use anvil_domain::secret::REDACTED;
 use anvil_domain::settings::{EffectiveSettings, HttpVersionPolicy};
 use anvil_transport::connector::ProxyPlan;
@@ -1191,7 +1192,7 @@ pub(crate) async fn execute_viewing(
                             // secret. This refusal is lifted when the policy
                             // allows forwarding credentials cross-origin.
                             if !body.is_empty() && (prep.http.body_uses_secret || body_carries_secret(&body, &secrets)) {
-                                let why = format!("a {status} redirect would resend a body holding a secret to another origin");
+                                let why = RedirectRefusal::SecretBody.why(status, "");
                                 redirect_refused(&mut prep.inferred, &mut redirect_not_followed, &t, &why);
                                 last = Some(out);
                                 break;
@@ -1218,7 +1219,7 @@ pub(crate) async fn execute_viewing(
                         let proxy = match proxy_for(engine, epoch, ctx, &prep.settings, &t, &mut hop_notes) {
                             Ok(p) => p,
                             Err(f) => {
-                                let why = format!("its proxy route could not be prepared: {}", f.message);
+                                let why = RedirectRefusal::ProxyRoute.why(status, &f.message);
                                 redirect_refused(&mut prep.inferred, &mut redirect_not_followed, &t, &why);
                                 last = Some(out);
                                 break;
@@ -1242,7 +1243,7 @@ pub(crate) async fn execute_viewing(
                             match prepared {
                                 Ok((tls, name, _)) => (Some(tls), name),
                                 Err(f) => {
-                                    let why = format!("its TLS settings could not be prepared: {}", f.message);
+                                    let why = RedirectRefusal::TlsSettings.why(status, &f.message);
                                     redirect_refused(&mut prep.inferred, &mut redirect_not_followed, &t, &why);
                                     last = Some(out);
                                     break;

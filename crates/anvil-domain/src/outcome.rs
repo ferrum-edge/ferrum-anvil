@@ -55,6 +55,57 @@ pub enum WarningCode {
     RedirectNotFollowed,
 }
 
+/// How a [`WarningCode::RedirectNotFollowed`] warning begins; the cause of
+/// the refusal follows it.
+pub const REDIRECT_NOT_FOLLOWED: &str = "The redirect was not followed: ";
+
+/// Why Anvil refused to follow a redirect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedirectRefusal {
+    /// The hop would resend a body holding a secret to another origin.
+    SecretBody,
+    /// The hop's proxy route could not be prepared.
+    ProxyRoute,
+    /// The hop's TLS settings could not be prepared.
+    TlsSettings,
+}
+
+impl RedirectRefusal {
+    const SECRET_BODY_TAIL: &str = " redirect would resend a body holding a secret to another origin";
+
+    /// The cause in fixed words: no response data and no preparation error.
+    pub fn cause(self) -> &'static str {
+        match self {
+            Self::SecretBody => "a redirect would resend a body holding a secret to another origin",
+            Self::ProxyRoute => "its proxy route could not be prepared",
+            Self::TlsSettings => "its TLS settings could not be prepared",
+        }
+    }
+
+    /// The cause as a warning states it: the redirect's status for
+    /// [`Self::SecretBody`], the preparation error otherwise.
+    pub fn why(self, status: u16, error: &str) -> String {
+        match self {
+            Self::SecretBody => format!("a {status}{}", Self::SECRET_BODY_TAIL),
+            Self::ProxyRoute | Self::TlsSettings => format!("{}: {error}", self.cause()),
+        }
+    }
+
+    /// The refusal a [`WarningCode::RedirectNotFollowed`] message names, if
+    /// it starts as [`Self::why`] words it.
+    pub fn named_in(message: &str) -> Option<Self> {
+        let rest = message.strip_prefix(REDIRECT_NOT_FOLLOWED)?;
+        for r in [Self::ProxyRoute, Self::TlsSettings] {
+            if rest.strip_prefix(r.cause()).is_some_and(|t| t.starts_with(':')) {
+                return Some(r);
+            }
+        }
+        let status = rest.strip_prefix("a ")?;
+        let digits = status.len() - status.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        (digits > 0 && status[digits..].starts_with(Self::SECRET_BODY_TAIL)).then_some(Self::SecretBody)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OutcomeWarning {
     pub code: WarningCode,
@@ -307,4 +358,21 @@ pub struct ExecutionOutcome {
     pub warnings: Vec<OutcomeWarning>,
     /// One-line human summary (derived; not authoritative).
     pub summary: String,
+}
+
+#[cfg(test)]
+mod redirect_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn a_warning_names_its_refusal() {
+        for r in [RedirectRefusal::SecretBody, RedirectRefusal::ProxyRoute, RedirectRefusal::TlsSettings] {
+            let message =
+                format!("{REDIRECT_NOT_FOLLOWED}{}. Nothing was sent", r.why(307, "a proxy said: its TLS settings could not be prepared"));
+            assert_eq!(RedirectRefusal::named_in(&message), Some(r), "{message}");
+        }
+        assert_eq!(RedirectRefusal::named_in("The redirect was not followed. Nothing was sent"), None);
+        assert_eq!(RedirectRefusal::named_in(&format!("{REDIRECT_NOT_FOLLOWED}a redirect would resend")), None);
+        assert_eq!(RedirectRefusal::named_in(&format!("{REDIRECT_NOT_FOLLOWED}its proxy route could not be prepared yet")), None);
+    }
 }
