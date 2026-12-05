@@ -38,12 +38,14 @@ release binaries and multi-arch container images.
 ## Catalog delta (`catalog/ferrum/ferrum-edge-1.0.1/outcomes.json`)
 
 - **Outcome count:** 629 outcomes (0 removed, 0 added relative to `v0.9.21`).
-- **Source citations:** All 1,827 structured citations and prose source citations
-  were verified against the immutable `v0.9.21..v1.0.1` tree diff (142 commits):
+- **Source citations:** All 1,827 structured citations were verified against
+  the immutable `v0.9.21..v1.0.1` tree diff (142 commits):
   759 structured lines unchanged, 1,057 remapped mechanically with identical
   line text, 3 WAF budget citations moved from the `#[cfg(test)]` wrapper to
   production `src/plugins/waf/mod.rs:1061` (`run_body_scan_with_budget_for_len`),
-  and 8 citations across 7 locations inside changed hunks repointed by hand:
+  and 8 citations across 7 locations inside changed hunks repointed by hand
+  (prose source references in headers, `marker_semantics`, and outcome notes
+  were mechanically remapped through the diff, with checked spot-fixes applied):
   - `src/plugins/soap_ws_security.rs:2699` (`validate_timestamp` timestamp type migration; also removed the obsolete `Expires timestamp is outside the supported range` message variant from `plugin.soap_ws_security.timestamp_rejected` notes, since `now - expires > skew` at `:2736-2745` no longer shifts `expires`)
   - `src/plugins/waf/websocket.rs:595` (`run_body_scan_with_budget_for_len`)
   - `src/proxy/body.rs:6071` (`deadline.is_some() || authorization_terminal.is_some()`)
