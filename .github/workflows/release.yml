@@ -107,8 +107,13 @@ jobs:
           if [ -n "$source_tag" ] && [ "$source_tag" != "anvil-v$version" ]; then
             echo "::error::tag $source_tag does not match workspace version $version (expected anvil-v$version)"; exit 1
           fi
-          if [ -n "$source_tag" ] && ! [[ "$source_tag" =~ ^anvil-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::tag $source_tag is not a stable release tag (anvil-vX.Y.Z); Windows MSI packaging and release-smoke require numeric X.Y.Z versions"; exit 1
+          if [ -n "$source_tag" ]; then
+            if ! [[ "$source_tag" =~ ^anvil-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::tag $source_tag is not a stable release tag (anvil-vX.Y.Z); Windows MSI packaging and release-smoke require numeric X.Y.Z versions"; exit 1
+            fi
+            if (( 10#${BASH_REMATCH[1]} > 255 || 10#${BASH_REMATCH[2]} > 255 || 10#${BASH_REMATCH[3]} > 65535 )); then
+              echo "::error::version $version exceeds Windows MSI limits (major <= 255, minor <= 255, patch <= 65535)"; exit 1
+            fi
           fi
           if [ "$DRY_RUN" != "true" ] && [ -z "$source_tag" ]; then
             echo "::error::a non-dry-run release must start from a tag"; exit 1
@@ -1104,7 +1109,7 @@ jobs:
           set -euo pipefail
           (cd upload && sha256sum -c SHA256SUMS)
           [ "$(jq -r '.release.tag // empty' upload/release-evidence.json)" = "$TAG" ] || { echo "::error::release-evidence.json tag does not match $TAG"; exit 1; }
-          [ "$(jq -r '.release.publication // empty' upload/release-evidence.json)" = "automated — published by release job" ] || { echo "::error::release-evidence.json publication is unexpected"; exit 1; }
+          [ "$(jq -r '.release.publication // empty' upload/release-evidence.json)" = "automatic" ] || { echo "::error::release-evidence.json publication is unexpected"; exit 1; }
           [ "$(jq -r '.source.commit // empty' upload/release-evidence.json)" = "$RELEASE_COMMIT" ] || { echo "::error::release-evidence.json commit does not match $RELEASE_COMMIT"; exit 1; }
           [ "$(jq -r '.problems | if type == "array" then length else -1 end' upload/release-evidence.json)" -eq 0 ] || { echo "::error::release-evidence.json reports problems"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1165,8 +1170,9 @@ jobs:
           elif [ "$published_count" -eq 0 ] && [ "$draft_count" -eq 1 ]; then
             draft_id="$(jq -r '.[0].id' "$RUNNER_TEMP/existing-releases.json")"
             [[ "$draft_id" =~ ^[0-9]+$ ]] || { echo "::error::unexpected draft release id '$draft_id'"; exit 1; }
-            # Remove any stale assets from a recovered draft before uploading and publishing.
+            # Re-verify the release is still a draft before mutating any assets (guards against concurrent UI publication).
             gh api "repos/$GITHUB_REPOSITORY/releases/$draft_id" > "$RUNNER_TEMP/draft-before.json"
+            [ "$(jq -r .draft "$RUNNER_TEMP/draft-before.json")" = "true" ] || { echo "::error::release $draft_id for $TAG is no longer a draft; aborting without mutating live release"; exit 1; }
             jq -r '.assets[]? | "\(.id)\t\(.name)"' "$RUNNER_TEMP/draft-before.json" > "$RUNNER_TEMP/draft-assets.tsv"
             while IFS=$'\t' read -r asset_id asset_name; do
               [ -n "$asset_id" ] || continue
@@ -1181,8 +1187,9 @@ jobs:
               fi
             done < "$RUNNER_TEMP/draft-assets.tsv"
             gh release upload "$TAG" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
-            # Verify the draft's exact asset set and SHA-256 digests BEFORE publishing it.
+            # Verify the release is still a draft and its exact asset set and SHA-256 digests match BEFORE publishing.
             gh api "repos/$GITHUB_REPOSITORY/releases/$draft_id" > "$RUNNER_TEMP/draft-after.json"
+            [ "$(jq -r .draft "$RUNNER_TEMP/draft-after.json")" = "true" ] || { echo "::error::release $draft_id for $TAG became published during recovery; aborting without editing live release"; exit 1; }
             for f in "${assets[@]}"; do
               name="$(basename "$f")"
               size="$(wc -c < "$f" | tr -d ' ')"
@@ -1210,15 +1217,14 @@ jobs:
           [ "$(jq -r .isPrerelease "$RUNNER_TEMP/release.json")" = "false" ] || { echo "::error::$TAG is marked as a prerelease"; exit 1; }
           published_at="$(jq -r '.publishedAt // empty' "$RUNNER_TEMP/release.json")"
           [ -n "$published_at" ] || { echo "::error::$TAG has no publishedAt timestamp"; exit 1; }
-          [ "$(jq -r .name "$RUNNER_TEMP/release.json")" = "Ferrum Anvil $VERSION" ] || { echo "::error::$TAG title does not match 'Ferrum Anvil $VERSION'"; exit 1; }
-          jq -j .body "$RUNNER_TEMP/release.json" | tr -d '\r' > "$RUNNER_TEMP/body.md"
-          tr -d '\r' < notes/notes.md > "$RUNNER_TEMP/expected-body.md"
+          jq -e --arg want "Ferrum Anvil $VERSION" '.name == $want' "$RUNNER_TEMP/release.json" >/dev/null || { echo "::error::$TAG title does not match 'Ferrum Anvil $VERSION'"; exit 1; }
+          jq -j .body "$RUNNER_TEMP/release.json" > "$RUNNER_TEMP/body.md"
           if grep -inE "$DRAFT_TEXT" "$RUNNER_TEMP/body.md"; then
             echo "::error::the published release body contains draft-only text"; exit 1
           fi
-          if ! cmp -s "$RUNNER_TEMP/expected-body.md" "$RUNNER_TEMP/body.md"; then
+          if ! jq -e --rawfile expected notes/notes.md '(.body | gsub("\r\n"; "\n")) == ($expected | gsub("\r\n"; "\n"))' "$RUNNER_TEMP/release.json" >/dev/null; then
             echo "::error::the published release body does not match the generated release notes"
-            diff -u "$RUNNER_TEMP/expected-body.md" "$RUNNER_TEMP/body.md" || true
+            diff -u notes/notes.md "$RUNNER_TEMP/body.md" || true
             exit 1
           fi
           # Confirm every local asset is attached to the published release with matching state, size and SHA-256 digest.

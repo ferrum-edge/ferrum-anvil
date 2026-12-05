@@ -104,7 +104,7 @@ function baseEvidence(overrides = {}) {
   return {
     format: "anvil-release-evidence",
     version: 2,
-    release: { version: "1.2.0", tag: "anvil-v1.2.0", publication: "automated — published by release job" },
+    release: { version: "1.2.0", tag: "anvil-v1.2.0", publication: "automatic" },
     source: { repository: "ferrum-edge/ferrum-anvil", commit: COMMIT, ref: "refs/tags/anvil-v1.2.0" },
     build: { workflow: "Release", run_id: 37859968362, run_attempt: 1, run_url: RUN_URL },
     signed: false,
@@ -615,7 +615,8 @@ test("the release job publishes automatically after preflight, publish and websi
   const workflow = readFileSync(join(root, ".github", "workflows", "release.yml"), "utf8");
   assert.match(workflow, /concurrency:\n  group: release-\$\{\{ github\.ref \}\}\n  cancel-in-progress: false/);
   const jobs = workflowJobs();
-  assert.match(jobs.preflight, /\^anvil-v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$/);
+  assert.match(jobs.preflight, /\^anvil-v\(0\|\[1-9\]\[0-9\]\*\)\\\.\(0\|\[1-9\]\[0-9\]\*\)\\\.\(0\|\[1-9\]\[0-9\]\*\)\$/);
+  assert.match(jobs.preflight, /10#\$\{BASH_REMATCH\[1\]\} > 255 \|\| 10#\$\{BASH_REMATCH\[2\]\} > 255 \|\| 10#\$\{BASH_REMATCH\[3\]\} > 65535/);
   const rel = jobs.release;
   assert.ok(rel, "release job exists");
   assert.match(rel, /if: needs\.preflight\.outputs\.tag != ''/);
@@ -628,7 +629,7 @@ test("the release job publishes automatically after preflight, publish and websi
   // Publishes directly without --draft (gh CLI stages assets internally before publishing).
   assert.ok(!/gh release create[^\n]*--draft\b/.test(rel), "gh release create must publish directly without --draft");
   const evScript = readFileSync(join(root, "scripts", "release-evidence.mjs"), "utf8");
-  assert.match(evScript, /publication: arg\("--tag"\) \? "automated — published by release job" : "dry run — not published"/);
+  assert.match(evScript, /publication: arg\("--tag"\) \? "automatic" : "dry run — not published"/);
 
   // Extract the actual Publish GitHub release and Verify published release step scripts from release.yml.
   const extractRunBlock = (stepName) => {
@@ -694,6 +695,11 @@ if (args[0] === "api") {
   if (method === "GET" && relMatch) {
     const r = state.releases.find((x) => x.id === Number(relMatch[1]));
     if (!r) process.exit(1);
+    if (state.publishOnGetRelease) {
+      r.draft = false;
+      r.published_at = r.published_at || "2026-12-05T10:02:00Z";
+      save();
+    }
     process.stdout.write(JSON.stringify(r) + "\\n");
     process.exit(0);
   }
@@ -904,6 +910,13 @@ process.exit(2);
   assert.equal(recovered.finalState.releases[0].draft, false);
   assert.deepEqual(recovered.finalState.releases[0].assets.map((a) => a.name).sort(), ["SHA256SUMS", "anvil-cli-1.2.0.tar.gz"]);
 
+  // 4b. Draft published concurrently after inventory lookup aborts before deleting, uploading, or editing.
+  const raced = runScenario({ releases: [structuredClone(draft)], publishOnGetRelease: true }, "publish");
+  assert.notEqual(raced.pub.status, 0);
+  assert.match(raced.pub.stdout + raced.pub.stderr, /no longer a draft/);
+  assert.ok(!raced.calls.some((c) => (c[0] === "release" && ["create", "upload", "edit"].includes(c[1])) || c.includes("DELETE")));
+  assert.equal(raced.finalState.releases[0].assets.length, 2, "live release assets were not deleted");
+
   // 5. Duplicate drafts are refused with zero mutations.
   const dupes = runScenario({ releases: [draft, { ...draft, id: 56 }] }, "publish");
   assert.notEqual(dupes.pub.status, 0);
@@ -921,7 +934,15 @@ process.exit(2);
   assert.notEqual(badBodyRes.ver.status, 0);
   assert.match(badBodyRes.ver.stdout + badBodyRes.ver.stderr, /body does not match/);
 
-  // 7b. Read-back rejects tampered asset with the same name and exact same byte size but different SHA-256 digest.
+  // 7b. Read-back rejects a title with trailing newline and a body with embedded bare CR.
+  const badTitle = structuredClone(matchedRelease);
+  badTitle.name = "Ferrum Anvil 1.2.0\n";
+  assert.notEqual(runScenario({ releases: [badTitle] }, "verify").ver.status, 0);
+  const badCr = structuredClone(matchedRelease);
+  badCr.body = badCr.body.replace("signed.", "sign\red.");
+  assert.notEqual(runScenario({ releases: [badCr] }, "verify").ver.status, 0);
+
+  // 7c. Read-back rejects tampered asset with the same name and exact same byte size but different SHA-256 digest.
   const badBytes = structuredClone(matchedRelease);
   const alteredPayload = "binary-payload-v1.2.X\n";
   assert.equal(Buffer.byteLength(alteredPayload), Buffer.byteLength(fresh.assetBody));
@@ -929,6 +950,16 @@ process.exit(2);
   const badBytesRes = runScenario({ releases: [badBytes] }, "verify");
   assert.notEqual(badBytesRes.ver.status, 0);
   assert.match(badBytesRes.ver.stdout + badBytesRes.ver.stderr, /expected 'uploaded:/);
+
+  // 8. Preflight tag check enforces stable numeric X.Y.Z versions within Windows MSI limits.
+  const preflightTagCheck = /if \[ -n "\$source_tag" \]; then[\s\S]*?^\s{10}fi$/m.exec(jobs.preflight)?.[0];
+  assert.ok(preflightTagCheck, "preflight stable tag check found");
+  const checkTag = (tag) =>
+    spawnSync("bash", ["-e", "-c", `source_tag="$1"; version="\${source_tag#anvil-v}";\n${preflightTagCheck}`, "_", tag], { encoding: "utf8" }).status;
+  for (const okTag of ["anvil-v1.0.0", "anvil-v0.1.9", "anvil-v255.255.65535"]) assert.equal(checkTag(okTag), 0, `${okTag} should pass`);
+  for (const badTag of ["anvil-v1.2.3-rc.1", "anvil-v1.2.3+meta", "anvil-v01.0.0", "anvil-v256.0.0", "anvil-v1.256.0", "anvil-v1.2.65536"]) {
+    assert.notEqual(checkTag(badTag), 0, `${badTag} should fail`);
+  }
 });
 
 test("the performance harness takes only its own app's ui_ready line, and buckets launches by index", () => {

@@ -266,7 +266,7 @@ const evidence = {
     app_version: tauriConf.version,
     tag: arg("--tag") ?? null,
     // Tagged releases are published automatically by the release job once all gates pass.
-    publication: arg("--tag") ? "automated — published by release job" : "dry run — not published",
+    publication: arg("--tag") ? "automatic" : "dry run — not published",
   },
   source: {
     repository: env.GITHUB_REPOSITORY ?? null,

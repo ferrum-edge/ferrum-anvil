@@ -41,7 +41,7 @@ announcing the release, updating the website and the
 
 ## What the workflow does
 
-**Preflight** (Ubuntu): the tag must equal `anvil-v<version>` with a stable numeric `X.Y.Z` version (matching Windows MSI packaging and `release-smoke.yml`) and the three
+**Preflight** (Ubuntu): the tag must equal `anvil-v<version>` with a stable numeric `X.Y.Z` version within Windows MSI bounds (`major <= 255`, `minor <= 255`, `patch <= 65535`, matching `release-smoke.yml`) and the three
 version fields must agree; `cargo deny check`; `node scripts/licenses.mjs --check`;
 `scripts/release-check.sh` (dependency graph); the diagnostic catalog drift test;
 `node scripts/release-notes.mjs --version <version> --check` (the version has a
@@ -227,7 +227,7 @@ generated parts and re-check for draft-only text.
 
 `release-evidence.json` (written by `scripts/release-evidence.mjs`) records:
 
-- product, version, tag, publication mode (`automated — published by release job` or `dry run — not published`);
+- product, version, tag, publication mode (`automatic` or `dry run — not published`);
 - repository, **source commit**, workflow run id/URL/attempt;
 - per target: OS, architecture, runner, toolchain versions, `signed`,
   `signing_applicable`, `signing`, `signing_detail`, the release-check result
