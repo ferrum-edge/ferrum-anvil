@@ -11,13 +11,15 @@ and the [security and support policy](SECURITY.md#supported-versions).
 - **A workspace or profile name several share is refused, not guessed:**
   Every CLI command that takes a workspace (`add`, `send`, `run`, `scenario`,
   `export`, `history`, `workspace tree`, `import-spec`, `reimport-spec`,
-  `load`, as `env` and `gateway` already did) and `--profile` now refuse a
-  name (case ignored) that more than one workspace or profile has, listing
-  their ids, instead of silently using whichever came first. `workspace
-  create` and `profile create` say when the name is already taken, and an
-  import into a profile that already has the workspace's name stores it as
-  `Name (imported)`, then `Name (imported 2)` and so on, so every copy stays
-  reachable by name (#647).
+  `load`, as `env` and `gateway` already did; `workspace delete` and
+  `workspace allow-device-identity` also still require the exact spelling)
+  and `--profile` now refuse a name (case ignored) that more than one
+  workspace or profile has, listing their ids, instead of silently using
+  whichever came first. `workspace create` and `profile create` say when the
+  name is already taken, and an import that adds a workspace whose name the
+  profile already has stores it as `Name (imported)`, then
+  `Name (imported 2)` and so on, as the import preview shows, so every copy
+  stays reachable by name (#647).
 
 ## [1.0.0] - 2026-12-04
 
