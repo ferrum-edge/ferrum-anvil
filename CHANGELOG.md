@@ -6,6 +6,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Fixed
+
+- **CLI errors print each sentence once:** An error that already quotes its
+  cause (a wrong profile passphrase, a modified bundle, a wrong export
+  passphrase) no longer repeats the same sentence after a colon (#650).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Anvil (`anvil-v1.0.0`), the local-first desktop

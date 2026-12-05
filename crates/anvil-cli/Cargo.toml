@@ -36,6 +36,8 @@ zeroize.workspace = true
 anvil-fixtures = { path = "../anvil-fixtures" }
 tempfile.workspace = true
 roxmltree.workspace = true
+thiserror.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

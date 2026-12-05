@@ -116,7 +116,7 @@ pub fn import_spec(app: &App, a: &ImportSpecArgs) -> Result<i32> {
     let lines = match hints {
         Ok(lines) => lines,
         Err(e) => {
-            eprintln!("note: the import's environments could not be listed ({}); `anvil env list` shows them", t(&format!("{e:#}")));
+            eprintln!("note: the import's environments could not be listed ({}); `anvil env list` shows them", t(&crate::error_text(&e)));
             r.report.required_variables.iter().map(fill_in_line).collect()
         }
     };
