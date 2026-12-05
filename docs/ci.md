@@ -145,6 +145,13 @@ Build settings that keep the Rust lanes fast:
 ## Reproducing locally
 
 Prerequisites: rustup, Node.js ≥ 22.12, npm 11.21.3 (see [npm version](#npm-version)), and on Linux the libraries listed above.
+
+One engine test, `matrix_local_tls::local_010_connect_deadline_does_not_claim_firewall_or_backend`,
+needs a loopback listener whose full backlog drops new connections, so that a dial can only time out.
+Some hosts reset them at once instead (seen on macOS 27.2 with default settings, and on Linux with
+`net.ipv4.tcp_abort_on_overflow=1`). There the test prints a `skipped:` note and passes, unless `CI`
+is set (as on the hosted runners), where it fails so that a runner image with that behavior is noticed.
+
 From the repository root:
 
 ```sh
