@@ -1599,10 +1599,7 @@ mod tests {
         // followed by the real cause.
         let e = anyhow::Error::from(std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory (os error 2)"))
             .context("reading openapi.yaml: No such file or directory (os error 2)");
-        assert_eq!(
-            error_text(&e),
-            "reading openapi.yaml: No such file or directory (os error 2): No such file or directory (os error 2)"
-        );
+        assert_eq!(error_text(&e), "reading openapi.yaml: No such file or directory (os error 2): No such file or directory (os error 2)");
         // A cause that only appears inside the outer text (here in a file
         // name) is still the reason, and is still printed.
         let e = anyhow::Error::from(std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory (os error 2)"))
