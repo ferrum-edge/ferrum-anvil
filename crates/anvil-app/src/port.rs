@@ -6,7 +6,7 @@ use crate::{App, AppError, Result};
 use anvil_domain::Id;
 use anvil_domain::execution::ExecutionRecord;
 use anvil_domain::integration::{IntegrationKind, IntegrationProfile};
-use anvil_domain::workspace::Workspace;
+use anvil_domain::workspace::{Workspace, names_match};
 use anvil_portability::bundle::{self, BundleKind, ExportMode, ExportOptions, ExportPreview};
 use anvil_portability::plan::{self, ConflictPolicy, Existing, ImportPlan};
 use anvil_portability::validate::{self, UncarriedAttachment};
@@ -514,12 +514,21 @@ impl App {
             if let Err(e) = crate::standards::layered_for_port(&combined, include_recommended) {
                 notes.push(format!("Imported API standards would not load: {e}"));
             }
-            // A different workspace with the same name would be
-            // indistinguishable in the UI; label the incoming copy.
+            // A different workspace with the same name (case ignored, as
+            // names are looked up) would be indistinguishable in the UI and
+            // ambiguous to the CLI; label the incoming copy with a name no
+            // other workspace has.
+            let mut assigned: Vec<String> = Vec::new();
             for w in &mut g.workspaces {
-                if existing.workspaces.iter().any(|(id, name)| *name == w.name && *id != w.meta.id) {
-                    w.name = format!("{} (imported)", w.name);
+                let own = w.meta.id;
+                let taken = |n: &str| {
+                    existing.workspaces.iter().any(|(id, name)| names_match(name, n) && *id != own)
+                        || assigned.iter().any(|a| names_match(a, n))
+                };
+                if taken(&w.name) {
+                    w.name = crate::workspace::imported_name(&w.name, taken);
                 }
+                assigned.push(w.name.clone());
             }
             for w in &g.workspaces {
                 if !skip(&w.meta.id) {

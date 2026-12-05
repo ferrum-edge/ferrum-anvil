@@ -34,7 +34,7 @@ pub enum Grouping {
 #[derive(Args)]
 #[command(group = clap::ArgGroup::new("target").required(true).args(["workspace", "new_workspace"]))]
 pub struct ImportSpecArgs {
-    /// Target workspace (id or name). Not with `--new-workspace`.
+    /// Target workspace (id, or a name no other workspace has). Not with `--new-workspace`.
     workspace: Option<String>,
     /// OpenAPI/Swagger, WSDL, Postman, Insomnia, HAR or a file with a cURL command; `-` reads stdin.
     #[arg(long)]

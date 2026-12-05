@@ -1,0 +1,87 @@
+//! A workspace or profile is found by its id, or by a name (case ignored)
+//! no other one has. A shared name is refused with the ids, never resolved
+//! to whichever comes first, and an import does not create a second
+//! workspace with a name another already has.
+
+use anvil_app::port::ImportApproval;
+use anvil_app::profiles::ProfileManager;
+use anvil_app::{App, AppError};
+use anvil_domain::request::RequestSpec;
+use anvil_portability::ExportMode;
+use anvil_portability::plan::ConflictPolicy;
+use anvil_storage::KdfParams;
+
+const PASS: &str = "workspace-names-passphrase-1";
+
+fn new_app(root: &std::path::Path) -> App {
+    let pm = ProfileManager::new(root);
+    let (s, dek, _) = pm.create_passphrase("me", PASS, KdfParams::testing()).unwrap();
+    let h = anvil_storage::vault::read_header(&s.dir).unwrap();
+    App::open(s.dir, h, dek).unwrap()
+}
+
+#[test]
+fn a_name_two_workspaces_share_is_refused_with_their_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    let first = app.create_workspace("Team").unwrap();
+    let second = app.create_workspace("team").unwrap();
+    let solo = app.create_workspace("Solo").unwrap();
+
+    for name in ["Team", "team", "TEAM"] {
+        match app.find_workspace(name) {
+            Err(AppError::Invalid(msg)) => {
+                assert!(msg.starts_with(&format!("2 workspaces are named '{name}'")), "{msg}");
+                assert!(msg.contains(&first.meta.id.to_string()) && msg.contains(&second.meta.id.to_string()), "{msg}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    // Ids always work, and a name no other workspace has still resolves.
+    assert_eq!(app.find_workspace(&first.meta.id.to_string()).unwrap().meta.id, first.meta.id);
+    assert_eq!(app.find_workspace(&second.meta.id.to_string()).unwrap().meta.id, second.meta.id);
+    assert_eq!(app.find_workspace("solo").unwrap().meta.id, solo.meta.id);
+    assert!(matches!(app.find_workspace("Nobody"), Err(AppError::NotFound(_))));
+}
+
+#[test]
+fn a_name_two_profiles_share_is_refused_with_their_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let pm = ProfileManager::new(dir.path());
+    let (a, ..) = pm.create_passphrase("e3", PASS, KdfParams::testing()).unwrap();
+    let (b, ..) = pm.create_passphrase("E3", PASS, KdfParams::testing()).unwrap();
+    let (c, ..) = pm.create_passphrase("Café", PASS, KdfParams::testing()).unwrap();
+    match pm.find("e3") {
+        Err(AppError::Invalid(msg)) => {
+            assert!(msg.starts_with("2 profiles are named 'e3'"), "{msg}");
+            assert!(msg.contains(&a.profile_id) && msg.contains(&b.profile_id), "{msg}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(pm.find(&b.profile_id).unwrap().profile_id, b.profile_id);
+    // Case ignored by Unicode's lowercase rules, as for workspaces.
+    assert_eq!(pm.find("CAFÉ").unwrap().profile_id, c.profile_id);
+    assert!(matches!(pm.find("nobody"), Err(AppError::NotFound(_))));
+}
+
+#[test]
+fn importing_a_bundle_again_gives_each_copy_a_name_of_its_own() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let ws = src.create_workspace("Auth").unwrap();
+    src.create_request(&ws.meta.id, None, "Ping", RequestSpec::http("GET", "https://api.example.invalid/")).unwrap();
+    let (bundle, _) = src.export_with_standards(Some(&ws.meta.id), ExportMode::ShareSafely, None, false, false).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    app.create_workspace("auth").unwrap();
+    for _ in 0..3 {
+        app.import_approved(&bundle, None, ConflictPolicy::Duplicate, &ImportApproval::default()).unwrap();
+    }
+    let mut names: Vec<String> = app.workspaces().unwrap().into_iter().map(|w| w.name).collect();
+    names.sort();
+    assert_eq!(names, ["Auth (imported 2)", "Auth (imported 3)", "Auth (imported)", "auth"]);
+    for name in &names {
+        assert_eq!(&app.find_workspace(name).unwrap().name, name);
+    }
+}

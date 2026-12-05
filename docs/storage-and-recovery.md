@@ -395,6 +395,12 @@ object, secret and history record that shares an id with one already stored.
   under another workspace (or none). The preview lists them, and a Replace
   import that would overwrite one is refused and changes nothing.
 
+An imported workspace whose name another stored workspace already has (case
+ignored, as names are looked up) is stored as `Name (imported)`, or
+`Name (imported 2)`, `Name (imported 3)` and so on when that is taken too, so
+every import stays reachable by name. The same applies to
+`anvil import-spec --new-workspace`.
+
 ### Writing into a stored workspace
 
 Workspace ids travel in every bundle, so a bundle can claim a workspace that

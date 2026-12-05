@@ -6,6 +6,19 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A workspace or profile name several share is refused, not guessed:**
+  Every CLI command that takes a workspace (`add`, `send`, `run`, `scenario`,
+  `export`, `history`, `workspace tree`, `import-spec`, `reimport-spec`,
+  `load`, as `env` and `gateway` already did) and `--profile` now refuse a
+  name (case ignored) that more than one workspace or profile has, listing
+  their ids, instead of silently using whichever came first. `workspace
+  create` and `profile create` say when the name is already taken, and an
+  import into a profile that already has the workspace's name stores it as
+  `Name (imported)`, then `Name (imported 2)` and so on, so every copy stays
+  reachable by name (#647).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Anvil (`anvil-v1.0.0`), the local-first desktop

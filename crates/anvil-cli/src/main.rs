@@ -40,7 +40,7 @@ use anvil_domain::outcome::{
 };
 use anvil_domain::request::{Body, KeyValue, RequestSpec};
 use anvil_domain::tls::HostBinding;
-use anvil_domain::workspace::Workspace;
+use anvil_domain::workspace::{Workspace, names_match};
 use anvil_portability::plan::ConflictPolicy;
 use anvil_portability::{BundleError, ExportMode};
 use anvil_storage::KdfParams;
@@ -58,7 +58,7 @@ struct Cli {
     /// Data directory (defaults to the platform application-data directory).
     #[arg(long, env = "ANVIL_DATA_DIR", global = true)]
     data_dir: Option<PathBuf>,
-    /// Profile name or id (defaults to the only/first profile).
+    /// Profile id, or a name no other profile has (defaults to the only/first profile).
     #[arg(long, env = "ANVIL_PROFILE", global = true)]
     profile: Option<String>,
     /// Read the profile passphrase from stdin (first line).
@@ -447,7 +447,7 @@ fn send_override(s: &SendArgs) -> Option<anvil_domain::settings::SettingsOverrid
 
 #[derive(clap::Args)]
 struct RunArgs {
-    /// Workspace (id or name).
+    /// Workspace (id, or a name no other workspace has).
     workspace: String,
     /// Scenario to run (id or name).
     #[arg(long, conflicts_with = "folder", required_unless_present = "folder")]
@@ -979,6 +979,13 @@ async fn run(cli: Cli) -> Result<i32> {
                     }
                 }
                 ProfileCmd::Create { name, keychain } => {
+                    let same_name = pm.list().iter().filter(|p| names_match(&p.display_name, name)).count();
+                    if same_name > 0 {
+                        eprintln!(
+                            "note: {same_name} other profile(s) are already named '{}'; name this one by its id with --profile",
+                            terminal_safe(name)
+                        );
+                    }
                     if *keychain {
                         let (s, _) = pm.create_keychain(name)?;
                         println!("created keychain-protected profile {} ({})", s.display_name, s.profile_id);
@@ -1157,8 +1164,16 @@ async fn run_with_app(cli: &Cli) -> Result<i32> {
                 Ok(0)
             }
             WorkspaceCmd::Create { name } => {
+                let same_name = app.workspaces()?.iter().filter(|w| names_match(&w.name, name.trim())).count();
                 let w = app.create_workspace(name)?;
                 println!("{}", w.meta.id);
+                if same_name > 0 {
+                    eprintln!(
+                        "note: {same_name} other workspace(s) are already named '{}'; commands that take a workspace need this one's id ({})",
+                        terminal_safe(&w.name),
+                        w.meta.id
+                    );
+                }
                 Ok(0)
             }
             WorkspaceCmd::Tree { workspace } => {

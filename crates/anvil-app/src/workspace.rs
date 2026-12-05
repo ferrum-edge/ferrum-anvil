@@ -79,6 +79,19 @@ fn check_console_link(p: &IntegrationProfile) -> Result<()> {
     Ok(())
 }
 
+/// The name an imported workspace gets when a local workspace already has
+/// its name ([`names_match`]): `"{name} (imported)"`, or `"{name} (imported N)"`
+/// with the smallest N from 2 that `taken` does not hold, so a second import
+/// of the same bundle does not create another workspace a name cannot tell
+/// apart.
+pub(crate) fn imported_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let first = format!("{name} (imported)");
+    if !taken(&first) {
+        return first;
+    }
+    (2u64..).map(|n| format!("{name} (imported {n})")).find(|c| !taken(c)).expect("a free name")
+}
+
 pub fn spec_hash(spec: &RequestSpec) -> String {
     hex::encode(Sha256::digest(serde_json::to_vec(spec).unwrap_or_default()))
 }
@@ -114,15 +127,25 @@ impl App {
         self.store.get(kind::WORKSPACE, id)?.ok_or_else(|| AppError::NotFound("workspace".into()))
     }
 
-    /// The workspace `id_or_name` names: its id, else the first (by name)
-    /// whose name matches, case ignored ([`names_match`]). An id wins over
-    /// another workspace's name.
+    /// The workspace `id_or_name` names: its id, or its name with case
+    /// ignored ([`names_match`]) when no other workspace has it. An id wins
+    /// over another workspace's name. A name several workspaces share is
+    /// refused with their ids ([`AppError::Invalid`]): nothing is written to,
+    /// sent from or exported out of a workspace picked on a guess.
     pub fn find_workspace(&self, id_or_name: &str) -> Result<Workspace> {
         let mut all = self.workspaces()?;
         if let Some(i) = all.iter().position(|w| w.meta.id.to_string() == id_or_name) {
             return Ok(all.swap_remove(i));
         }
-        all.into_iter().find(|w| names_match(&w.name, id_or_name)).ok_or_else(|| AppError::NotFound(format!("workspace '{id_or_name}'")))
+        let mut named: Vec<Workspace> = all.into_iter().filter(|w| names_match(&w.name, id_or_name)).collect();
+        match named.len() {
+            0 => Err(AppError::NotFound(format!("workspace '{id_or_name}'"))),
+            1 => Ok(named.remove(0)),
+            n => Err(AppError::Invalid(format!(
+                "{n} workspaces are named '{id_or_name}'; name the one you mean by its id: {}",
+                named.iter().map(|w| w.meta.id.to_string()).collect::<Vec<_>>().join(", ")
+            ))),
+        }
     }
 
     pub fn save_workspace(&self, mut w: Workspace) -> Result<Workspace> {

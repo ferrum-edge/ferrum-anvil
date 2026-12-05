@@ -1,0 +1,118 @@
+//! Every command that takes a workspace resolves a name the same way: a name
+//! two workspaces share (case ignored) is refused with their ids and nothing
+//! is written, sent or exported; an id always works.
+
+use anvil_app::App;
+use anvil_app::profiles::{ProfileManager, Unlock};
+use anvil_storage::KdfParams;
+use std::path::Path;
+use std::process::{Command, Output};
+
+const PASS: &str = "cli-workspace-names-passphrase-1";
+
+fn anvil(data: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .arg("--data-dir")
+        .arg(data)
+        .args(args)
+        .env("ANVIL_PASSPHRASE", PASS)
+        .env_remove("ANVIL_EXPORT_PASSPHRASE")
+        .env_remove("ANVIL_PROFILE")
+        .env_remove("ANVIL_DATA_DIR")
+        .output()
+        .unwrap()
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn open(root: &Path) -> App {
+    let s = ProfileManager::new(root).list().into_iter().next().unwrap();
+    let (h, key) = ProfileManager::unlock(&s.dir, Unlock::Passphrase(PASS)).unwrap();
+    App::open(s.dir, h, key).unwrap()
+}
+
+#[test]
+fn a_shared_workspace_name_is_refused_by_every_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    ProfileManager::new(&data).create_passphrase("me", PASS, KdfParams::testing()).unwrap();
+
+    let first = anvil(&data, &["workspace", "create", "Team"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    assert!(stderr(&first).is_empty(), "no note for a new name: {}", stderr(&first));
+    let first = stdout(&first).trim().to_string();
+    let second = anvil(&data, &["workspace", "create", "team"]);
+    assert!(second.status.success(), "{}", stderr(&second));
+    let second_id = stdout(&second).trim().to_string();
+    assert!(stderr(&second).contains("1 other workspace(s) are already named 'team'"), "{}", stderr(&second));
+    assert!(stderr(&second).contains(&second_id), "{}", stderr(&second));
+
+    let bundle = dir.path().join("team.anvil");
+    let spec = dir.path().join("spec.json");
+    std::fs::write(
+        &spec,
+        r#"{"openapi":"3.0.3","info":{"title":"S","version":"1"},"paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#,
+    )
+    .unwrap();
+    let refused: Vec<Vec<&str>> = vec![
+        vec!["add", "Team", "Ping", "--url", "http://127.0.0.1:9/which-workspace"],
+        vec!["send", "--workspace", "TEAM", "--url", "http://127.0.0.1:9/x", "--no-history"],
+        vec!["export", "--workspace", "Team", "--mode", "share", "--out", bundle.to_str().unwrap()],
+        vec!["workspace", "tree", "Team"],
+        vec!["history", "--workspace", "Team"],
+        vec!["import-spec", "Team", "--file", spec.to_str().unwrap()],
+        vec!["load", "list", "Team"],
+        vec!["scenario", "list", "Team"],
+        vec!["env", "create", "Team", "local"],
+        vec!["gateway", "list", "Team"],
+    ];
+    for args in &refused {
+        let out = anvil(&data, args);
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {}{}", stdout(&out), stderr(&out));
+        let err = stderr(&out);
+        assert!(err.contains("2 workspaces are named"), "{args:?}: {err}");
+        assert!(err.contains(&first) && err.contains(&second_id), "{args:?}: {err}");
+    }
+    assert!(!bundle.exists(), "nothing was exported");
+    let app = open(&data);
+    for ws in app.workspaces().unwrap() {
+        assert!(app.tree(&ws.meta.id).unwrap().is_empty(), "nothing was written into {}", ws.name);
+    }
+    drop(app);
+
+    // Each workspace is reachable by its id.
+    let out = anvil(&data, &["add", &second_id, "Ping", "--url", "http://127.0.0.1:9/which-workspace-2"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = anvil(&data, &["workspace", "tree", &second_id]);
+    assert!(stdout(&out).contains("which-workspace-2"), "{}", stdout(&out));
+    let out = anvil(&data, &["workspace", "tree", &first]);
+    assert!(out.status.success() && stdout(&out).is_empty(), "{}", stdout(&out));
+}
+
+#[test]
+fn a_shared_profile_name_is_refused_with_their_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let out = anvil(&data, &["profile", "create", "e3"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("note:"), "{}", stderr(&out));
+    let out = anvil(&data, &["profile", "create", "E3"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("1 other profile(s) are already named 'E3'"), "{}", stderr(&out));
+
+    let out = anvil(&data, &["--profile", "e3", "workspace", "list"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(stderr(&out).contains("2 profiles are named 'e3'; name the one you mean by its id"), "{}", stderr(&out));
+    let ids: Vec<String> = ProfileManager::new(&data).list().into_iter().map(|p| p.profile_id).collect();
+    for id in &ids {
+        assert!(stderr(&out).contains(id.as_str()), "{}", stderr(&out));
+        let out = anvil(&data, &["--profile", id, "workspace", "list"]);
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+}
