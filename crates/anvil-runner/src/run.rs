@@ -306,7 +306,16 @@ impl Run {
                     out.record.outcome.application = ApplicationState::NotEvaluated;
                     out.record.outcome.assertions = AssertionState::NotRun;
                     out.record.outcome.protocol_status = ProtocolStatus::None;
+                    // The response data goes, but a refused redirect stays a
+                    // fact of the step, in fixed words.
+                    let refused = refused_redirect(&out.record.outcome).is_some();
                     out.record.outcome.warnings.clear();
+                    if refused {
+                        out.record.outcome.warnings.push(anvil_domain::outcome::OutcomeWarning {
+                            code: anvil_domain::outcome::WarningCode::RedirectNotFollowed,
+                            message: REFUSED_REDIRECT_DISCARDED.into(),
+                        });
+                    }
                     out.record.outcome.summary =
                         format!("Sensitive extraction '{var}' exceeded the 64 KiB limit; response data was discarded.");
                     self.notes.push(
@@ -533,7 +542,8 @@ impl Run {
         // response itself failed too: both explain the step.
         let refused = refused_redirect(o).map(|w| w.message.as_str());
         let message = match (failure, refused) {
-            (Some(f), Some(w)) => Some(format!("{f}; {w}")),
+            // The refusal first: a cut message keeps it.
+            (Some(f), Some(w)) => Some(format!("{w}; {f}")),
             (Some(m), None) | (None, Some(m)) => Some(m.to_string()),
             (None, None) => None,
         }
@@ -661,6 +671,10 @@ fn splitmix64(mut x: u64) -> u64 {
 
 /// The warning that the step's final response is a redirect Anvil refused to
 /// follow, if it is.
+/// The refused-redirect warning of a step whose response data was
+/// discarded: the engine's message names the response's target.
+const REFUSED_REDIRECT_DISCARDED: &str = "The redirect was not followed. Nothing was sent to the redirect target, so the API it points to was not called; the response is the redirect itself (its details were discarded with the response data).";
+
 fn refused_redirect(o: &anvil_domain::outcome::ExecutionOutcome) -> Option<&anvil_domain::outcome::OutcomeWarning> {
     o.warnings.iter().find(|w| w.code == anvil_domain::outcome::WarningCode::RedirectNotFollowed)
 }

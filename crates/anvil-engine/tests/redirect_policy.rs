@@ -326,6 +326,7 @@ async fn redirect_that_would_resend_a_secret_body_to_another_origin_is_not_follo
         a.log.clear();
         let mut ctx = ctx_for(&a.url(&format!("/redirect?to={}&status={status}", url_encode(&b.url("/echo")))));
         with_configured_credentials(&mut ctx);
+        ctx.spec.headers.push(KeyValue::new("Mcp-Session-Id", "session-1"));
         post(&mut ctx, "tenant=t-{{tenant_key}}&note=hello");
         let o = run(&e, &ctx).await;
         assert_eq!(o.record.attempts.len(), 1, "{status}");
@@ -334,6 +335,7 @@ async fn redirect_that_would_resend_a_secret_body_to_another_origin_is_not_follo
         assert_eq!(b.log.count_requests(), 0, "{status}: ground truth: the body never reached the other origin");
         assert!(inferred(&o).iter().any(|i| i.contains("not followed") && i.contains("body holding a secret")), "{:?}", inferred(&o));
         assert!(!stripped_warning(&o), "nothing was sent without its credentials");
+        assert!(!inferred(&o).iter().any(|i| i.contains("withheld")), "the refused hop withheld nothing: {:?}", inferred(&o));
         assert_refused_outcome(&o, &format!("a {status} redirect would resend a body holding a secret to another origin"));
     }
 

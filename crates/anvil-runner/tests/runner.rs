@@ -837,6 +837,14 @@ async fn sensitive_header_extractions_scrub_metadata_and_preserve_identity_body_
     }
 }
 
+/// The `message` attribute of the first `element` (`failure`, `error`) in a
+/// JUnit report.
+fn junit_attribute(junit: &str, element: &str) -> String {
+    let doc = roxmltree::Document::parse(junit).unwrap_or_else(|e| panic!("{e}: {junit}"));
+    let node = doc.descendants().find(|n| n.has_tag_name(element)).unwrap_or_else(|| panic!("no <{element}>: {junit}"));
+    node.attribute("message").unwrap_or_else(|| panic!("no message: {junit}")).to_string()
+}
+
 #[tokio::test]
 async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
     init();
@@ -868,8 +876,7 @@ async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
         assert!(!text.contains("FORM-SECRET-PW"), "{name} never holds the secret");
     }
     // The JUnit failure's message attribute (what CI summaries show) says why.
-    let attribute = junit.split("<failure ").nth(1).and_then(|f| f.split("message=\"").nth(1)).and_then(|m| m.split('"').next());
-    let attribute = attribute.unwrap_or_else(|| panic!("{junit}"));
+    let attribute = junit_attribute(&junit, "failure");
     assert!(attribute.contains("application failure") && attribute.contains("not followed"), "{attribute}");
 
     // A redirect response whose body is cut short: the step names both the
@@ -897,10 +904,57 @@ async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
         anvil_runner::run(&engine, &p, plan(&[(cut_id, "CutRedirect")]), RunOptions::default(), CancellationToken::new()).await.unwrap();
     let step = &r.iterations[0].steps[0];
     assert_eq!(step.status, RunStepStatus::Failed);
-    assert!(step.failed_dimensions.contains(&OutcomeDimension::Application), "{:?}", step.failed_dimensions);
+    assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Transport, OutcomeDimension::Application]);
     let message = step.message.as_deref().unwrap_or_default();
-    assert!(message.contains("not followed"), "{message}");
-    assert!(message.contains("; The response is the 307 redirect itself"), "both reasons: {message}");
+    // The refusal first, then the read failure.
+    assert!(message.starts_with("The redirect was not followed: a 307 redirect would resend a body"), "{message}");
+    let failure = message.split("redirect itself (to ").nth(1).and_then(|rest| rest.split_once(").; ")).map(|(_, f)| f);
+    let failure = failure.unwrap_or_else(|| panic!("both reasons: {message}"));
+    assert!(!failure.is_empty(), "{message}");
+    let (_, junit, _) = exports(&r);
+    let error = junit_attribute(&junit, "error");
+    assert!(error.contains("not followed") && error.contains(failure), "{error}");
+    assert_eq!(b.log.count_requests(), 0);
+
+    // A 307 whose body an oversized sensitive extraction discards: the step
+    // still records the refused redirect, in fixed words.
+    let big = format!(r#"{{"body":"{}"}}"#, "v".repeat(65_537));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let large = listener.local_addr().unwrap();
+    let location = b.url("/echo");
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let _ = s.read(&mut buf).await;
+            let head = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{big}",
+                big.len()
+            );
+            let _ = s.write_all(head.as_bytes()).await;
+        }
+    });
+    let mut large_spec = RequestSpec::http("POST", &format!("http://{large}/start"));
+    large_spec.body = Body::Raw { text: "password={{pw}}".into(), content_type: None };
+    large_spec.extractions.push(Extraction {
+        variable: "large_secret".into(),
+        source: ExtractionSource::JsonPath { path: "$.body".into() },
+        sensitive: true,
+    });
+    let large_id = p.add("LargeRedirect", large_spec);
+    p.inner.steps.get_mut(&large_id).unwrap().1.var_layers.push(VarLayer {
+        label: "environment".into(),
+        vars: vec![VarEntry { name: "pw".into(), value: "FORM-SECRET-PW".into(), secret: true, literal: false }],
+    });
+    let only_application = RunOptions { fail_on: FailOn { transport: false, ..FailOn::default() }, ..Default::default() };
+    let r = anvil_runner::run(&engine, &p, plan(&[(large_id, "LargeRedirect")]), only_application, CancellationToken::new()).await.unwrap();
+    let step = &r.iterations[0].steps[0];
+    assert!(!r.passed(), "the application dimension still fails the step");
+    assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Transport, OutcomeDimension::Application]);
+    let message = step.message.as_deref().unwrap_or_default();
+    assert!(message.starts_with("The redirect was not followed. Nothing was sent to the redirect target"), "{message}");
+    let (json, ..) = exports(&r);
+    assert!(!json.contains(&"v".repeat(1024)), "the oversized value is not kept");
     assert_eq!(b.log.count_requests(), 0);
 
     // Counted only when application failures are.

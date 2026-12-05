@@ -777,10 +777,9 @@ fn body_carries_secret(body: &[u8], secrets: &[String]) -> bool {
 /// final response and nothing is sent to its target. The note goes to the
 /// prepared request's notes and, as the reason, to `stopped` (which the
 /// record turns into an outcome warning).
-fn redirect_refused(inferred: &mut Vec<String>, stopped: &mut Option<String>, target: &Target, why: &str) {
-    let note = format!("redirect to {} not followed: {why}", target.authority);
-    inferred.push(note.clone());
-    *stopped = Some(note);
+fn redirect_refused(inferred: &mut Vec<String>, stopped: &mut Option<(String, String)>, target: &Target, why: &str) {
+    inferred.push(format!("redirect to {} not followed: {why}", target.authority));
+    *stopped = Some((why.to_string(), target.authority.clone()));
 }
 
 /// Stores the cookies of a response that another attempt follows (a redirect
@@ -964,7 +963,7 @@ pub(crate) async fn execute_viewing(
     let mut fallback_repeats: Option<AttemptReason> = None;
     let mut reason = AttemptReason::Initial;
     let mut credentials_stripped = false;
-    let mut redirect_not_followed: Option<String> = None;
+    let mut redirect_not_followed: Option<(String, String)> = None;
     let mut final_auth_facts: Vec<(String, String)> = vec![];
 
     loop {
@@ -1161,9 +1160,12 @@ pub(crate) async fn execute_viewing(
                         let mut headers = current.headers.clone();
                         headers.retain(|(n, _)| !n.eq_ignore_ascii_case("host"));
                         let session_withheld = cross_origin && headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("mcp-session-id"));
+                        // Notes on what a hop withheld are recorded once it is
+                        // prepared: a hop refused below sends nothing.
+                        let mut withheld_notes = Vec::new();
                         if session_withheld {
                             headers.retain(|(n, _)| !n.eq_ignore_ascii_case("mcp-session-id"));
-                            prep.inferred.push(format!("MCP session header withheld on the cross-origin redirect to {}", t.authority));
+                            withheld_notes.push(format!("MCP session header withheld on the cross-origin redirect to {}", t.authority));
                         }
                         if body.is_empty() {
                             headers.retain(|(n, _)| !n.eq_ignore_ascii_case("content-type") && !n.eq_ignore_ascii_case("content-length"));
@@ -1172,7 +1174,6 @@ pub(crate) async fn execute_viewing(
                         // Recorded once the hop is prepared: a hop refused
                         // below sends nothing, so it strips nothing either.
                         let mut stripped_here = false;
-                        let mut withheld_note = None;
                         if cross_origin && !prep.settings.redirects.forward_credentials_cross_origin {
                             // Configured credential headers (including a manual
                             // `Cookie` header) are removed, and auth (headers,
@@ -1208,7 +1209,7 @@ pub(crate) async fn execute_viewing(
                             });
                             if !withheld.is_empty() {
                                 let list = withheld.join(", ");
-                                withheld_note = Some(format!("credential headers withheld on the redirect to {}: {list}", t.authority));
+                                withheld_notes.push(format!("credential headers withheld on the redirect to {}: {list}", t.authority));
                             }
                             with_credentials = false;
                             stripped_here = true;
@@ -1250,10 +1251,8 @@ pub(crate) async fn execute_viewing(
                         } else {
                             (None, None)
                         };
-                        if stripped_here {
-                            credentials_stripped = true;
-                            prep.inferred.extend(withheld_note);
-                        }
+                        credentials_stripped |= stripped_here;
+                        prep.inferred.extend(withheld_notes);
                         for n in hop_notes {
                             if !prep.inferred.contains(&n) {
                                 prep.inferred.push(n);

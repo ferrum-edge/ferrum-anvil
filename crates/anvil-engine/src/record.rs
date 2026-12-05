@@ -38,9 +38,9 @@ pub struct Assembly<'a> {
     pub last: AttemptOutput,
     pub trust: FerrumTrust,
     pub credentials_stripped: bool,
-    /// Why the redirect that is the final response was not followed (the
-    /// prepared-request note), when Anvil refused to follow it.
-    pub redirect_not_followed: Option<String>,
+    /// Why the redirect that is the final response was not followed, and
+    /// the authority it pointed to, when Anvil refused to follow it.
+    pub redirect_not_followed: Option<(String, String)>,
     pub protocol_fallback_from: Option<String>,
     pub redactor: &'a Redactor,
     pub extra_findings: Vec<anvil_diagnostics::Draft>,
@@ -419,10 +419,12 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
         );
         warnings.push(OutcomeWarning { code: WarningCode::PartialVisibility, message: redactor.text_any_case(&message) });
     }
-    if let Some(note) = &a.redirect_not_followed {
+    if let Some((why, target)) = &a.redirect_not_followed {
         let status = response.as_ref().map(|r| format!("{} ", r.status)).unwrap_or_default();
+        // The refusal and its cause come first: the target authority is the
+        // response's text, of any length, and a shortened message keeps them.
         let message = format!(
-            "The response is the {status}redirect itself: {note}. Nothing was sent to the redirect target, so the API it points to was not called."
+            "The redirect was not followed: {why}. Nothing was sent to the redirect target, so the API it points to was not called; the response is the {status}redirect itself (to {target})."
         );
         warnings.push(OutcomeWarning { code: WarningCode::RedirectNotFollowed, message: redactor.text_any_case(&message) });
     }
