@@ -254,16 +254,18 @@ enum WorkspaceCmd {
     },
     /// Let requests in a workspace that a bundle import or backup restore
     /// wrote into use this device's workload identity (JWT-SVID or
-    /// X.509-SVID) again. Name the workspace by its id, or by its exact name
-    /// when no other workspace has that name (case ignored). Only for
+    /// X.509-SVID) again. Name the workspace by its id, or by its name spelled
+    /// exactly as stored when no other workspace has that name, case ignored
+    /// (a name two workspaces share is refused with their ids). Only for
     /// workspaces you trust.
     AllowDeviceIdentity {
         workspace: String,
     },
     /// Delete a workspace and everything in it: requests, folders,
     /// environments, profiles, secrets, load plans and history. Name the
-    /// workspace by its id, or by its exact name when no other workspace has
-    /// that name (case ignored). It cannot be undone.
+    /// workspace by its id, or by its name spelled exactly as stored when no
+    /// other workspace has that name, case ignored (a name two workspaces
+    /// share is refused with their ids). It cannot be undone.
     Delete {
         workspace: String,
         /// Confirm deleting the workspace and everything in it.

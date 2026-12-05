@@ -545,6 +545,8 @@ commands, like every CLI command that takes a workspace (`add`, `send`,
 `reimport-spec`, `load`, `gateway`), name the workspace by its id or by a
 name, case ignored, that no other workspace has; a name two workspaces share
 is refused with their ids, and nothing is written, sent or exported.
+`anvil workspace delete` and `anvil workspace allow-device-identity` follow
+the same rule and also require the name's exact spelling.
 `anvil workspace create` accepts a name another workspace already has, and
 says so with the new workspace's id. `--env` on `send`, `run`, `mcp-discover`, `env set` and
 `env unset`, and the environment argument of `env show` and `env use`, take an

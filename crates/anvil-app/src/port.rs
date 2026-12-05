@@ -307,7 +307,13 @@ impl App {
         }
         let mut warnings = opened.warnings;
         warnings.extend(uncarried_warnings(&uncarried, &stored, "bundle", "imported")?);
-        warnings.extend(crate::device_identity::sealed_note(&graph.workspaces));
+        // Named as the import will name them (see `workspace_names`), here
+        // and in the device-identity note.
+        let skip = |id: &Id| policy == ConflictPolicy::Merge && existing.objects.contains(id);
+        let workspaces = workspace_names(&graph.workspaces, &existing.workspaces, policy, &skip);
+        let named: Vec<Workspace> =
+            graph.workspaces.iter().zip(&workspaces).map(|(w, name)| Workspace { name: name.clone(), ..w.clone() }).collect();
+        warnings.extend(crate::device_identity::sealed_note(&named));
         if policy == ConflictPolicy::Duplicate {
             let mut hashes: HashSet<String> = local_rulesets.iter().map(|r| hex::encode(Sha256::digest(r.text.as_bytes()))).collect();
             let before = graph.rulesets.len();
@@ -345,8 +351,6 @@ impl App {
             }
         }
         let plan = plan::plan(&graph, &existing, policy);
-        let skip = |id: &Id| policy == ConflictPolicy::Merge && existing.objects.contains(id);
-        let workspaces = workspace_names(&graph.workspaces, &existing.workspaces, policy, &skip);
         Ok(ImportReport {
             plan,
             warnings,
@@ -845,16 +849,27 @@ fn workspace_names(
     };
     let mut names =
         crate::workspace::ImportedNames::new(existing.iter().filter(|(id, _)| !overwritten.contains(*id)).map(|(_, n)| n.as_str()));
-    // Every row that can keep its own name reserves it first, so a suffix
-    // given to another row never takes it (a workspace's name never moves
-    // to another id); then the others get the first free imported form.
+    // A workspace keeps its current name first: one Merge skips keeps its
+    // stored name, and one Replace overwrites with the name it already has
+    // here claims it before any other row. Then every other row whose own
+    // name is free reserves it, so a suffix never takes it; the rest get the
+    // first free imported form. A workspace's name thus never moves to
+    // another id, unless the bundle renames that workspace.
     let mut out: Vec<Option<String>> = incoming
         .iter()
-        .map(|w| match existing.get(&w.meta.id).filter(|_| skip(&w.meta.id)) {
-            Some(stored) => Some(stored.clone()),
-            None => names.reserve(&w.name),
+        .map(|w| match existing.get(&w.meta.id) {
+            Some(stored) if skip(&w.meta.id) => Some(stored.clone()),
+            Some(stored) if overwritten.contains(&w.meta.id) && anvil_domain::workspace::names_match(stored, &w.name) => {
+                names.reserve(&w.name)
+            }
+            _ => None,
         })
         .collect();
+    for (slot, w) in out.iter_mut().zip(incoming) {
+        if slot.is_none() && !skip(&w.meta.id) {
+            *slot = names.reserve(&w.name);
+        }
+    }
     for (slot, w) in out.iter_mut().zip(incoming) {
         if slot.is_none() {
             *slot = Some(names.claim(&w.name));

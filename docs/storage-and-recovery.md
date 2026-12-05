@@ -398,11 +398,15 @@ object, secret and history record that shares an id with one already stored.
 An imported workspace whose name another workspace already has (case
 ignored, as names are looked up) is stored as `Name (imported)`, or
 `Name (imported 2)`, `Name (imported 3)` and so on when that is taken too, so
-every import stays reachable by name. A workspace whose own name is free keeps
-it, and the others are renamed after that, so a name never moves to another
-workspace. A stored workspace that Merge keeps keeps its stored name, and one
-that Replace overwrites takes the incoming name (renamed the same way if
-another workspace has it). `anvil import --dry-run` lists the names the import
+every import stays reachable by name. Names are given in this order: a stored
+workspace that Merge keeps keeps its stored name, and one that Replace
+overwrites under the name it already has here keeps that name, even when a
+new workspace in the bundle has it too; then every other workspace whose own
+name is free keeps it; the rest are renamed. An import thus never gives a
+workspace's name to another workspace, unless the bundle renames that
+workspace (Replace then takes the incoming name, renamed the same way if
+another workspace has it). A full-backup restore keeps the names as they
+are. `anvil import --dry-run` lists the names the import
 will use (`workspaces` in its JSON). `anvil import-spec --new-workspace` names
 its new workspace by the same rule; its dry run shows the spec's title, not
 the name the workspace will get.

@@ -149,3 +149,51 @@ fn replace_never_moves_a_name_to_another_workspace() {
     assert_eq!((name_of(&app, a), name_of(&app, b)), ("Team (imported 2)".into(), "Team (imported)".into()));
     assert_eq!(app.workspaces().unwrap().len(), 3);
 }
+
+/// A workspace Replace overwrites keeps the name it has here even when a
+/// new workspace earlier in the bundle has the same name: the new one is
+/// renamed, and the name still finds the workspace it found before.
+#[test]
+fn replace_keeps_a_stored_name_with_its_workspace_against_a_newcomer() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    // The newcomer B comes first in the bundle (created first).
+    let b = src.create_workspace("TEAM").unwrap().meta.id;
+    let a = src.create_workspace("Team").unwrap().meta.id;
+    let (only_a, _) = src.export_with_standards(Some(&a), ExportMode::ShareSafely, None, false, false).unwrap();
+    let (both, _) = src.export_with_standards(None, ExportMode::ShareSafely, None, false, false).unwrap();
+
+    let approval = ImportApproval::for_file(&both, vec![a, b]);
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    app.import_approved(&only_a, None, ConflictPolicy::Merge, &ImportApproval::default()).unwrap();
+    assert_eq!(app.find_workspace("Team").unwrap().meta.id, a);
+    let preview = app.import_preview(&both, None, ConflictPolicy::Replace).unwrap();
+    assert_eq!(preview.workspaces, ["TEAM (imported)", "Team"], "B first in the bundle");
+    let done = app.import_approved(&both, None, ConflictPolicy::Replace, &approval).unwrap();
+    assert_eq!(done.workspaces, preview.workspaces);
+    let names: std::collections::HashMap<_, _> = app.workspaces().unwrap().into_iter().map(|w| (w.meta.id, w.name)).collect();
+    assert_eq!(names[&a], "Team");
+    assert_eq!(names[&b], "TEAM (imported)");
+    assert_eq!(app.find_workspace("Team").unwrap().meta.id, a, "the name still finds the same workspace");
+}
+
+/// The preview's device-identity note names the workspaces as the import
+/// will name them.
+#[test]
+fn the_preview_names_renamed_workspaces_in_its_notes() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let ws = src.create_workspace("Catalog").unwrap();
+    let (bundle, _) = src.export_with_standards(Some(&ws.meta.id), ExportMode::ShareSafely, None, false, false).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    app.create_workspace("Catalog").unwrap();
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Duplicate).unwrap();
+    assert_eq!(preview.workspaces, ["Catalog (imported)"]);
+    let note = preview.warnings.iter().find(|w| w.contains("workload identity")).expect("device-identity note");
+    assert!(note.contains("'Catalog (imported)'"), "{note}");
+    let done = app.import_approved(&bundle, None, ConflictPolicy::Duplicate, &ImportApproval::default()).unwrap();
+    let applied = done.warnings.iter().find(|w| w.contains("workload identity")).unwrap();
+    assert_eq!(applied, note);
+}

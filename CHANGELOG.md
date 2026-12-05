@@ -16,8 +16,9 @@ and the [security and support policy](SECURITY.md#supported-versions).
   and `--profile` now refuse a name (case ignored) that more than one
   workspace or profile has, listing their ids, instead of silently using
   whichever came first. `workspace create` and `profile create` say when the
-  name is already taken, and an import that adds a workspace whose name the
-  profile already has stores it as `Name (imported)`, then
+  name is already taken, and a bundle import (not a full-backup restore) or
+  `import-spec --new-workspace` that adds a workspace whose name the profile
+  already has stores it as `Name (imported)`, then
   `Name (imported 2)` and so on (`anvil import --dry-run` lists the names),
   so every copy stays reachable by name (#647).
 
