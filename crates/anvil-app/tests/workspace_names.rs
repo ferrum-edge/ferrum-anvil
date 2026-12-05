@@ -197,3 +197,26 @@ fn the_preview_names_renamed_workspaces_in_its_notes() {
     let applied = done.warnings.iter().find(|w| w.contains("workload identity")).unwrap();
     assert_eq!(applied, note);
 }
+
+/// An imported name equal to another workspace's id would select that
+/// workspace (ids are tried first): it is renamed like a taken name, and
+/// the name it gets finds the imported workspace.
+#[test]
+fn an_imported_name_never_equals_another_workspaces_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = new_app(dir.path());
+    let local = app.create_workspace("Local").unwrap().meta.id;
+
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = new_app(src_dir.path());
+    let ws = src.create_workspace(&local.to_string()).unwrap();
+    let (bundle, _) = src.export_with_standards(Some(&ws.meta.id), ExportMode::ShareSafely, None, false, false).unwrap();
+    let preview = app.import_preview(&bundle, None, ConflictPolicy::Duplicate).unwrap();
+    let expected = format!("{local} (imported)");
+    assert_eq!(preview.workspaces, std::slice::from_ref(&expected));
+    let done = app.import_approved(&bundle, None, ConflictPolicy::Duplicate, &ImportApproval::default()).unwrap();
+    assert_eq!(done.workspaces, preview.workspaces);
+    let found = app.find_workspace(&expected).unwrap();
+    assert_ne!(found.meta.id, local, "the assigned name finds the imported workspace");
+    assert_eq!(app.find_workspace(&local.to_string()).unwrap().name, "Local", "the id still finds its own workspace");
+}

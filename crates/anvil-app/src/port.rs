@@ -847,8 +847,12 @@ fn workspace_names(
     } else {
         incoming.iter().map(|w| w.meta.id).filter(|id| !skip(id) && existing.contains_key(id)).collect()
     };
-    let mut names =
-        crate::workspace::ImportedNames::new(existing.iter().filter(|(id, _)| !overwritten.contains(*id)).map(|(_, n)| n.as_str()));
+    // A workspace id is taken too: a lookup tries ids first, so a name equal
+    // to another workspace's id would select that workspace.
+    let ids: Vec<String> = existing.keys().chain(incoming.iter().map(|w| &w.meta.id)).map(Id::to_string).collect();
+    let mut names = crate::workspace::ImportedNames::new(
+        existing.iter().filter(|(id, _)| !overwritten.contains(*id)).map(|(_, n)| n.as_str()).chain(ids.iter().map(String::as_str)),
+    );
     // A workspace keeps its current name first: one Merge skips keeps its
     // stored name, and one Replace overwrites with the name it already has
     // here claims it before any other row. Then every other row whose own

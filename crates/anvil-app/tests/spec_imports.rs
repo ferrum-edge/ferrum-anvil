@@ -1388,3 +1388,17 @@ fn a_new_workspace_from_a_spec_gets_a_name_of_its_own() {
         assert_eq!(app.find_workspace(&w.name).unwrap().meta.id, ws, "{}", w.name);
     }
 }
+
+/// A spec titled with another workspace's id gets a name that finds the
+/// new workspace, not that one (a lookup tries ids first).
+#[test]
+fn a_spec_titled_with_a_workspace_id_gets_a_name_that_finds_it() {
+    let root = tempfile::tempdir().unwrap();
+    let app = new_app(root.path());
+    let local = app.create_workspace("Local").unwrap().meta.id;
+    let titled = COLLECTION.replacen(r#""name": "Echo""#, &format!(r#""name": "{local}""#), 1);
+    let imported = import(&app, titled.as_bytes(), SpecTarget::NewWorkspace);
+    let name = app.workspace(&imported.workspace_id).unwrap().name;
+    assert_eq!(name, format!("{local} (imported)"));
+    assert_eq!(app.find_workspace(&name).unwrap().meta.id, imported.workspace_id);
+}

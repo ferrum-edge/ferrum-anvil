@@ -398,10 +398,13 @@ object, secret and history record that shares an id with one already stored.
 An imported workspace whose name another workspace already has (case
 ignored, as names are looked up) is stored as `Name (imported)`, or
 `Name (imported 2)`, `Name (imported 3)` and so on when that is taken too, so
-every import stays reachable by name. Names are given in this order: a stored
-workspace that Merge keeps keeps its stored name, and one that Replace
-overwrites under the name it already has here keeps that name, even when a
-new workspace in the bundle has it too; then every other workspace whose own
+every import stays reachable by name. A name equal to a workspace's id is
+taken too, since a lookup tries ids first. Names are given in this order,
+among the bundle's workspaces, after the names of the workspaces the import
+leaves as they are: a stored workspace that Merge keeps keeps its stored
+name, and one that Replace overwrites under the name it already has here
+keeps that name if no workspace outside the bundle has it, even when a new
+workspace in the bundle has it too; then every other workspace whose own
 name is free keeps it; the rest are renamed. An import thus never gives a
 workspace's name to another workspace, unless the bundle renames that
 workspace (Replace then takes the incoming name, renamed the same way if
