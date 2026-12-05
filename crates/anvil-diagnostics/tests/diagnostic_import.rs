@@ -341,9 +341,9 @@ fn immutable_real_alloy_exporter_golden_preserves_every_reported_fact() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/alloy");
     let pin = std::fs::read_to_string(root.join("PIN")).unwrap();
     let pin_lines: Vec<_> = pin.lines().collect();
-    assert!(pin_lines.contains(&"commit 0c260f5379939ff46d681666bfbcd65b8518b08d"));
-    assert!(pin_lines.contains(&"run 37208769030"));
-    assert!(pin_lines.contains(&"artifact 11305688717"));
+    assert!(pin_lines.contains(&"commit d95e7aecd526c8973be7b1369519c342b086b3bf"));
+    assert!(pin_lines.contains(&"run 47459851806"));
+    assert!(pin_lines.contains(&"artifact 15906108545"));
     let mut pinned = BTreeSet::new();
     for line in pin.lines() {
         let fields: Vec<_> = line.split_whitespace().collect();
@@ -359,19 +359,20 @@ fn immutable_real_alloy_exporter_golden_preserves_every_reported_fact() {
     assert_eq!(pinned, actual, "no unpinned producer fixtures");
     assert_eq!(pinned.len(), 3);
 
-    let alloy_schema: Value = serde_json::from_slice(&std::fs::read(root.join("diagnostic-report.v1.schema.json")).unwrap()).unwrap();
+    let mut alloy_schema: Value = serde_json::from_slice(&std::fs::read(root.join("diagnostic-report.v1.schema.json")).unwrap()).unwrap();
     let mut canonical: Value =
         serde_json::from_slice(&std::fs::read(vendor().join("schemas/diagnostic-report/v1.schema.json")).unwrap()).unwrap();
+    alloy_schema.as_object_mut().unwrap().remove("x-contract");
     canonical.as_object_mut().unwrap().remove("x-contract");
     canonical["$id"] = alloy_schema["$id"].clone();
     assert_eq!(canonical, alloy_schema, "exact producer/shared schema parity");
 
-    let bytes = std::fs::read(root.join("diagnosis-edge-0.9.10.json")).unwrap();
+    let bytes = std::fs::read(root.join("diagnosis-edge-1.0.1.json")).unwrap();
     let golden: Value = serde_json::from_slice(&bytes).unwrap();
     let result = preview(&bytes, &|_| Ok(())).unwrap();
     assert_eq!(reported(&result), golden);
     assert_eq!(result.confidence, Confidence::Unknown);
-    assert_eq!(result.finding_count, 2);
+    assert_eq!(result.finding_count, 1);
     assert!(result.observation_count > 0);
     assert_eq!(golden["findings"][0]["code"], "alloy.service.operation_dominates");
     assert_eq!(golden["findings"][0]["evidence"][0]["source"], "service_telemetry");

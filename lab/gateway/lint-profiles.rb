@@ -2,10 +2,8 @@
 # frozen_string_literal: true
 #
 # Structural lint for the Ferrum Anvil gateway lab profiles (the supported ferrum-edge release,
-# v0.9.21). v0.9.5 to v0.9.15 and v0.9.20 are no longer supported; the lists below are the ones every
-# release from v0.9.5 accepts, minus the keys v0.9.21 removed (see the v0.9.21 note below). A key that
-# only a newer release accepts (the "older releases reject" notes below) may be added once it is
-# checked at v0.9.21.
+# v1.0.1). Pre-1.0 releases (0.9.x) are retired; the lists below cover the keys accepted by
+# v1.0.1 (including the v1.0.0 strict-config closure that removed passive health-check no-ops).
 #
 # Why this exists: `ferrum-edge validate` rejects unknown keys on GatewayConfig, Proxy,
 # Consumer, PluginConfig and Upstream (serde deny_unknown_fields), and every plugin used here
@@ -55,10 +53,9 @@
 # at v0.9.21). v0.9.21 also requires `scope` on every native PeerAuthentication (#7243); the mesh
 # JSON documents (not linted here) carry it. See docs/audit/gateway-0.9.21-delta.md.
 #
-# The Edge candidate commit f1b4d3739d (prepared as 1.0.0) removes the passive health-check keys
-# gateway_error_codes and split_external_local_origin_errors, which v0.9.21 still accepts as no-ops,
-# and refuses unknown keys in every nested proxy and upstream object. They are left out of PASSIVE so
-# profiles keep loading on that release; no profile sets them.
+# Edge v1.0.0 / v1.0.1 removes the passive health-check keys gateway_error_codes and
+# split_external_local_origin_errors and refuses unknown keys in every nested proxy and upstream
+# object. They are left out of PASSIVE so profiles keep loading on v1.0.1; no profile sets them.
 #
 # Usage: ruby lab/gateway/lint-profiles.rb [profile.yaml ...]   (default: all *.yaml here)
 # Exit status 1 on any finding. `{{TOKEN}}` placeholders are tolerated.
@@ -412,8 +409,8 @@ rescue Psych::Exception => e
   err(file, "YAML error: #{e.message}")
 end
 
-# Self-check, every run: keys v0.9.21 refuses (and v0.9.20 still accepted) are reported, and so
-# are the passive health-check keys the Edge candidate commit f1b4d3739d (prepared as 1.0.0) removes.
+# Self-check, every run: retired pre-1.0 keys and the passive health-check keys removed in Edge
+# 1.0.0 / 1.0.1 are reported.
 RETIRED = <<~YAML
   version: "1"
   proxies:

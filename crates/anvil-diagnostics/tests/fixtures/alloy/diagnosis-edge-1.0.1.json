@@ -13,23 +13,23 @@
     ]
   },
   "subject": {
-    "trace_id": "4171c4d607174af0921e64f059299cb0",
-    "request_id": "c453bb0d-accf-4708-9aa5-4e5326d72962",
+    "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+    "request_id": "55cf0f00-a316-4ec1-8c44-6969d13640ca",
     "service": "edge-demo-api",
     "route": "/items/{id}"
   },
   "observations": [
     {
-      "id": "edge:3df7825fa178418e:total",
+      "id": "edge:841c4ed7e8a8a059:total",
       "producer": {
         "kind": "edge",
         "name": "ferrum-edge",
-        "version": "0.9.10"
+        "version": "1.0.1"
       },
       "kind": "measurement",
       "name": "edge.request.total",
       "availability": "measured",
-      "value": 122.203675,
+      "value": 122.202119,
       "unit": "ms",
       "boundaries": {
         "start": "edge.request_received",
@@ -41,23 +41,23 @@
         "gateway": "ferrum-edge-ferrum"
       },
       "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "3df7825fa178418e"
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "841c4ed7e8a8a059"
       },
       "trust": "unverified",
-      "evidence_ref": "otlp:span/3df7825fa178418e"
+      "evidence_ref": "otlp:span/841c4ed7e8a8a059"
     },
     {
-      "id": "edge:3df7825fa178418e:backend_ttfb",
+      "id": "edge:841c4ed7e8a8a059:backend_ttfb",
       "producer": {
         "kind": "edge",
         "name": "ferrum-edge",
-        "version": "0.9.10"
+        "version": "1.0.1"
       },
       "kind": "measurement",
       "name": "edge.backend.time_to_headers",
       "availability": "measured",
-      "value": 122.129106,
+      "value": 122.099698,
       "unit": "ms",
       "boundaries": {
         "start": "edge.backend_dispatch_start",
@@ -69,51 +69,26 @@
         "gateway": "ferrum-edge-ferrum"
       },
       "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "3df7825fa178418e"
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "841c4ed7e8a8a059"
+      },
+      "attributes": {
+        "edge.response.streamed": "true"
       },
       "trust": "unverified",
-      "evidence_ref": "otlp:span/3df7825fa178418e"
+      "evidence_ref": "otlp:span/841c4ed7e8a8a059"
     },
     {
-      "id": "edge:3df7825fa178418e:backend_total",
+      "id": "edge:841c4ed7e8a8a059:plugins",
       "producer": {
         "kind": "edge",
         "name": "ferrum-edge",
-        "version": "0.9.10"
-      },
-      "kind": "measurement",
-      "name": "edge.backend.total",
-      "availability": "measured",
-      "value": 122.129106,
-      "unit": "ms",
-      "boundaries": {
-        "start": "edge.backend_dispatch_start",
-        "end": "edge.backend_body_buffered"
-      },
-      "clock": "monotonic_local",
-      "scope": {
-        "leg": "gateway_to_service",
-        "gateway": "ferrum-edge-ferrum"
-      },
-      "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "3df7825fa178418e"
-      },
-      "trust": "unverified",
-      "evidence_ref": "otlp:span/3df7825fa178418e"
-    },
-    {
-      "id": "edge:3df7825fa178418e:plugins",
-      "producer": {
-        "kind": "edge",
-        "name": "ferrum-edge",
-        "version": "0.9.10"
+        "version": "1.0.1"
       },
       "kind": "measurement",
       "name": "edge.plugin_execution",
       "availability": "measured",
-      "value": 0.039084,
+      "value": 0.02134,
       "unit": "ms",
       "boundaries": {
         "start": "edge.plugin_phases",
@@ -125,48 +100,48 @@
         "gateway": "ferrum-edge-ferrum"
       },
       "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "3df7825fa178418e"
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "841c4ed7e8a8a059"
       },
       "trust": "unverified",
-      "evidence_ref": "otlp:span/3df7825fa178418e"
+      "evidence_ref": "otlp:span/841c4ed7e8a8a059"
     },
     {
-      "id": "edge:3df7825fa178418e:response",
+      "id": "edge:841c4ed7e8a8a059:response",
       "producer": {
         "kind": "edge",
         "name": "ferrum-edge",
-        "version": "0.9.10"
+        "version": "1.0.1"
       },
       "kind": "event",
       "name": "edge.response",
       "availability": "measured",
       "clock": "wall_clock",
       "interval": {
-        "start_unix_nano": 1791123618658684620,
-        "end_unix_nano": 1791123618780888295
+        "start_unix_nano": 1796433295790098198,
+        "end_unix_nano": 1796433295912300317
       },
       "scope": {
         "leg": "client_to_gateway",
         "gateway": "ferrum-edge-ferrum"
       },
       "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "3df7825fa178418e"
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "841c4ed7e8a8a059"
       },
       "attributes": {
         "proxy_id": "edge-demo-api",
         "status": "200"
       },
       "trust": "unverified",
-      "evidence_ref": "otlp:span/3df7825fa178418e"
+      "evidence_ref": "otlp:span/841c4ed7e8a8a059"
     },
     {
-      "id": "edge:0ec99a8f38ec4311:attempt",
+      "id": "edge:34e7c95b9a6a66e8:attempt",
       "producer": {
         "kind": "edge",
         "name": "ferrum-edge",
-        "version": "0.9.10"
+        "version": "1.0.1"
       },
       "kind": "event",
       "name": "edge.backend.attempt",
@@ -177,27 +152,28 @@
         "attempt": 1
       },
       "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "0ec99a8f38ec4311",
-        "parent_span_id": "3df7825fa178418e"
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "34e7c95b9a6a66e8",
+        "parent_span_id": "841c4ed7e8a8a059"
       },
       "attributes": {
-        "attempt": "1"
+        "attempt": "1",
+        "connection.reused": "true"
       },
       "trust": "unverified",
-      "evidence_ref": "otlp:span/0ec99a8f38ec4311"
+      "evidence_ref": "otlp:span/34e7c95b9a6a66e8"
     },
     {
-      "id": "edge:0ec99a8f38ec4311:attempt_duration",
+      "id": "edge:34e7c95b9a6a66e8:attempt_duration",
       "producer": {
         "kind": "edge",
         "name": "ferrum-edge",
-        "version": "0.9.10"
+        "version": "1.0.1"
       },
       "kind": "measurement",
       "name": "edge.backend.attempt.duration",
       "availability": "measured",
-      "value": 122.066127,
+      "value": 122.065283,
       "unit": "ms",
       "boundaries": {
         "start": "edge.backend_attempt_dispatch",
@@ -205,8 +181,8 @@
       },
       "clock": "monotonic_local",
       "interval": {
-        "start_unix_nano": 1791123618658764497,
-        "end_unix_nano": 1791123618780830624
+        "start_unix_nano": 1796433295790167281,
+        "end_unix_nano": 1796433295912232564
       },
       "scope": {
         "leg": "gateway_to_service",
@@ -214,28 +190,82 @@
         "attempt": 1
       },
       "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "0ec99a8f38ec4311",
-        "parent_span_id": "3df7825fa178418e"
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "34e7c95b9a6a66e8",
+        "parent_span_id": "841c4ed7e8a8a059"
       },
       "attributes": {
         "attempt": "1"
       },
       "trust": "unverified",
-      "evidence_ref": "otlp:span/0ec99a8f38ec4311"
+      "evidence_ref": "otlp:span/34e7c95b9a6a66e8"
     },
     {
-      "id": "alloy:700309ff6e3e7db6:time_to_headers",
+      "id": "edge:34e7c95b9a6a66e8:connection_setup",
+      "producer": {
+        "kind": "edge",
+        "name": "ferrum-edge",
+        "version": "1.0.1"
+      },
+      "kind": "measurement",
+      "name": "edge.backend.connection.setup",
+      "availability": "not_applicable",
+      "boundaries": {
+        "start": "edge.backend_connection_setup_start",
+        "end": "edge.backend_connection_established"
+      },
+      "scope": {
+        "leg": "gateway_to_service",
+        "gateway": "ferrum-edge-ferrum",
+        "attempt": 1
+      },
+      "span": {
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "34e7c95b9a6a66e8",
+        "parent_span_id": "841c4ed7e8a8a059"
+      },
+      "trust": "unverified",
+      "evidence_ref": "otlp:span/34e7c95b9a6a66e8"
+    },
+    {
+      "id": "edge:34e7c95b9a6a66e8:connection_reused",
+      "producer": {
+        "kind": "edge",
+        "name": "ferrum-edge",
+        "version": "1.0.1"
+      },
+      "kind": "event",
+      "name": "edge.backend.connection_reused",
+      "availability": "measured",
+      "scope": {
+        "leg": "gateway_to_service",
+        "gateway": "ferrum-edge-ferrum",
+        "attempt": 1
+      },
+      "span": {
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "34e7c95b9a6a66e8",
+        "parent_span_id": "841c4ed7e8a8a059"
+      },
+      "attributes": {
+        "attempt": "1",
+        "reused": "true"
+      },
+      "trust": "unverified",
+      "evidence_ref": "otlp:span/34e7c95b9a6a66e8"
+    },
+    {
+      "id": "alloy:258c2ab228d03e7e:time_to_headers",
       "producer": {
         "kind": "alloy",
         "name": "ferrum-alloy-telemetry",
-        "version": "0.1.0",
-        "instance": "2671823c-beec-4162-afd3-3fc73e93a5c5"
+        "version": "1.0.0",
+        "instance": "b073d553-e0b8-415c-a6b8-20cec156baf9"
       },
       "kind": "measurement",
       "name": "alloy.server.time_to_headers",
       "availability": "measured",
-      "value": 120.956318,
+      "value": 120.962892,
       "unit": "ms",
       "boundaries": {
         "start": "alloy.middleware_entry",
@@ -243,33 +273,33 @@
       },
       "clock": "monotonic_local",
       "interval": {
-        "start_unix_nano": 1791123618659143382,
-        "end_unix_nano": 1791123618780099700
+        "start_unix_nano": 1796433295790474653,
+        "end_unix_nano": 1796433295911437545
       },
       "scope": {
         "leg": "service",
         "service": "edge-demo-api"
       },
       "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "700309ff6e3e7db6",
-        "parent_span_id": "0ec99a8f38ec4311"
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "258c2ab228d03e7e",
+        "parent_span_id": "34e7c95b9a6a66e8"
       },
       "trust": "unverified",
-      "evidence_ref": "otlp:span/700309ff6e3e7db6"
+      "evidence_ref": "otlp:span/258c2ab228d03e7e"
     },
     {
-      "id": "alloy:700309ff6e3e7db6:body",
+      "id": "alloy:258c2ab228d03e7e:body",
       "producer": {
         "kind": "alloy",
         "name": "ferrum-alloy-telemetry",
-        "version": "0.1.0",
-        "instance": "2671823c-beec-4162-afd3-3fc73e93a5c5"
+        "version": "1.0.0",
+        "instance": "b073d553-e0b8-415c-a6b8-20cec156baf9"
       },
       "kind": "measurement",
       "name": "alloy.server.body_duration",
       "availability": "measured",
-      "value": 0.193952,
+      "value": 0.213889,
       "unit": "ms",
       "boundaries": {
         "start": "alloy.response_headers_produced",
@@ -281,28 +311,28 @@
         "service": "edge-demo-api"
       },
       "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "700309ff6e3e7db6",
-        "parent_span_id": "0ec99a8f38ec4311"
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "258c2ab228d03e7e",
+        "parent_span_id": "34e7c95b9a6a66e8"
       },
       "attributes": {
         "body.outcome": "completed"
       },
       "trust": "unverified",
-      "evidence_ref": "otlp:span/700309ff6e3e7db6"
+      "evidence_ref": "otlp:span/258c2ab228d03e7e"
     },
     {
-      "id": "alloy:700309ff6e3e7db6:duration",
+      "id": "alloy:258c2ab228d03e7e:duration",
       "producer": {
         "kind": "alloy",
         "name": "ferrum-alloy-telemetry",
-        "version": "0.1.0",
-        "instance": "2671823c-beec-4162-afd3-3fc73e93a5c5"
+        "version": "1.0.0",
+        "instance": "b073d553-e0b8-415c-a6b8-20cec156baf9"
       },
       "kind": "measurement",
       "name": "alloy.server.duration",
       "availability": "measured",
-      "value": 121.15027,
+      "value": 121.176781,
       "unit": "ms",
       "boundaries": {
         "start": "alloy.middleware_entry",
@@ -314,20 +344,20 @@
         "service": "edge-demo-api"
       },
       "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "700309ff6e3e7db6",
-        "parent_span_id": "0ec99a8f38ec4311"
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "258c2ab228d03e7e",
+        "parent_span_id": "34e7c95b9a6a66e8"
       },
       "trust": "unverified",
-      "evidence_ref": "otlp:span/700309ff6e3e7db6"
+      "evidence_ref": "otlp:span/258c2ab228d03e7e"
     },
     {
-      "id": "alloy:700309ff6e3e7db6:response",
+      "id": "alloy:258c2ab228d03e7e:response",
       "producer": {
         "kind": "alloy",
         "name": "ferrum-alloy-telemetry",
-        "version": "0.1.0",
-        "instance": "2671823c-beec-4162-afd3-3fc73e93a5c5"
+        "version": "1.0.0",
+        "instance": "b073d553-e0b8-415c-a6b8-20cec156baf9"
       },
       "kind": "event",
       "name": "alloy.response",
@@ -337,31 +367,32 @@
         "service": "edge-demo-api"
       },
       "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "700309ff6e3e7db6",
-        "parent_span_id": "0ec99a8f38ec4311"
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "258c2ab228d03e7e",
+        "parent_span_id": "34e7c95b9a6a66e8"
       },
       "attributes": {
+        "body.outcome": "completed",
         "peer_trust": "verified_identity",
         "route": "/items/{id}",
         "status": "200",
         "trace_parent": "accepted_remote"
       },
       "trust": "unverified",
-      "evidence_ref": "otlp:span/700309ff6e3e7db6"
+      "evidence_ref": "otlp:span/258c2ab228d03e7e"
     },
     {
-      "id": "alloy:d3caab0b332f6ce9:operation",
+      "id": "alloy:69d3716b3a49489b:operation",
       "producer": {
         "kind": "alloy",
         "name": "ferrum-alloy-telemetry",
-        "version": "0.1.0",
-        "instance": "2671823c-beec-4162-afd3-3fc73e93a5c5"
+        "version": "1.0.0",
+        "instance": "b073d553-e0b8-415c-a6b8-20cec156baf9"
       },
       "kind": "measurement",
       "name": "alloy.operation.duration",
       "availability": "measured",
-      "value": 120.46456,
+      "value": 120.426923,
       "unit": "ms",
       "boundaries": {
         "start": "alloy.operation_start",
@@ -369,24 +400,24 @@
       },
       "clock": "monotonic_local",
       "interval": {
-        "start_unix_nano": 1791123618659325783,
-        "end_unix_nano": 1791123618779867918
+        "start_unix_nano": 1796433295790718378,
+        "end_unix_nano": 1796433295911228766
       },
       "scope": {
         "leg": "service_to_dependency",
         "service": "edge-demo-api"
       },
       "span": {
-        "trace_id": "4171c4d607174af0921e64f059299cb0",
-        "span_id": "d3caab0b332f6ce9",
-        "parent_span_id": "700309ff6e3e7db6"
+        "trace_id": "acd93a8c0ff370d377d20aa721522e58",
+        "span_id": "69d3716b3a49489b",
+        "parent_span_id": "258c2ab228d03e7e"
       },
       "attributes": {
         "operation.kind": "client",
         "operation.name": "inventory.lookup"
       },
       "trust": "unverified",
-      "evidence_ref": "otlp:span/d3caab0b332f6ce9"
+      "evidence_ref": "otlp:span/69d3716b3a49489b"
     }
   ],
   "findings": [
@@ -395,7 +426,7 @@
       "rule_id": "alloy.r002",
       "rule_version": 3,
       "title": "An instrumented operation dominated the service's time to response headers",
-      "explanation": "The application-observed operation \"inventory.lookup\" took 120.5 ms of the 121.0 ms the service spent before producing response headers (100%). Only the single largest operation is compared; overlapping operations are never added together.",
+      "explanation": "The application-observed operation \"inventory.lookup\" took 120.4 ms of the 121.0 ms the service spent before producing response headers (100%). Only the single largest operation is compared; overlapping operations are never added together.",
       "scope": "upstream_application",
       "confidence": "likely",
       "severity": "warning",
@@ -408,7 +439,7 @@
         {
           "source": "service_telemetry",
           "key": "alloy.operation.duration",
-          "value": "120.5 ms (inventory.lookup)"
+          "value": "120.4 ms (inventory.lookup)"
         }
       ],
       "alternatives": [
@@ -426,48 +457,10 @@
         "pool wait measurements (alloy.db.pool_wait) for the same request"
       ],
       "supporting_observations": [
-        "alloy:700309ff6e3e7db6:time_to_headers",
-        "alloy:d3caab0b332f6ce9:operation"
+        "alloy:258c2ab228d03e7e:time_to_headers",
+        "alloy:69d3716b3a49489b:operation"
       ],
       "missing_evidence": []
-    },
-    {
-      "code": "alloy.gateway.timings_not_comparable",
-      "rule_id": "alloy.r003",
-      "rule_version": 3,
-      "title": "Gateway and service timings are not comparable",
-      "explanation": "The gateway's backend measurement boundaries could not be matched to a service measurement (unknown response buffering mode or missing service measurement), so no difference is computed.",
-      "scope": "gateway_to_upstream",
-      "confidence": "unknown",
-      "severity": "info",
-      "evidence": [
-        {
-          "source": "gateway_telemetry",
-          "key": "gateway.latency.backend_ttfb_ms",
-          "value": "122.1 ms"
-        },
-        {
-          "source": "service_telemetry",
-          "key": "alloy.server_span",
-          "value": "linked"
-        }
-      ],
-      "alternatives": [],
-      "does_not_prove": [
-        "whether the gateway or service was fast or slow",
-        "the size or cause of any gateway-to-service timing difference"
-      ],
-      "remediation": [],
-      "owner": "unknown",
-      "confirm_with": [],
-      "supporting_observations": [
-        "alloy:700309ff6e3e7db6:time_to_headers",
-        "edge:3df7825fa178418e:backend_ttfb"
-      ],
-      "missing_evidence": [
-        "gateway response buffering mode",
-        "matching service measurement"
-      ]
     }
   ]
 }

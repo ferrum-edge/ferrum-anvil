@@ -192,8 +192,8 @@ python3 -I scripts/matrix-coverage.py
 ruby lab/gateway/lint-profiles.rb
 lab/scripts/fetch-gateway.sh             # needs an authenticated `gh`; verifies RELEASE.lock
 ulimit -n 4096; cargo run -p anvil-lab -- run core --untrusted-pass
-lab/scripts/fetch-gateway.sh v0.9.21     # a release by tag (lab/gateway/releases/v0.9.21.lock)
-cargo run -p anvil-lab -- --release v0.9.21 run core --untrusted-pass
+lab/scripts/fetch-gateway.sh v1.0.1      # a release by tag (lab/gateway/releases/v1.0.1.lock)
+cargo run -p anvil-lab -- --release v1.0.1 run core --untrusted-pass
 
 # Native E2E
 (cd apps/desktop && npm run e2e:build && npm run e2e)

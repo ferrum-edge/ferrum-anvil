@@ -119,5 +119,5 @@ value at run time) or a vault reference, as for any other credential.
 - Lab scenario AUTH-030 ([lab/auth-tls.md](lab/auth-tls.md)): Ferrum Edge's
   `soap_ws_security` plugin accepts envelopes Anvil signs with the key its
   route trusts, and refuses an Anvil-signed Body altered after signing and a
-  signature by an untrusted certificate. Ferrum Edge v0.9.21 verifies RSA
+  signature by an untrusted certificate. Ferrum Edge v1.0.1 verifies RSA
   signatures only, so ECDSA is verified by xmlsec1, not the Lab.

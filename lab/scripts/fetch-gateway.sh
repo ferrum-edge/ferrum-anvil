@@ -3,8 +3,8 @@
 # it against its lock. Never keeps (or runs) an unverified binary.
 #
 #   lab/scripts/fetch-gateway.sh            # the default pin, lab/gateway/RELEASE.lock
-#   lab/scripts/fetch-gateway.sh v0.9.21    # lab/gateway/releases/v0.9.21.lock
-#   ANVIL_LAB_RELEASE=v0.9.21 lab/scripts/fetch-gateway.sh
+#   lab/scripts/fetch-gateway.sh v1.0.1     # lab/gateway/releases/v1.0.1.lock
+#   ANVIL_LAB_RELEASE=v1.0.1 lab/scripts/fetch-gateway.sh
 #
 # The binary lands in lab/bin/<release>/<asset>, where `anvil-lab --release
 # <release>` looks for it (after $ANVIL_LAB_FERRUM_BIN).

@@ -7,8 +7,9 @@ test, unless it is marked **inferred** or **verify live**.
 Configs: `lab/gateway/` (8 profiles, listed in section 4). Structural lint:
 `ruby lab/gateway/lint-profiles.rb`, which passes on all profiles today.
 
-Later status: the same configs validate and run unchanged against v0.9.7 (the lint's field sets
-are identical in both releases; `anvil-lab --release v0.9.5` still runs v0.9.5). v0.9.8 was the
+Later status: the same configs validated and ran unchanged against v0.9.7 (at the time, the lint's
+field sets were identical in both releases and `anvil-lab --release v0.9.5` ran v0.9.5; all pre-1.0
+locks are now retired and only `v1.0.1` is shipped). v0.9.8 was the
 default pin from 2026-09-27; its `src/config/types.rs` is byte-identical to v0.9.7's and no plugin
 key the lab uses changed. v0.9.9 was the default pin from 2026-10-01; it only adds `Proxy` fields
 and plugin keys the lab does not use (`lab/gateway/lint-profiles.rb`). v0.9.10 was the default pin
@@ -30,10 +31,12 @@ MeshPolicy name its own denied identity (MESH-007). The previous v0.9.20 default
 [`gateway-0.9.20-delta.md`](gateway-0.9.20-delta.md), [hosted Anvil qualification](gateway-0.9.20-delta.md#qualification-status) recorded; no lab
 profile key, value or `FERRUM_*` setting is refused, renamed or reinterpreted, and keys added
 after v0.9.15 are not used by the profiles yet (v0.9.5 to v0.9.15 were retired, so such keys may
-be added once checked at v0.9.20). The current v0.9.21 default is audited in
+be added once checked at v0.9.20). The previous v0.9.21 default is audited in
 [`gateway-0.9.21-delta.md`](gateway-0.9.21-delta.md): it refuses two inputs the profiles carried
 (scope-less native PeerAuthentication and `mcp_gateway` `discovery.hide_denied_items`), both fixed
-with the adoption, and the lint no longer accepts `pool_max_requests_per_connection`. v0.9.20's refusal of a bare
+with the adoption, and the lint no longer accepts `pool_max_requests_per_connection`. The current
+v1.0.1 default is audited in [`gateway-1.0.1-delta.md`](gateway-1.0.1-delta.md), retiring all
+pre-1.0 locks and catalogs. v0.9.20's refusal of a bare
 CONNECT to a sidecar HTTP port (v0.9.17) made MESH-008 relay to a workload-only `tcp` port 17808.
 The historical observations and original profile assertions below remain unchanged. The lab
 runs as described in [`../lab/README.md`](../lab/README.md).

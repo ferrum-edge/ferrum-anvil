@@ -100,13 +100,45 @@ fn report_bytes(report: &impl serde::Serialize, limits: &Limits) -> Result<Vec<u
     Ok(json)
 }
 
-/// Runs `diagnose`.
-pub(crate) fn run(args: DiagnoseArgs) -> Result<ExitCode, CliError> {
-    let redactor = CredentialRedactor::from_env();
-    run_redacted(args, &redactor).map_err(|error| redactor.redact_error(error))
+/// This command as the collector of the reports it assembles.
+fn cli_collector() -> Producer {
+    let mut collector = Producer::new(ProducerKind::Collector, "ferrum-alloy-cli");
+    collector.version = Some(env!("CARGO_PKG_VERSION").into());
+    collector
 }
 
-fn run_redacted(args: DiagnoseArgs, redactor: &CredentialRedactor) -> Result<ExitCode, CliError> {
+/// Runs `diagnose`.
+pub(crate) fn run(args: DiagnoseArgs) -> Result<ExitCode, CliError> {
+    let mut redactor = CredentialRedactor::from_env();
+    // Resolve the service credential before any fetch or output so the
+    // redactor covers it, including when it comes from `--token-file`.
+    let (service_token, warning) = if args.url.is_some() {
+        match crate::live::token(args.token_file.as_deref()) {
+            Ok(found) => found,
+            Err(error) => return Err(redactor.redact_error(error)),
+        }
+    } else {
+        (None, None)
+    };
+    if let Some(token) = &service_token {
+        redactor.add_credential(token);
+    }
+    // The warning names the credential file's path, so it is printed only
+    // once the credential it holds can be redacted from it.
+    if let Some(warning) = warning {
+        let message = redactor.redact_with_fallback(&warning.with_path, &warning.without_path);
+        if !message.is_empty() {
+            crate::eprint(&format!("warning: {message}\n"));
+        }
+    }
+    run_redacted(args, &redactor, service_token).map_err(|error| redactor.redact_error(error))
+}
+
+fn run_redacted(
+    args: DiagnoseArgs,
+    redactor: &CredentialRedactor,
+    service_token: Option<String>,
+) -> Result<ExitCode, CliError> {
     let limits = Limits::default();
     if !(1..=120_000).contains(&args.timeout_ms) {
         return Err(CliError::Invalid(
@@ -152,12 +184,7 @@ fn run_redacted(args: DiagnoseArgs, redactor: &CredentialRedactor) -> Result<Exi
             crate::print(&out)?;
             return Ok(ExitCode::SUCCESS);
         }
-        let collector = Producer {
-            kind: ProducerKind::Collector,
-            name: "ferrum-alloy-cli".into(),
-            version: Some(env!("CARGO_PKG_VERSION").into()),
-            instance: None,
-        };
+        let collector = cli_collector();
         // Strict even without --write-report; see the module documentation.
         let report = otlp::import(&text, args.trace_id.as_deref(), collector, &import_limits)
             .map_err(|e| CliError::Invalid(e.to_string()))?;
@@ -166,7 +193,7 @@ fn run_redacted(args: DiagnoseArgs, redactor: &CredentialRedactor) -> Result<Exi
         let Some(request_id) = args.request_id.as_deref() else {
             return Err(CliError::Invalid("--url requires --request-id".into()));
         };
-        let token = crate::live::token(args.token_file.as_deref())?;
+        let token = &service_token;
         let url = crate::live::report_url(base, request_id, token.is_some())?;
         let timeout = Duration::from_millis(args.timeout_ms);
         let bytes = crate::live::fetch(url, token.as_deref(), timeout, limits.max_bytes)?;
@@ -178,17 +205,11 @@ fn run_redacted(args: DiagnoseArgs, redactor: &CredentialRedactor) -> Result<Exi
             Some(parsed.claimed_verification),
         )
     } else if observation.is_some() {
-        let report = DiagnosticReport::new(Collection {
-            collector: Producer {
-                kind: ProducerKind::Collector,
-                name: "ferrum-alloy-cli".into(),
-                version: Some(env!("CARGO_PKG_VERSION").into()),
-                instance: None,
-            },
-            method: CollectionMethod::OfflineImport,
-            verification: Verification::Unverified,
-            notes: Vec::new(),
-        });
+        let report = DiagnosticReport::new(Collection::new(
+            cli_collector(),
+            CollectionMethod::OfflineImport,
+            Verification::Unverified,
+        ));
         (report, Vec::new(), None)
     } else {
         return Err(CliError::Invalid("pass --input, --otlp, or --url".into()));
@@ -255,26 +276,20 @@ mod tests {
 
     #[test]
     fn written_reports_fall_back_to_compact_json_to_fit_the_limit() {
-        let report = DiagnosticReport::new(Collection {
-            collector: Producer {
-                kind: ProducerKind::Collector,
-                name: "ferrum-alloy-cli".into(),
-                version: None,
-                instance: None,
-            },
-            method: CollectionMethod::OtlpFileImport,
-            verification: Verification::Unverified,
-            notes: vec!["compact when pretty does not fit".into()],
-        });
+        let mut collection = Collection::new(
+            Producer::new(ProducerKind::Collector, "ferrum-alloy-cli"),
+            CollectionMethod::OtlpFileImport,
+            Verification::Unverified,
+        );
+        collection.notes = vec!["compact when pretty does not fit".into()];
+        let report = DiagnosticReport::new(collection);
         let pretty = serde_json::to_vec_pretty(&report).unwrap();
         let compact = serde_json::to_vec(&report).unwrap();
         assert!(compact.len() < pretty.len());
         // The pretty form plus its newline fits exactly, then by one byte less.
         for (max_bytes, form) in [(pretty.len() + 1, &pretty), (pretty.len(), &compact)] {
-            let limits = Limits {
-                max_bytes,
-                ..Limits::default()
-            };
+            let mut limits = Limits::default();
+            limits.max_bytes = max_bytes;
             let mut expected = form.clone();
             expected.push(b'\n');
             assert_eq!(report_bytes(&report, &limits).unwrap(), expected);

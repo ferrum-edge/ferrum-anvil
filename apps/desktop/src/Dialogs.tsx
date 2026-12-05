@@ -44,7 +44,7 @@ const now = () => new Date().toISOString();
 /** Ferrum Edge releases with a source-audited catalog in anvil-diagnostics
  * (`catalog/ferrum/<id>/outcomes.json`), newest first; new profiles use the first. */
 export const FERRUM_COMPATIBILITY = [
-  { id: "ferrum-edge-0.9.21", label: "Ferrum Edge 0.9.21" },
+  { id: "ferrum-edge-1.0.1", label: "Ferrum Edge 1.0.1" },
 ] as const;
 
 // ------------------------------------------------------------ environments

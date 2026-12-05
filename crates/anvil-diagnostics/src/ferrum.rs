@@ -20,13 +20,13 @@ use std::sync::OnceLock;
 
 /// The source-audited release new profiles default to. The audit and its
 /// qualification status (the hosted all-profile Lab run, also recorded in the
-/// catalog's `qualification`) are in `docs/audit/gateway-0.9.21-delta.md`.
-pub const DEFAULT_COMPATIBILITY_ID: &str = "ferrum-edge-0.9.21";
+/// catalog's `qualification`) are in `docs/audit/gateway-1.0.1-delta.md`.
+pub const DEFAULT_COMPATIBILITY_ID: &str = "ferrum-edge-1.0.1";
 
-const EDGE_0_9_21: &str = include_str!("../../../catalog/ferrum/ferrum-edge-0.9.21/outcomes.json");
+const EDGE_1_0_1: &str = include_str!("../../../catalog/ferrum/ferrum-edge-1.0.1/outcomes.json");
 
 /// Every embedded catalog, oldest release first: (compatibility id, outcomes.json).
-const EMBEDDED: &[(&str, &str)] = &[("ferrum-edge-0.9.21", EDGE_0_9_21)];
+const EMBEDDED: &[(&str, &str)] = &[("ferrum-edge-1.0.1", EDGE_1_0_1)];
 
 #[derive(Debug, Deserialize)]
 struct RawCatalog {
@@ -577,7 +577,7 @@ mod tests {
     #[test]
     fn every_embedded_catalog_loads_under_its_own_id_with_all_public_tokens() {
         let ids: Vec<&str> = compatibility_ids().collect();
-        assert_eq!(ids, ["ferrum-edge-0.9.21"]);
+        assert_eq!(ids, ["ferrum-edge-1.0.1"]);
         for id in ids {
             let c = catalog_for(id).expect("embedded");
             assert_eq!(c.compatibility_id, id);
@@ -591,13 +591,13 @@ mod tests {
             assert!(c.outcomes.iter().all(|o| seen.insert(o.id.as_str())), "{id}: duplicate outcome ids");
         }
         assert_eq!(default_catalog().compatibility_id, DEFAULT_COMPATIBILITY_ID);
-        assert_eq!(default_catalog().release_label(), "Ferrum Edge 0.9.21");
+        assert_eq!(default_catalog().release_label(), "Ferrum Edge 1.0.1");
     }
 
-    /// Outcomes in the embedded 0.9.21 catalog match from their public signals,
+    /// Outcomes in the embedded 1.0.1 catalog match from their public signals,
     /// and the removed hmac_auth v1 nonce refusal matches nothing.
     #[test]
-    fn catalog_0_9_21_outcomes_match_from_public_signals() {
+    fn catalog_1_0_1_outcomes_match_from_public_signals() {
         let ids_for = |id: &str, status: u16, token: Option<&'static str>, text: &str| {
             let bf = body_facts(Some("application/json"), text.as_bytes());
             let signal =
@@ -608,7 +608,7 @@ mod tests {
         };
         let ambiguous = r#"{"error":"Ambiguous token query parameter"}"#;
         assert_eq!(
-            ids_for("ferrum-edge-0.9.21", 401, None, ambiguous),
+            ids_for("ferrum-edge-1.0.1", 401, None, ambiguous),
             [
                 "plugin.jwks_auth.ambiguous_query_token",
                 "plugin.jwt_auth.ambiguous_query_token",
@@ -645,23 +645,23 @@ mod tests {
             (504, Some("connection_failure"), r#"{"error":"Backend timeout"}"#, "upstream.connect.timeout"),
         ];
         for (status, token, text, expected) in cases {
-            assert_eq!(ids_for("ferrum-edge-0.9.21", status, token, text), [expected], "{text}");
+            assert_eq!(ids_for("ferrum-edge-1.0.1", status, token, text), [expected], "{text}");
         }
         for text in [
             r#"{"error":"Request contains multiple Content-Type headers"}"#,
             r#"{"error":"Content-Type header contains more than one media type"}"#,
         ] {
-            assert_eq!(ids_for("ferrum-edge-0.9.21", 400, None, text), ["frontend_parse.protocol_header_violation"], "{text}");
+            assert_eq!(ids_for("ferrum-edge-1.0.1", 400, None, text), ["frontend_parse.protocol_header_violation"], "{text}");
         }
         // hmac_auth's v1 signing profile is gone (#7114), and its nonce refusal with it.
         let v1 = r#"{"error":"HMAC authorization nonce is not accepted by this signing profile"}"#;
-        assert!(ids_for("ferrum-edge-0.9.21", 401, None, v1).is_empty());
-        // A backend refusal of a WebSocket upgrade is relayed from 0.9.21
+        assert!(ids_for("ferrum-edge-1.0.1", 401, None, v1).is_empty());
+        // A backend refusal of a WebSocket upgrade is relayed from 0.9.21 onward
         // (#7414), but the gateway 502 remains for answers it cannot relay,
         // with either token.
         let ws = r#"{"error":"Backend WebSocket connection failed"}"#;
         for token in ["connection_failure", "backend_error"] {
-            assert_eq!(ids_for("ferrum-edge-0.9.21", 502, Some(token), ws), ["protocol.ws.backend_connect_failed"], "{token}");
+            assert_eq!(ids_for("ferrum-edge-1.0.1", 502, Some(token), ws), ["protocol.ws.backend_connect_failed"], "{token}");
         }
         // The OpenAPI bridge refusal outside the route (#7410) is its own exact JSON-RPC outcome.
         let bridge = JsonRpcSignal {
@@ -671,7 +671,7 @@ mod tests {
             message: "OpenAPI bridge operation path is outside this proxy's route",
             gateway: None,
         };
-        let m = catalog_for("ferrum-edge-0.9.21").unwrap().match_jsonrpc_error(&bridge);
+        let m = catalog_for("ferrum-edge-1.0.1").unwrap().match_jsonrpc_error(&bridge);
         assert_eq!(m.exact.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["plugin.mcp_gateway.openapi_bridge_outside_route"]);
     }
 
@@ -716,10 +716,10 @@ mod tests {
                 "gateway.admission.circuit_open.grpc",
             ),
         ] {
-            assert_eq!(exact(ids("ferrum-edge-0.9.21", token, code, Some(message))), [expected], "{message}");
+            assert_eq!(exact(ids("ferrum-edge-1.0.1", token, code, Some(message))), [expected], "{message}");
         }
         // Another service's INTERNAL with its own message is not the assertion refusal.
-        let other = ids("ferrum-edge-0.9.21", None, 13, Some("database unavailable"));
+        let other = ids("ferrum-edge-1.0.1", None, 13, Some("database unavailable"));
         assert!(exact(other.clone()).is_empty(), "{other:?}");
         assert!(
             other
@@ -728,10 +728,10 @@ mod tests {
             "{other:?}"
         );
         // The breaker rendering needs its token, as the HTTP form does.
-        assert!(exact(ids("ferrum-edge-0.9.21", None, 14, Some("Service temporarily unavailable (circuit breaker open)"))).is_empty());
+        assert!(exact(ids("ferrum-edge-1.0.1", None, 14, Some("Service temporarily unavailable (circuit breaker open)"))).is_empty());
     }
 
-    /// body_validator's v0.9.21 response details are fixed texts; the 502
+    /// body_validator's response details are fixed texts; the 502
     /// matches whatever the detail and in either key order (GHSA-84xq-rr63-39pw).
     #[test]
     fn body_validator_response_502_matches_its_fixed_details() {
@@ -750,24 +750,24 @@ mod tests {
                 grpc_message: None,
             };
             let ids: Vec<String> =
-                catalog_for("ferrum-edge-0.9.21").unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect();
+                catalog_for("ferrum-edge-1.0.1").unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect();
             assert_eq!(ids, ["plugin.body_validator.response_validation_failed"], "{text}");
         }
     }
 
-    /// The 0.9.21 catalog records that the release relays a backend's
+    /// The 1.0.1 catalog records that the release relays a backend's
     /// own WebSocket upgrade refusal (#7414).
     #[test]
-    fn websocket_refusal_relay_is_a_0_9_21_fact() {
-        assert!(catalog_for("ferrum-edge-0.9.21").unwrap().relays_websocket_refusals);
+    fn websocket_refusal_relay_is_a_1_0_1_fact() {
+        assert!(catalog_for("ferrum-edge-1.0.1").unwrap().relays_websocket_refusals);
     }
 
     #[test]
     fn unknown_compatibility_ids_get_no_catalog_and_only_the_shared_vocabulary() {
-        for id in ["ferrum-edge-0.9.20", "ferrum-edge-1.0.0", "", "FERRUM-EDGE-0.9.21"] {
+        for id in ["ferrum-edge-0.9.21", "ferrum-edge-1.0.0", "", "FERRUM-EDGE-1.0.1"] {
             assert!(catalog_for(id).is_none(), "{id:?} must not borrow another release's catalog");
         }
-        assert!(catalog_for(" ferrum-edge-0.9.21 ").is_some(), "surrounding whitespace is not a different release");
+        assert!(catalog_for(" ferrum-edge-1.0.1 ").is_some(), "surrounding whitespace is not a different release");
         let shared: Vec<&str> = shared_tokens().iter().map(String::as_str).collect();
         assert_eq!(shared, BASELINE_SHARED_TOKENS, "only release-independent baseline tokens are shared for uncatalogued releases");
         assert!(!shared.contains(&"request_timeout"));

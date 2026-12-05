@@ -274,12 +274,12 @@ body.
 
 ## Ferrum Edge catalogs (`catalog/ferrum/<compatibility-id>/outcomes.json`)
 
-Anvil embeds one source-audited catalog per supported gateway release. v0.9.21 is the only
-supported release; older pre-1.0 catalogs have been retired.
+Anvil embeds one source-audited catalog per supported gateway release. v1.0.1 is the only
+supported release; pre-1.0 (`0.9.x`) catalogs have been retired.
 
 | Compatibility id | Release | Outcomes | Audit |
 |---|---|---|---|
-| `ferrum-edge-0.9.21` (default) | v0.9.21, `f991535` | **629** (620 − 1 removed + 10 new) | [audit/gateway-0.9.21-delta.md](audit/gateway-0.9.21-delta.md) (source delta; [qualification status](audit/gateway-0.9.21-delta.md#qualification-status)) |
+| `ferrum-edge-1.0.1` (default) | v1.0.1, `a2974b9` | **629** (verified across `v0.9.21` → `v1.0.1` delta) | [audit/gateway-1.0.1-delta.md](audit/gateway-1.0.1-delta.md) (source delta; [qualification status](audit/gateway-1.0.1-delta.md#qualification-status)) |
 
 Each catalog inventories the release's client-observable outcomes, the **9** public
 `X-Gateway-Error` tokens, the **19**
@@ -591,7 +591,7 @@ only presentation; every card shows its own confidence.
 - Unit tests for each rule family and for catalog drift: every rule code has
   wording, every catalog on disk is embedded and internally consistent, and
   the desktop profile dialog offers exactly the embedded releases.
-- Catalog matching and release-isolation tests: the embedded 0.9.21 catalog
+- Catalog matching and release-isolation tests: the embedded 1.0.1 catalog
   matches its public signals (including the token plugins' ambiguous query alias
   401, the transformers' duplicate-member 400/502, the relabelled gRPC-Web 415
   on assertion routes, the repeated `Content-Type` 400, `ai_prompt_shield`'s
@@ -600,9 +600,9 @@ only presentation; every card shows its own confidence.
   `hmac_auth`'s removed v1 nonce refusal matches nothing. The gateway's gRPC
   renderings (HTTP 200, a `grpc-status` and its `grpc-message`: the untranslated
   gRPC-Web refusal on assertion routes, route protocol admission and an open
-  circuit breaker) match the 0.9.21 catalog exactly by `grpc-status` and
+  circuit breaker) match the 1.0.1 catalog exactly by `grpc-status` and
   `grpc-message`; another message with the same `grpc-status` is only a
-  candidate. A tokenless WebSocket handshake refusal on 0.9.21, which relays the
+  candidate. A tokenless WebSocket handshake refusal on 1.0.1, which relays the
   backend's own refusal, keeps the relayed-backend alternative at unknown
   confidence unless a bound reference names the gateway's rejection.
   Release notes follow the profile's release, and an unknown or retired release
@@ -610,7 +610,7 @@ only presentation; every card shows its own confidence.
 - Engine scenario tests over real sockets (`crates/anvil-engine/tests`).
 - The real-gateway lab ([lab/](lab/)), run against every supported release
   (`anvil-lab --release <tag> …`; the default is the `RELEASE.lock` pin,
-  v0.9.21, source-audited; [qualification status](audit/gateway-0.9.21-delta.md#qualification-status)). Every lab profile's trusted profile declares the running release's
+  v1.0.1, source-audited; [qualification status](audit/gateway-1.0.1-delta.md#qualification-status)). Every lab profile's trusted profile declares the running release's
   compatibility id, and the lab refuses to run a release without its own
   catalog. Every scenario runs trusted and untrusted: no `ferrum.*`
   gateway attribution may appear when the destination is untrusted, and

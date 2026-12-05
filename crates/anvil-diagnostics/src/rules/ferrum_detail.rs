@@ -387,7 +387,7 @@ mod tests {
 
     fn diagnose(r: &ResponseRecord, remote: &str, detail: Option<&GatewayDetail>, trusted: bool) -> Vec<DiagnosticFinding> {
         let trust = if trusted {
-            FerrumTrust::Trusted { profile_name: "lab".into(), compatibility_id: "ferrum-edge-0.9.21".into(), channel_authenticated: false }
+            FerrumTrust::Trusted { profile_name: "lab".into(), compatibility_id: "ferrum-edge-1.0.1".into(), channel_authenticated: false }
         } else {
             FerrumTrust::NotConfigured
         };

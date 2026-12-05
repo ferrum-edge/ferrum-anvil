@@ -11,7 +11,7 @@ import { type Fixture, invoke, startJsonFixture, waitForWorkbench } from "../hel
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const fixtures = join(repo, "contracts/ferrum-contracts/fixtures");
 const golden = readFileSync(
-  join(repo, "crates/anvil-diagnostics/tests/fixtures/alloy/diagnosis-edge-0.9.10.json"),
+  join(repo, "crates/anvil-diagnostics/tests/fixtures/alloy/diagnosis-edge-1.0.1.json"),
   "utf8",
 );
 const forged = readFileSync(
@@ -118,12 +118,12 @@ describe("read-only diagnostic import through native IPC", () => {
   it("keeps actual Alloy timestamps exact in the IPC DTO and the real preview UI", async () => {
     const result = await preview(golden);
     expect(result.err).toBeUndefined();
-    expect(result.ok!.finding_count).toBe(2);
+    expect(result.ok!.finding_count).toBe(1);
     expect(result.ok!.trust).toBe("unverified");
     expect(result.ok!.confidence).toBe("unknown");
     expect(timestamps(golden).length).toBeGreaterThan(0);
     expect(timestamps(result.ok!.reported_json)).toEqual(timestamps(golden));
-    expect(result.ok!.reported_json.includes("1791123618658684620")).toBe(true);
+    expect(result.ok!.reported_json.includes("1796433295790098198")).toBe(true);
     expect(result.ok!.reported_json).toBe(golden.trimEnd());
     // Source-derived CLI envelope around untouched golden bytes, not a CLI capture.
     const cli = await preview(`{"report":${golden},"warnings":[],"claimed_verification":"verified"}`);

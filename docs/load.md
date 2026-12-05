@@ -953,4 +953,4 @@ independent ground truth:
   while the backend's own log shows all 20 arrived.
 
 Each runs in the trusted and untrusted passes against the default lab pin
-(`lab/gateway/RELEASE.lock`, v0.9.21, the only supported release), on pull requests and nightly.
+(`lab/gateway/RELEASE.lock`, v1.0.1, the only supported release), on pull requests and nightly.

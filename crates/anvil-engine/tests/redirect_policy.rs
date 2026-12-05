@@ -811,7 +811,7 @@ async fn redirect_to_an_unbound_origin_is_not_attributed_to_the_gateway() {
     let b = fx::serve("127.0.0.1:0", None).await.unwrap();
     let e = Engine::new();
     let mut ctx = ctx_for(&a.url(&format!("/redirect?to={}", url_encode(&b.url(MARKED)))));
-    gateway(&mut ctx, "gateway a", "127.0.0.1", a.addr.port(), "ferrum-edge-0.9.21", false);
+    gateway(&mut ctx, "gateway a", "127.0.0.1", a.addr.port(), "ferrum-edge-1.0.1", false);
     let o = run(&e, &ctx).await;
     assert_eq!(o.record.attempts.len(), 2);
     assert_eq!(b.log.count_requests(), 1);
@@ -829,17 +829,17 @@ async fn redirect_between_bound_gateways_uses_the_final_origins_profile() {
     let e = Engine::new();
     let mut ctx = ctx_for(&a.url(&format!("/redirect?to={}", url_encode(&b.url(MARKED)))));
     gateway(&mut ctx, "gateway a", "127.0.0.1", a.addr.port(), "ferrum-edge-other", false);
-    gateway(&mut ctx, "gateway b", "127.0.0.1", b.addr.port(), "ferrum-edge-0.9.21", false);
+    gateway(&mut ctx, "gateway b", "127.0.0.1", b.addr.port(), "ferrum-edge-1.0.1", false);
     let o = run(&e, &ctx).await;
     assert_eq!(o.record.attempts.len(), 2);
-    assert_eq!(o.record.compatibility_id.as_deref(), Some("ferrum-edge-0.9.21"));
+    assert_eq!(o.record.compatibility_id.as_deref(), Some("ferrum-edge-1.0.1"));
     assert!(codes(&o).contains(&"ferrum.token.connection_failure".to_string()), "{:?}", codes(&o));
 
     // The final origin's own TLS requirement applies: gateway b requires
     // verified TLS, and this hop was plain HTTP.
     let mut strict = ctx_for(&a.url(&format!("/redirect?to={}", url_encode(&b.url(MARKED)))));
     gateway(&mut strict, "gateway a", "127.0.0.1", a.addr.port(), "ferrum-edge-other", false);
-    gateway(&mut strict, "gateway b", "127.0.0.1", b.addr.port(), "ferrum-edge-0.9.21", true);
+    gateway(&mut strict, "gateway b", "127.0.0.1", b.addr.port(), "ferrum-edge-1.0.1", true);
     let o = run(&e, &strict).await;
     let c = codes(&o);
     assert!(!c.iter().any(|x| x.starts_with("ferrum.token.")), "{c:?}");
@@ -855,9 +855,9 @@ async fn redirect_back_to_the_bound_origin_keeps_its_attribution() {
     // A -> B (unbound) -> A.
     let via_b = b.url(&format!("/redirect?to={}", url_encode(&a.url(MARKED))));
     let mut ctx = ctx_for(&a.url(&format!("/redirect?to={}", url_encode(&via_b))));
-    gateway(&mut ctx, "gateway a", "127.0.0.1", a.addr.port(), "ferrum-edge-0.9.21", false);
+    gateway(&mut ctx, "gateway a", "127.0.0.1", a.addr.port(), "ferrum-edge-1.0.1", false);
     let o = run(&e, &ctx).await;
     assert_eq!(o.record.attempts.len(), 3);
-    assert_eq!(o.record.compatibility_id.as_deref(), Some("ferrum-edge-0.9.21"));
+    assert_eq!(o.record.compatibility_id.as_deref(), Some("ferrum-edge-1.0.1"));
     assert!(codes(&o).contains(&"ferrum.token.connection_failure".to_string()), "{:?}", codes(&o));
 }

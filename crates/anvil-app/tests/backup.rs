@@ -191,7 +191,7 @@ async fn populated(root: &std::path::Path, fixture_url: &str, token_file: &std::
     let mut gateway = common("lab gateway");
     gateway["kind"] = json!("ferrum_gateway");
     gateway["hosts"] = json!([]);
-    gateway["compatibility_id"] = json!("ferrum-edge-0.9.21");
+    gateway["compatibility_id"] = json!("ferrum-edge-1.0.1");
     a.save_integration(serde_json::from_value(gateway).unwrap()).unwrap();
     a.create_dataset(&ws.meta.id, "users", DatasetFormat::Csv, format!("name\n{}\n", MARKERS[5]).as_bytes(), vec![]).unwrap();
 

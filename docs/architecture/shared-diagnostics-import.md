@@ -17,36 +17,26 @@ backend path parameters are involved.
 
 ## Contract and producer pins
 
-- **Contract.** `contracts-edge-0.9.21`, full commit
-  `92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f`, vendored byte-exact and covered
+- **Contract.** `contracts-edge-1.0.1`, full commit
+  `fe3d0661d5262fb920fe44c481b73f1bd1c5df7d`, vendored byte-exact and covered
   by `contracts/ferrum-contracts/PIN` (see [ferrum-contracts.md](../ferrum-contracts.md)).
-  The diagnostic-report schema and every earlier report, finding and reference
-  fixture are byte-identical to `contracts-edge-0.9.11`, which first published
-  the shared v1 freeze. `contracts-edge-0.9.15` added one valid and one invalid
-  diagnostic-ref fixture for the `route_protocol_admission` label (accepted in
-  `rejection.phase`, refused in `detail.rejection_phase`). `contracts-edge-0.9.20`
-  adds `loop_detected` to the diagnostic-ref schema's `gateway_error` and
-  `detail.rejection_phase`, and five valid and five invalid diagnostic-ref
-  fixtures (`client-disconnect-upload`, `gateway-closed-h3-upload`,
-  `proxy-hop-limit`, `proxy-hops-invalid`, `query-trigger-admission`, each
-  invalid one carrying its label in `detail.rejection_phase`).
-  `contracts-edge-0.9.21` adds the `grpc-post-required` pair (an `all`-mode
-  gRPC-Web reference resolving with `status: 200`, raw phase
-  `grpc_post_required` accepted in `rejection.phase` and refused in
-  `detail.rejection_phase`) with byte-identical schemas; the diagnostic-ref
-  fixtures are now 11 valid and 13 invalid. Owner descriptions
-  keep historical PROPOSED wording; those paired bytes must remain exact after
+  The diagnostic-report wire schema and shared fixtures remain frozen at v1
+  (11 valid and 13 invalid diagnostic-ref fixtures, 8 valid and 4 invalid
+  diagnostic-report fixtures, and 2 valid and 3 invalid diagnostic-finding
+  fixtures). Owner descriptions keep paired wire semantics exact after
   removing only `$id`/`x-contract`.
-- **Producer.** Alloy is unreleased (`publish = false`). Tests pin the exact CLI
+- **Producer.** Ferrum Alloy `v1.0.0` (tag object
+  `ec288fef6f286e9dee220a18e53446ac98511805`, commit
+  `d95e7aecd526c8973be7b1369519c342b086b3bf`). Tests pin the exact CLI
   `diagnose.rs` and report schema of immutable commit
-  `0c260f5379939ff46d681666bfbcd65b8518b08d`, and compare the schema with the
-  canonical copy after removing only contract metadata and restoring the
-  producer `$id`.
-- **Golden.** `crates/anvil-diagnostics/tests/fixtures/alloy/diagnosis-edge-0.9.10.json`
-  is real hosted exporter output, copied without modification from
-  `e2e/diagnosis.json` in artifact `11305688717` of
-  [Alloy run 37208769030](https://github.com/ferrum-edge/ferrum-alloy/actions/runs/37208769030),
-  whose head is the producer commit above. Its archive SHA-256 and source copies
+  `d95e7aecd526c8973be7b1369519c342b086b3bf`, and compare the schema with the
+  canonical copy after removing only `$id`/`x-contract` metadata from both.
+- **Golden.** `crates/anvil-diagnostics/tests/fixtures/alloy/diagnosis-edge-1.0.1.json`
+  is real hosted exporter output against Ferrum Edge `v1.0.1`, copied without
+  modification from `e2e/diagnosis.json` in artifact `15906108545`
+  (`edge-e2e-evidence-v1.0.1`) of
+  [Alloy run 47459851806](https://github.com/ferrum-edge/ferrum-alloy/actions/runs/47459851806),
+  whose head is the `v1.0.0` commit above. Its archive SHA-256 and source copies
   are pinned in `crates/anvil-diagnostics/tests/fixtures/alloy/PIN`. It is an
   actual exported report, not a captured CLI stdout envelope; the envelope test
   wraps those real facts in the exact shape from the pinned CLI source.
