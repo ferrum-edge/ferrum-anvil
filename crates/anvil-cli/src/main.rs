@@ -915,12 +915,13 @@ async fn cli_main() -> i32 {
 }
 
 /// An error and its causes as one line, `outer: cause: ...`, the way
-/// `{e:#}` prints them, except that a cause whose message is the same as the
-/// error's before it is left out. Many errors display their source as their
-/// own message (`#[error("{0}")]` over a `#[from]` field), and printing that
-/// source again would show the same sentence twice. Only an identical
-/// message is left out: a cause that merely appears inside the outer text
-/// (a file name can contain anything) is still printed.
+/// `{e:#}` prints them, except that a cause the error before it already
+/// displays is left out: one whose message is that error's message, or ends
+/// it after `": "`. Many errors display their source as their own message
+/// (`#[error("{0}")]`, `#[error("io: {0}")]` over a `#[from]` field), and
+/// printing that source again would show the same sentence twice. A cause
+/// that merely appears elsewhere inside the outer text (a file name can
+/// contain anything) is still printed.
 fn error_text(e: &anyhow::Error) -> String {
     let mut out = String::new();
     let mut previous = String::new();
@@ -928,7 +929,7 @@ fn error_text(e: &anyhow::Error) -> String {
         let msg = cause.to_string();
         if out.is_empty() {
             out.push_str(&msg);
-        } else if !msg.is_empty() && msg != previous {
+        } else if !msg.is_empty() && msg != previous && !previous.ends_with(&format!(": {msg}")) {
             out.push_str(": ");
             out.push_str(&msg);
         }
@@ -1594,6 +1595,12 @@ mod tests {
         let e = anyhow::Error::from(Outer::Quoted(Inner::Io(io())));
         assert_eq!(error_text(&e), "read failed: no such file");
         assert_eq!(error_text(&anyhow!("plain")), "plain");
+        // A wrapper that prefixes its source's message (`io: {0}`).
+        #[derive(Debug, thiserror::Error)]
+        #[error("io: {0}")]
+        struct Prefixed(#[from] std::io::Error);
+        let e = anyhow::Error::from(Prefixed(std::io::Error::other("Not a directory (os error 20)")));
+        assert_eq!(error_text(&e), "io: Not a directory (os error 20)");
         // A cause that only appears inside the outer text (here in a file
         // name) is still the reason, and is still printed.
         let e = anyhow::Error::from(std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory (os error 2)"))
