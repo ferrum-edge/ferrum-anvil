@@ -3,6 +3,19 @@
   "$id": "tag:ferrumedge.com,2026:alloy/schema/diagnostic-report/1",
   "title": "ferrum.diagnostic_report v1",
   "description": "Diagnostic evidence exchanged between Ferrum Alloy tooling and other Ferrum products. Status: implemented by ferrum-alloy-diagnostics; PROPOSED as a shared contract. Readers reject other major versions and preserve unknown members of newer minor versions without interpreting them.",
+  "x-contract": {
+    "name": "diagnostic-report",
+    "version": 1,
+    "status": "implemented",
+    "owner": "ferrum-edge/ferrum-alloy",
+    "shared_status": "EXISTING shared v1; root accepted the unchanged wire freeze, published in contracts-edge-0.9.11. Historical PROPOSED descriptions are retained for full canonical pairing.",
+    "availability": "released",
+    "released_in": "v0.1.0",
+    "released_commit": "c949978d7e90be33bac6a16e23744bcdd4ee3924",
+    "contracts_tag": "contracts-edge-1.0.1",
+    "contracts_commit": "fe3d0661d5262fb920fe44c481b73f1bd1c5df7d",
+    "qualified_owner_commit": "81cbb410d34ff5fba1f3d54cfd2e7ebccaed397e"
+  },
   "type": "object",
   "required": [
     "schema",

@@ -405,16 +405,16 @@ mod tests {
 
     #[test]
     fn real_hosted_producer_golden_crosses_the_ipc_boundary() {
-        let text = include_str!("../../../../crates/anvil-diagnostics/tests/fixtures/alloy/diagnosis-edge-0.9.10.json");
+        let text = include_str!("../../../../crates/anvil-diagnostics/tests/fixtures/alloy/diagnosis-edge-1.0.1.json");
         let input: DiagnosticImportInput = serde_json::from_value(json!({"text": text})).unwrap();
         let result = preview_import(&input.text).unwrap();
-        assert_eq!(result.finding_count, 2);
+        assert_eq!(result.finding_count, 1);
         assert_eq!(result.confidence, Confidence::Unknown);
         assert_eq!(result.trust, ImportedDiagnosticTrust::Unverified);
         let golden: Value = serde_json::from_str(text).unwrap();
         let reported: Value = serde_json::from_str(&result.reported_json).unwrap();
         assert_eq!(reported, golden);
-        assert!(result.reported_json.contains("1791123618658684620"));
+        assert!(result.reported_json.contains("1796433295790098198"));
         assert_eq!(result.reported_json, text.trim_end());
     }
 }

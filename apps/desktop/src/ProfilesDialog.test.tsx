@@ -20,7 +20,7 @@ const gateway: IntegrationProfile = {
   name: "Ferrum gateway 127.0.0.1",
   kind: "ferrum_gateway",
   hosts: [{ host: "127.0.0.1" }],
-  compatibility_id: "ferrum-edge-0.9.21",
+  compatibility_id: "ferrum-edge-1.0.1",
   require_verified_tls: false,
   created_at: "2026-11-01T00:00:00Z",
   updated_at: "2026-11-01T00:00:00Z",

@@ -521,7 +521,7 @@ mod tests {
             last: AttemptOutput { observation: attempt, response: Some(response), body: Bytes::new(), answer_captured_len: None },
             trust: FerrumTrust::Trusted {
                 profile_name: "lab gateway".into(),
-                compatibility_id: "ferrum-edge-0.9.21".into(),
+                compatibility_id: "ferrum-edge-1.0.1".into(),
                 channel_authenticated: false,
             },
             credentials_stripped: false,

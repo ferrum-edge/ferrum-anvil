@@ -418,7 +418,7 @@ fn g01_a_restored_lookup_is_paused_until_the_workspace_is_allowed() {
         name: "gateway".into(),
         kind: IntegrationKind::FerrumGateway {
             hosts: vec![HostBinding { host: "api.example.invalid".into(), port: None }],
-            compatibility_id: "ferrum-edge-0.9.21".into(),
+            compatibility_id: "ferrum-edge-1.0.1".into(),
             require_verified_tls: true,
             detail: Some(lookup.clone()),
             console_url: None,

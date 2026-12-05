@@ -1155,7 +1155,7 @@ export const quotePosix = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 export const quotePowerShell = (s: string) => `'${s.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
 
 export function defaultJmeterShell(): JmeterShell {
-  return typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent || "") ? "powershell" : "posix";
+  return typeof navigator !== "undefined" && /\bwin/i.test(navigator.platform || navigator.userAgent || "") ? "powershell" : "posix";
 }
 
 /** Fresh per-run result filename so repeated JMeter runs never append to an earlier file. */

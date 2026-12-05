@@ -44,7 +44,7 @@ published.
 | --- | --- |
 | Newest release from 1.0.0 onward | Yes |
 | Older 1.x releases | No; upgrade to the newest release |
-| 0.x preview releases (`anvil-v0.1.0` to `anvil-v0.1.9`) | No once 1.0.0 is published; until then, fixes ship in the next release from `main` |
+| 0.x preview releases | No; upgrade to 1.0.0 or newer |
 
 ## Release integrity
 
@@ -65,11 +65,11 @@ published.
 - **Platform code signing.** The release workflow supports Apple Developer
   ID signing with notarization and Windows Azure Artifact Signing, and
   records a platform as signed only after verifying the signature on the
-  build runner. The 0.1.x releases' installers are not code-signed, so macOS
-  Gatekeeper and Windows SmartScreen warn for them
+  build runner
   ([#2](https://github.com/ferrum-edge/ferrum-anvil/issues/2)). Whether a
   given release's installers are signed is stated, per platform, in that
-  release's notes and `release-evidence.json`. Linux packages have no
+  release's notes and `release-evidence.json` (unsigned installers trigger
+  macOS Gatekeeper or Windows SmartScreen warnings). Linux packages have no
   platform code signing.
 
 Details: [docs/release.md](docs/release.md) and

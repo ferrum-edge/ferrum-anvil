@@ -203,13 +203,9 @@ fn differences(expected: &BTreeSet<String>, actual: &BTreeSet<String>) -> (Vec<S
     (missing, extra)
 }
 
-/// The published pin targets Edge v0.9.21. Its vocabulary has the
-/// `loop_detected` token (Edge v0.9.17), which the retained v0.9.9 to v0.9.15
-/// catalogs do not have. The retained v0.9.20 catalog keeps its own
-/// historical mapping (contracts-edge-0.9.20), so the pin covers the v0.9.21
-/// catalog only; the older mappings remain contracts-edge-0.9.9(-r2),
-/// contracts-edge-0.9.11, contracts-edge-0.9.14 and contracts-edge-0.9.15.
-const PINNED_RELEASES: [&str; 1] = ["ferrum-edge-0.9.21"];
+/// The published pin targets Edge v1.0.1 (`contracts-edge-1.0.1`), covering
+/// the single supported 1.0 compatibility catalog (`ferrum-edge-1.0.1`).
+const PINNED_RELEASES: [&str; 1] = ["ferrum-edge-1.0.1"];
 
 /// A catalog of a release the pin covers agrees with the pinned vocabularies:
 /// the same public tokens and error classes, each class with the contract's
@@ -286,9 +282,9 @@ fn pinned_contract_hashes_and_anvil_copies_match() {
     let pin = String::from_utf8(pin).expect("PIN is not UTF-8");
     let pin = parse_pin(&pin).unwrap_or_else(|error| panic!("contracts/ferrum-contracts/PIN: {error}"));
     let tag = pin.tag.as_str();
-    assert_eq!(tag, "contracts-edge-0.9.21");
-    assert_eq!(pin.commit, "92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f");
-    assert!(pin.edge_version.as_deref().is_none_or(|version| version == "v0.9.21"), "edge_version {:?}", pin.edge_version);
+    assert_eq!(tag, "contracts-edge-1.0.1");
+    assert_eq!(pin.commit, "fe3d0661d5262fb920fe44c481b73f1bd1c5df7d");
+    assert!(pin.edge_version.as_deref().is_none_or(|version| version == "v1.0.1"), "edge_version {:?}", pin.edge_version);
     let hashes: BTreeMap<String, String> = pin.rows.into_iter().collect();
     let expected_files: BTreeSet<String> = [
         "vocabularies/gateway-errors.json",
@@ -358,12 +354,12 @@ fn pinned_contract_hashes_and_anvil_copies_match() {
 
     let errors = read_json(&vendor.join("vocabularies/gateway-errors.json"));
     let headers = read_json(&vendor.join("vocabularies/gateway-headers.json"));
-    assert_eq!(errors["edge_release"], "v0.9.21");
-    assert_eq!(headers["edge_release"], "v0.9.21");
+    assert_eq!(errors["edge_release"], "v1.0.1");
+    assert_eq!(headers["edge_release"], "v1.0.1");
     for vocabulary in [&errors, &headers] {
         for source in vocabulary["provenance"].as_array().unwrap() {
-            assert_eq!(source["ref"], "v0.9.21");
-            assert_eq!(source["commit"], "f9915358c8032214f4034a17c28cdf72d14006c3");
+            assert_eq!(source["ref"], "v1.0.1");
+            assert_eq!(source["commit"], "a2974b9f1594de32fec3722612f899946486a8ab");
         }
     }
     // The lab's default pin is a release the contract pin covers.

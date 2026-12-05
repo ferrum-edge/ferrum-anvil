@@ -1232,7 +1232,7 @@ describe("LOAD-012 JMeter adapter", () => {
       plan_id: "plan-1",
       plan_name: "Sockets",
       jmeter_version: "5.6.3",
-      adapter_version: "anvil-jmeter/0.1.9",
+      adapter_version: "anvil-jmeter/1.0.0",
       mapping: [{ anvil: "HTTP request (HTTP/1.1)", jmeter: "HTTP Request sampler" }],
       differences: ["Dataset rows: JMeter hands rows to threads in the order they ask."],
       secret_properties: [{ name: "anvil.secret.var.token", purpose: "variable 'token' (workspace)" }],

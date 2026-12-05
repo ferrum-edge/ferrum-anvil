@@ -120,7 +120,7 @@ fn ctx(url: &str, lookup: Option<DiagnosticDetailAccess>, secret: &SecretRef) ->
         name: "lab gateway".into(),
         kind: IntegrationKind::FerrumGateway {
             hosts: vec![HostBinding { host: "127.0.0.1".into(), port: None }],
-            compatibility_id: "ferrum-edge-0.9.21".into(),
+            compatibility_id: "ferrum-edge-1.0.1".into(),
             require_verified_tls: false,
             detail: lookup,
             console_url: None,

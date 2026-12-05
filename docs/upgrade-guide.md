@@ -1,9 +1,9 @@
 # Upgrade guide
 
-## Unreleased
+## 1.0.0
 
 Pre-1.0 backwards-compatibility shims and retired `0.9.x` gateway catalogs have
-been removed ahead of `1.0.0`. Before upgrading an existing `0.1.x` profile:
+been removed in `1.0.0`. Before upgrading an existing `0.1.x` profile:
 
 ### Legacy HMAC v1 and `Digest` header removed
 
@@ -81,10 +81,10 @@ either removed value prevents the workspace list from loading.
   fail closed (`POLICY_ENROLLMENT_REQUIRED`) and can no longer be enrolled in
   place. Restore from a full `ANVILBAK` backup into a current profile, or
   enroll/migrate the profile in a compatible `0.1.x` build first.
-- **Retired Ferrum Edge `0.9.5`–`0.9.20` outcome catalogs:** Only
-  `ferrum-edge-0.9.21` remains embedded until Ferrum Edge `1.0.0`. Gateway
-  profiles pinned to a retired `0.9.x` release fall back to release-independent
-  shared tokens until updated to a supported compatibility profile.
+- **Retired Ferrum Edge `0.9.x` outcome catalogs:** Only
+  `ferrum-edge-1.0.1` is embedded in Anvil `1.0.0`. Gateway profiles pinned to
+  a retired `0.9.x` release fall back to release-independent baseline tokens
+  until updated to `ferrum-edge-1.0.1`.
 - **Legacy ZIP full backups:** ZIP archives with `kind: "backup"`,
   `mode: "full_backup"`, `app_settings`, or `settings/portable.json` are
   rejected; restore full backups from `ANVILBAK` files.
@@ -150,5 +150,4 @@ the change unsaved.
 ---
 
 Historical upgrade notes for earlier `0.1.x` pre-releases (`0.1.2`–`0.1.8`) have
-been pruned ahead of `1.0.0`; see git history or [`CHANGELOG.md`](../CHANGELOG.md)
-if you need them.
+been pruned for `1.0.0`; see git history if you need them.

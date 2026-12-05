@@ -20,11 +20,11 @@ run tests and load tests, and get failure explanations based on what actually
 happened on the wire. No account, works offline.
 
 > **Code signing:** installers are published on the
-> [Releases](https://github.com/ferrum-edge/ferrum-anvil/releases) page. The
-> 0.1.x installers are not code-signed, so macOS Gatekeeper and Windows
-> SmartScreen warn (check downloads against `SHA256SUMS`). Each release's
-> notes and `release-evidence.json` state per platform whether its installers
-> are signed. You can also build from source (see
+> [Releases](https://github.com/ferrum-edge/ferrum-anvil/releases) page.
+> Check downloads against `SHA256SUMS`; each release's notes and
+> `release-evidence.json` state per platform whether its installers are signed
+> (unsigned installers trigger macOS Gatekeeper or Windows SmartScreen
+> warnings). You can also build from source (see
 > [docs/release.md](docs/release.md)).
 
 ## Features
@@ -100,8 +100,8 @@ cargo test --workspace --exclude anvil-desktop
 The full CI command list is in [docs/ci.md](docs/ci.md#reproducing-locally).
 
 The failure lab runs real, pinned Ferrum Edge releases on loopback
-(v0.9.21, the only supported release, source-audited; hosted Anvil qualification status in the
-[source audit](docs/audit/gateway-0.9.21-delta.md#qualification-status); see `lab/gateway/RELEASE.lock`):
+(v1.0.1, the only supported release, source-audited; hosted Anvil qualification status in the
+[source audit](docs/audit/gateway-1.0.1-delta.md#qualification-status); see `lab/gateway/RELEASE.lock`):
 
 ```bash
 lab/scripts/fetch-gateway.sh                      # download + verify the pinned gateway
@@ -139,7 +139,7 @@ publishes shared vocabularies, JSON schemas and fixtures.
 Anvil consumes gateway vocabularies and headers, the DiagnosticFinding schema
 and fixtures, the diagnostic-ref v1 schema and fixtures, and the diagnostic-report
 v1 schema and its shared import fixtures. These files are pinned to
-`contracts-edge-0.9.21` (`92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f`) in
+`contracts-edge-1.0.1` (`fe3d0661d5262fb920fe44c481b73f1bd1c5df7d`) in
 [`contracts/ferrum-contracts/PIN`](contracts/ferrum-contracts/PIN) and vendored
 under [`contracts/ferrum-contracts`](contracts/ferrum-contracts).
 The published pin records the accepted unchanged shared v1 freeze; diagnostic

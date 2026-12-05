@@ -15,7 +15,7 @@ const gateway: IntegrationProfile = {
   name: "Edge",
   kind: "ferrum_gateway",
   hosts: [{ host: "gw.example" }],
-  compatibility_id: "ferrum-edge-0.9.21",
+  compatibility_id: "ferrum-edge-1.0.1",
   require_verified_tls: true,
   created_at: "2026-11-01T00:00:00Z",
   updated_at: "2026-11-01T00:00:00Z",
@@ -67,13 +67,13 @@ describe("the Ferrum gateway profile setting", () => {
     render(<Harness initial={{ integration_profile_id: "gw-gone" }} />);
     fireEvent.change(gatewaySelect(), { target: { value: "gw-1" } });
     expect(latest.integration_profile_id).toBe("gw-1");
-    expect(selectedLabel()).toBe("Edge (ferrum-edge-0.9.21)");
+    expect(selectedLabel()).toBe("Edge (ferrum-edge-1.0.1)");
     expect(screen.queryByRole("note", { name: "Removed gateway profile" })).toBeNull();
   });
 
   it("says nothing for a saved profile or for inherit", () => {
     render(<Harness initial={{ integration_profile_id: "gw-1" }} />);
-    expect(selectedLabel()).toBe("Edge (ferrum-edge-0.9.21)");
+    expect(selectedLabel()).toBe("Edge (ferrum-edge-1.0.1)");
     expect(screen.queryByRole("note", { name: "Removed gateway profile" })).toBeNull();
     cleanup();
     render(<Harness initial={{}} />);
@@ -94,7 +94,7 @@ describe("the Ferrum gateway profile setting", () => {
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
     // Read: the saved profile is listed by name.
     rerender(<SettingsOverridesEditor value={{ integration_profile_id: "gw-1" }} onChange={() => {}} profiles={profiles} profilesLoaded />);
-    expect(selectedLabel()).toBe("Edge (ferrum-edge-0.9.21)");
+    expect(selectedLabel()).toBe("Edge (ferrum-edge-1.0.1)");
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 });

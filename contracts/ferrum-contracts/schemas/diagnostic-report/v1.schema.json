@@ -8,26 +8,26 @@
     "version": 1,
     "status": "implemented",
     "owner": "ferrum-edge/ferrum-alloy",
-    "shared_status": "EXISTING shared v1 in the contracts-edge-0.9.11 release candidate. Root accepted the unchanged wire freeze after qualified owner/consumer review (ferrum-alloy#27); canonical tag/publication remains pending.",
+    "shared_status": "EXISTING shared v1, published in contracts-edge-0.9.11 and present in every later contracts-edge tag. Root accepted the unchanged wire freeze after qualified owner/consumer review (ferrum-alloy#27).",
     "wire_version": "ferrum.diagnostic_report 1.x",
     "upstream_id": "tag:ferrumedge.com,2026:alloy/schema/diagnostic-report/1",
     "provenance": [
       {
         "repo": "ferrum-edge/ferrum-alloy",
-        "ref": "main",
-        "commit": "81cbb410d34ff5fba1f3d54cfd2e7ebccaed397e",
+        "ref": "v0.1.0",
+        "commit": "c949978d7e90be33bac6a16e23744bcdd4ee3924",
         "path": "contracts/diagnostics/diagnostic-report.v1.schema.json",
-        "note": "Copied verbatim; $id was replaced (the original is kept in x-contract.upstream_id) and x-contract was added. Alloy keeps it in sync with its Rust enums through crates/ferrum-alloy-diagnostics/tests/schema_parity.rs.",
-        "availability": "unreleased"
+        "note": "Copied verbatim from Alloy v0.1.0 (a lightweight tag on c949978d7e90be33bac6a16e23744bcdd4ee3924, the merge of ferrum-alloy#331); $id was replaced (the original is kept in x-contract.upstream_id) and x-contract was added. Outside $id and x-contract the owner file is identical at the qualified owner commit 81cbb410d34ff5fba1f3d54cfd2e7ebccaed397e (x-contract.coordinated_release.qualified_owner_commit), at v0.1.0 and on Alloy main at dc36f78cb39edd3da58649a0bed7aa6f1f4263e8. Alloy keeps it in sync with its Rust enums through crates/ferrum-alloy-diagnostics/tests/schema_parity.rs.",
+        "availability": "released"
       }
     ],
     "coordinated_release": {
       "contracts_tag": "contracts-edge-0.9.11",
-      "state": "shared v1 freeze accepted by root; canonical tag/publication pending",
+      "state": "shared v1 freeze accepted by root; published in contracts-edge-0.9.11",
       "qualified_owner_commit": "81cbb410d34ff5fba1f3d54cfd2e7ebccaed397e",
       "owner_main_push_run": "https://github.com/ferrum-edge/ferrum-alloy/actions/runs/37238543236",
-      "decision": "Root accepted the unchanged shared v1 wire contracts on 2026-10-04 after reviewed owner/consumer qualification. This records the authorized canonical metadata decision, not a prior separate human approval or Alloy crate publishing approval. Alloy remains unpublished.",
-      "adoption": "Existing consumer pins and historical r2 bytes are unchanged. After canonical tag publication, update owner/consumer pins, checksums and local annotations together with full hosted parity."
+      "decision": "Root accepted the unchanged shared v1 wire contracts on 2026-10-04 after reviewed owner/consumer qualification. This records the authorized canonical metadata decision, not a prior separate human approval or Alloy crate publishing approval. Alloy had no published release at that time.",
+      "adoption": "The freeze left existing consumer pins and the historical r2 bytes unchanged. Owner and consumer pins, checksums and local annotations move together with full hosted parity; current consumer pins are recorded in docs/adoption.md."
     }
   },
   "type": "object",

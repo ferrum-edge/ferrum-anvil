@@ -121,7 +121,7 @@ fn objects(app: &App, ws: Id) -> Vec<(&'static str, Id, Value)> {
             kind::INTEGRATION => {
                 value["kind"] = json!("ferrum_gateway");
                 value["hosts"] = json!([]);
-                value["compatibility_id"] = json!("ferrum-edge-0.9.21");
+                value["compatibility_id"] = json!("ferrum-edge-1.0.1");
             }
             kind::LOAD_PLAN => {
                 value["workload"] = json!({
