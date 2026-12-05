@@ -350,6 +350,26 @@ catalog whose id equals the profile's `compatibility_id`:
   (an imported profile's link is checked again when it is opened, and
   `anvil gateway list` names it as refused instead of printing it).
 
+### Outcomes that share a status and body
+
+Several catalog outcomes answer with the same status and body and differ
+only in their `WWW-Authenticate` challenge (`basic_auth` and `hmac_auth`
+both answer 401 `{"error":"Invalid credentials"}`, with `Basic realm=…` and
+`hmac realm=…`). When the response offers a challenge, an outcome whose
+catalog challenge scheme it does not offer is ruled out, and the
+`header.www-authenticate` evidence shows the challenge that decided it. An
+outcome whose catalog describes its challenge rather than giving one (a
+route's merged challenge list) is never ruled out this way. Nothing is ruled
+out when the response has no challenge (a hop may remove it) or when the
+challenge would rule out every candidate, and a route with several
+authentication plugins, whose challenges are merged, can stay ambiguous.
+
+When several outcomes remain, `ferrum.outcome_ambiguous` lists them as
+alternatives and states only what holds for all of them: their diagnosis
+when they share one, the first outcome's when the catalog groups the others
+with it as look-alikes (`shared_signal_with`), and otherwise that one of the
+listed outcomes produced the response, never one of them by name.
+
 ### JSON-RPC outcomes (MCP and A2A gateways)
 
 The `mcp_gateway` and `a2a_gateway` outcomes answer with a JSON-RPC error

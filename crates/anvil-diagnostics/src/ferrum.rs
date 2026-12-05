@@ -135,6 +135,12 @@ pub struct Outcome {
     /// gateway outcomes). Such a body carries the request's id, which no
     /// fixed body pattern matches.
     pub jsonrpc: Option<JsonRpcShape>,
+    /// The auth-schemes (lowercase) of the `WWW-Authenticate` challenge the
+    /// outcome answers with (`public_signal.other_headers`), one per
+    /// ` | `-separated alternative: the response carries a challenge with one
+    /// of them. `None` when the catalog names no challenge, or describes it
+    /// in prose rather than as a challenge (a route's merged challenge list).
+    pub challenge_schemes: Option<Vec<String>>,
 }
 
 /// A JSON-RPC error as an outcome's catalog body shows it.
@@ -397,6 +403,7 @@ pub fn load(raw: &str) -> Result<FerrumCatalog, serde_json::Error> {
                 owner: o.owner.clone(),
                 fixture_ids: o.fixture_ids.clone(),
                 jsonrpc: parse_jsonrpc(&o.id, sig.get("body_shape").unwrap_or(&serde_json::Value::Null)),
+                challenge_schemes: parse_challenge_schemes(sig),
             }
         })
         .collect();
@@ -415,6 +422,82 @@ pub fn load(raw: &str) -> Result<FerrumCatalog, serde_json::Error> {
         absent_notes: rc.marker_semantics.absent,
         relays_websocket_refusals: rc.websocket_backend_refusals_relayed,
     })
+}
+
+/// The auth-schemes of an outcome's catalog `WWW-Authenticate` value (see
+/// [`Outcome::challenge_schemes`]). Each ` | ` alternative, without a trailing
+/// `(note)` or `[...]` continuation, must be one challenge: a scheme token,
+/// then nothing or comma-separated `name=value` auth-params. Anything else is
+/// a description, and the outcome is not constrained by its challenge.
+fn parse_challenge_schemes(sig: &serde_json::Value) -> Option<Vec<String>> {
+    let headers = sig.get("other_headers")?.as_object()?;
+    let value = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))?.1.as_str()?;
+    let mut schemes = Vec::new();
+    for alt in value.split(" | ") {
+        let alt = alt.split(" (").next().unwrap_or(alt);
+        let alt = alt.split('[').next().unwrap_or(alt).trim();
+        let scheme = single_challenge_scheme(alt)?;
+        if !schemes.contains(&scheme) {
+            schemes.push(scheme);
+        }
+    }
+    (!schemes.is_empty()).then_some(schemes)
+}
+
+fn is_tchar(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
+}
+
+/// The lowercase scheme of `challenge` when it is exactly one challenge with
+/// auth-params (RFC 9110 §11.6.1), e.g. `Basic realm="x", charset="UTF-8"`.
+fn single_challenge_scheme(challenge: &str) -> Option<String> {
+    let end = challenge.find(|c: char| !is_tchar(c)).unwrap_or(challenge.len());
+    if end == 0 {
+        return None;
+    }
+    let (scheme, mut rest) = challenge.split_at(end);
+    if !rest.is_empty() && !rest.starts_with(' ') {
+        return None;
+    }
+    rest = rest.trim_start();
+    while !rest.is_empty() {
+        let name = rest.find(|c: char| !is_tchar(c)).unwrap_or(rest.len());
+        if name == 0 {
+            return None;
+        }
+        rest = rest[name..].trim_start().strip_prefix('=')?.trim_start();
+        if let Some(q) = rest.strip_prefix('"') {
+            let (mut escaped, mut close) = (false, None);
+            for (i, c) in q.char_indices() {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '"' => {
+                        close = Some(i);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            rest = &q[close? + 1..];
+        } else {
+            let v = rest.find(|c: char| !is_tchar(c)).unwrap_or(rest.len());
+            if v == 0 {
+                return None;
+            }
+            rest = &rest[v..];
+        }
+        rest = rest.trim_start();
+        if let Some(r) = rest.strip_prefix(',') {
+            rest = r.trim_start();
+            if rest.is_empty() {
+                return None;
+            }
+        } else if !rest.is_empty() {
+            return None;
+        }
+    }
+    Some(scheme.to_ascii_lowercase())
 }
 
 /// Observable signals of an HTTP-family response.
@@ -519,6 +602,30 @@ impl FerrumCatalog {
         }
         out
     }
+}
+
+/// `candidates` without those whose catalog challenge the response
+/// contradicts: an outcome that answers with a `WWW-Authenticate` challenge
+/// of known schemes ([`Outcome::challenge_schemes`]) is dropped when the
+/// response's challenges (`offered`, lowercase schemes) include none of
+/// them. Nothing is dropped when the response offers no challenge (a hop may
+/// remove the header), for an outcome whose challenge is not known, or when
+/// every candidate would be dropped. A route with several authentication
+/// plugins merges their challenges, so each candidate whose scheme is
+/// offered stays.
+pub fn narrow_by_challenge<'c>(candidates: Vec<&'c Outcome>, offered: &[String]) -> Vec<&'c Outcome> {
+    if offered.is_empty() {
+        return candidates;
+    }
+    let kept: Vec<&Outcome> = candidates.iter().copied().filter(|o| challenge_consistent(o, offered)).collect();
+    if kept.is_empty() { candidates } else { kept }
+}
+
+/// Whether `o` can have produced a response offering the challenges
+/// `offered` (lowercase schemes): its catalog challenge is unknown, or one
+/// of its schemes is offered.
+pub fn challenge_consistent(o: &Outcome, offered: &[String]) -> bool {
+    o.challenge_schemes.as_ref().is_none_or(|s| s.iter().any(|x| offered.contains(x)))
 }
 
 impl FerrumCatalog {

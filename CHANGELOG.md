@@ -6,6 +6,16 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Ferrum Edge outcomes that differ only in their challenge are told apart:**
+  A trusted gateway's 401 `Invalid credentials` from `hmac_auth` was reported
+  as "Several known causes" with a "common, safe conclusion" that named
+  `basic_auth`. Catalog matching now uses the response's `WWW-Authenticate`
+  challenge to rule out outcomes that answer with another scheme, and an
+  ambiguous finding's common conclusion holds for every candidate instead of
+  repeating the first one's diagnosis (#651).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Anvil (`anvil-v1.0.0`), the local-first desktop
