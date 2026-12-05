@@ -23,7 +23,9 @@ and the [security and support policy](SECURITY.md#supported-versions).
   explanation does. Because a gateway response-header policy can replace the
   challenge, an attribution or a list of alternatives the challenge decided
   is stated as holding only if the response carries the challenge Edge
-  generated for it. An ambiguous finding's common conclusion is a diagnosis only
+  generated for it; the catalog's authentication-phase outcomes (such as a
+  missing credential) are attributed to the authentication phase, not to a
+  plugin. An ambiguous finding's common conclusion is a diagnosis only
   when every candidate states it; otherwise it says one of the listed
   outcomes produced the response, instead of repeating the first one's
   diagnosis (#651).

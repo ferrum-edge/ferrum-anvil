@@ -753,8 +753,9 @@ fn offered_schemes(value: &str, cat: &FerrumCatalog) -> Vec<String> {
 }
 
 /// Appended to the diagnosis of an outcome the response's challenge singled
-/// out: the attribution holds only if the challenge is the one the rejecting
-/// plugin sent.
+/// out: the attribution holds only if the challenge is the one Edge generated
+/// for the response (a rejecting plugin's, or the route's when the
+/// authentication phase answers a request without a credential).
 const CHALLENGE_DECIDED: &str = " The response's WWW-Authenticate challenge singled out this outcome among others with the same status and body; \
      that holds only if the challenge Edge generated for this response reached Anvil unchanged, since a gateway response-header policy can \
      set or replace it.";
@@ -1413,10 +1414,20 @@ mod tests {
             assert!(a.alternatives.iter().any(|x| x.contains("(plugin.hmac_auth.invalid_credentials)")), "{:?}", a.alternatives);
         }
 
-        // A challenge no candidate answers with narrows nothing.
+        // A challenge no candidate answers with narrows nothing: one the
+        // catalog does not name, and one it names that would rule out every
+        // candidate.
         let other = response(401, "application/json", &[("www-authenticate", r#"Negotiate"#)]);
         let f = diagnose(Protocol::Http, &other, body);
         assert!(find(&f, "ferrum.outcome_ambiguous").is_some(), "{:?}", codes(&f));
+        let contrary = response(401, "application/json", &[("www-authenticate", r#"Bearer error="invalid_request""#)]);
+        let f = diagnose(Protocol::Http, &contrary, body);
+        let a = find(&f, "ferrum.outcome_ambiguous").unwrap_or_else(|| panic!("{:?}", codes(&f)));
+        for id in ["plugin.basic_auth.invalid_credentials", "plugin.hmac_auth.invalid_credentials"] {
+            assert!(evidence(a, "catalog.candidates").is_some_and(|c| c.contains(id)), "{id}: {:?}", a.evidence);
+        }
+        assert_eq!(evidence(a, "header.www-authenticate.schemes"), None, "{:?}", a.evidence);
+        assert!(!a.explanation.contains("That holds only if"), "{}", a.explanation);
     }
 
     /// jwks_auth and oauth2_introspection refuse an mTLS-bound token alike
@@ -1640,6 +1651,8 @@ mod tests {
         assert_eq!(evidence(o, "catalog.outcome"), Some("proxy.auth_phase.missing_credential"));
         assert_eq!(evidence(o, "header.www-authenticate.schemes"), Some("hmac"));
         assert!(o.explanation.contains("the challenge Edge generated for this response reached Anvil unchanged"), "{}", o.explanation);
+        assert!(o.explanation.contains("its authentication phase produced this outcome"), "{}", o.explanation);
+        assert!(!o.explanation.contains("plugin produced this outcome"), "{}", o.explanation);
         for text in std::iter::once(&o.explanation).chain(&o.does_not_prove) {
             assert!(!text.contains("rejecting plugin") && !text.contains("rejected the request"), "{text}");
         }
