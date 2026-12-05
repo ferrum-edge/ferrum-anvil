@@ -91,14 +91,32 @@ impl RedirectRefusal {
         }
     }
 
+    /// The [`WarningCode::RedirectNotFollowed`] warning, in fixed words: the
+    /// cause and the redirect's status, never the redirect's target or a
+    /// preparation error (they are response or local text, which may hold
+    /// a value no redaction knows), so redaction has nothing to remove.
+    pub fn warning(self, status: Option<u16>) -> String {
+        let cause = match (self, status) {
+            (Self::SecretBody, Some(s)) => self.why(s, ""),
+            _ => self.cause().to_string(),
+        };
+        let redirect = status.map(|s| format!("{s} redirect")).unwrap_or_else(|| "redirect".into());
+        format!(
+            "{REDIRECT_NOT_FOLLOWED}{cause}. Nothing was sent to the redirect target, so the API it points to was not called; the response is the {redirect} itself."
+        )
+    }
+
     /// The refusal a [`WarningCode::RedirectNotFollowed`] message names, if
-    /// it starts as [`Self::why`] words it.
+    /// it starts as [`Self::warning`] or [`Self::why`] words it.
     pub fn named_in(message: &str) -> Option<Self> {
         let rest = message.strip_prefix(REDIRECT_NOT_FOLLOWED)?;
         for r in [Self::ProxyRoute, Self::TlsSettings] {
-            if rest.strip_prefix(r.cause()).is_some_and(|t| t.starts_with(':')) {
+            if rest.strip_prefix(r.cause()).is_some_and(|t| t.starts_with(':') || t.starts_with('.')) {
                 return Some(r);
             }
+        }
+        if rest.starts_with(Self::SecretBody.cause()) {
+            return Some(Self::SecretBody);
         }
         let status = rest.strip_prefix("a ")?;
         let digits = status.len() - status.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -376,6 +394,15 @@ mod redirect_refusal_tests {
                 format!("{REDIRECT_NOT_FOLLOWED}{}. Nothing was sent", r.why(307, "a proxy said: its TLS settings could not be prepared"));
             assert_eq!(RedirectRefusal::named_in(&message), Some(r), "{message}");
         }
+        for r in [RedirectRefusal::SecretBody, RedirectRefusal::ProxyRoute, RedirectRefusal::TlsSettings] {
+            for status in [Some(307), None] {
+                assert_eq!(RedirectRefusal::named_in(&r.warning(status)), Some(r), "{}", r.warning(status));
+            }
+        }
+        assert_eq!(
+            RedirectRefusal::TlsSettings.warning(Some(308)),
+            "The redirect was not followed: its TLS settings could not be prepared. Nothing was sent to the redirect target, so the API it points to was not called; the response is the 308 redirect itself."
+        );
         assert_eq!(RedirectRefusal::named_in("The redirect was not followed. Nothing was sent"), None);
         assert_eq!(RedirectRefusal::named_in(&format!("{REDIRECT_NOT_FOLLOWED}a redirect would resend")), None);
         assert_eq!(RedirectRefusal::named_in(&format!("{REDIRECT_NOT_FOLLOWED}its proxy route could not be prepared yet")), None);

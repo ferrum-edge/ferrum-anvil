@@ -121,13 +121,14 @@ Each executed step keeps the engine's three independent dimensions:
 
 A step's `message` is the reason a redirect was not followed and its last
 attempt's failure (either one, or both joined by `; `, the refusal first, each
-kept within its share of the message so a long redirect target cannot push the
-failure out); failing both, the first extraction misses. A JUnit failure for a
-refused redirect carries the reason in its `message` attribute too. When an
-oversized sensitive extraction discards a refused redirect's response data,
-the refusal keeps its cause in fixed words (a body holding a secret, the
-proxy route, or the TLS settings) without the target or the preparation
-error, followed by the extraction-limit reason.
+kept within its share of the message); failing both, the first extraction
+misses. The refusal is in fixed words (a body holding a secret, the proxy
+route, or the TLS settings, and the redirect's status), never the target or a
+preparation error, so no redaction of the run's secrets can mask or extend
+it. A JUnit failure for a refused redirect carries the reason in its
+`message` attribute too. When an oversized sensitive extraction discards a
+refused redirect's response data, the refusal keeps its cause, followed by
+the extraction-limit reason.
 
 `failed_dimensions` lists every dimension that failed. `FailOn { transport,
 application, assertions }` decides which of them make the step **failed**;

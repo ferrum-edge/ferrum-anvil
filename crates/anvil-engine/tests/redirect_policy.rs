@@ -70,6 +70,10 @@ fn assert_refused_outcome(o: &ExecutionOutput, why: &str) {
     assert_eq!(w.len(), 1, "{:?}", o.record.outcome.warnings);
     assert!(w[0].message.contains("not followed") && w[0].message.contains(why), "{}", w[0].message);
     assert!(w[0].message.contains("Nothing was sent to the redirect target"), "{}", w[0].message);
+    // Fixed words only: the cause and the status, never the target.
+    let refusal = RedirectRefusal::named_in(&w[0].message).expect("a known cause");
+    assert_eq!(o.record.outcome.redirect_refusal, Some(refusal));
+    assert_eq!(w[0].message, refusal.warning(o.record.response.as_ref().map(|r| r.status)));
     assert_eq!(o.record.outcome.application, ApplicationState::NotEvaluated);
     assert!(o.record.outcome.summary.contains("application not evaluated"), "{}", o.record.outcome.summary);
 }
@@ -314,6 +318,32 @@ async fn explicit_cross_origin_forwarding_forwards_configured_credentials() {
 fn post(ctx: &mut ExecutionContext, text: &str) {
     ctx.spec.method = "POST".into();
     ctx.spec.body = Body::Raw { text: text.into(), content_type: None };
+}
+
+/// A credential-named multipart text field is a secret body, but its literal
+/// value is not one redaction knows: the refusal warning names neither the
+/// target (which repeats the value here) nor the value.
+#[tokio::test]
+async fn a_refused_redirect_warning_never_quotes_its_target() {
+    init();
+    let a = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let e = Engine::new();
+    let literal = "mplit7secret";
+    let target = format!("http://{literal}.example:9/echo");
+    let mut ctx = ctx_for(&a.url(&format!("/redirect?to={}&status=307", url_encode(&target))));
+    ctx.spec.method = "POST".into();
+    ctx.spec.body = Body::Multipart {
+        parts: vec![anvil_domain::request::MultipartPart {
+            name: "password".into(),
+            enabled: true,
+            content: anvil_domain::request::MultipartContent::Text { value: literal.into() },
+            content_type: None,
+        }],
+    };
+    let o = run(&e, &ctx).await;
+    assert_refused_outcome(&o, "a 307 redirect would resend a body holding a secret to another origin");
+    let warnings = serde_json::to_string(&o.record.outcome).unwrap();
+    assert!(!warnings.contains(literal), "{warnings}");
 }
 
 #[tokio::test]

@@ -543,13 +543,21 @@ impl Run {
         let failure = rec.attempts.last().and_then(|a| a.failure.as_ref()).map(|f| f.message.as_str());
         // A refused redirect is named even when reading the redirect
         // response itself failed too: both explain the step.
-        let refused = refused_redirect(o).map(|w| w.message.as_str());
+        // With its cause known as a type, the refusal is stated in fixed
+        // words, which no redaction of the run's secrets can mask;
+        // otherwise (an outcome built without it) the warning is redacted.
+        let refused = refused_redirect(o).map(|w| match (o.redirect_refusal, &rec.response) {
+            (Some(c), Some(r)) => c.warning(Some(r.status)),
+            (Some(c), None) => refused_redirect_discarded(Some(c)),
+            (None, _) => clip(&sec.text(&w.message), MAX_TEXT),
+        });
         let message = match (failure, refused) {
-            (Some(f), Some(w)) => Some(refusal_and(sec, w, f)),
+            (Some(f), Some(w)) => Some(refusal_and(sec, &w, f)),
             // A failed exchange without a failure message (its response data
             // was discarded) says why in its summary.
-            (None, Some(w)) if o.transport == TransportState::Failed => Some(refusal_and(sec, w, &o.summary)),
-            (Some(m), None) | (None, Some(m)) => Some(clip(&sec.text(m), MAX_TEXT)),
+            (None, Some(w)) if o.transport == TransportState::Failed => Some(refusal_and(sec, &w, &o.summary)),
+            (None, Some(w)) => Some(clip(&w, MAX_TEXT)),
+            (Some(m), None) => Some(clip(&sec.text(m), MAX_TEXT)),
             (None, None) => None,
         }
         .or_else(|| {
@@ -684,13 +692,14 @@ fn refused_redirect_discarded(cause: Option<RedirectRefusal>) -> String {
     }
 }
 
-/// A refused redirect and a second reason in one message. The refusal comes
-/// first; each keeps a share of the room, so a long redirect target cannot
-/// push the second reason out.
+/// A refused redirect (already safe to show) and a second reason in one
+/// message. The refusal comes first; each keeps a share of the room, so a
+/// long refusal (an outcome stored by an older version quoted the target)
+/// cannot push the second reason out.
 fn refusal_and(sec: &RunSecrets, refusal: &str, then: &str) -> String {
     const ELLIPSIS: usize = '…'.len_utf8();
     let then = clip(&sec.text(then), MAX_TEXT / 2 - ELLIPSIS);
-    let refusal = clip(&sec.text(refusal), MAX_TEXT - then.len() - "; ".len() - ELLIPSIS);
+    let refusal = clip(refusal, MAX_TEXT - then.len() - "; ".len() - ELLIPSIS);
     format!("{refusal}; {then}")
 }
 

@@ -244,9 +244,12 @@ against it).
 
   A redirect that is not followed for this reason, or because its hop's
   proxy route or TLS settings cannot be prepared, stays the final response,
-  and the outcome says so: a `redirect_not_followed` warning names the target
-  and the reason (`anvil send` prints it, the desktop shows it with the
-  response), the application outcome is `not_evaluated` rather than a
+  and the outcome says so: a `redirect_not_followed` warning gives the reason
+  in fixed words (a body holding a secret, the proxy route or the TLS
+  settings) and the redirect's status, never its target or a preparation
+  error, which can hold a value no redaction knows; those stay in the
+  prepared request's notes (`anvil send` prints the warning, the desktop
+  shows it with the response), the application outcome is `not_evaluated` rather than a
   success, and a collection-runner step records a failed application
   dimension with that reason as its message (so it fails the step under the
   default `FailOn`, which counts application failures).

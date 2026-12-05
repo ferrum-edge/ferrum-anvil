@@ -420,15 +420,11 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
         );
         warnings.push(OutcomeWarning { code: WarningCode::PartialVisibility, message: redactor.text_any_case(&message) });
     }
-    if let Some((_, why, target)) = &a.redirect_not_followed {
-        let status = response.as_ref().map(|r| format!("{} ", r.status)).unwrap_or_default();
-        // The refusal and its cause come first: the target authority is the
-        // response's text, of any length, and a shortened message keeps them.
-        let message = format!(
-            "{}{why}. Nothing was sent to the redirect target, so the API it points to was not called; the response is the {status}redirect itself (to {target}).",
-            anvil_domain::outcome::REDIRECT_NOT_FOLLOWED
-        );
-        warnings.push(OutcomeWarning { code: WarningCode::RedirectNotFollowed, message: redactor.text_any_case(&message) });
+    if let Some((refusal, ..)) = &a.redirect_not_followed {
+        // Fixed words only: the target and a preparation error stay in the
+        // prepared request's notes, where they always were.
+        let message = refusal.warning(response.as_ref().map(|r| r.status));
+        warnings.push(OutcomeWarning { code: WarningCode::RedirectNotFollowed, message });
     }
     if let Some(l) = &a.lint_bypassed {
         warnings.push(OutcomeWarning { code: WarningCode::LintBypassed, message: format!("Sent despite a lint error: {l}") });

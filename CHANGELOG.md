@@ -11,8 +11,9 @@ and the [security and support policy](SECURITY.md#supported-versions).
 - **A redirect Anvil refuses to follow no longer reads as a successful call:**
   When a redirect is not followed (it would resend a body holding a secret to
   another origin, or its hop's proxy route or TLS settings cannot be
-  prepared), the outcome now carries a `redirect_not_followed` warning naming
-  the target and the reason, shown by `anvil send` and the desktop; the
+  prepared), the outcome now carries a `redirect_not_followed` warning giving
+  the reason in fixed words (never the redirect's target), shown by
+  `anvil send` and the desktop; the
   application outcome is `not_evaluated` instead of `success`; and a
   collection-runner step (`anvil run`, JUnit, HTML) records a failed
   application dimension with the reason as its message, which fails the step

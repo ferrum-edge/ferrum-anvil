@@ -908,7 +908,7 @@ async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
     let message = step.message.as_deref().unwrap_or_default();
     // The refusal first, then the read failure.
     assert!(message.starts_with("The redirect was not followed: a 307 redirect would resend a body"), "{message}");
-    let failure = message.split("redirect itself (to ").nth(1).and_then(|rest| rest.split_once(").; ")).map(|(_, f)| f);
+    let failure = message.split_once("redirect itself.; ").map(|(_, f)| f);
     let failure = failure.unwrap_or_else(|| panic!("both reasons: {message}"));
     assert!(!failure.is_empty(), "{message}");
     let (_, junit, _) = exports(&r);
@@ -1057,6 +1057,68 @@ async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
     let error = junit_attribute(&junit, "error");
     assert!(error.contains("a redirect would resend a body holding a secret") && error.contains("exceeded the 64 KiB limit"), "{error}");
     assert_eq!(b.log.count_requests(), 0);
+
+    // A complete 307 whose run secret overlaps the refusal's words: the step
+    // still states the cause, in fixed words.
+    let mut overlap_spec = RequestSpec::http("POST", &a.url(&format!("/redirect?to={to}&status=307")));
+    overlap_spec.body = Body::Raw { text: "password={{pw}}&note={{decoy}}".into(), content_type: None };
+    let overlap_id = p.add("OverlapRedirect", overlap_spec);
+    p.inner.steps.get_mut(&overlap_id).unwrap().1.var_layers.push(VarLayer {
+        label: "environment".into(),
+        vars: vec![
+            VarEntry { name: "pw".into(), value: "FORM-SECRET-PW".into(), secret: true, literal: false },
+            VarEntry { name: "decoy".into(), value: "redirect would resend a body".into(), secret: true, literal: false },
+        ],
+    });
+    let r = anvil_runner::run(&engine, &p, plan(&[(overlap_id, "OverlapRedirect")]), RunOptions::default(), CancellationToken::new())
+        .await
+        .unwrap();
+    let step = &r.iterations[0].steps[0];
+    assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Application]);
+    assert_eq!(
+        step.message.as_deref(),
+        Some(
+            "The redirect was not followed: a 307 redirect would resend a body holding a secret to another origin. Nothing was sent to the redirect target, so the API it points to was not called; the response is the 307 redirect itself."
+        )
+    );
+    let (_, junit, _) = exports(&r);
+    assert!(junit_attribute(&junit, "failure").contains("a 307 redirect would resend a body holding a secret"), "{junit}");
+
+    // A credential-named multipart field's literal value, repeated in the
+    // redirect's target, reaches no report: the refusal never quotes it.
+    let literal = "mplit7secret";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirecting = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let _ = s.read(&mut buf).await;
+            let head = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{literal}.example:9/echo\r\nContent-Length: 0\r\n\r\n");
+            let _ = s.write_all(head.as_bytes()).await;
+        }
+    });
+    let mut multipart = RequestSpec::http("POST", &format!("http://{redirecting}/start"));
+    multipart.body = Body::Multipart {
+        parts: vec![anvil_domain::request::MultipartPart {
+            name: "password".into(),
+            enabled: true,
+            content: anvil_domain::request::MultipartContent::Text { value: literal.into() },
+            content_type: None,
+        }],
+    };
+    let multipart_id = p.add("MultipartRedirect", multipart);
+    let r = anvil_runner::run(&engine, &p, plan(&[(multipart_id, "MultipartRedirect")]), RunOptions::default(), CancellationToken::new())
+        .await
+        .unwrap();
+    let step = &r.iterations[0].steps[0];
+    assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Application]);
+    let message = step.message.as_deref().unwrap_or_default();
+    assert!(message.starts_with("The redirect was not followed: a 307 redirect would resend"), "{message}");
+    let (json, junit, html) = exports(&r);
+    for (name, text) in [("message", message), ("json", &json), ("junit", &junit), ("html", &html)] {
+        assert!(!text.contains(literal), "{name} never holds the literal: {text}");
+    }
 
     // Counted only when application failures are.
     let opts = RunOptions { fail_on: FailOn { application: false, ..FailOn::default() }, ..Default::default() };
