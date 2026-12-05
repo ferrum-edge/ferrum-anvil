@@ -42,7 +42,8 @@ release binaries and multi-arch container images.
   `Authorization` field was later split into
   `plugin.jwks_auth.invalid_authorization_header` (`Bearer`) and
   `plugin.hmac_auth.invalid_authorization_header` (`hmac`), since their
-  challenges differ (#651).
+  challenges differ (#651). Each keeps the fixtures that send its malformed
+  header (`AUTH-021`, the path-parameter refusal, is not one of them).
 - **Source citations:** All 1,827 structured citations were verified against
   the immutable `v0.9.21..v1.0.1` tree diff (142 commits):
   759 structured lines unchanged, 1,057 remapped mechanically with identical

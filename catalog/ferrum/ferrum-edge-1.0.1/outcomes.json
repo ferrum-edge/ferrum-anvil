@@ -9241,7 +9241,7 @@
       "shared_signal_with": [
         "protocol.grpc.client_deadline_exceeded"
       ],
-      "minimum_truthful_diagnosis": "If the response came from a Ferrum Edge gateway, its authentication phase produced this outcome; the condition is: Client grpc-timeout elapses while an auth (or authorize) plugin is still running (e.g. introspection, LDAP, replay store, OPA, ext-authz).",
+      "minimum_truthful_diagnosis": "If the response came from a Ferrum Edge gateway, its gRPC deadline handler, during the authentication or authorization phase, produced this outcome; the condition is: Client grpc-timeout elapses while an auth (or authorize) plugin is still running (e.g. introspection, LDAP, replay store, OPA, ext-authz).",
       "must_not_claim": "That the backend application produced this response (unless the destination is not a trusted Ferrum endpoint, in which case the body alone proves nothing); that the caller's credential is wrong (a gateway-side dependency failed).",
       "remediation": "Caller: present a valid credential of the type this route expects (check header/location, scheme, expiry, signature, key id); do not retry unchanged.",
       "owner": "caller",
@@ -10374,7 +10374,6 @@
         "AUTH-018",
         "AUTH-019",
         "AUTH-020",
-        "AUTH-021",
         "AUTH-022",
         "AUTH-023"
       ],

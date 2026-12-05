@@ -1658,6 +1658,29 @@ mod tests {
         }
     }
 
+    /// The records this change split or reworded say no more than their
+    /// sources show: the gRPC deadline that expires while an authenticate or
+    /// authorize plugin runs is the deadline handler's, in either phase, and
+    /// the HMAC malformed-header record keeps only the fixtures that send a
+    /// malformed header (`AUTH-021` is the routing refusal alone).
+    #[test]
+    fn the_split_and_reworded_records_claim_only_their_sources() {
+        let cat = crate::ferrum::catalog_for("ferrum-edge-1.0.1").expect("embedded catalog");
+        let get = |id: &str| cat.outcomes.iter().find(|o| o.id == id).unwrap_or_else(|| panic!("{id}"));
+        let deadline = &get("proxy.auth_phase.grpc_deadline_exceeded").minimum_truthful_diagnosis;
+        assert!(deadline.contains("its gRPC deadline handler, during the authentication or authorization phase, produced"), "{deadline}");
+        let hmac = get("plugin.hmac_auth.invalid_authorization_header");
+        assert!(!hmac.fixture_ids.iter().any(|f| f == "AUTH-021"), "{:?}", hmac.fixture_ids);
+        assert!(hmac.fixture_ids.iter().all(|f| cat_index_has(f, &hmac.id)), "{:?}", hmac.fixture_ids);
+    }
+
+    /// Whether the 1.0.1 catalog's `fixture_index` maps `fixture` to `id`.
+    fn cat_index_has(fixture: &str, id: &str) -> bool {
+        let raw: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../catalog/ferrum/ferrum-edge-1.0.1/outcomes.json")).expect("catalog");
+        raw["fixture_index"][fixture].as_array().is_some_and(|ids| ids.iter().any(|v| v == id))
+    }
+
     #[test]
     fn wire_challenges_follow_the_grammar() {
         let schemes = |v: &str| {
