@@ -150,11 +150,24 @@ fn host_fields(
                     *wrote = true;
                 }
             }
+            // A signed token written as Host (a JWT, or a JWT-SVID) replaces
+            // every configured Host with a value not known before sending:
+            // as sent, that one field, its value unknown.
             AuthConfig::Jwt { header_name, .. } if header_name.eq_ignore_ascii_case("host") => {
-                return None;
+                if !as_sent {
+                    return None;
+                }
+                headers.clear();
+                headers.push(None);
+                *wrote = true;
             }
             AuthConfig::JwtSvid { config } if config.header_name.trim().eq_ignore_ascii_case("host") => {
-                return None;
+                if !as_sent {
+                    return None;
+                }
+                headers.clear();
+                headers.push(None);
+                *wrote = true;
             }
             AuthConfig::Multi { profiles } => {
                 for profile in profiles {
@@ -1081,10 +1094,22 @@ mod tests {
         // field, its value unknown; the conservative lookup knows none.
         let value = SensitiveValue::Template { value: "{{$randomFrom a.example|b.example}}".into() };
         fields.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: KeyLocation::Header };
-        let ctx = crate::ExecutionContext::standalone(fields);
+        let ctx = crate::ExecutionContext::standalone(fields.clone());
         assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![None]));
         assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
         assert_eq!(preflight_host_header(&ctx, resolve), None);
+        // So does a signed token written as Host (a JWT, or a JWT-SVID).
+        let token = serde_json::json!({"kind": "template", "value": "t"});
+        for auth in [
+            serde_json::json!({"type": "jwt", "algorithm": "HS256", "signing_key": token, "claims": {}, "header_name": "Host", "prefix": ""}),
+            serde_json::json!({"type": "jwt_svid", "config": {"source": {"kind": "value", "token": token}, "audiences": ["a"], "header_name": " host "}}),
+        ] {
+            fields.auth = serde_json::from_value(auth).unwrap();
+            let ctx = crate::ExecutionContext::standalone(fields.clone());
+            assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![None]));
+            assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
+            assert_eq!(preflight_host_header(&ctx, resolve), None);
+        }
 
         // An API key that writes a known Host replaces a configured Host
         // header (or a header whose name may be Host) not known before

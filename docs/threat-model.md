@@ -713,7 +713,9 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   nothing is said when neither side can send one, and a side that can is
   compared with none, even when either side's first Host value is not known
   before sending (the later fields keep their places, and an API key that
-  writes Host, whatever its value, leaves that one field and no later one;
+  writes Host, whatever its value, or a JWT or JWT-SVID sent as Host, whose
+  signed value is never known before sending, leaves that one field and no
+  later one;
   only a header name that may be Host, before every Host field, leaves
   which field is first, and so the later ones, unknown); an API key header whose name changes per send and
   may be Host leaves the authority unknown whatever the header order, since

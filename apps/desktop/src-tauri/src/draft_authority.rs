@@ -1756,6 +1756,21 @@ mod tests {
         let asked = no.asked.lock()[0].clone();
         assert!(asked.contains(UNKNOWN_AUTHORITY), "{asked}");
         assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{asked}");
+        // So does a signed token written as Host (a JWT, or a JWT-SVID).
+        let token = serde_json::json!({"kind": "template", "value": "t"});
+        for auth in [
+            serde_json::json!({"type": "jwt", "algorithm": "HS256", "signing_key": token, "claims": {}, "header_name": "Host", "prefix": ""}),
+            serde_json::json!({"type": "jwt_svid", "config": {"source": {"kind": "value", "token": token}, "audiences": ["a"], "header_name": "Host"}}),
+        ] {
+            let what = auth["type"].clone();
+            let auth: AuthConfig = serde_json::from_value(auth).unwrap();
+            let no = Answer::no();
+            let draft = edit(&saved, &|d| d.auth = auth.clone());
+            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()), "{what}");
+            let asked = no.asked.lock()[0].clone();
+            assert!(asked.contains(UNKNOWN_AUTHORITY), "{what}: {asked}");
+            assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{what}: {asked}");
+        }
         // Only the draft forced: the saved request can send its later field.
         let rid = f.app.create_request(&f.ws, None, "draft forced", saved.clone()).unwrap().meta.id;
         let no = Answer::no();

@@ -33,8 +33,8 @@ and the [security and support policy](SECURITY.md#supported-versions).
   request that cannot send one counts as having none, whatever its first
   Host: any gRPC request, an HTTP, MCP or event-stream request forced to
   HTTP/2 or HTTP/3, a WebSocket over extended CONNECT, or raw TCP or UDP;
-  and a first Host whose value changes per send, or an API key that writes
-  Host, leaves the later ones known), compares each OAuth token
+  and a first Host whose value changes per send, or an API key, JWT or
+  JWT-SVID that writes Host, leaves the later ones known), compares each OAuth token
   and authorization endpoint in its place so one it cannot work out never
   hides a known change to another (an OAuth profile added or removed is
   named as such), never shows a Host value, and names the secret variables in scope that made it ask (up to
