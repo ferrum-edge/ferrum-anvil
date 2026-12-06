@@ -67,7 +67,7 @@ pub fn preflight_authority(
 /// name or Host value that does not resolve, even one an API key's Host
 /// would replace).
 pub fn preflight_host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Option<String>) -> Option<Option<String>> {
-    host_header(ctx, resolve, false)
+    host_fields(ctx, resolve, false).map(|fields| fields.into_iter().next().flatten())
 }
 
 /// [`preflight_host_header`] as the send path settles it: an API key that
@@ -82,10 +82,30 @@ pub fn preflight_host_header_as_sent(
     ctx: &crate::ExecutionContext,
     resolve: impl Fn(&str, &str) -> Option<String>,
 ) -> Option<Option<String>> {
-    host_header(ctx, resolve, true)
+    host_fields(ctx, resolve, true).map(|fields| fields.into_iter().next().flatten())
 }
 
-fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Option<String>, as_sent: bool) -> Option<Option<String>> {
+/// Every Host field the request sends over HTTP/1.1, in order, as
+/// [`preflight_host_header_as_sent`] settles them: `None` when the first,
+/// which names the authority, is not known before sending; otherwise the
+/// first (known) and each later one, `None` where its value, or a header
+/// name that may be Host, is not known before sending. HTTP/1.1 sends each
+/// field; HTTP/2 and HTTP/3 send only the first, as the authority. For
+/// wording.
+pub fn preflight_host_fields_as_sent(
+    ctx: &crate::ExecutionContext,
+    resolve: impl Fn(&str, &str) -> Option<String>,
+) -> Option<Vec<Option<String>>> {
+    host_fields(ctx, resolve, true)
+}
+
+/// The Host fields of the request (see [`preflight_host_fields_as_sent`]);
+/// not `as_sent`, any one not known before sending leaves them all unknown.
+fn host_fields(
+    ctx: &crate::ExecutionContext,
+    resolve: impl Fn(&str, &str) -> Option<String>,
+    as_sent: bool,
+) -> Option<Vec<Option<String>>> {
     use anvil_domain::auth::{AuthConfig, KeyLocation};
 
     /// Applies the Host `auth` writes to `headers`, setting `wrote` when it
@@ -94,7 +114,7 @@ fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Op
         auth: &AuthConfig,
         ctx: &crate::ExecutionContext,
         resolve: &impl Fn(&str, &str) -> Option<String>,
-        headers: &mut Vec<(String, String)>,
+        headers: &mut Vec<Option<String>>,
         wrote: &mut bool,
         as_sent: bool,
     ) -> Option<()> {
@@ -108,8 +128,9 @@ fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Op
                 if name.eq_ignore_ascii_case("host") {
                     let (raw, _) = crate::context::resolve_sensitive(value, ctx.secrets.as_ref()).ok()?;
                     let value = resolve(&raw, "auth.value")?;
-                    headers.retain(|(name, _)| !name.eq_ignore_ascii_case("host"));
-                    headers.push((name, value));
+                    // It replaces every configured Host.
+                    headers.clear();
+                    headers.push(Some(value));
                     *wrote = true;
                 }
             }
@@ -140,15 +161,23 @@ fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Op
             if !as_sent {
                 return None;
             }
-            // A name whose fixed text rules Host out (`X-Trace-{{$uuid}}`),
-            // or any after a fixed Host, leaves the Host as it is.
-            unknown |= headers.is_empty() && may_name_host(header.name.trim());
+            // A name whose fixed text rules Host out (`X-Trace-{{$uuid}}`)
+            // leaves the Host as it is; one that may be Host after a fixed
+            // Host is a later field not known before sending.
+            if may_name_host(header.name.trim()) {
+                if headers.is_empty() {
+                    unknown = true;
+                } else {
+                    headers.push(None);
+                }
+            }
             continue;
         };
         if name.eq_ignore_ascii_case("host") {
             match resolve(&header.value, "headers.value") {
-                Some(value) => headers.push((name, value)),
-                None if as_sent => unknown |= headers.is_empty(),
+                Some(value) => headers.push(Some(value)),
+                None if as_sent && headers.is_empty() => unknown = true,
+                None if as_sent => headers.push(None),
                 None => return None,
             }
         }
@@ -159,7 +188,7 @@ fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Op
     if unknown && !wrote {
         return None;
     }
-    Some(headers.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("host")).map(|(_, value)| value))
+    Some(headers)
 }
 
 /// Whether a header name written with templates (`{{…}}`, each of which
@@ -975,6 +1004,23 @@ mod tests {
         assert_eq!(preflight_host_header_as_sent(&ctx, resolve), Some(Some("api.shop.example".into())));
         assert_eq!(preflight_host_header(&ctx, resolve), None);
         assert_eq!(preflight_authority(&ctx, &target, resolve), None);
+        // Every Host field as sent, in order (HTTP/1.1 sends each): a later
+        // one, or a later name that may be Host, not known before sending is
+        // `None`; a known API key Host replaces them all.
+        let mut fields = spec.clone();
+        fields.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "v"));
+        fields.headers.push(KeyValue::new("Host", "api.shop.example"));
+        fields.headers.push(KeyValue::new("Host", "second.example"));
+        fields.headers.push(KeyValue::new("Host", "{{$randomFrom a.example|b.example}}"));
+        fields.headers.push(KeyValue::new("{{$randomFrom Host|X-Other}}", "v"));
+        let ctx = crate::ExecutionContext::standalone(fields.clone());
+        let expected = vec![Some("api.shop.example".to_string()), Some("second.example".into()), None, None];
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(expected));
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), Some(Some("api.shop.example".into())));
+        let value = SensitiveValue::Template { value: "key.shop.example".into() };
+        fields.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: KeyLocation::Header };
+        let ctx = crate::ExecutionContext::standalone(fields);
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![Some("key.shop.example".into())]));
 
         // An API key that writes a known Host replaces a configured Host
         // header (or a header whose name may be Host) not known before

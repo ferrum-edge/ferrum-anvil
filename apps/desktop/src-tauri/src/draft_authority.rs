@@ -46,7 +46,7 @@ use anvil_domain::tls::{
 use anvil_engine::ExecutionOutput;
 use anvil_engine::context::ExecutionContext;
 use anvil_engine::prepare::{
-    Target, parse_target, preflight_authority, preflight_host_header, preflight_host_header_as_sent, split_origin,
+    Target, parse_target, preflight_authority, preflight_host_fields_as_sent, preflight_host_header, split_origin,
 };
 use anvil_engine::vars::{DEFERRED_SECRET_VALUE, Resolver, VarEntry, is_deferred_secret, mask_dynamic};
 use anvil_transport::recorder::EventCtx;
@@ -461,6 +461,9 @@ struct AuthoritySource {
     /// writes one, known even when the URL is not: `Some(None)` for none,
     /// `None` when it is not known before sending. Never printed.
     host: Option<Option<RedactedSecret>>,
+    /// The Host fields after the first, which HTTP/1.1 sends too, in order:
+    /// `None` where one is not known before sending. Never printed.
+    later_hosts: Vec<Option<RedactedSecret>>,
 }
 
 impl PartialEq for AuthoritySource {
@@ -489,12 +492,15 @@ impl Binding {
         // Raw TCP and UDP send no headers: whatever Host the request
         // configures, the dialog names none. The binding still compares
         // `authority` as before.
-        let host = if matches!(ctx.spec.protocol, Protocol::Tcp | Protocol::Udp) {
-            Some(None)
+        let fields = if matches!(ctx.spec.protocol, Protocol::Tcp | Protocol::Udp) {
+            Some(vec![])
         } else {
             let words = fixed_resolver(ctx);
-            preflight_host_header_as_sent(ctx, |template, field| fixed(&words, template, field)).map(|host| host.map(RedactedSecret))
+            preflight_host_fields_as_sent(ctx, |template, field| fixed(&words, template, field))
         };
+        let mut fields = fields.map(|f| f.into_iter().map(|v| v.map(RedactedSecret)));
+        let host = fields.as_mut().map(|f| f.next().flatten());
+        let later_hosts = fields.map(|f| f.collect()).unwrap_or_default();
         let masque = masque_route(ctx, &r);
         let auth = effective_auth_binding(ctx);
         let mut oauth_endpoints = Vec::new();
@@ -533,7 +539,7 @@ impl Binding {
         Binding {
             origin,
             authority,
-            source: AuthoritySource { host },
+            source: AuthoritySource { host, later_hosts },
             masque,
             transport: [spec.grpc.as_ref().map(|g| g.plaintext), spec.tcp.as_ref().map(|t| t.tls), spec.udp.as_ref().map(|u| u.dtls)],
             auth,
@@ -778,9 +784,11 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
         out.push(format!("Destination: {} (saved: {})", facts.destination, saved_facts.destination));
     }
     // A draft with no URL goes nowhere: it has no authority to compare.
-    if let Some(line) = authority_change(draft, saved, saved_facts.destination != NO_URL).filter(|_| facts.destination != NO_URL) {
-        differs |= line != UNKNOWN_AUTHORITY && line != SAVED_UNKNOWN_AUTHORITY;
-        out.push(line);
+    if facts.destination != NO_URL {
+        for line in authority_change(draft, saved, saved_facts.destination != NO_URL) {
+            differs |= line != UNKNOWN_AUTHORITY && line != SAVED_UNKNOWN_AUTHORITY && line != UNKNOWN_LATER_HOST;
+            out.push(line);
+        }
     }
     if draft.masque.is_none() || draft.masque != saved.masque {
         differs |= draft.masque.is_some() && saved.masque.is_some();
@@ -823,15 +831,7 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
             format!("Auth: {} (saved: {})", facts.auth, saved_facts.auth)
         });
     }
-    if !draft.oauth_endpoints_known() {
-        out.push(UNKNOWN_OAUTH.into());
-    } else if draft.oauth_endpoints != saved.oauth_endpoints || draft.masked_oauth != saved.masked_oauth {
-        out.push(if saved.oauth_endpoints_known() {
-            "OAuth endpoint: resolves differently than before".into()
-        } else {
-            SAVED_UNKNOWN_OAUTH.into()
-        });
-    }
+    out.extend(oauth_change(draft, saved));
     if draft.datagram_auth != saved.datagram_auth {
         out.push("PROXY protocol authentication differs".into());
     }
@@ -849,6 +849,32 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
         out.push(NOTHING_SHOWN.into());
     }
     Changes { lines: out, differs }
+}
+
+/// The OAuth lines for `draft` against `saved`. Each token and
+/// authorization endpoint is compared with the saved request's in its place
+/// when both are known, so one that cannot be worked out never hides a
+/// known change to another; the endpoints that cannot be compared are then
+/// named as such (the draft's first, or else the saved request's). No
+/// endpoint is shown.
+fn oauth_change(draft: &Binding, saved: &Binding) -> Vec<String> {
+    let mut out = Vec::new();
+    let slots =
+        |b: &Binding| -> Vec<Option<RedactedSecret>> { b.oauth_endpoints.iter().flat_map(|(t, a)| [t.clone(), a.clone()]).collect() };
+    let (now, was) = (slots(draft), slots(saved));
+    let known_change = now.len() != was.len()
+        || now.iter().zip(&was).any(|(n, w)| matches!((n, w), (Some(n), Some(w)) if n != w))
+        || (draft.oauth_endpoints_known() && saved.oauth_endpoints_known() && draft.masked_oauth != saved.masked_oauth);
+    if known_change {
+        out.push("OAuth endpoint: resolves differently than before".into());
+    }
+    if !draft.oauth_endpoints_known() {
+        out.push(UNKNOWN_OAUTH.into());
+    } else if !saved.oauth_endpoints_known() && (draft.oauth_endpoints != saved.oauth_endpoints || draft.masked_oauth != saved.masked_oauth)
+    {
+        out.push(SAVED_UNKNOWN_OAUTH.into());
+    }
+    out
 }
 
 /// The line when no difference can be shown, though the confirmation
@@ -871,29 +897,50 @@ pub(crate) const NOTHING_SHOWN: &str =
 /// whatever Host it configures. A saved request with no URL
 /// (`saved_has_url` false) has no authority to call unknown: the
 /// destination line says it has no URL.
-fn authority_change(draft: &Binding, saved: &Binding, saved_has_url: bool) -> Option<String> {
+fn authority_change(draft: &Binding, saved: &Binding, saved_has_url: bool) -> Vec<String> {
     let url_known = draft.origin.is_some();
     if url_known && draft.source.host.is_none() {
-        return Some(UNKNOWN_AUTHORITY.into());
+        return vec![UNKNOWN_AUTHORITY.into()];
     }
     // When the draft's URL is not known, the destination line says so, but
     // Host headers known on both sides are still compared: the Host may be
     // the change made.
-    let drafted = draft.source.host.as_ref()?;
+    let Some(drafted) = draft.source.host.as_ref() else { return vec![] };
     let Some(kept) = saved.source.host.as_ref() else {
         // The draft's authority is known here (its URL and Host are), the
         // saved one's is not: they cannot be compared.
-        return (url_known && saved_has_url).then(|| SAVED_UNKNOWN_AUTHORITY.into());
+        return if url_known && saved_has_url { vec![SAVED_UNKNOWN_AUTHORITY.into()] } else { vec![] };
     };
-    match (drafted, kept) {
+    let first = match (drafted, kept) {
         (Some(d), Some(k)) if d != k => Some("Host header: differs from the saved request's".into()),
         (Some(_), None) => Some("Host header: set by these changes".into()),
         (None, Some(_)) => Some("Host header: none (the saved request sets one)".into()),
-        // The same Host, or none on either side: any other difference is
-        // the URL's, which the destination line shows.
+        // The same first Host, or none on either side: any other difference
+        // is the URL's, which the destination line shows.
         _ => None,
-    }
+    };
+    // HTTP/1.1 also sends any later Host field.
+    first.into_iter().chain(later_host_change(draft, saved)).collect()
 }
+
+/// The line for Host fields after the first (which names the authority)
+/// that differ from the saved request's: HTTP/1.1 sends each of them, and
+/// other protocols none. A difference is named only where every later field
+/// is known on both sides; otherwise only that one cannot be worked out.
+fn later_host_change(draft: &Binding, saved: &Binding) -> Option<String> {
+    let (now, was) = (&draft.source.later_hosts, &saved.source.later_hosts);
+    if now == was {
+        return None;
+    }
+    Some(if now.iter().chain(was).all(Option::is_some) { LATER_HOST.into() } else { UNKNOWN_LATER_HOST.into() })
+}
+
+/// The line for a later Host field that differs.
+const LATER_HOST: &str =
+    "Host header: a later Host field differs from the saved request's (HTTP/1.1 sends each; the first names the authority)";
+/// The line for a later Host field that cannot be compared.
+const UNKNOWN_LATER_HOST: &str =
+    "Host header: a later Host field is one Anvil cannot work out before sending (HTTP/1.1 sends each; the first names the authority)";
 
 /// What a draft without a saved request to compare with does with what it
 /// carries, one line for each part it sets.
@@ -1295,6 +1342,41 @@ mod tests {
         }
     }
 
+    /// HTTP/1.1 sends every configured Host field, so a change to a later
+    /// one is named (without its value) even when the first, which names
+    /// the authority, stays; and one not known before sending is named as
+    /// such. The confirmation is asked as before: the per-send header ahead
+    /// of them keeps the authority unknown to the send gate.
+    #[tokio::test]
+    async fn a_later_host_field_that_changes_is_named() {
+        let f = fixture();
+        let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
+        saved.auth = bearer(&f.secret);
+        saved.settings.http_version = Some(anvil_domain::settings::HttpVersionPolicy::Http1Only);
+        saved.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "1"));
+        saved.headers.push(KeyValue::new("Host", "api.shop.example"));
+        saved.headers.push(KeyValue::new("Host", "second-a.example"));
+        let rid = f.app.create_request(&f.ws, None, "two hosts", saved.clone()).unwrap().meta.id;
+        for (second, line, differs) in [
+            ("second-b.example", "Host header: a later Host field differs from the saved request's", true),
+            ("{{$randomFrom c.example|d.example}}", "Host header: a later Host field is one Anvil cannot work out before sending", false),
+        ] {
+            let mut draft = saved.clone();
+            draft.headers[2] = KeyValue::new("Host", second);
+            let no = Answer::no();
+            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+            let asked = no.asked.lock()[0].clone();
+            assert!(asked.contains(&format!("\n• {line}")), "{asked}");
+            assert!(!asked.contains(NOTHING_SHOWN), "{asked}");
+            assert!(!asked.contains("second-") && !asked.contains("api.shop.example"), "{asked}");
+            assert_eq!(asked.contains("differently from the saved request:"), differs, "{asked}");
+        }
+        // The same fields: nothing about Host.
+        let no = Answer::no();
+        let _ = f.authorized(&no, Some(rid), saved.clone()).await;
+        assert!(no.asked.lock().iter().all(|a| !a.contains("later Host field")), "{:?}", no.asked.lock());
+    }
+
     /// A saved request whose authority is not known before sending (a header
     /// name that changes per send may be Host) is no baseline: a draft is not
     /// said to have another Host header than it, in either direction, and is
@@ -1349,7 +1431,9 @@ mod tests {
         assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
         let asked = no.asked.lock()[0].clone();
         assert!(asked.contains("\n• Host header: set by these changes"), "{asked}");
-        assert!(!asked.contains(UNKNOWN) && !asked.contains("api.shop.example"), "{asked}");
+        // The per-send header after it may be a later Host field.
+        assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{asked}");
+        assert!(!asked.contains(UNKNOWN_AUTHORITY) && !asked.contains("api.shop.example"), "{asked}");
         let mut known = plain.clone();
         known.headers.push(KeyValue::new("Host", "api.shop.example"));
         known.headers.push(KeyValue::new(MAYBE_HOST, "1"));
@@ -1365,7 +1449,10 @@ mod tests {
         let no = Answer::no();
         assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
         let asked = no.asked.lock()[0].clone();
-        assert!(!asked.contains(UNKNOWN) && !asked.contains("api.shop.example"), "{asked}");
+        // The first Host is the same; only the saved request's later field
+        // (the per-send header that may be Host) cannot be compared.
+        assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{asked}");
+        assert!(!asked.contains(UNKNOWN_AUTHORITY) && !asked.contains("api.shop.example"), "{asked}");
     }
 
     /// An API key header whose name changes per send but whose fixed text

@@ -27,7 +27,10 @@ and the [security and support policy](SECURITY.md#supported-versions).
   dialogs), names a fixed Host added beside a configured header or API key
   whose per-send name cannot be Host (`X-Trace-{{$uuid}}`), or before a
   configured header whose per-send name may be Host (the first Host header
-  names the authority), never shows a Host value, and names the secret variables in scope that made it ask (up to
+  names the authority), names a later Host field (which HTTP/1.1 also
+  sends) that differs or cannot be worked out, compares each OAuth token
+  and authorization endpoint in its place so one it cannot work out never
+  hides a known change to another, never shows a Host value, and names the secret variables in scope that made it ask (up to
   five, with a count of the rest) (#652).
 
 ## [1.0.0] - 2026-12-04

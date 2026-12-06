@@ -1539,6 +1539,53 @@ mod tests {
         assert!(!asked.contains("differently") && !asked.contains("resolves differently"), "{asked}");
     }
 
+    /// One OAuth endpoint that cannot be worked out never hides a known
+    /// change to another: a workspace save that moves the token endpoint
+    /// of an authorization-code profile from one fixed host to another,
+    /// while its authorization endpoint is chosen per send, names the
+    /// change, says the other endpoint cannot be worked out, and leads with
+    /// the difference. No endpoint is shown.
+    #[tokio::test]
+    async fn a_known_oauth_change_beside_an_unknown_endpoint_is_named() {
+        use anvil_domain::auth::{OAuth2Config, OAuthClientAuth, OAuthGrant};
+        let f = fixture();
+        let variable = |value: &str| Variable {
+            name: "issuer".into(),
+            value: SensitiveValue::Template { value: value.into() },
+            secret: false,
+            enabled: true,
+            description: String::new(),
+        };
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        ws.variables.push(variable("https://issuer-a.example"));
+        let ws = f.app.save_workspace(ws).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://shop.example/v1");
+        spec.auth = AuthConfig::OAuth2 {
+            config: OAuth2Config {
+                grant: OAuthGrant::AuthorizationCodePkce,
+                token_url: "{{issuer}}/token".into(),
+                authorization_url: "{{$randomFrom https://login-a.example|https://login-b.example}}/authorize".into(),
+                client_id: "client".into(),
+                client_secret: SensitiveValue::Secret { secret: f.secret.clone() },
+                scope: String::new(),
+                audience: String::new(),
+                client_auth: OAuthClientAuth::RequestBody,
+                token_cache_id: None,
+                refresh_skew_secs: 30,
+            },
+        };
+        f.app.create_request(&f.ws, None, "oauth", spec).unwrap();
+        let mut moved = ws.clone();
+        moved.variables.iter_mut().filter(|v| v.name == "issuer").for_each(|v| *v = variable("https://issuer-b.example"));
+        let no = Answer::no();
+        assert_eq!(save_workspace(&f.st, &no, moved).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("from the workspace “Payments” differently"), "{asked}");
+        assert!(asked.contains("\n• OAuth endpoint: resolves differently than before"), "{asked}");
+        assert!(asked.contains("\n• OAuth endpoint: one Anvil cannot work out before sending"), "{asked}");
+        assert!(!asked.contains("issuer-") && !asked.contains("login-"), "{asked}");
+    }
+
     /// The Host of a saved request whose URL does not resolve is read for
     /// the dialog's wording only: the variable it names adds nothing to what
     /// the request depends on, so a workspace save that edits it is not
