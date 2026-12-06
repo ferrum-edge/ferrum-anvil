@@ -8,6 +8,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **CLI errors print each sentence once:** When an error's message is
+  exactly its cause's message (a wrong profile passphrase, a modified bundle,
+  a wrong export passphrase, a bundle that does not match its schema), the
+  CLI no longer prints that cause again after a colon. Every other cause is
+  still printed (#650).
+
 - **A workspace or profile name several share is refused, not guessed:**
   Every CLI command that takes a workspace (`add`, `send`, `run`, `scenario`,
   `export`, `history`, `workspace tree`, `import-spec`, `reimport-spec`,

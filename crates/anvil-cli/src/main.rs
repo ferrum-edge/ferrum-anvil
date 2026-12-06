@@ -917,10 +917,34 @@ async fn cli_main() -> i32 {
         Ok(c) => c,
         Err(e) => {
             // An error can quote a spec, a bundle or a server's answer.
-            eprintln!("error: {}", terminal_safe(&format!("{e:#}")));
+            eprintln!("error: {}", terminal_safe(&error_text(&e)));
             3
         }
     }
+}
+
+/// An error and its causes as one line, `outer: cause: ...`, the way
+/// `{e:#}` prints them, except that a cause whose message is exactly the
+/// message of the error before it is left out. Many errors display their
+/// source as their whole message (`#[error("{0}")]` over a `#[from]` field),
+/// and printing that source again would show the same sentence twice. Only
+/// an identical message is left out: a cause whose text merely appears
+/// inside the outer message (a file name can contain anything, including
+/// `: <cause>` at its end) is still printed, so a reason is never lost.
+fn error_text(e: &anyhow::Error) -> String {
+    let mut out = String::new();
+    let mut previous = String::new();
+    for cause in e.chain() {
+        let msg = cause.to_string();
+        if out.is_empty() {
+            out.push_str(&msg);
+        } else if !msg.is_empty() && msg != previous {
+            out.push_str(": ");
+            out.push_str(&msg);
+        }
+        previous = msg;
+    }
+    out
 }
 
 async fn run(cli: Cli) -> Result<i32> {
@@ -1597,6 +1621,49 @@ mod tests {
             checks: vec![],
             sent_despite_failed_checks: false,
         }
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    enum Inner {
+        #[error("the passphrase or recovery key is not correct")]
+        Wrong,
+        #[error("read failed")]
+        Io(#[source] std::io::Error),
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    enum Outer {
+        #[error("{0}")]
+        Quoted(#[from] Inner),
+        #[error("open bundle")]
+        Wrapped(#[source] Inner),
+    }
+
+    #[test]
+    fn an_error_that_quotes_its_source_prints_the_sentence_once() {
+        let e = anyhow::Error::from(Outer::Quoted(Inner::Wrong));
+        assert_eq!(format!("{e:#}"), "the passphrase or recovery key is not correct: the passphrase or recovery key is not correct");
+        assert_eq!(error_text(&e), "the passphrase or recovery key is not correct");
+        // Context and causes the message does not already contain still print.
+        let e = anyhow::Error::from(Outer::Quoted(Inner::Wrong)).context("unlock profile 'me'");
+        assert_eq!(error_text(&e), "unlock profile 'me': the passphrase or recovery key is not correct");
+        let io = || std::io::Error::new(std::io::ErrorKind::NotFound, "no such file");
+        let e = anyhow::Error::from(Outer::Wrapped(Inner::Io(io())));
+        assert_eq!(error_text(&e), "open bundle: read failed: no such file");
+        // A quoted source's own cause is still shown, once.
+        let e = anyhow::Error::from(Outer::Quoted(Inner::Io(io())));
+        assert_eq!(error_text(&e), "read failed: no such file");
+        assert_eq!(error_text(&anyhow!("plain")), "plain");
+        // A file name that ends in the cause's text after a colon is still
+        // followed by the real cause.
+        let e = anyhow::Error::from(std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory (os error 2)"))
+            .context("reading openapi.yaml: No such file or directory (os error 2)");
+        assert_eq!(error_text(&e), "reading openapi.yaml: No such file or directory (os error 2): No such file or directory (os error 2)");
+        // A cause that only appears inside the outer text (here in a file
+        // name) is still the reason, and is still printed.
+        let e = anyhow::Error::from(std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory (os error 2)"))
+            .context("reading openapi-No such file or directory (os error 2).yaml");
+        assert_eq!(error_text(&e), "reading openapi-No such file or directory (os error 2).yaml: No such file or directory (os error 2)");
     }
 
     #[test]
