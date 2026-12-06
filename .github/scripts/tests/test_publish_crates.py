@@ -11,8 +11,10 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import sys
+import tarfile
 import tempfile
 import unittest
 import urllib.error
@@ -31,19 +33,41 @@ def crate(name: str, version: str = "1.2.3", manifest: str | None = None):
     return pc.Crate(name, version, manifest)
 
 
+def make_crate_tarball(
+    name: str, version: str, files: dict[str, bytes], symlinks: dict[str, str] | None = None
+) -> bytes:
+    buf = io.BytesIO()
+    prefix = f"{name}-{version}/"
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for rel, data in sorted(files.items()):
+            info = tarfile.TarInfo(prefix + rel)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        for rel, target in sorted((symlinks or {}).items()):
+            info = tarfile.TarInfo(prefix + rel)
+            info.type = tarfile.SYMTYPE
+            info.linkname = target
+            tar.addfile(info)
+    return buf.getvalue()
+
+
 class FakeWorkspace:
     """Stands in for `Workspace`: fixed candidates and package digests."""
 
-    def __init__(self, extras=(), members=(), digests=None):
+    def __init__(self, extras=(), members=(), digests=None, archives=None):
         self.extras = list(extras)
         self.members = list(members)
         self.digests = digests or {}
+        self.archives = archives or {}
         self.packaged: list[list] = []
         self.commands: list[list[str]] = []
 
     @property
     def candidates(self):
         return self.extras + self.members
+
+    def built_archive(self, c):
+        return self.archives[c.name]
 
     def package_digests(self, crates, overlay):
         self.packaged.append(list(crates))
@@ -148,10 +172,135 @@ class PlanTests(unittest.TestCase):
 
     def test_a_published_version_with_other_contents_fails(self):
         x = crate("x")
-        workspace = FakeWorkspace(members=[x], digests={"x": "ours"})
-        index = {"x": {"1.2.3": {"vers": "1.2.3", "cksum": "theirs"}}}
-        with self.assertRaisesRegex(pc.Failure, "was not published from this release"):
-            self.plan(workspace, index)
+        with tempfile.TemporaryDirectory() as tmp:
+            local_bytes = make_crate_tarball("x", "1.2.3", {"src/lib.rs": b"pub fn a() {}\n"})
+            remote_bytes = make_crate_tarball("x", "1.2.3", {"src/lib.rs": b"pub fn b() {}\n"})
+            local_path = Path(tmp, x.archive)
+            local_path.write_bytes(local_bytes)
+            remote_sha = hashlib.sha256(remote_bytes).hexdigest()
+            workspace = FakeWorkspace(
+                members=[x],
+                digests={"x": hashlib.sha256(local_bytes).hexdigest()},
+                archives={"x": str(local_path)},
+            )
+            index = {"x": {"1.2.3": {"vers": "1.2.3", "cksum": remote_sha}}}
+            with mock.patch.object(pc, "fetch_bytes", return_value=remote_bytes):
+                with self.assertRaisesRegex(pc.Failure, "was not published from this release"):
+                    self.plan(workspace, index)
+
+    def test_a_published_extra_crate_skips_when_only_vcs_sha_and_lockfile_differ(self):
+        x = crate("x", "0.30.0", manifest="vendor/x/Cargo.toml")
+        vcs_a = json.dumps({"git": {"sha1": "a" * 40}, "path_in_vcs": "vendor/x"}).encode()
+        vcs_b = json.dumps({"git": {"sha1": "b" * 40}, "path_in_vcs": "vendor/x"}).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            local_bytes = make_crate_tarball(
+                "x",
+                "0.30.0",
+                {
+                    "Cargo.toml": b"[package]\nname = \"x\"\n",
+                    "src/lib.rs": b"pub fn same() {}\n",
+                    ".cargo_vcs_info.json": vcs_a,
+                    "Cargo.lock": b"# lock v2\n",
+                },
+            )
+            remote_bytes = make_crate_tarball(
+                "x",
+                "0.30.0",
+                {
+                    "Cargo.toml": b"[package]\nname = \"x\"\n",
+                    "src/lib.rs": b"pub fn same() {}\n",
+                    ".cargo_vcs_info.json": vcs_b,
+                    "Cargo.lock": b"# lock v1\n",
+                },
+            )
+            local_path = Path(tmp, x.archive)
+            local_path.write_bytes(local_bytes)
+            remote_sha = hashlib.sha256(remote_bytes).hexdigest()
+            workspace = FakeWorkspace(
+                extras=[x],
+                digests={"x": hashlib.sha256(local_bytes).hexdigest()},
+                archives={"x": str(local_path)},
+            )
+            index = {"x": {"0.30.0": {"vers": "0.30.0", "cksum": remote_sha}}}
+            with mock.patch.object(pc, "fetch_bytes", return_value=remote_bytes):
+                self.assertEqual(self.plan(workspace, index), [])
+
+    def test_a_published_member_fails_if_lockfile_or_vcs_path_or_symlink_differs(self):
+        x = crate("x", "1.2.3")
+        vcs_a = json.dumps({"git": {"sha1": "a" * 40}, "path_in_vcs": "crates/x"}).encode()
+        vcs_b = json.dumps({"git": {"sha1": "b" * 40}, "path_in_vcs": "crates/x"}).encode()
+        vcs_other = json.dumps({"git": {"sha1": "b" * 40}, "path_in_vcs": "other/x"}).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            local_bytes = make_crate_tarball(
+                "x",
+                "1.2.3",
+                {
+                    "src/lib.rs": b"pub fn same() {}\n",
+                    ".cargo_vcs_info.json": vcs_a,
+                    "Cargo.lock": b"# lock a\n",
+                },
+            )
+            local_path = Path(tmp, x.archive)
+            local_path.write_bytes(local_bytes)
+            workspace = FakeWorkspace(
+                members=[x],
+                digests={"x": hashlib.sha256(local_bytes).hexdigest()},
+                archives={"x": str(local_path)},
+            )
+            cases = [
+                # Workspace member lockfile drift must fail
+                make_crate_tarball(
+                    "x",
+                    "1.2.3",
+                    {
+                        "src/lib.rs": b"pub fn same() {}\n",
+                        ".cargo_vcs_info.json": vcs_b,
+                        "Cargo.lock": b"# lock b\n",
+                    },
+                ),
+                # Different path_in_vcs must fail
+                make_crate_tarball(
+                    "x",
+                    "1.2.3",
+                    {
+                        "src/lib.rs": b"pub fn same() {}\n",
+                        ".cargo_vcs_info.json": vcs_other,
+                        "Cargo.lock": b"# lock a\n",
+                    },
+                ),
+                # Symlink inside archive must fail
+                make_crate_tarball(
+                    "x",
+                    "1.2.3",
+                    {
+                        "src/lib.rs": b"pub fn same() {}\n",
+                        ".cargo_vcs_info.json": vcs_b,
+                        "Cargo.lock": b"# lock a\n",
+                    },
+                    symlinks={"evil": "/etc/passwd"},
+                ),
+            ]
+            for remote_bytes in cases:
+                remote_sha = hashlib.sha256(remote_bytes).hexdigest()
+                index = {"x": {"1.2.3": {"vers": "1.2.3", "cksum": remote_sha}}}
+                with mock.patch.object(pc, "fetch_bytes", return_value=remote_bytes):
+                    with self.assertRaisesRegex(pc.Failure, "was not published from this release"):
+                        self.plan(workspace, index)
+
+            # Downloaded archive whose checksum does not match index cksum must fail
+            remote_bytes = make_crate_tarball(
+                "x",
+                "1.2.3",
+                {
+                    "src/lib.rs": b"pub fn same() {}\n",
+                    ".cargo_vcs_info.json": vcs_b,
+                    "Cargo.lock": b"# lock a\n",
+                },
+            )
+            index = {"x": {"1.2.3": {"vers": "1.2.3", "cksum": "0" * 64}}}
+            with mock.patch.object(pc, "fetch_bytes", return_value=remote_bytes):
+                with self.assertRaisesRegex(pc.Failure, "does not match index checksum"):
+                    self.plan(workspace, index)
 
     def test_a_yanked_version_fails(self):
         x = crate("x")
@@ -209,6 +358,27 @@ class PublishTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(pc.Failure, "not visible"):
                 pc.wait_visible([x], timeout=300)
+
+    def test_run_publish_does_not_misclassify_bare_429_as_rate_limit(self):
+        fake = mock.MagicMock()
+        fake.stdout = iter(["Packaged 429 files, 429.2KiB\n", "error: invalid token\n"])
+        fake.wait.return_value = 101
+        fake.returncode = 101
+        with mock.patch.object(pc.subprocess, "Popen", return_value=fake):
+            with self.assertRaisesRegex(pc.Failure, "exit 101"):
+                pc.run_publish(["cargo", "publish"])
+
+        for line in (
+            "error: the remote server responded with an error (status 429 Too Many Requests)\n",
+            "HTTP 429 from crates.io\n",
+            "error: rate limit exceeded\n",
+        ):
+            fake = mock.MagicMock()
+            fake.stdout = iter([line])
+            fake.wait.return_value = 101
+            fake.returncode = 101
+            with mock.patch.object(pc.subprocess, "Popen", return_value=fake):
+                self.assertFalse(pc.run_publish(["cargo", "publish"]))
 
     def test_an_upload_must_match_its_verified_archive(self):
         x = crate("x")

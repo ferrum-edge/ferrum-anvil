@@ -1157,7 +1157,7 @@ published output immediately afterwards:
 - [ ] CI, Desktop E2E and Lab runs on the release commit concluded `success` on
       all platforms, and advisory ignores in `deny.toml` were re-reviewed.
 - [ ] Preflight, every build job, `bundle-windows`, `check-windows`,
-      `sign-updater`, `website`, `publish`, `release` and `crates-io`
+      `sign-updater`, `website`, `publish`, `release`, `smoke` and `crates-io`
       succeeded (re-run `crates-io` until it does; see [crates.io](#cratesio));
       `release-evidence.json` has an empty `problems` list and every target's
       `release_check.result` is `pass`.

@@ -1273,17 +1273,6 @@ jobs:
             cat notes/notes.md
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # crates.io: Anvil's library crates (ferrum-anvil-*) and the vendored forks
-  # they depend on (vendor/README.md), see docs/release.md "crates.io". It runs
-  # last, after the GitHub release is published, because a crates.io version
-  # can never be replaced (only yanked). Tagged releases of the upstream
-  # repository only. Like every job that holds a release credential it runs in
-  # the protected `release` environment (anvil-v* tag deployment policy); the
-  # token (organization secret CARGO_REGISTRY_TOKEN) is mapped into the publish
-  # step alone. Re-running it after a failure resumes: versions already on
-  # crates.io are skipped. crates.io limits how fast new crate names are
-  # created, so the first release can stop on HTTP 429 partway; re-run the job
-  # once the limit resets.
   # REL-001 on the release just published: installs each published package
   # on a fresh runner. GITHUB_TOKEN publication starts no `on: release`
   # workflow, so release.yml calls it, and crates.io waits for it: a crates.io
@@ -1298,6 +1287,16 @@ jobs:
     with:
       tag: ${{ needs.preflight.outputs.tag }}
 
+  # crates.io: Anvil's library crates (ferrum-anvil-*) and the vendored forks
+  # they depend on (vendor/README.md), see docs/release.md "crates.io". It runs
+  # last, after the GitHub release is published and clean-install smoke
+  # (REL-001) passes, because a crates.io version can never be replaced (only
+  # yanked). Tagged releases of the upstream repository only. Like every job
+  # that holds a release credential it runs in the protected `release`
+  # environment (anvil-v* tag deployment policy); CARGO_REGISTRY_TOKEN is read
+  # inside `environment: release` and mapped into the publish step alone.
+  # Re-running after a failure resumes: versions already on crates.io are
+  # skipped only when their checksum matches this checkout's package.
   crates-io:
     name: Publish crates to crates.io
     if: needs.preflight.outputs.tag != '' && github.repository == 'ferrum-edge/ferrum-anvil'

@@ -40,7 +40,7 @@ publish = false
 # Anvil's own crates, published as ferrum-anvil-* (the anvil-* names are taken
 # on crates.io). The keys keep the old names, so `anvil-x.workspace = true` and
 # `use anvil_x::` are unchanged. `version` is required to publish a path
-# dependency; keep it in step with [workspace.package] version on a major bump.
+# dependency; keep it in step with [workspace.package] version on every release.
 anvil-domain = { package = "ferrum-anvil-domain", version = "1.0.0", path = "crates/anvil-domain" }
 anvil-transport = { package = "ferrum-anvil-transport", version = "1.0.0", path = "crates/anvil-transport" }
 anvil-diagnostics = { package = "ferrum-anvil-diagnostics", version = "1.0.0", path = "crates/anvil-diagnostics" }

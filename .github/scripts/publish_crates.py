@@ -26,10 +26,14 @@ Two modes, meant for two jobs:
 
 Before anything is built or uploaded, every candidate is checked against the
 sparse index (index.crates.io). A version that is already there is skipped
-only if it is not yanked and its checksum equals this checkout's package; any
-other match (another owner's upload of the name, different contents) fails
-the run instead of turning green. A crates.io version can never be replaced,
-only yanked, so the job never "fixes" one.
+only if it is not yanked and its checksum equals this checkout's package (or,
+when `.cargo_vcs_info.json` git commit metadata—or, for an un-locked
+`--manifest` crate, its generated `Cargo.lock`—differs on a later commit, the
+published `.crate` downloaded from static.crates.io matches the index checksum
+and every packaged source file byte-for-byte); any other match (another
+owner's upload of the name, different contents) fails the run instead of
+turning green. A crates.io version can never be replaced, only yanked, so the
+job never "fixes" one.
 
 A real run waits until every candidate version is visible in the index before
 it reports success. With `--rate-limit-minutes N` it also rides out crates.io's
@@ -43,19 +47,23 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
 INDEX = "https://index.crates.io"
+CRATES_CDN = "https://static.crates.io/crates"
 REGISTRY = "crates-io"
 USER_AGENT = "ferrum-edge-release-ci (+https://github.com/ferrum-edge)"
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 # HTTP statuses worth another try: throttling and server-side trouble. A 403
 # is not "absent" (a missing name is a 404 on the sparse index), so it is
 # retried and then reported rather than read as permission to publish.
@@ -63,7 +71,13 @@ TRANSIENT = {403, 408, 429, 500, 502, 503, 504}
 LOOKUP_ATTEMPTS = 5
 VISIBLE_TIMEOUT = 600  # seconds to wait for a published version in the index
 POLL = 15
-RATE_LIMIT_MARKERS = ("429", "too many requests", "rate limit")
+RATE_LIMIT_MARKERS = (
+    "status 429",
+    "http 429",
+    "429 too many requests",
+    "too many requests",
+    "rate limit",
+)
 
 
 class Failure(Exception):
@@ -97,14 +111,19 @@ def index_path(name: str) -> str:
     return f"{lower[0:2]}/{lower[2:4]}/{lower}"
 
 
-def fetch(url: str) -> str | None:
-    """The body at `url`, or None for a 404. Retries transient failures."""
+def fetch_bytes(url: str, max_bytes: int | None = None) -> bytes | None:
+    """The raw body at `url`, or None for a 404. Retries transient failures."""
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     last = ""
     for attempt in range(LOOKUP_ATTEMPTS):
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
-                return response.read().decode("utf-8")
+                if max_bytes is None:
+                    return response.read()
+                data = response.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise Failure(f"GET {url} exceeded {max_bytes} bytes")
+                return data
         except urllib.error.HTTPError as error:
             if error.code == 404:
                 return None
@@ -116,6 +135,12 @@ def fetch(url: str) -> str | None:
         if attempt + 1 < LOOKUP_ATTEMPTS:
             time.sleep(2 ** (attempt + 1))
     raise Failure(f"GET {url} failed {LOOKUP_ATTEMPTS} times (last: {last})")
+
+
+def fetch(url: str) -> str | None:
+    """The UTF-8 body at `url`, or None for a 404. Retries transient failures."""
+    body = fetch_bytes(url)
+    return None if body is None else body.decode("utf-8")
 
 
 def index_entries(name: str) -> dict[str, dict]:
@@ -238,7 +263,9 @@ class Workspace:
         if crates[0].manifest is not None:
             # Extra manifests are outside the workspace lockfile on purpose (a
             # vendored fork carries its upstream lockfile or none), so they
-            # take no `--locked`; a library's lockfile is not packaged anyway.
+            # take no `--locked`; Cargo >= 1.84 still generates a Cargo.lock
+            # inside the packaged `.crate`, which `plan()` accounts for when
+            # verifying an already-published fork across commits.
             assert len(crates) == 1
             return command + ["--manifest-path", crates[0].manifest]
         command.append("--locked")
@@ -254,6 +281,123 @@ class Workspace:
             for crate in group:
                 digests[crate] = sha256(self.built_archive(crate))
         return digests
+
+
+def _extract_crate_files(
+    crate: Crate, archive_bytes: bytes
+) -> tuple[dict[str, bytes] | None, str | None]:
+    """Read regular files from a `.crate` tarball keyed by crate-relative path."""
+    prefix = f"{crate.name}-{crate.version}/"
+    files: dict[str, bytes] = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as tar:
+            for member in tar.getmembers():
+                name = member.name.lstrip("./")
+                if not name.startswith(prefix):
+                    return None, f"unexpected archive entry {member.name!r}"
+                rel = name[len(prefix) :]
+                if not rel or member.isdir():
+                    continue
+                if not member.isfile():
+                    return None, f"non-regular archive entry {rel!r}"
+                parts = rel.split("/")
+                if ".." in parts or "." in parts:
+                    return None, f"unsafe archive path {rel!r}"
+                if rel in files:
+                    return None, f"duplicate archive entry {rel!r}"
+                extracted = tar.extractfile(member)
+                if extracted is None:
+                    return None, f"unreadable archive entry {rel!r}"
+                files[rel] = extracted.read()
+    except (tarfile.TarError, OSError, EOFError) as error:
+        return None, f"invalid archive ({error})"
+    return files, None
+
+
+def _vcs_info_compatible(local_raw: bytes, remote_raw: bytes) -> bool:
+    """Allow `.cargo_vcs_info.json` to differ only in clean git `sha1`."""
+    try:
+        local = json.loads(local_raw.decode("utf-8"))
+        remote = json.loads(remote_raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(local, dict) or not isinstance(remote, dict):
+        return False
+    if local.get("path_in_vcs") != remote.get("path_in_vcs"):
+        return False
+    if set(local) != set(remote):
+        return False
+    for key in local:
+        if key == "git":
+            lg, rg = local[key], remote[key]
+            if not isinstance(lg, dict) or not isinstance(rg, dict):
+                return False
+            if set(lg) != set(rg):
+                return False
+            if lg.get("dirty") or rg.get("dirty"):
+                return False
+            for gkey in lg:
+                if gkey != "sha1" and lg[gkey] != rg[gkey]:
+                    return False
+        elif local[key] != remote[key]:
+            return False
+    return True
+
+
+def published_archive_matches_sources(
+    crate: Crate, local_path: str, expected_cksum: str
+) -> str | None:
+    """Compare a local `.crate` to crates.io's published archive.
+
+    Returns None when the published archive matches `expected_cksum` and every
+    packaged source file matches byte-for-byte (allowing only a clean git
+    `sha1` shift in `.cargo_vcs_info.json`, and for un-locked `--manifest`
+    crates a regenerated `Cargo.lock`). Returns a mismatch description
+    otherwise.
+    """
+    url = f"{CRATES_CDN}/{crate.name}/{crate.archive}"
+    remote_bytes = fetch_bytes(url, max_bytes=MAX_ARCHIVE_BYTES)
+    if remote_bytes is None:
+        return "published archive URL returned 404"
+    actual_remote = hashlib.sha256(remote_bytes).hexdigest()
+    if actual_remote != expected_cksum:
+        return (
+            f"downloaded archive checksum {actual_remote} does not match "
+            f"index checksum {expected_cksum}"
+        )
+    try:
+        with open(local_path, "rb") as handle:
+            local_bytes = handle.read()
+    except OSError as error:
+        return f"could not read local archive ({error})"
+
+    local_files, err = _extract_crate_files(crate, local_bytes)
+    if err or local_files is None:
+        return f"local archive {err}"
+    remote_files, err = _extract_crate_files(crate, remote_bytes)
+    if err or remote_files is None:
+        return f"published archive {err}"
+
+    vcs = ".cargo_vcs_info.json"
+    if (vcs in local_files) != (vcs in remote_files):
+        return f"{vcs} present in only one archive"
+    if vcs in local_files:
+        if not _vcs_info_compatible(local_files.pop(vcs), remote_files.pop(vcs)):
+            return f"{vcs} metadata mismatch"
+
+    if crate.manifest is not None:
+        local_files.pop("Cargo.lock", None)
+        remote_files.pop("Cargo.lock", None)
+
+    if set(local_files) != set(remote_files):
+        only_local = sorted(set(local_files) - set(remote_files))[:5]
+        only_remote = sorted(set(remote_files) - set(local_files))[:5]
+        return f"file lists differ (local-only={only_local}, published-only={only_remote})"
+
+    changed = [p for p in sorted(local_files) if local_files[p] != remote_files[p]]
+    if changed:
+        return f"source files differ: {', '.join(changed[:5])}"
+    return None
 
 
 def plan(workspace: Workspace) -> list[Crate]:
@@ -278,14 +422,26 @@ def plan(workspace: Workspace) -> list[Crate]:
         # these package from the registry without an overlay.
         digests = workspace.package_digests(list(already), [])
         for crate, entry in already.items():
-            if digests[crate] != entry.get("cksum"):
-                raise Failure(
-                    f"crates.io holds {crate.label} with checksum {entry.get('cksum')}, "
-                    f"but this checkout packages it as {digests[crate]}. It was not "
-                    "published from this release (another owner, or different "
-                    "contents); stop and investigate instead of skipping it"
+            expected = entry.get("cksum")
+            if digests[crate] == expected:
+                print(
+                    f"skip {crate.label}: already on crates.io with this checkout's checksum"
                 )
-            print(f"skip {crate.label}: already on crates.io with this checkout's checksum")
+                continue
+            mismatch = published_archive_matches_sources(
+                crate, workspace.built_archive(crate), expected or ""
+            )
+            if mismatch is None:
+                print(
+                    f"skip {crate.label}: already on crates.io with matching source contents"
+                )
+                continue
+            raise Failure(
+                f"crates.io holds {crate.label} with checksum {expected}, "
+                f"but this checkout packages it as {digests[crate]} ({mismatch}). "
+                "It was not published from this release (another owner, or different "
+                "contents); stop and investigate instead of skipping it"
+            )
     return pending
 
 
