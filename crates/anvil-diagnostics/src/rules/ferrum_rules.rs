@@ -1661,8 +1661,10 @@ mod tests {
     /// The records this change split or reworded say no more than their
     /// sources show: the gRPC deadline that expires while an authenticate or
     /// authorize plugin runs is the deadline handler's, in either phase, and
-    /// the HMAC malformed-header record keeps only the fixtures that send a
-    /// malformed header (`AUTH-021` is the routing refusal alone).
+    /// the HMAC malformed-header record drops `AUTH-021` (the routing
+    /// refusal alone) from the failure-matrix seed associations it kept; the
+    /// rest stay consistent with `fixture_index` (they are seeds, not cases
+    /// that send a malformed header).
     #[test]
     fn the_split_and_reworded_records_claim_only_their_sources() {
         let cat = crate::ferrum::catalog_for("ferrum-edge-1.0.1").expect("embedded catalog");
