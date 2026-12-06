@@ -20,7 +20,7 @@
 
 use crate::commands::{R, e};
 use crate::draft_authority::{
-    Binding, Facts, ProxyBinding, TlsBinding, alone, carries_vault_authority, changes, has_no_url, names_a_secret, no_difference_shown,
+    Binding, Changes, Facts, ProxyBinding, TlsBinding, alone, carries_vault_authority, changes, has_no_url, names_a_secret,
 };
 use crate::presence::{Presence, Prompt, confirm, fenced, shown};
 use crate::state::DesktopState;
@@ -437,9 +437,9 @@ fn build_request_save_plan(ws_name: &str, req_name: &str, affected: Vec<Affected
     let first = affected.first()?;
     let (lead, mut lines) = match &first.before {
         Some((before_b, before_f)) => {
-            let lines = changes(&first.after.0, &first.after.1, before_b, before_f);
+            let Changes { lines, differs } = changes(&first.after.0, &first.after.1, before_b, before_f);
             // No difference to show: the lead does not claim one.
-            let how = if no_difference_shown(&lines) { ", and Anvil cannot confirm that it uses them as before" } else { " differently" };
+            let how = if differs { " differently" } else { ", and Anvil cannot confirm that it uses them as before" };
             (
                 format!(
                     "Saving changes to the request “{}” would use credentials or secret values from the workspace “{}”{how}:",
@@ -475,12 +475,11 @@ fn build_request_save_plan(ws_name: &str, req_name: &str, affected: Vec<Affected
 
 fn build_scope_plan(title: &'static str, subject: String, affected: Vec<Affected>) -> Option<ConfirmPlan> {
     let first = affected.first()?;
-    let mut lines = match &first.before {
+    let Changes { mut lines, differs } = match &first.before {
         Some((before_b, before_f)) => changes(&first.after.0, &first.after.1, before_b, before_f),
-        None => alone(&first.after.0, &first.after.1),
+        None => Changes { lines: alone(&first.after.0, &first.after.1), differs: true },
     };
-    // Judged before the request and environment lines are added.
-    let how = if no_difference_shown(&lines) { ", and Anvil cannot confirm that they use them as before" } else { " differently" };
+    let how = if differs { " differently" } else { ", and Anvil cannot confirm that they use them as before" };
     let mut seen_requests = HashSet::new();
     let mut named_requests = Vec::new();
     for item in &affected {

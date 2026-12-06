@@ -73,9 +73,11 @@ pub fn preflight_host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&st
 /// [`preflight_host_header`] as the send path settles it: an API key that
 /// writes a known Host replaces every configured Host header, so a
 /// configured header name or Host value not known before sending leaves it
-/// known, and a header name not known before sending whose fixed text rules
-/// Host out (`X-Trace-{{$uuid}}`) changes nothing. For wording;
-/// [`preflight_authority`] stays conservative.
+/// known; the first Host header names the authority (the transport takes
+/// it), so one not known before sending after a fixed Host changes nothing;
+/// and a header name (an API key's included) not known before sending whose
+/// fixed text rules Host out (`X-Trace-{{$uuid}}`) changes nothing. For
+/// wording; [`preflight_authority`] stays conservative.
 pub fn preflight_host_header_as_sent(
     ctx: &crate::ExecutionContext,
     resolve: impl Fn(&str, &str) -> Option<String>,
@@ -94,10 +96,15 @@ fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Op
         resolve: &impl Fn(&str, &str) -> Option<String>,
         headers: &mut Vec<(String, String)>,
         wrote: &mut bool,
+        as_sent: bool,
     ) -> Option<()> {
         match auth {
             AuthConfig::ApiKey { name, value, location: KeyLocation::Header } => {
-                let name = resolve(name, "auth.name")?;
+                let Some(name) = resolve(name, "auth.name") else {
+                    // As sent, a key header whose fixed text rules Host out
+                    // replaces only the header it names.
+                    return (as_sent && !may_name_host(name.trim())).then_some(());
+                };
                 if name.eq_ignore_ascii_case("host") {
                     let (raw, _) = crate::context::resolve_sensitive(value, ctx.secrets.as_ref()).ok()?;
                     let value = resolve(&raw, "auth.value")?;
@@ -114,7 +121,7 @@ fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Op
             }
             AuthConfig::Multi { profiles } => {
                 for profile in profiles {
-                    auth_host(profile, ctx, resolve, headers, wrote)?;
+                    auth_host(profile, ctx, resolve, headers, wrote, as_sent)?;
                 }
             }
             _ => {}
@@ -125,30 +132,30 @@ fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Op
     let mut headers = Vec::new();
     let metadata = ctx.spec.grpc.as_ref().filter(|_| ctx.spec.protocol == anvil_domain::request::Protocol::Grpc);
     let inputs = ctx.spec.headers.iter().chain(metadata.into_iter().flat_map(|g| &g.metadata));
-    // A configured header whose name or Host value is not known; as sent,
-    // an API key's Host can still replace it.
+    // A configured header whose name or Host value is not known before the
+    // first fixed Host; as sent, an API key's Host can still replace it.
     let mut unknown = false;
     for header in inputs.filter(|header| header.enabled) {
         let Some(name) = resolve(header.name.trim(), "headers.name") else {
             if !as_sent {
                 return None;
             }
-            // A name whose fixed text rules Host out (`X-Trace-{{$uuid}}`)
-            // leaves the Host as it is.
-            unknown |= may_name_host(header.name.trim());
+            // A name whose fixed text rules Host out (`X-Trace-{{$uuid}}`),
+            // or any after a fixed Host, leaves the Host as it is.
+            unknown |= headers.is_empty() && may_name_host(header.name.trim());
             continue;
         };
         if name.eq_ignore_ascii_case("host") {
             match resolve(&header.value, "headers.value") {
                 Some(value) => headers.push((name, value)),
-                None if as_sent => unknown = true,
+                None if as_sent => unknown |= headers.is_empty(),
                 None => return None,
             }
         }
     }
     let (_, auth) = ctx.effective_auth();
     let mut wrote = false;
-    auth_host(&auth, ctx, &resolve, &mut headers, &mut wrote)?;
+    auth_host(&auth, ctx, &resolve, &mut headers, &mut wrote, as_sent)?;
     if unknown && !wrote {
         return None;
     }
@@ -177,14 +184,32 @@ fn may_name_host(raw: &str) -> bool {
         pieces.push(Some(rest[..next].to_ascii_lowercase()));
         rest = &rest[next..];
     }
-    fn fits(pieces: &[Option<String>], text: &str) -> bool {
-        match pieces.split_first() {
-            None => text.is_empty(),
-            Some((Some(fixed), more)) => text.strip_prefix(fixed.as_str()).is_some_and(|t| fits(more, t)),
-            Some((None, more)) => (0..=text.len()).any(|at| fits(more, &text[at..])),
+    // The offsets into `host` the pieces so far can end at: one pass over
+    // the pieces, at most five states each.
+    const TARGET: &str = "host";
+    let mut ends = [true, false, false, false, false];
+    for piece in &pieces {
+        let mut next = [false; 5];
+        match piece {
+            None => {
+                if let Some(first) = ends.iter().position(|reached| *reached) {
+                    next[first..].fill(true);
+                }
+            }
+            Some(fixed) => {
+                for at in (0..ends.len()).filter(|at| ends[*at]) {
+                    if TARGET[at..].starts_with(fixed.as_str()) {
+                        next[at + fixed.len()] = true;
+                    }
+                }
+            }
+        }
+        ends = next;
+        if !ends.contains(&true) {
+            return false;
         }
     }
-    fits(&pieces, "host")
+    ends[TARGET.len()]
 }
 
 #[derive(Debug, Clone)]
@@ -758,6 +783,14 @@ mod tests {
         for raw in ["X-Trace-{{$uuid}}", "{{x}}-id", "Hostname{{x}}", "{{x}}hosts", "X-{{a}}", "{{a}}x{{b}}"] {
             assert!(!super::may_name_host(raw), "{raw}");
         }
+        // A long name takes one pass with a bounded state, whatever its
+        // pieces: no recursion, no revisited suffix.
+        let started = std::time::Instant::now();
+        assert!(!super::may_name_host(&"{{a}}h".repeat(200_000)));
+        assert!(!super::may_name_host(&format!("{}x", "{{a}}o".repeat(200_000))));
+        assert!(super::may_name_host(&format!("{}st", "{{a}}".repeat(200_000))));
+        assert!(!super::may_name_host(&format!("{}{{{{a}}}}t", "h{{a}}".repeat(200_000))));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
     }
 
     use super::*;

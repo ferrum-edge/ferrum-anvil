@@ -752,18 +752,34 @@ fn others(s: &EffectiveSettings) -> EffectiveSettings {
     EffectiveSettings { dns_overrides: Vec::new(), proxy_profile_id: None, tls_profile_id: None, ..s.clone() }
 }
 
+/// The lines [`changes`] gives, and whether any of them establishes a
+/// difference: when none does, each says only that something cannot be
+/// worked out before sending (a destination, MASQUE proxy, authority or
+/// OAuth endpoint not known, or [`NOTHING_SHOWN`]), so the comparison asks
+/// because it cannot confirm there is none, and a lead must not claim one.
+pub(crate) struct Changes {
+    pub(crate) lines: Vec<String>,
+    pub(crate) differs: bool,
+}
+
 /// What `draft` does differently from `saved` with what it carries, one
 /// line for each part, the draft's first.
-pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_facts: &Facts) -> Vec<String> {
+pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_facts: &Facts) -> Changes {
     let mut out = Vec::new();
+    let mut differs = false;
     if draft.origin.is_none() || draft.origin != saved.origin {
+        // Known on both sides (an origin, or no URL at all) and unequal.
+        let known = |b: &Binding, f: &Facts| b.origin.clone().map(Some).or_else(|| (f.destination == NO_URL).then_some(None));
+        differs |= matches!((known(draft, facts), known(saved, saved_facts)), (Some(d), Some(k)) if d != k);
         out.push(format!("Destination: {} (saved: {})", facts.destination, saved_facts.destination));
     }
     // A draft with no URL goes nowhere: it has no authority to compare.
     if let Some(line) = authority_change(draft, saved, saved_facts.destination != NO_URL).filter(|_| facts.destination != NO_URL) {
+        differs |= line != UNKNOWN_AUTHORITY && line != SAVED_UNKNOWN_AUTHORITY;
         out.push(line);
     }
     if draft.masque.is_none() || draft.masque != saved.masque {
+        differs |= draft.masque.is_some() && saved.masque.is_some();
         let (now, was) = (&facts.masque, &saved_facts.masque);
         out.push(if draft.masque.is_some() && masque_origin(draft) == masque_origin(saved) {
             format!("MASQUE proxy: {now}, with another routing template")
@@ -771,6 +787,9 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
             format!("MASQUE proxy: {now} (saved: {was})")
         });
     }
+    // Every line from here on but the OAuth one that cannot resolve names
+    // a difference.
+    let certain = out.len();
     if facts.dns != saved_facts.dns {
         out.push(format!("DNS overrides: {} (saved: {})", said(&facts.dns), said(&saved_facts.dns)));
     } else if draft.settings.dns_overrides != saved.settings.dns_overrides {
@@ -814,13 +833,14 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
     if others(&draft.settings) != others(&saved.settings) {
         out.push("Other connection settings (redirects, timeouts, retries and the like) differ".into());
     }
+    differs |= out[certain..].iter().any(|line| line != UNKNOWN_OAUTH);
     if out.is_empty() {
         // The comparison is conservative (a value set per send, or a header
         // the protocol does not send, is taken as possibly different), so
         // no difference may be shown: say only what is known.
         out.push(NOTHING_SHOWN.into());
     }
-    out
+    Changes { lines: out, differs }
 }
 
 /// The line when no difference can be shown, though the confirmation
@@ -882,20 +902,14 @@ pub(crate) fn alone(draft: &Binding, facts: &Facts) -> Vec<String> {
     out
 }
 
-/// Whether `lines` ([`changes`]) show no difference: each says only that
-/// something cannot be worked out before sending ([`NOTHING_SHOWN`], an
-/// authority or OAuth endpoint not known), so the comparison asks because it
-/// cannot confirm there is none.
-pub(crate) fn no_difference_shown(lines: &[String]) -> bool {
-    !lines.is_empty()
-        && lines.iter().all(|l| [NOTHING_SHOWN, UNKNOWN_AUTHORITY, SAVED_UNKNOWN_AUTHORITY, UNKNOWN_OAUTH].contains(&l.as_str()))
-}
-
 /// The question for a draft: its destination first, then the workspace
-/// whose credentials it would use and each part of it in `lines`. When no
-/// difference can be shown, the lead does not claim one.
-fn prompt(workspace: &str, destination: &str, saved: bool, lines: &[String], secret_vars: &[String]) -> Prompt {
-    let lead = if saved && no_difference_shown(lines) {
+/// whose credentials it would use and each part of it in `lines`.
+/// `compared` is whether the lines establish a difference from the saved
+/// request ([`Changes::differs`]), `None` with no saved request: when none
+/// does, the lead does not claim one.
+fn prompt(workspace: &str, destination: &str, compared: Option<bool>, lines: &[String], secret_vars: &[String]) -> Prompt {
+    let saved = compared.is_some();
+    let lead = if compared == Some(false) {
         format!(
             "Unsaved changes to this request would use credentials or secret values from the workspace “{workspace}”, and Anvil cannot confirm before sending that they use them as the saved request does:"
         )
@@ -949,24 +963,25 @@ pub(crate) async fn authorize(
     // Built on a blocking thread, as the draft's context was.
     let asked = anvil_app::off_runtime(move || {
         let saved = request_id.and_then(|rid| owner.build_context(Some(rid), &ws, None, &opts).ok());
-        let lines = match &saved {
+        let (lines, compared) = match &saved {
             Some(ctx) => {
                 let theirs = Binding::of(ctx);
                 if binding.matches(&theirs) {
                     return Ok(None);
                 }
-                changes(&binding, &facts, &theirs, &Facts::of(ctx))
+                let Changes { lines, differs } = changes(&binding, &facts, &theirs, &Facts::of(ctx));
+                (lines, Some(differs))
             }
-            None => alone(&binding, &facts),
+            None => (alone(&binding, &facts), None),
         };
-        Ok(Some((shown(&owner.workspace(&ws)?.name), facts.destination, saved.is_some(), lines, facts.secret_vars)))
+        Ok(Some((shown(&owner.workspace(&ws)?.name), facts.destination, compared, lines, facts.secret_vars)))
     })
     .await
     .map_err(e)?;
-    let Some((workspace, destination, saved, lines, secret_vars)) = asked else {
+    let Some((workspace, destination, compared, lines, secret_vars)) = asked else {
         return Ok(());
     };
-    confirm(st, presence, prompt(&workspace, &destination, saved, &lines, &secret_vars)).await?;
+    confirm(st, presence, prompt(&workspace, &destination, compared, &lines, &secret_vars)).await?;
     Ok(())
 }
 
@@ -1180,10 +1195,15 @@ mod tests {
             let asked = no.asked.lock()[0].clone();
             assert!(asked.starts_with(&format!("Destination: {UNKNOWN}")), "{url}: {asked}");
         }
-        // A saved request built that way is no baseline either.
+        // A saved request built that way is no baseline either; with no
+        // difference established, the lead claims none.
         let (dynamic, spec) = f.saved("https://{{host}}/v1", bearer(&f.secret));
         let no = Answer::no();
         assert_eq!(f.authorized(&no, Some(dynamic), spec).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains(&format!("\n• Destination: {UNKNOWN}")), "{asked}");
+        assert!(asked.contains("and Anvil cannot confirm before sending that they use them as the saved request does:"), "{asked}");
+        assert!(!asked.contains("differently"), "{asked}");
         // A per-send value in the path or query leaves the origin known.
         let unasked = Answer::no();
         let draft = RequestSpec { url: "https://shop.example/v1/{{$uuid}}?n={{$randomInt}}&t={{$timestamp}}".into(), ..saved };
@@ -1270,10 +1290,12 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_saved_authority_is_not_compared_with() {
         let f = fixture();
+        // The per-send header comes first: it may be the Host that names
+        // the authority.
         let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
         saved.auth = bearer(&f.secret);
-        saved.headers.push(KeyValue::new("Host", "api.shop.example"));
         saved.headers.push(KeyValue::new(MAYBE_HOST, "1"));
+        saved.headers.push(KeyValue::new("Host", "api.shop.example"));
         let rid = f.app.create_request(&f.ws, None, "traced", saved.clone()).unwrap().meta.id;
         // Only the per-send header goes: the Host stays as it was.
         let mut draft = saved.clone();
@@ -1294,16 +1316,63 @@ mod tests {
         let asked = no.asked.lock()[0].clone();
         assert!(asked.contains(&format!("\n• {SAVED_UNKNOWN_AUTHORITY}")), "{asked}");
         assert!(!asked.contains("Host header"), "{asked}");
-        // The other direction: the draft adds the per-send header.
+        // The other direction: the draft adds the per-send header before
+        // a fixed Host.
         let (rid, plain) = f.saved("https://shop.example/v1", bearer(&f.secret));
+        let mut draft = plain.clone();
+        draft.headers.push(KeyValue::new(MAYBE_HOST, "1"));
+        draft.headers.push(KeyValue::new("Host", "api.shop.example"));
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains(&format!("\n• {UNKNOWN_AUTHORITY}")), "{asked}");
+        assert!(!asked.contains("Host header") && !asked.contains("api.shop.example"), "{asked}");
+        // After a fixed Host, the per-send header cannot change the
+        // authority (the first Host names it): the Host addition is named,
+        // without its value, on either side, and still asked about.
         let mut draft = plain.clone();
         draft.headers.push(KeyValue::new("Host", "api.shop.example"));
         draft.headers.push(KeyValue::new(MAYBE_HOST, "1"));
         let no = Answer::no();
         assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
         let asked = no.asked.lock()[0].clone();
-        assert!(asked.contains(&format!("\n• {UNKNOWN_AUTHORITY}")), "{asked}");
-        assert!(!asked.contains("Host header") && !asked.contains("api.shop.example"), "{asked}");
+        assert!(asked.contains("\n• Host header: set by these changes"), "{asked}");
+        assert!(!asked.contains(UNKNOWN) && !asked.contains("api.shop.example"), "{asked}");
+        let mut known = plain.clone();
+        known.headers.push(KeyValue::new("Host", "api.shop.example"));
+        known.headers.push(KeyValue::new(MAYBE_HOST, "1"));
+        let rid = f.app.create_request(&f.ws, None, "traced after host", known.clone()).unwrap().meta.id;
+        let mut draft = known.clone();
+        draft.headers.retain(|h| h.name != "Host");
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains(&format!("\n• {UNKNOWN_AUTHORITY}")), "the draft's per-send header now comes first: {asked}");
+        let mut draft = known.clone();
+        draft.headers.retain(|h| h.name == "Host");
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(!asked.contains(UNKNOWN) && !asked.contains("api.shop.example"), "{asked}");
+    }
+
+    /// An API key header whose name changes per send but whose fixed text
+    /// rules Host out replaces only the header it names: a fixed Host the
+    /// draft adds is named, without its value, not an unknown authority.
+    #[tokio::test]
+    async fn a_per_send_api_key_name_that_cannot_be_host_leaves_the_host_known() {
+        let f = fixture();
+        let value = SensitiveValue::Secret { secret: f.secret.clone() };
+        let keyed = AuthConfig::ApiKey { name: "X-Trace-{{$uuid}}".into(), value, location: Default::default() };
+        let (rid, plain) = f.saved("https://shop.example/v1", keyed);
+        let mut draft = plain.clone();
+        draft.headers.push(KeyValue::new("Host", "api.shop.example"));
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Host header: set by these changes"), "{asked}");
+        assert!(!asked.contains(UNKNOWN) && !asked.contains("api.shop.example"), "{asked}");
+        assert!(asked.contains("differently from the saved request:"), "{asked}");
     }
 
     /// A Host line appears only when the Host headers are known to differ:
@@ -1869,7 +1938,7 @@ mod tests {
         let (fa, fb) = (Facts::of(&a), Facts::of(&b));
         assert_ne!(fa.tls, fb.tls, "the dialog must not show two profiles as the same");
         assert!(fa.tls.as_deref().unwrap().starts_with("“Corporate” #"), "{:?}", fa.tls);
-        let lines = changes(&Binding::of(&a), &fa, &Binding::of(&b), &fb);
+        let lines = changes(&Binding::of(&a), &fa, &Binding::of(&b), &fb).lines;
         let (shown_a, shown_b) = (fa.tls.as_deref().unwrap(), fb.tls.as_deref().unwrap());
         assert!(lines.iter().any(|l| l.contains(shown_a) && l.contains(shown_b)), "{lines:?}");
     }
@@ -1887,7 +1956,7 @@ mod tests {
         let (cs, cd) = (ExecutionContext::standalone(saved), ExecutionContext::standalone(draft));
         let (fs, fd) = (Facts::of(&cs), Facts::of(&cd));
         assert_eq!(fs.dns, fd.dns, "only the hidden fourth differs");
-        let lines = changes(&Binding::of(&cd), &fd, &Binding::of(&cs), &fs);
+        let lines = changes(&Binding::of(&cd), &fd, &Binding::of(&cs), &fs).lines;
         assert!(lines.iter().any(|l| l.contains("1 override differs past the shown text")), "{lines:?}");
     }
 
@@ -1904,7 +1973,7 @@ mod tests {
         let (cs, cd) = (ExecutionContext::standalone(saved), ExecutionContext::standalone(draft));
         let (fs, fd) = (Facts::of(&cs), Facts::of(&cd));
         assert_eq!(fs.dns, fd.dns, "the changed address is past the shown text");
-        let lines = changes(&Binding::of(&cd), &fd, &Binding::of(&cs), &fs);
+        let lines = changes(&Binding::of(&cd), &fd, &Binding::of(&cs), &fs).lines;
         assert!(lines.iter().any(|l| l.contains("1 override differs past the shown text")), "{lines:?}");
     }
 }

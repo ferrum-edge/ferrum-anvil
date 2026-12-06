@@ -686,11 +686,13 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   request authority, not as a Host header, and a saved request whose
   authority is not known is described only as that, unless it has no URL at
   all, which the destination line already says; a configured header whose
-  name changes per send counts as one that may be Host only when its fixed
-  text allows it, so `X-Trace-{{$uuid}}` leaves a fixed Host known; when the
+  name changes per send (an API key's included) counts as one that may be
+  Host only when its fixed text allows it, so `X-Trace-{{$uuid}}` leaves a
+  fixed Host known, and only before the first fixed Host, which names the
+  authority (the transport takes it); when the
   comparison asks although no difference can be shown, or it can only say
-  what cannot be worked out before sending (a request authority or OAuth
-  endpoint), the dialog's opening sentence says it cannot confirm the
+  what cannot be worked out before sending (a destination, MASQUE proxy,
+  request authority or OAuth endpoint), the dialog's opening sentence says it cannot confirm the
   credentials are used as before, and claims no difference; so do the
   request and scope save dialogs), then the secret variables in scope, by name (the first
   five, with a count of the rest), since one in scope is enough to ask even
