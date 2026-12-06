@@ -39,7 +39,7 @@ use anvil_domain::auth::{AuthConfig, KeyLocation};
 use anvil_domain::proxy_protocol::DatagramAuthSpec;
 use anvil_domain::request::{Protocol, RequestSpec};
 use anvil_domain::secret::SensitiveValue;
-use anvil_domain::settings::EffectiveSettings;
+use anvil_domain::settings::{EffectiveSettings, HttpVersionPolicy};
 use anvil_domain::tls::{
     ClientIdentity, HboneOptions, HostBinding, ProxyKind, ProxyProfile, ServerSpiffeIdentity, TlsMinVersion, TlsProfile,
 };
@@ -465,6 +465,10 @@ struct AuthoritySource {
     /// transport sends any is not known here): `None` where one is not
     /// known before sending. Never printed.
     later_hosts: Vec<Option<RedactedSecret>>,
+    /// Whether the transport is known to send no Host field at all (an HTTP
+    /// request forced to HTTP/2 or HTTP/3, which sends the authority alone),
+    /// so no later one can go on the wire.
+    later_hosts_dropped: bool,
 }
 
 impl PartialEq for AuthoritySource {
@@ -595,7 +599,15 @@ impl Binding {
         Binding {
             origin,
             authority,
-            source: AuthoritySource { host, later_hosts },
+            source: AuthoritySource {
+                host,
+                later_hosts,
+                later_hosts_dropped: spec.protocol == Protocol::Http
+                    && matches!(
+                        settings.http_version,
+                        HttpVersionPolicy::Http2Only | HttpVersionPolicy::H2c | HttpVersionPolicy::Http3Only
+                    ),
+            },
             masque,
             transport: [spec.grpc.as_ref().map(|g| g.plaintext), spec.tcp.as_ref().map(|t| t.tls), spec.udp.as_ref().map(|u| u.dtls)],
             auth,
@@ -998,6 +1010,10 @@ fn authority_change(draft: &Binding, saved: &Binding, saved_has_url: bool) -> Ve
 /// or may not be one: so the line speaks of the configured fields, says
 /// only that one may differ, and never establishes a difference.
 fn later_host_change(draft: &Binding, saved: &Binding) -> Option<String> {
+    // Neither side can send one: nothing to say.
+    if draft.source.later_hosts_dropped && saved.source.later_hosts_dropped {
+        return None;
+    }
     let (d, k) = (&draft.source.later_hosts, &saved.source.later_hosts);
     (d != k || d.iter().chain(k).any(Option::is_none)).then(|| UNKNOWN_LATER_HOST.into())
 }
@@ -1516,7 +1532,6 @@ mod tests {
                     d.headers.pop();
                 }),
             ),
-            ("forced HTTP/2", forced.clone(), edit(&forced, &|d| d.headers[2] = KeyValue::new("Host", "second-b.example"))),
             // Not known before sending on either side: the two compare as
             // unknown, never as the same.
             (
@@ -1540,6 +1555,28 @@ mod tests {
         let no = Answer::no();
         let _ = f.authorized(&no, Some(rid), saved.clone()).await;
         assert!(no.asked.lock().iter().all(|a| !a.contains("after the first")), "{:?}", no.asked.lock());
+        // Both forced to HTTP/2, which sends the authority alone: nothing is
+        // said of later fields, whether one changed or a URL-only edit
+        // leaves the same per-send one; the sheet still asks.
+        let mut forced_varying = forced.clone();
+        forced_varying.headers[2] = KeyValue::new("Host", "{{$randomFrom c.example|d.example}}");
+        for (what, saved, draft) in [
+            ("both forced, second changed", forced.clone(), edit(&forced, &|d| d.headers[2] = KeyValue::new("Host", "second-b.example"))),
+            ("both forced, URL only", forced_varying.clone(), edit(&forced_varying, &|d| d.url = "https://other.example/v1".into())),
+        ] {
+            let rid = f.app.create_request(&f.ws, None, what, saved).unwrap().meta.id;
+            let no = Answer::no();
+            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()), "{what}");
+            let asked = no.asked.lock()[0].clone();
+            assert!(!asked.contains("after the first"), "{what}: {asked}");
+        }
+        // Only the draft forced: the saved request can send its later field.
+        let rid = f.app.create_request(&f.ws, None, "draft forced", saved.clone()).unwrap().meta.id;
+        let no = Answer::no();
+        let draft = edit(&forced, &|d| d.headers[2] = KeyValue::new("Host", "second-b.example"));
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{asked}");
     }
 
     /// A saved request whose authority is not known before sending (a header
