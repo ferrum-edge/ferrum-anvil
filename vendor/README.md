@@ -180,8 +180,10 @@ which is not an HTTP/3 error code (hyperium/h3#361, open). Anvil reports the
 code it sends, so the patch applies it immediately instead.
 
 The workspace depends on it as `ferrum-anvil-h3-quinn`, and it depends on
-`ferrum-anvil-h3` (its optional `datagram` feature still names upstream
-`h3-datagram`, which needs upstream `h3`; Anvil never enables it). The license
+`ferrum-anvil-h3`. Its published manifest drops upstream's optional
+`datagram` feature: `h3-datagram` needs upstream `h3`, whose types differ from
+the fork's, so the feature could not build (`src/datagram.rs` stays compiled
+out; the manifest declares the `cfg` so it raises no warning). The license
 is upstream's MIT license (`h3-quinn-0.0.10-stop-sending/LICENSE`).
 
 **Retire it** when an `h3-quinn` release applies `stop_sending` while a read is

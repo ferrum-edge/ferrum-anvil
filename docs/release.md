@@ -23,9 +23,12 @@ to [crates.io](#cratesio).
    Security and Breaking (matched on the first word, in any case, so
    `### Breaking changes` is Breaking). Preflight refuses a version without
    such a section, with another `###` heading, or with an empty Breaking
-   section. The `version = "X.0.0"` of the `ferrum-anvil-*` entries in the
-   root `[workspace.dependencies]` is a caret requirement: change it only on
-   a major bump (cargo refuses a path dependency whose version does not match).
+   section. Set the `version` of the `ferrum-anvil-*` entries in the root
+   `[workspace.dependencies]` to the new version too. It is a caret
+   requirement, so a crates.io user's lockfile could otherwise keep an older
+   sibling that lacks an API this release uses; all `ferrum-anvil-*` crates
+   are released together (cargo refuses a path dependency whose version does
+   not match).
 3. Tag and push: `git tag anvil-v0.1.0 && git push origin anvil-v0.1.0`.
    Or run the workflow manually **from the tag** (Run workflow → *Use workflow
    from* → Tags → `anvil-v0.1.0`). Set `dry_run` to `false` and optionally pass
@@ -943,11 +946,12 @@ architecture and package. Nothing is built: each job takes the exact release
 asset, checks it against the release's `SHA256SUMS`, installs it natively,
 launches the installed app, imports the example workspace and makes a
 loopback call. It runs on demand (`gh workflow run release-smoke.yml -f
-tag=anvil-vX.Y.Z`; no tag means the latest published release — required after
-automated `release.yml` publication because `GITHUB_TOKEN` does not trigger
-`on: release` workflows), when an `anvil-v*` release is published manually in
-the UI (`release: published`), and on PRs that change the workflow or
-`scripts/release-smoke/`.
+tag=anvil-vX.Y.Z`; no tag means the latest published release), from
+`release.yml` itself (its `smoke` job calls it on the release it just
+published, since `GITHUB_TOKEN` publication triggers no `on: release`
+workflow, and `crates-io` waits for it), when an `anvil-v*` release is
+published manually in the UI (`release: published`), and on PRs that change
+the workflow or `scripts/release-smoke/`.
 
 | Target | Runner | Package and install |
 | --- | --- | --- |
@@ -1087,26 +1091,39 @@ outside its directory); `tests/embedded_data.rs` fails, printing the `cp`
 commands, when a copy is stale or a Ferrum catalog has none.
 
 **The job** runs only for a tagged release of `ferrum-edge/ferrum-anvil`,
-after the `release` job published the GitHub release (a crates.io version can
-never be replaced, only yanked, so it goes last). It runs in the protected
-`release` environment and maps the organization secret `CARGO_REGISTRY_TOKEN`
-into its publish step only. Use a crates.io API token with the
-`publish-new` and `publish-update` scopes, limited to the `ferrum-anvil-*`
-crates, owned by an account (or team) that will own them. The job checks
-that the tag is `anvil-v<workspace version>` and every workspace crate has
-that version (`--expect-version`), then runs
-`.github/scripts/publish_crates.py`, which skips every version already on
-crates.io.
+after the `release` job published the GitHub release and the `smoke` job ran
+the [clean-install smoke](#clean-install-smoke-rel-001) on it (a crates.io
+version can never be replaced, only yanked, so it goes last). It runs in the
+protected `release` environment, which admits only `anvil-v*` tags, and maps
+`CARGO_REGISTRY_TOKEN` into its publish step only. Prefer that secret as a
+secret of the `release` environment (`gh secret set CARGO_REGISTRY_TOKEN
+--repo ferrum-edge/ferrum-anvil --env release`) over an organization secret:
+an organization or repository secret is readable by a workflow on any pushed
+branch. Use a crates.io API token of an account with a verified email,
+limited to the `ferrum-anvil-*` crates: `publish-new` and `publish-update`
+for the first release, which creates the crates, then `publish-update` alone;
+after it, add the organization's crates.io team as an owner of each crate.
+The job checks that the tag is `anvil-v<workspace version>` and every
+workspace crate has that version (`--expect-version`), then runs
+`.github/scripts/publish_crates.py`. It uploads with `cargo publish
+--no-verify`: preflight already built every package without the token, and
+no dependency build script runs while the token is in the environment. A
+version crates.io already holds is skipped only when its checksum is this
+checkout's package; a yanked version, or one with other contents (another
+owner's upload of a name), fails the job instead. It finishes once every
+version is in the index.
 
 **Failures and re-runs.** A failure leaves what was already published in
 place; the job's error says to fix the cause and re-run it. Re-run only the
 failed job (`gh run rerun <run-id> --failed`): it resumes with the first
 version not on crates.io. crates.io rate-limits the creation of *new* crate
 names (a small burst, then about one new crate every 10 minutes), so the
-first release, which creates 20 crates, will most likely stop on HTTP 429
-after a few: wait and re-run until it completes (or ask crates.io support to
-raise the limit for the account beforehand). Later releases only publish new
-versions of existing crates, which have a far higher limit. A bad published
+first release, which creates 20 crates, takes about two and a half hours:
+the job waits out HTTP 429 and resumes (`--rate-limit-minutes 240`, job
+timeout 280 minutes). Asking crates.io support to raise the account's limit
+beforehand shortens it. If it still runs out of time, re-run the failed job.
+Later releases only publish new versions of existing crates, which have a far
+higher limit. A bad published
 version is yanked (`cargo yank --version X.Y.Z ferrum-anvil-...`) and fixed in
 a new patch release.
 
@@ -1245,7 +1262,7 @@ requests, per-protocol load units, the SPIFFE Workload API and JWT-SVIDs,
 | --- | --- | --- |
 | Format and lints | `cargo fmt --all --check`; `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Rust tests | `cargo test --locked --workspace --exclude anvil-desktop` | 93 test binaries: 716 passed, 0 failed, 2 ignored (the real OS keychain round trip, which CI runs with `--ignored` on each OS, and the Python `websockets` interop check, run with `ANVIL_INTEROP_PYTHON`) |
-| Contract drift | `cargo run -p anvil-cli -- schema --out contracts/schemas` + `npm run contracts` | no drift |
+| Contract drift | `cargo run -p ferrum-anvil-cli -- schema --out contracts/schemas` + `npm run contracts` | no drift |
 | Renderer | `npx tsc --noEmit -p .`; `npm test` | clean; 78 passed |
 | Native E2E through the gateway | `npm run e2e:build`, `anvil-lab up core` (Ferrum Edge v0.9.7), `ANVIL_E2E_GATEWAY=http://127.0.0.1:18080 npm run e2e` | 9 spec files, 18 tests passed (boot, success, refusal diagnosis, effective request, gateway diagnosis, untrusted TLS, load report, offline/no-account, lock) |
 | Real-gateway lab | `anvil-lab run <profile> --untrusted-pass` for every profile (Ferrum Edge v0.9.7 release binary, the default pin) and the same with `--release v0.9.5` (v0.9.5 release binary) | each release: 530 passed, 0 failed, 19 skipped with stated reasons: core 36/0/0, policy 48/0/1, admission 8/0/2, drain 4/0/0, tls 66/0/7, auth 80/0/5, streams 98/0/0, cpdp 10/0/0, h3x 40/0/0, mesh 60/0/4, proxyproto 46/0/0, workload 18/0/0, early 16/0/0; `AUTH-009.iss-array`, `AUTH-X01.nbf` and `GW-010-BOT.allow-edge` pass with release-dependent expectations |

@@ -6,6 +6,7 @@
 # the surface driven and every OS protection not exercised).
 #
 #   manual (workflow_dispatch)     -> the given tag, or the latest published release
+#   called by release.yml          -> the release it just published (before crates.io)
 #   release published (anvil-v*)   -> that release
 #   PRs touching this workflow or scripts/release-smoke/ -> the latest published release
 #
@@ -23,6 +24,12 @@ on:
         description: "Published release tag to test (anvil-vX.Y.Z); empty = the latest published release"
         required: false
         default: ""
+  workflow_call:
+    inputs:
+      tag:
+        description: "Published release tag to test (anvil-vX.Y.Z)"
+        required: true
+        type: string
   release:
     types: [published]
   pull_request:

@@ -13,8 +13,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `anvil`), together with the patched forks they need
   (`ferrum-anvil-h3`, `ferrum-anvil-h3-quinn`, `ferrum-anvil-tungstenite`,
   `ferrum-anvil-tokio-tungstenite`). The release workflow publishes them after
-  the GitHub release, and its preflight dry-runs the publish
-  ([docs/release.md](docs/release.md#cratesio)).
+  the GitHub release and its clean-install smoke (REL-001, now called from
+  `release.yml`) succeed. Its preflight builds every package without the
+  token, so the publish uploads with `--no-verify`; a version already on
+  crates.io is skipped only with this checkout's checksum, and the first
+  release waits out crates.io's new-crate rate limit
+  ([docs/release.md](docs/release.md#cratesio)). The h3-quinn fork drops
+  upstream's `datagram` feature, which needs upstream h3 and could not build.
 
 ### Changed
 

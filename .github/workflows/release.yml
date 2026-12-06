@@ -165,10 +165,18 @@ jobs:
         run: python3 -I scripts/tests/test_release_check.py
       - name: Diagnostic catalog drift
         run: cargo test --locked -p ferrum-anvil-diagnostics --test catalog_drift
+      # ferrum-anvil-diagnostics ships copies of catalog/ and contracts/ data so
+      # its crates.io package is self-contained; the copies must be current.
+      - name: Packaged diagnostics data matches catalog/ and contracts/
+        run: cargo test --locked -p ferrum-anvil-diagnostics --test embedded_data
+      - name: crates.io publish helper tests
+        run: python3 -I -m unittest discover -s .github/scripts/tests
       # Every crate the crates-io job would publish is packaged from what
-      # crates.io would receive and built from that package alone (no token;
-      # versions already on crates.io are skipped). Forks not yet on crates.io
-      # are overlaid from vendor/ for the crates that depend on them
+      # crates.io would receive and built from that package alone. This runs
+      # dependency build scripts, so it happens here, with no token; crates-io
+      # uploads with --no-verify. A version already on crates.io is skipped
+      # only if its checksum is this checkout's. Forks not yet on crates.io are
+      # overlaid from vendor/ for the crates that depend on them
       # (.github/scripts/publish_crates.py).
       - name: crates.io packages build from their published contents (dry run)
         env:
@@ -1276,13 +1284,31 @@ jobs:
   # crates.io are skipped. crates.io limits how fast new crate names are
   # created, so the first release can stop on HTTP 429 partway; re-run the job
   # once the limit resets.
+  # REL-001 on the release just published: installs each published package
+  # on a fresh runner. GITHUB_TOKEN publication starts no `on: release`
+  # workflow, so release.yml calls it, and crates.io waits for it: a crates.io
+  # version is permanent.
+  smoke:
+    name: Clean-install smoke (REL-001)
+    if: needs.preflight.outputs.tag != ''
+    needs: [preflight, release]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-smoke.yml
+    with:
+      tag: ${{ needs.preflight.outputs.tag }}
+
   crates-io:
     name: Publish crates to crates.io
     if: needs.preflight.outputs.tag != '' && github.repository == 'ferrum-edge/ferrum-anvil'
-    needs: [preflight, release]
+    needs: [preflight, release, smoke]
     environment: release
     runs-on: ubuntu-26.04
-    timeout-minutes: 120
+    # The first release creates 20 crates. crates.io allows a burst of a few
+    # new crates and then about one every ten minutes, so the job waits out
+    # HTTP 429 (--rate-limit-minutes) instead of failing; later releases only
+    # update existing crates and finish in minutes.
+    timeout-minutes: 280
     permissions:
       contents: read
     env:
@@ -1310,14 +1336,17 @@ jobs:
       - name: Tag matches the workspace version
         run: '[ "$TAG" = "anvil-v$VERSION" ] || { echo "::error::tag $TAG does not match workspace version $VERSION"; exit 1; }'
       # Forks first, in dependency order, then every publishable workspace
-      # crate in one `cargo publish`, which orders them and waits for each in
-      # the index. --expect-version checks every workspace crate against the
-      # version in the tag.
+      # crate in one `cargo publish --no-verify` (preflight built them all
+      # without the token), which orders them and waits for each in the index.
+      # --expect-version checks every workspace crate against the version in
+      # the tag. A version crates.io already holds is skipped only with this
+      # checkout's checksum, so re-running only this job resumes a partial run.
       - name: Publish to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           python3 -I .github/scripts/publish_crates.py --expect-version "${TAG#anvil-v}" \
+            --rate-limit-minutes 240 \
             --manifest vendor/tungstenite-0.30.0-deflate/Cargo.toml \
             --manifest vendor/tokio-tungstenite-0.30.0/Cargo.toml \
             --manifest vendor/h3-0.0.8-rfc9220/Cargo.toml \
