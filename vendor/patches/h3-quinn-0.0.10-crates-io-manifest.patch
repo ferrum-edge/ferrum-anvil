@@ -1,0 +1,68 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,17 +12,23 @@
+ [package]
+ edition = "2021"
+ rust-version = "1.70"
+-name = "h3-quinn"
++name = "ferrum-anvil-h3-quinn"
+ version = "0.0.10"
+ authors = ["Jean-Christophe BEGUE <jc.begue@pm.me>"]
+ build = false
++include = [
++    "src/**/*",
++    "LICENSE",
++    "README.md",
++]
+ autolib = false
+ autobins = false
+ autoexamples = false
+ autotests = false
+ autobenches = false
+-description = "QUIC transport implementation based on Quinn."
+-documentation = "https://docs.rs/h3-quinn"
++description = "Ferrum Anvil's patched fork of h3-quinn 0.0.10 (hyperium/h3), the QUIC transport for h3 based on Quinn: stop_sending applies its code at once while a read is outstanding (0.0.10 panicked), and it builds on ferrum-anvil-h3. The library is still named h3_quinn. See vendor/README.md in ferrum-anvil."
++homepage = "https://github.com/hyperium/h3"
++documentation = "https://docs.rs/ferrum-anvil-h3-quinn"
+ readme = "README.md"
+ keywords = [
+     "http3",
+@@ -34,10 +40,9 @@
+     "web-programming",
+ ]
+ license = "MIT"
+-repository = "https://github.com/hyperium/h3"
++repository = "https://github.com/ferrum-edge/ferrum-anvil"
+ 
+ [features]
+-datagram = ["dep:h3-datagram"]
+ tracing = ["dep:tracing"]
+ 
+ [lib]
+@@ -51,12 +56,10 @@
+ version = "0.3.28"
+ 
+ [dependencies.h3]
+-version = "0.0.8"
++version = "=0.0.8"
++path = "../h3-0.0.8-rfc9220"
++package = "ferrum-anvil-h3"
+ 
+-[dependencies.h3-datagram]
+-version = "0.0.2"
+-optional = true
+-
+ [dependencies.quinn]
+ version = "0.11.7"
+ features = ["futures-io"]
+@@ -73,3 +76,10 @@
+ [dependencies.tracing]
+ version = "0.1.40"
+ optional = true
++
++# No `datagram` feature: upstream's h3-datagram depends on upstream h3, whose
++# types differ from ferrum-anvil-h3's, so the feature could not build. The
++# `cfg(feature = "datagram")` module in src/lib.rs stays compiled out.
++[lints.rust.unexpected_cfgs]
++level = "warn"
++check-cfg = ['cfg(feature, values("datagram"))']

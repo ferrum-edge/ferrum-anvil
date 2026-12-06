@@ -1074,8 +1074,8 @@ class ReleaseCheckGraph(unittest.TestCase):
     CLEAN_TREE = (
         'anvil-desktop v0.1.7 (/src/apps/desktop/src-tauri)\n'
         'anvil-desktop feature "default"\n'
-        'anvil-identity v0.1.7 (/src/crates/anvil-identity)\n'
-        'anvil-identity feature "default"\n'
+        'ferrum-anvil-identity v0.1.7 (/src/crates/anvil-identity)\n'
+        'ferrum-anvil-identity feature "default"\n'
     )
 
     def graph(self, tree):
@@ -1102,7 +1102,10 @@ class ReleaseCheckGraph(unittest.TestCase):
         self.assertEqual(evidence["graph"], "pass")
 
     def test_test_only_features_in_the_release_graph_fail(self):
-        for line in ('anvil-identity feature "mock-provider"',
+        # The package is ferrum-anvil-identity (crates.io name); the pre-rename
+        # name still fails, so an older graph cannot slip through either.
+        for line in ('ferrum-anvil-identity feature "mock-provider"',
+                     'anvil-identity feature "mock-provider"',
                      'anvil-desktop feature "e2e"',
                      'tauri-plugin-wdio-webdriver v0.2.0'):
             with self.subTest(line=line):

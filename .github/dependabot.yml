@@ -7,13 +7,16 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 10
-    # Keep these pinned to their patched local copies; retire the ignores by
-    # following vendor/README.md when upstream releases contain the fixes.
+    # Keep these pinned to their patched local copies (the vendored forks,
+    # published as ferrum-anvil-h3 etc.); retire the ignores by following
+    # vendor/README.md when upstream releases contain the fixes.
+    # ferrum-anvil-*: Anvil's own crates and those forks, versioned here.
     ignore:
       - dependency-name: h3
       - dependency-name: h3-quinn
       - dependency-name: tungstenite
       - dependency-name: tokio-tungstenite
+      - dependency-name: ferrum-anvil-*
       # Tauri's Rust crate and JavaScript CLI must move together by hand.
       # Patch skew is supported; major/minor changes need a coordinated bump.
       - dependency-name: tauri*

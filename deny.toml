@@ -67,18 +67,43 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "dtoa-short" }, # Tauri (cssparser number formatting); unmodified
     { allow = ["MPL-2.0"], crate = "selectors" }, # Tauri (CSS selector matching for asset injection); unmodified
     { allow = ["MPL-2.0"], crate = "option-ext" }, # dirs-sys (platform data directories); unmodified
+    # Anvil's own crates published to crates.io (they are not `publish = false`,
+    # so [licenses.private] below no longer skips them). Their license-file is
+    # LICENSE, which cargo-deny reads as PolyForm Noncommercial 1.0.0: the
+    # project's own license, allowed for these crates only, never a dependency.
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-app" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-auth" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-cli" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-contract" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-diagnostics" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-domain" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-engine" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-identity" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-import" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-jmeter" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-load" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-portability" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-runner" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-storage" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-transport" },
+    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-xml-limits" },
 ]
 
 [licenses.private]
-# Anvil's own workspace crates are `publish = false` and carry the project
-# license (LICENSE); they are not third-party dependencies.
+# Anvil's unpublished workspace crates (`publish = false`: anvil-desktop,
+# anvil-lab, anvil-fixtures) carry the project license (LICENSE); they are not
+# third-party dependencies. The published ferrum-anvil-* crates are listed in
+# the exceptions above.
 ignore = true
 registries = []
 
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
-# Workspace path dependencies carry no version; that is fine for private crates.
+# Workspace path dependencies of unpublished crates carry no version; that is
+# fine for private crates. Published crates give every path dependency a version
+# (dev-dependencies on the unpublished anvil-fixtures excepted: cargo drops them
+# from the published manifest).
 allow-wildcard-paths = true
 highlight = "all"
 workspace-default-features = "allow"

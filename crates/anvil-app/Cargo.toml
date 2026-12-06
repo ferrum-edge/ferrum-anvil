@@ -1,11 +1,21 @@
 [package]
-name = "anvil-app"
+name = "ferrum-anvil-app"
 description = "Application services shared by the Anvil desktop shell and CLI: profiles, workspace tree, revisions, execution context building, history, portability"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
-publish.workspace = true
+repository.workspace = true
+# Published to crates.io (the workspace default is unpublished).
+publish = true
+keywords = ["api", "testing", "http"]
+categories = ["development-tools::testing"]
+# Only what the build needs: tests, examples and their fixtures stay in the repository.
+include = ["src/**"]
+
+# The library keeps its pre-rename name, so `use anvil_app::` is unchanged.
+[lib]
+name = "anvil_app"
 
 [dependencies]
 anvil-domain.workspace = true

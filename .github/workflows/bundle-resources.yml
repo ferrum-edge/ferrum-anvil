@@ -81,8 +81,10 @@ jobs:
             export CARGO_TARGET_DIR="$RUNNER_TEMP/bundle-resource-target/$variant"
             export ANVIL_RESOURCE_BUILD_VARIANT="$variant"
             export ANVIL_RESOURCE_BUILD_SNAPSHOT="$snapshot"
-            cargo test --manifest-path "$source/Cargo.toml" --locked \
-              -p anvil-portability --test bundle_resources --no-run --message-format=json \
+            # The member's own manifest, not -p: the package is ferrum-anvil-portability
+            # in the candidate and anvil-portability in the two older snapshots.
+            cargo test --manifest-path "$source/crates/anvil-portability/Cargo.toml" --locked \
+              --test bundle_resources --no-run --message-format=json \
               >"$RUNNER_TEMP/bundle-resource-builds/$variant.jsonl"
             python3 - <<'PY'
           import hashlib

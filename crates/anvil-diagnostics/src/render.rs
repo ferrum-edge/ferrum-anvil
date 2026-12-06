@@ -6,7 +6,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-const RAW: &str = include_str!("../../../catalog/diagnostics/findings.en.json");
+const RAW: &str = include_str!("../data/catalog/diagnostics/findings.en.json");
 
 #[derive(Debug, Deserialize)]
 pub struct FindingsCatalog {

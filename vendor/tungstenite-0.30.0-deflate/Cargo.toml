@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 rust-version = "1.85"
-name = "tungstenite"
+name = "ferrum-anvil-tungstenite"
 version = "0.30.0"
 authors = [
     "Alexey Galakhov",
@@ -32,9 +32,9 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Lightweight stream-based WebSocket implementation"
+description = "Ferrum Anvil's patched fork of tungstenite 0.30.0 (snapview/tungstenite-rs), a lightweight stream-based WebSocket implementation: adds an RFC 7692 permessage-deflate codec behind the off-by-default `deflate` feature. The library is still named tungstenite. See vendor/README.md in ferrum-anvil."
 homepage = "https://github.com/snapview/tungstenite-rs"
-documentation = "https://docs.rs/tungstenite/0.30.0"
+documentation = "https://docs.rs/ferrum-anvil-tungstenite/0.30.0"
 readme = "README.md"
 keywords = [
     "websocket",
@@ -46,7 +46,7 @@ categories = [
     "network-programming",
 ]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/snapview/tungstenite-rs"
+repository = "https://github.com/ferrum-edge/ferrum-anvil"
 
 [package.metadata.docs.rs]
 all-features = true

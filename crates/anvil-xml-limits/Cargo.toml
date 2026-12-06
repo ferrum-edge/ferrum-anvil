@@ -1,11 +1,21 @@
 [package]
-name = "anvil-xml-limits"
+name = "ferrum-anvil-xml-limits"
 description = "Linear pre-parse scan bounding the XML attribute and namespace work roxmltree does before its own limits apply"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
-publish.workspace = true
+repository.workspace = true
+# Published to crates.io (the workspace default is unpublished).
+publish = true
+keywords = ["xml", "limits", "roxmltree"]
+categories = ["parser-implementations", "parsing"]
+# Only what the build needs: tests, examples and their fixtures stay in the repository.
+include = ["src/**"]
+
+# The library keeps its pre-rename name, so `use anvil_xml_limits::` is unchanged.
+[lib]
+name = "anvil_xml_limits"
 
 [lints]
 workspace = true

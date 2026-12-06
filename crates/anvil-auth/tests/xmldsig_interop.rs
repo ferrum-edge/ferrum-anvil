@@ -1,5 +1,5 @@
 //! Differential tests against independent XML implementations, run by the
-//! `xmldsig-interop` workflow (`cargo test -p anvil-auth --test
+//! `xmldsig-interop` workflow (`cargo test -p ferrum-anvil-auth --test
 //! xmldsig_interop -- --ignored`) on a runner with libxml2-utils (`xmllint`),
 //! python3-lxml, xmlsec1 and OpenSSL installed. They are ignored elsewhere:
 //! a missing tool fails them, it never passes them.

@@ -1,11 +1,21 @@
 [package]
-name = "anvil-identity"
+name = "ferrum-anvil-identity"
 description = "Interactive native-app OAuth (RFC 8252 loopback + PKCE) for target-API sign-in, and the application-login provider abstraction (identity only — never a vault key)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
-publish.workspace = true
+repository.workspace = true
+# Published to crates.io (the workspace default is unpublished).
+publish = true
+keywords = ["oauth", "pkce", "rfc8252", "authentication"]
+categories = ["authentication"]
+# Only what the build needs: tests, examples and their fixtures stay in the repository.
+include = ["src/**"]
+
+# The library keeps its pre-rename name, so `use anvil_identity::` is unchanged.
+[lib]
+name = "anvil_identity"
 
 [features]
 default = []

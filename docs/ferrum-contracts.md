@@ -71,7 +71,7 @@ ignored tests in `crates/anvil-diagnostics/tests/contracts_adoption.rs`:
 
 ```bash
 ANVIL_CONTRACTS_MAIN_DIR=/path/to/contracts-files ANVIL_EDGE_MAIN_RETRY_RS=/path/to/retry.rs \
-  cargo test -p anvil-diagnostics --test contracts_adoption -- --ignored --exact \
+  cargo test -p ferrum-anvil-diagnostics --test contracts_adoption -- --ignored --exact \
   contracts_main_vocabularies_match_anvil contracts_main_diagnostic_ref_matches_anvils_reader \
   edge_main_vocabulary_matches_anvils_reader
 ```

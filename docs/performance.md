@@ -18,7 +18,7 @@ The host was also running builds. Each figure is from the release profile.
 | What | How | Observed |
 |---|---|---|
 | Desktop app bundle | `npx tauri build --ci --bundles app,dmg`; `du -sk` | `.app` 34.1 MiB; `.dmg` 13.8 MiB; raw `anvil-desktop` 34.1 MiB |
-| CLI binary | `cargo build --release -p anvil-cli` | `anvil` 28.3 MiB |
+| CLI binary | `cargo build --release -p ferrum-anvil-cli` | `anvil` 28.3 MiB |
 | Desktop idle memory, lock screen | production binary, fresh `ANVIL_DATA_DIR`, `ps -o rss` at 2, 5 and 10 s, three launches | 87–97 MiB RSS in the app process; 18–24 threads |
 | Desktop memory through the full native E2E suite | release build with the test-only `e2e` feature (`npx tauri build --no-bundle --features e2e`), `ps` sampled every 200 ms during the nine spec files the suite had at that commit (requests, diagnosis, TLS failure, a 300-request load run, history, reports, lock) | app peak 236 MiB RSS; load worker peak 21 MiB RSS |
 | CLI start | `anvil --version`, 20 runs | median 10 ms, p90 12 ms |

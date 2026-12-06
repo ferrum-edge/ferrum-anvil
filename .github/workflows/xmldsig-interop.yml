@@ -60,4 +60,4 @@ jobs:
           python3 -c 'import lxml.etree as e; print("lxml", e.LXML_VERSION, "libxml2", e.LIBXML_VERSION)'
           openssl version
       - name: Canonicalization and signature interop tests
-        run: cargo test --locked -p anvil-auth --test xmldsig_interop -- --ignored --nocapture
+        run: cargo test --locked -p ferrum-anvil-auth --test xmldsig_interop -- --ignored --nocapture

@@ -9,9 +9,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-const REPORT: &str = include_str!("../../../../contracts/ferrum-contracts/schemas/diagnostic-report/v1.schema.json");
-const FINDING: &str = include_str!("../../../../contracts/ferrum-contracts/schemas/diagnostic-finding/v1.schema.json");
-const REFERENCE: &str = include_str!("../../../../contracts/ferrum-contracts/schemas/diagnostic-ref/v1.schema.json");
+const REPORT: &str = include_str!("../../data/contracts/ferrum-contracts/schemas/diagnostic-report/v1.schema.json");
+const FINDING: &str = include_str!("../../data/contracts/ferrum-contracts/schemas/diagnostic-finding/v1.schema.json");
+const REFERENCE: &str = include_str!("../../data/contracts/ferrum-contracts/schemas/diagnostic-ref/v1.schema.json");
 
 #[derive(Default)]
 struct Node {

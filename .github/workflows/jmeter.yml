@@ -85,6 +85,6 @@ jobs:
           echo "ANVIL_JMETER_HOME=$RUNNER_TEMP/apache-jmeter-${JMETER_VERSION}" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/apache-jmeter-${JMETER_VERSION}/bin/jmeter" --version
       - name: Build the round-trip tests
-        run: cargo test --locked -p anvil-jmeter --test jmeter_roundtrip --no-run
+        run: cargo test --locked -p ferrum-anvil-jmeter --test jmeter_roundtrip --no-run
       - name: Round trip (export → jmeter -n → import)
-        run: cargo test --locked -p anvil-jmeter --test jmeter_roundtrip -- --ignored --test-threads=1 --nocapture
+        run: cargo test --locked -p ferrum-anvil-jmeter --test jmeter_roundtrip -- --ignored --test-threads=1 --nocapture

@@ -7,6 +7,12 @@
 #   manual from a tag, dry_run=false  -> full build + published release
 #   manual with dry_run=true          -> unsigned artifacts + evidence uploaded to the run only
 #
+# After the GitHub release is published, the crates-io job publishes Anvil's
+# library crates (ferrum-anvil-*) and its vendored forks to crates.io: tagged
+# releases of ferrum-edge/ferrum-anvil only, in the `release` environment, with
+# CARGO_REGISTRY_TOKEN mapped into its publish step alone. Preflight dry-runs
+# the same publish on every run (no token).
+#
 # Signing runs only for a tagged release: its build jobs run in the protected
 # `release` environment, which should hold the owner's credentials (Apple and
 # Windows code signing, TAURI_SIGNING_PRIVATE_KEY for the updater), and the
@@ -61,7 +67,7 @@ jobs:
   preflight:
     name: Preflight
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -158,7 +164,29 @@ jobs:
       - name: AppImage inspection and explicit runtime-probe regressions
         run: python3 -I scripts/tests/test_release_check.py
       - name: Diagnostic catalog drift
-        run: cargo test --locked -p anvil-diagnostics --test catalog_drift
+        run: cargo test --locked -p ferrum-anvil-diagnostics --test catalog_drift
+      # ferrum-anvil-diagnostics ships copies of catalog/ and contracts/ data so
+      # its crates.io package is self-contained; the copies must be current.
+      - name: Packaged diagnostics data matches catalog/ and contracts/
+        run: cargo test --locked -p ferrum-anvil-diagnostics --test embedded_data
+      - name: crates.io publish helper tests
+        run: python3 -I -m unittest discover -s .github/scripts/tests
+      # Every crate the crates-io job would publish is packaged from what
+      # crates.io would receive and built from that package alone. This runs
+      # dependency build scripts, so it happens here, with no token; crates-io
+      # uploads with --no-verify. A version already on crates.io is skipped
+      # only if its checksum is this checkout's. Forks not yet on crates.io are
+      # overlaid from vendor/ for the crates that depend on them
+      # (.github/scripts/publish_crates.py).
+      - name: crates.io packages build from their published contents (dry run)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 -I .github/scripts/publish_crates.py --dry-run --expect-version "$VERSION" \
+            --manifest vendor/tungstenite-0.30.0-deflate/Cargo.toml \
+            --manifest vendor/tokio-tungstenite-0.30.0/Cargo.toml \
+            --manifest vendor/h3-0.0.8-rfc9220/Cargo.toml \
+            --manifest vendor/h3-quinn-0.0.10-stop-sending/Cargo.toml
 
   build:
     name: Build · ${{ matrix.target }}
@@ -389,7 +417,7 @@ jobs:
           # reads rely on O_NOFOLLOW_ANY, which older macOS kernels lack. rustc reads
           # this only for Apple targets.
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: cargo build --locked --release -p anvil-cli --target "$TARGET"
+        run: cargo build --locked --release -p ferrum-anvil-cli --target "$TARGET"
 
       - name: Collect artifacts
         if: ${{ !matrix.split }}
@@ -428,7 +456,7 @@ jobs:
           out="dist/$TARGET"; [ "$SPLIT" = "true" ] && out="compiled/$TARGET/sbom"
           mkdir -p "$out"
           cp apps/desktop/src-tauri/anvil-desktop.cdx.json "$out/anvil-desktop-$VERSION-$TARGET.cdx.json"
-          cp crates/anvil-cli/anvil-cli.cdx.json "$out/anvil-cli-$VERSION-$TARGET.cdx.json"
+          cp crates/anvil-cli/ferrum-anvil-cli.cdx.json "$out/anvil-cli-$VERSION-$TARGET.cdx.json"
           if grep -q "tauri-plugin-wdio-webdriver" "$out/anvil-desktop-$VERSION-$TARGET.cdx.json"; then
             echo "::error::desktop SBOM lists the test-only WebDriver plugin"; exit 1
           fi
@@ -1244,3 +1272,81 @@ jobs:
             echo
             cat notes/notes.md
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # REL-001 on the release just published: installs each published package
+  # on a fresh runner. GITHUB_TOKEN publication starts no `on: release`
+  # workflow, so release.yml calls it, and crates.io waits for it: a crates.io
+  # version is permanent.
+  smoke:
+    name: Clean-install smoke (REL-001)
+    if: needs.preflight.outputs.tag != ''
+    needs: [preflight, release]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-smoke.yml
+    with:
+      tag: ${{ needs.preflight.outputs.tag }}
+
+  # crates.io: Anvil's library crates (ferrum-anvil-*) and the vendored forks
+  # they depend on (vendor/README.md), see docs/release.md "crates.io". It runs
+  # last, after the GitHub release is published and clean-install smoke
+  # (REL-001) passes, because a crates.io version can never be replaced (only
+  # yanked). Tagged releases of the upstream repository only. Like every job
+  # that holds a release credential it runs in the protected `release`
+  # environment (anvil-v* tag deployment policy); CARGO_REGISTRY_TOKEN is read
+  # inside `environment: release` and mapped into the publish step alone.
+  # Re-running after a failure resumes: versions already on crates.io are
+  # skipped only when their checksum matches this checkout's package.
+  crates-io:
+    name: Publish crates to crates.io
+    if: needs.preflight.outputs.tag != '' && github.repository == 'ferrum-edge/ferrum-anvil'
+    needs: [preflight, release, smoke]
+    environment: release
+    runs-on: ubuntu-26.04
+    # The first release creates 20 crates. crates.io allows a burst of a few
+    # new crates and then about one every ten minutes, so the job waits out
+    # HTTP 429 (--rate-limit-minutes) instead of failing; later releases only
+    # update existing crates and finish in minutes.
+    timeout-minutes: 280
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      TAG: ${{ needs.preflight.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The run's own immutable commit (preflight asserted HEAD == github.sha
+          # and that it is the tag's commit); verified again below.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Checked out the preflight commit
+        shell: bash
+        env:
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+        run: '[ "$(git rev-parse HEAD)" = "$COMMIT" ] || { echo "::error::HEAD $(git rev-parse HEAD) is not the preflight commit $COMMIT"; exit 1; }'
+      - uses: ./.github/actions/setup
+        with:
+          tauri-deps: "false"
+          node: "false"
+          cache-key: release-crates-io
+          # A failed release run never writes the build cache.
+          cache-on-failure: "false"
+      - name: Tag matches the workspace version
+        run: '[ "$TAG" = "anvil-v$VERSION" ] || { echo "::error::tag $TAG does not match workspace version $VERSION"; exit 1; }'
+      # Forks first, in dependency order, then every publishable workspace
+      # crate in one `cargo publish --no-verify` (preflight built them all
+      # without the token), which orders them and waits for each in the index.
+      # --expect-version checks every workspace crate against the version in
+      # the tag. A version crates.io already holds is skipped only with this
+      # checkout's checksum, so re-running only this job resumes a partial run.
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          python3 -I .github/scripts/publish_crates.py --expect-version "${TAG#anvil-v}" \
+            --rate-limit-minutes 240 \
+            --manifest vendor/tungstenite-0.30.0-deflate/Cargo.toml \
+            --manifest vendor/tokio-tungstenite-0.30.0/Cargo.toml \
+            --manifest vendor/h3-0.0.8-rfc9220/Cargo.toml \
+            --manifest vendor/h3-quinn-0.0.10-stop-sending/Cargo.toml

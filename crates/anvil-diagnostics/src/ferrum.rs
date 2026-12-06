@@ -23,7 +23,7 @@ use std::sync::OnceLock;
 /// catalog's `qualification`) are in `docs/audit/gateway-1.0.1-delta.md`.
 pub const DEFAULT_COMPATIBILITY_ID: &str = "ferrum-edge-1.0.1";
 
-const EDGE_1_0_1: &str = include_str!("../../../catalog/ferrum/ferrum-edge-1.0.1/outcomes.json");
+const EDGE_1_0_1: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.0.1/outcomes.json");
 
 /// Every embedded catalog, oldest release first: (compatibility id, outcomes.json).
 const EMBEDDED: &[(&str, &str)] = &[("ferrum-edge-1.0.1", EDGE_1_0_1)];

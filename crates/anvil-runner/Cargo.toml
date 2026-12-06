@@ -1,11 +1,21 @@
 [package]
-name = "anvil-runner"
+name = "ferrum-anvil-runner"
 description = "Collection runner: ordered request chains with datasets, extraction and assertions over the shared execution engine; JSON, JUnit XML and offline HTML reports"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
-publish.workspace = true
+repository.workspace = true
+# Published to crates.io (the workspace default is unpublished).
+publish = true
+keywords = ["api", "testing", "collection", "junit"]
+categories = ["development-tools::testing"]
+# Only what the build needs: tests, examples and their fixtures stay in the repository.
+include = ["src/**"]
+
+# The library keeps its pre-rename name, so `use anvil_runner::` is unchanged.
+[lib]
+name = "anvil_runner"
 
 [dependencies]
 anvil-domain.workspace = true

@@ -235,6 +235,10 @@ the modified file under MPL-2.0.
 | fancy-regex | 0.20.2 | MIT | https://github.com/fancy-regex/fancy-regex |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/fastrand |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | https://github.com/image-rs/fdeflate |
+| ferrum-anvil-h3 | 0.0.8 | MIT | https://github.com/hyperium/h3 (vendored fork: vendor/h3-0.0.8-rfc9220) |
+| ferrum-anvil-h3-quinn | 0.0.10 | MIT | https://github.com/hyperium/h3 (vendored fork: vendor/h3-quinn-0.0.10-stop-sending) |
+| ferrum-anvil-tokio-tungstenite | 0.30.0 | MIT | https://github.com/snapview/tokio-tungstenite (vendored fork: vendor/tokio-tungstenite-0.30.0) |
+| ferrum-anvil-tungstenite | 0.30.0 | MIT OR Apache-2.0 | https://github.com/snapview/tungstenite-rs (vendored fork: vendor/tungstenite-0.30.0-deflate) |
 | ff | 0.14.0 | MIT/Apache-2.0 | https://github.com/zkcrypto/ff |
 | field-offset | 0.3.6 | MIT OR Apache-2.0 | https://github.com/Diggsey/rust-field-offset |
 | filetime | 0.2.29 | MIT/Apache-2.0 | https://github.com/alexcrichton/filetime |
@@ -283,8 +287,6 @@ the modified file under MPL-2.0.
 | gtk-sys | 0.18.2 | MIT | https://github.com/gtk-rs/gtk3-rs |
 | gtk3-macros | 0.18.2 | MIT | https://github.com/gtk-rs/gtk3-rs |
 | h2 | 0.4.21 | MIT | https://github.com/hyperium/h2 |
-| h3 | 0.0.8 | MIT | https://github.com/hyperium/h3 (vendored with a patch: vendor/h3-0.0.8-rfc9220) |
-| h3-quinn | 0.0.10 | MIT | https://github.com/hyperium/h3 (vendored with a patch: vendor/h3-quinn-0.0.10-stop-sending) |
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | hashlink | 0.12.2 | MIT OR Apache-2.0 | https://github.com/djc/hashlink |
@@ -601,7 +603,6 @@ the modified file under MPL-2.0.
 | tokio | 1.54.1 | MIT | https://github.com/tokio-rs/tokio |
 | tokio-macros | 2.7.2 | MIT | https://github.com/tokio-rs/tokio |
 | tokio-rustls | 0.26.6 | MIT OR Apache-2.0 | https://github.com/rustls/tokio-rustls |
-| tokio-tungstenite | 0.30.0 | MIT | https://github.com/snapview/tokio-tungstenite |
 | tokio-util | 0.7.20 | MIT | https://github.com/tokio-rs/tokio |
 | toml | 0.8.2 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | toml | 1.1.6+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
@@ -621,7 +622,6 @@ the modified file under MPL-2.0.
 | tracing-core | 0.1.36 | MIT | https://github.com/tokio-rs/tracing |
 | tray-icon | 0.25.1 | MIT OR Apache-2.0 | https://github.com/tauri-apps/tray-icon |
 | try-lock | 0.2.5 | MIT | https://github.com/seanmonstar/try-lock |
-| tungstenite | 0.30.0 | MIT OR Apache-2.0 | https://github.com/snapview/tungstenite-rs (vendored with a patch: vendor/tungstenite-0.30.0-deflate) |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 | https://github.com/chipsenkbeil/typed-path |
 | typeid | 1.0.3 | MIT OR Apache-2.0 | https://github.com/dtolnay/typeid |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum |

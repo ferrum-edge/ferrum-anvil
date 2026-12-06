@@ -4,7 +4,7 @@
 //! table:
 //!
 //! ```text
-//! cargo test --release -p anvil-app --test integrity_scale -- --ignored --nocapture
+//! cargo test --release -p ferrum-anvil-app --test integrity_scale -- --ignored --nocapture
 //! ```
 //!
 //! `ANVIL_SCALE_REQUESTS`, `ANVIL_SCALE_VERSIONS`, `ANVIL_SCALE_SECRETS` and

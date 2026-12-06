@@ -279,7 +279,7 @@ jobs:
           set -euo pipefail
           # The release CLI creates the passphrase profile the specs unlock
           # through the lock screen (a release build has no environment unlock).
-          cargo build --locked --release -p anvil-cli
+          cargo build --locked --release -p ferrum-anvil-cli
           cli="target/release/anvil"; [ "$RUNNER_OS" = Windows ] && cli="target/release/anvil.exe"
           ANVIL_PASSPHRASE="$ANVIL_E2E_PASSPHRASE" "$cli" profile create "REL-003 E2E" | sed 's/RECOVERY KEY.*/RECOVERY KEY (withheld from the log)/'
           # The official Tauri WebDriver proxy, pinned, and the platform driver

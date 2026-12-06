@@ -6,6 +6,31 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Added
+
+- **crates.io packages:** The library crates and the CLI are published to
+  crates.io as `ferrum-anvil-*` (`cargo install ferrum-anvil-cli` installs
+  `anvil`), together with the patched forks they need
+  (`ferrum-anvil-h3`, `ferrum-anvil-h3-quinn`, `ferrum-anvil-tungstenite`,
+  `ferrum-anvil-tokio-tungstenite`). The release workflow publishes them after
+  the GitHub release and its clean-install smoke (REL-001, now called from
+  `release.yml`) succeed. Its preflight builds every package without the
+  token, so the publish uploads with `--no-verify`; a version already on
+  crates.io is skipped only with this checkout's checksum, and the first
+  release waits out crates.io's new-crate rate limit
+  ([docs/release.md](docs/release.md#cratesio)). The h3-quinn fork drops
+  upstream's `datagram` feature, which needs upstream h3 and could not build.
+
+### Changed
+
+- **Package names:** The workspace packages other than `anvil-desktop`,
+  `anvil-lab` and `anvil-fixtures` are renamed `ferrum-anvil-*` (the `anvil-*`
+  names are taken on crates.io); use the new names with `cargo -p`. Library and
+  binary names are unchanged. The vendored h3, h3-quinn and tungstenite forks
+  are dependencies under `ferrum-anvil-*` names instead of `[patch.crates-io]`
+  entries, and tokio-tungstenite 0.30.0 is vendored unchanged on top of the
+  tungstenite fork.
+
 ### Fixed
 
 - **Retry-After and Allow are no longer restated:** The 429, 503 and 405
