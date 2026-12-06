@@ -540,8 +540,18 @@ into an existing workspace, names the collection that brought each one; `anvil e
 variable's value unless it is secret; `anvil env use` (or `--none`) picks the
 active environment; `anvil env create` adds an environment (`--use` also
 makes it active), refused when the workspace has one of that name. The `env`
-commands name the workspace by its id or by a name, case ignored, that no
-other workspace has. `--env` on `send`, `run`, `mcp-discover`, `env set` and
+commands, like every CLI command that takes a workspace (`add`, `send`,
+`run`, `scenario`, `export`, `history`, `workspace tree`, `import-spec`,
+`reimport-spec`, `load`, `gateway`, `mcp-discover --workspace`), name the workspace by its id or by a
+name, case ignored, that no other workspace has; a name two workspaces share
+is refused with their ids, and nothing is written, sent or exported.
+`anvil workspace delete` and `anvil workspace allow-device-identity` follow
+the same rule and also require the name's exact spelling.
+`anvil workspace create` accepts a name another workspace already has, and
+says so with the new workspace's id; it says so too for a name that is
+another workspace's exact id, which selects that workspace (an id wins), and
+`anvil profile create` does the same for a name that is another profile's
+id, which `--profile` selects. `--env` on `send`, `run`, `mcp-discover`, `env set` and
 `env unset`, and the environment argument of `env show` and `env use`, take an
 environment's id or its name, case ignored; a name two environments of the
 workspace share is refused with their ids, and a name that matches none lists

@@ -311,9 +311,10 @@ impl App {
                 None => {
                     let mut w = r.workspace.clone();
                     let local: Vec<Workspace> = s.list(kind::WORKSPACE, None)?;
-                    if local.iter().any(|x| x.name == w.name) {
-                        w.name = format!("{} (imported)", w.name);
-                    }
+                    // Ids are taken too: a lookup tries them before names.
+                    let ids: Vec<String> = local.iter().map(|x| x.meta.id.to_string()).collect();
+                    let taken = local.iter().map(|x| x.name.as_str()).chain(ids.iter().map(String::as_str));
+                    w.name = crate::workspace::ImportedNames::new(taken).claim(&w.name);
                     s.put(kind::WORKSPACE, &w.meta.id, None, None, 0.0, &w)?;
                     w.meta.id
                 }

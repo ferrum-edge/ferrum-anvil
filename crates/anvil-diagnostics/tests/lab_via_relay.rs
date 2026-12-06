@@ -131,12 +131,24 @@ fn auth_x05_ambiguous_gateway_candidates_are_all_contradicted_by_via() {
             let d = http(&r, body, Some(id));
             assert!(!codes(&d).iter().any(|c| c.starts_with("ferrum.outcome")), "{id} {challenge}: {:?}", codes(&d));
             assert!(codes(&d).contains(&"ferrum.relayed_backend_response"), "{id} {challenge}");
+            // Without Via the gateway keeps its attribution. The challenge
+            // is not the OIDC plugin's `Bearer realm="oidc"`, so its
+            // look-alike outcomes are ruled out and the authentication
+            // phase's missing-credential outcome is left (#651).
             let r = response(401, &[("www-authenticate", challenge)], body);
-            assert!(
-                codes(&http(&r, body, Some(id))).contains(&"ferrum.outcome_ambiguous"),
-                "{id} {challenge}: without Via the gateway candidates stay listed"
-            );
+            let d = http(&r, body, Some(id));
+            let f = d.findings.iter().find(|f| f.code == "ferrum.outcome").unwrap_or_else(|| panic!("{id} {challenge}: {:?}", codes(&d)));
+            assert!(f.evidence.iter().any(|e| e.value.contains("missing_credential")), "{id} {challenge}: {:?}", f.evidence);
         }
+    }
+    // The OIDC plugin's challenge leaves both the plugin's outcomes and the
+    // authentication phase's listed.
+    for id in compatibility_ids() {
+        let r = response(401, &[("www-authenticate", r#"Bearer realm="oidc", error="invalid_token""#)], body);
+        assert!(
+            codes(&http(&r, body, Some(id))).contains(&"ferrum.outcome_ambiguous"),
+            "{id}: without Via the gateway candidates stay listed"
+        );
     }
 }
 

@@ -672,7 +672,71 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   sending, since each resolution draws it again, and never matches. Otherwise
   the user confirms natively, for that one send, session or sign-in of that
   context: the dialog names the destination first, then the workspace and what
-  differs from the saved request. The desktop's send, preview and session
+  differs from the saved request (a saved request with no URL, or only the
+  `https://` a new one starts with, has none; a Host header line names a
+  difference only when the Host headers, or API keys that write one, are
+  known to differ (set
+  by these changes, removed by them, or different, even when only in letter
+  case or when one names the URL's own authority, and also when the authority
+  they give is unchanged; raw TCP and UDP send no Host, so none is named and
+  their authority is the URL's even when a configured Host changes per send), and
+  a Host value is never shown (an API key, or a JWT-SVID supplied as a
+  value the wording can resolve, that writes a known Host settles a configured one not known before
+  sending, as the send does, though the
+  confirmation still treats that authority as unknown); when the draft's URL is known, an authority not known before sending,
+  such as one a header whose name changes per send may set, is named as the
+  request authority, not as a Host header, and a saved request whose
+  authority is not known is described only as that, unless it has no URL at
+  all, which the destination line already says; a configured header whose
+  name changes per send counts as one that may be Host only when its fixed
+  text allows it (only `{{…}}` is a template, as the resolver reads it, and
+  a template whose value is known before sending is read as that text), so
+  `X-Trace-{{$uuid}}`, or `{{tracePrefix}}{{$uuid}}` with `tracePrefix`
+  set to `X-Trace-`, leaves a fixed Host known wherever it is, and one
+  that may be Host obscures the authority only when it comes before the
+  first fixed Host header, which names the authority (the transport takes
+  it); the Host line compares only that first Host. Whether
+  a configured Host field after it is sent at all is up to the transport
+  (HTTP/2 and HTTP/3 send the authority alone, some HTTP/1.1 transports,
+  gRPC-Web among them, write one Host from it, and unless the request forces
+  a version, which one it negotiates is not known before sending), so when the configured later fields
+  differ in any way, or either side has one not known before sending (which
+  may differ from send to send however the two are written), the dialog
+  says only that a configured Host field after the first may differ, which
+  claims no difference, never with a value. The fields compared are only
+  those each side can send: a request that cannot send a later Host counts
+  as having none (a gRPC request, whose every wire writes one Host or
+  `:authority` from the first Host field and drops the configured ones; an
+  HTTP, MCP or event-stream request forced to HTTP/2 or HTTP/3, or a
+  WebSocket whose bootstrap is extended CONNECT, which send the authority
+  alone; raw TCP or UDP, which send no headers), while a WebSocket
+  bootstrapped with an HTTP/1.1 Upgrade sends every configured Host, so
+  nothing is said when neither side can send one, and a side that can is
+  compared with none, even when either side's first Host value is not known
+  before sending (the later fields keep their places, and an API key that
+  writes Host, whatever its value, or a JWT or JWT-SVID sent as Host,
+  leaves that one field and no later one: a JWT is signed when sent, and a
+  JWT-SVID fetched from the Workload API or read from a file is not known
+  before sending, while one supplied as a value the wording can resolve
+  without reading the vault (a literal token, for one) is compared as the
+  Host it writes, never shown; one held in the vault is not read for this,
+  so its Host counts as not known;
+  only a header name that may be Host, before every Host field, leaves
+  which field is first, and so the later ones, unknown); an API key header whose name changes per send and
+  may be Host leaves the authority unknown whatever the header order, since
+  a key that writes Host replaces every configured Host, and one whose fixed
+  text rules Host out changes nothing; when the
+  comparison asks although no difference can be shown, or it can only say
+  what cannot be worked out before sending (a destination, MASQUE proxy,
+  request authority, a later Host field, or an OAuth endpoint on either
+  side; each token and authorization endpoint is compared in its place
+  where both sides know it, so an unknown one never hides a known change to
+  another, and an OAuth profile added or taken out is named as such, not as
+  an endpoint that resolves differently), the dialog's opening sentence says it cannot confirm the
+  credentials are used as before, and claims no difference; so do the
+  request and scope save dialogs), then the secret variables in scope, by name (the first
+  five, with a count of the rest), since one in scope is enough to ask even
+  when the request uses none. The desktop's send, preview and session
   commands take no per-send settings override (the CLI's `run_override` has no
   IPC counterpart).
   The same native confirmation applies before persisting changes that
