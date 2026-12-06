@@ -690,10 +690,12 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   text allows it (only `{{…}}` is a template, as the resolver reads it), so
   `X-Trace-{{$uuid}}` leaves a fixed Host known, and only when it comes
   before the first fixed Host header, which names the authority (the
-  transport takes it); the Host line compares that first Host, and a
-  separate line names a later Host field (HTTP/1.1 sends each one; HTTP/2
-  and HTTP/3 only the first, as the authority) that differs, or one that
-  cannot be worked out before sending, never its value; an API key header whose name changes per send and
+  transport takes it); the Host line compares that first Host, and, only
+  for a request that may go over HTTP/1.1 (HTTP, SSE, WebSocket or MCP
+  whose version policy does not force HTTP/2 or HTTP/3; only HTTP/1.1 sends
+  a Host field after the first, and gRPC sends none), a separate line names
+  a later Host field that differs, compared in its place, and another one
+  that cannot be worked out before sending, never a value; an API key header whose name changes per send and
   may be Host leaves the authority unknown whatever the header order, since
   a key that writes Host replaces every configured Host, and one whose fixed
   text rules Host out changes nothing; when the
