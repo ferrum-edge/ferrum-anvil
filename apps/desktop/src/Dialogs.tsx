@@ -961,6 +961,8 @@ const NON_FILE_NAME_CHARS = /[^\w.-]+/g;
 
 /** How the backend's note for the data of a dataset with sensitive columns it did not store begins. */
 const SENSITIVE_DATA_NOTE = "The data of a dataset with sensitive columns in the file is not stored here";
+// The backend's note for a workspace name an imported id now shadows (`SHADOWED_NAME_NOTE`).
+const SHADOWED_NAME_NOTE = "An imported workspace's id is another workspace's name";
 
 export function ExportDialog(props: { workspace: Workspace | null; onClose: () => void; notify: (m: string) => void }) {
   const [mode, setMode] = useState("share_safely");
@@ -1233,8 +1235,11 @@ export function ImportDialog(props: {
       const r = await api.importApply(file.token, pass || null, preview.plan.policy, approved, preview.bundle_sha256, a);
       props.onImported(r.workspace_ids);
       // Only a note the profile's change since the preview can cause (data of a dataset with sensitive
-      // columns not stored) keeps the dialog open; other notes repeat the preview's, perhaps reworded.
-      const added = (r.warnings ?? []).filter((w) => w.startsWith(SENSITIVE_DATA_NOTE) && !preview.warnings.includes(w));
+      // columns not stored, or a workspace name an imported id now shadows) keeps the dialog open;
+      // other notes repeat the preview's, perhaps reworded.
+      const added = (r.warnings ?? []).filter(
+        (w) => (w.startsWith(SENSITIVE_DATA_NOTE) || w.startsWith(SHADOWED_NAME_NOTE)) && !preview.warnings.includes(w),
+      );
       if (added.length > 0) {
         // The import is done: the preview and approval it used cannot be applied again.
         setPreview(null);

@@ -413,8 +413,8 @@ a gateway's backend identity (#3). The protocol details are in
   profile (the request's own or its proxy's) that presents an X.509-SVID from
   the Workload API. To lift the seal, choose **Allow on this device** in the
   workspace settings' Auth tab, or run
-  `anvil workspace allow-device-identity <workspace>` (a workspace id, or an
-  exact name no other workspace has). Seals are never exported or backed up,
+  `anvil workspace allow-device-identity <workspace>` (a workspace id, or its
+  exact name when no other workspace has that name, case ignored). Seals are never exported or backed up,
   so after restoring your own backup on a new device you lift them for the
   workspaces you trust. Deleting a workspace removes its seal. A spec import
   keeps the same stance under its import root (see

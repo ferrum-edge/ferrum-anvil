@@ -57,33 +57,135 @@ pub fn preflight_authority(
     target: &Target,
     resolve: impl Fn(&str, &str) -> Option<String>,
 ) -> Option<String> {
+    preflight_host_header(ctx, resolve).map(|host| host.unwrap_or_else(|| target.authority.clone()))
+}
+
+/// The Host header value the request sends, from its headers (or gRPC
+/// metadata) or an API key that writes one, as [`preflight_authority`]
+/// resolves it: `Some(None)` when none is set, so the URL names the
+/// authority, and `None` when it is not known before sending (any header
+/// name or Host value that does not resolve, even one an API key's Host
+/// would replace).
+pub fn preflight_host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Option<String>) -> Option<Option<String>> {
+    host_fields(ctx, resolve, false).map(|fields| fields.into_iter().next().flatten())
+}
+
+/// [`preflight_host_header`] as the send path settles it: an API key that
+/// writes a known Host replaces every configured Host header, so a
+/// configured header name or Host value not known before sending leaves it
+/// known; the first Host header names the authority (the transport takes
+/// it), so one not known before sending after a fixed Host changes nothing;
+/// and a header name (an API key's included) not known before sending whose
+/// fixed text rules Host out (`X-Trace-{{$uuid}}`) changes nothing. For
+/// wording; [`preflight_authority`] stays conservative.
+pub fn preflight_host_header_as_sent(
+    ctx: &crate::ExecutionContext,
+    resolve: impl Fn(&str, &str) -> Option<String>,
+) -> Option<Option<String>> {
+    // The first field is the Host (a value not known before sending leaves
+    // it unknown); no field, none.
+    host_fields(ctx, resolve, true).and_then(|fields| match fields.into_iter().next() {
+        None => Some(None),
+        Some(first) => first.map(Some),
+    })
+}
+
+/// Every Host field the request configures (its headers, gRPC metadata and
+/// an API key that writes one), in order, as
+/// [`preflight_host_header_as_sent`] settles them: `None` when which field
+/// is the first, which names the authority, is not known before sending (a
+/// header name not known before sending that may be Host comes before the
+/// first fixed Host); otherwise each field, the first included, `None`
+/// where its value, or a later header name that may be Host, is not known
+/// before sending, so a first Host whose value changes per send leaves the
+/// later fields known. An API key that writes Host replaces them all with
+/// its one field, `None` when its value is not known before sending. Which of them go on
+/// the wire is up to the transport: HTTP/2 and HTTP/3 send the authority
+/// alone, and an HTTP/1.1 transport may write a single Host from it
+/// (gRPC-Web does). For wording.
+pub fn preflight_host_fields_as_sent(
+    ctx: &crate::ExecutionContext,
+    resolve: impl Fn(&str, &str) -> Option<String>,
+) -> Option<Vec<Option<String>>> {
+    host_fields(ctx, resolve, true)
+}
+
+/// The Host fields of the request (see [`preflight_host_fields_as_sent`]);
+/// not `as_sent`, any one not known before sending leaves them all unknown.
+fn host_fields(
+    ctx: &crate::ExecutionContext,
+    resolve: impl Fn(&str, &str) -> Option<String>,
+    as_sent: bool,
+) -> Option<Vec<Option<String>>> {
     use anvil_domain::auth::{AuthConfig, KeyLocation};
 
+    /// Applies the Host `auth` writes to `headers`, setting `wrote` when it
+    /// writes one.
     fn auth_host(
         auth: &AuthConfig,
         ctx: &crate::ExecutionContext,
         resolve: &impl Fn(&str, &str) -> Option<String>,
-        headers: &mut Vec<(String, String)>,
+        headers: &mut Vec<Option<String>>,
+        wrote: &mut bool,
+        as_sent: bool,
     ) -> Option<()> {
         match auth {
             AuthConfig::ApiKey { name, value, location: KeyLocation::Header } => {
-                let name = resolve(name, "auth.name")?;
+                let Some(name) = resolve(name, "auth.name") else {
+                    // As sent, a key header whose fixed text rules Host out
+                    // replaces only the header it names.
+                    return (as_sent && !may_name_host_as_resolved(name.trim(), |t| resolve(t, "auth.name"))).then_some(());
+                };
                 if name.eq_ignore_ascii_case("host") {
-                    let (raw, _) = crate::context::resolve_sensitive(value, ctx.secrets.as_ref()).ok()?;
-                    let value = resolve(&raw, "auth.value")?;
-                    headers.retain(|(name, _)| !name.eq_ignore_ascii_case("host"));
-                    headers.push((name, value));
+                    let value = crate::context::resolve_sensitive(value, ctx.secrets.as_ref())
+                        .ok()
+                        .and_then(|(raw, _)| resolve(&raw, "auth.value"));
+                    // As sent, a value not known before sending is still the
+                    // one Host field: the key replaces every configured Host.
+                    if value.is_none() && !as_sent {
+                        return None;
+                    }
+                    headers.clear();
+                    headers.push(value);
+                    *wrote = true;
                 }
             }
+            // A token written as Host (a JWT, or a JWT-SVID) replaces every
+            // configured Host: as sent, that one field. A JWT is signed when
+            // sent, so its value is not known before; nor is a JWT-SVID's
+            // fetched from the Workload API or read from a file then. A
+            // JWT-SVID supplied as a value is sent as it resolves (trimmed,
+            // after the prefix). The conservative lookup knows none.
             AuthConfig::Jwt { header_name, .. } if header_name.eq_ignore_ascii_case("host") => {
-                return None;
+                if !as_sent {
+                    return None;
+                }
+                headers.clear();
+                headers.push(None);
+                *wrote = true;
             }
             AuthConfig::JwtSvid { config } if config.header_name.trim().eq_ignore_ascii_case("host") => {
-                return None;
+                if !as_sent {
+                    return None;
+                }
+                let value = match &config.source {
+                    anvil_domain::workload::JwtSvidSource::Value { token } => {
+                        crate::context::resolve_sensitive(token, ctx.secrets.as_ref())
+                            .ok()
+                            .and_then(|(raw, _)| resolve(&raw, "auth.jwt_svid.token"))
+                            .map(
+                                |t| if config.prefix.is_empty() { t.trim().to_string() } else { format!("{} {}", config.prefix, t.trim()) },
+                            )
+                    }
+                    _ => None,
+                };
+                headers.clear();
+                headers.push(value);
+                *wrote = true;
             }
             AuthConfig::Multi { profiles } => {
                 for profile in profiles {
-                    auth_host(profile, ctx, resolve, headers)?;
+                    auth_host(profile, ctx, resolve, headers, wrote, as_sent)?;
                 }
             }
             _ => {}
@@ -94,15 +196,109 @@ pub fn preflight_authority(
     let mut headers = Vec::new();
     let metadata = ctx.spec.grpc.as_ref().filter(|_| ctx.spec.protocol == anvil_domain::request::Protocol::Grpc);
     let inputs = ctx.spec.headers.iter().chain(metadata.into_iter().flat_map(|g| &g.metadata));
+    // A configured header whose name is not known before sending and may be
+    // Host, before any Host field: which field is first is not known. As
+    // sent, an API key's Host can still replace them all.
+    let mut unknown = false;
     for header in inputs.filter(|header| header.enabled) {
-        let name = resolve(header.name.trim(), "headers.name")?;
+        let Some(name) = resolve(header.name.trim(), "headers.name") else {
+            if !as_sent {
+                return None;
+            }
+            // A name whose fixed text rules Host out (`X-Trace-{{$uuid}}`)
+            // leaves the Host as it is; one that may be Host after a fixed
+            // Host is a later field not known before sending.
+            if may_name_host_as_resolved(header.name.trim(), |t| resolve(t, "headers.name")) {
+                if headers.is_empty() {
+                    unknown = true;
+                } else {
+                    headers.push(None);
+                }
+            }
+            continue;
+        };
         if name.eq_ignore_ascii_case("host") {
-            headers.push((name, resolve(&header.value, "headers.value")?));
+            match resolve(&header.value, "headers.value") {
+                Some(value) => headers.push(Some(value)),
+                // As sent, a field whose value is not known keeps its place.
+                None if as_sent => headers.push(None),
+                None => return None,
+            }
         }
     }
     let (_, auth) = ctx.effective_auth();
-    auth_host(&auth, ctx, &resolve, &mut headers)?;
-    Some(request_authority(&headers, target))
+    let mut wrote = false;
+    auth_host(&auth, ctx, &resolve, &mut headers, &mut wrote, as_sent)?;
+    if unknown && !wrote {
+        return None;
+    }
+    Some(headers)
+}
+
+/// [`may_name_host_as_resolved`] with no template known before sending.
+#[cfg(test)]
+fn may_name_host(raw: &str) -> bool {
+    may_name_host_as_resolved(raw, |_| None)
+}
+
+/// Whether a header name written with templates (`{{…}}`) can resolve to
+/// `Host`, case ignored: its fixed text must fit around the templates. A
+/// template that `resolve` (given the template alone) resolves before
+/// sending is read as the fixed text it resolves to
+/// (`{{tracePrefix}}{{$uuid}}` with `tracePrefix` fixed to `X-Trace-` cannot
+/// be Host); one it does not may resolve to any text. Read as the resolver
+/// reads it: only `{{…}}` is a template, and an unclosed `{{` and everything
+/// after it, like any other `{` or `%`, is literal text.
+fn may_name_host_as_resolved(raw: &str, resolve: impl Fn(&str) -> Option<String>) -> bool {
+    const TARGET: &str = "host";
+    // The offsets into `host` the pieces read so far can end at: each piece
+    // is matched as it is read, in one pass with at most five states, and
+    // reading stops (no template after it is resolved) once none is left. A
+    // resolved piece is only compared, never kept.
+    let mut ends = [true, false, false, false, false];
+    let mut step = |piece: Option<&str>| {
+        let mut next = [false; 5];
+        match piece {
+            None => {
+                if let Some(first) = ends.iter().position(|reached| *reached) {
+                    next[first..].fill(true);
+                }
+            }
+            Some(fixed) => {
+                for at in (0..ends.len()).filter(|at| ends[*at]) {
+                    let fits = TARGET.len() - at >= fixed.len() && TARGET[at..at + fixed.len()].eq_ignore_ascii_case(fixed);
+                    if fits {
+                        next[at + fixed.len()] = true;
+                    }
+                }
+            }
+        }
+        ends = next;
+        ends.contains(&true)
+    };
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let more = if let Some(end) = rest.strip_prefix("{{").and_then(|after| after.find("}}")) {
+            let template = &rest[..2 + end + 2];
+            rest = &rest[template.len()..];
+            step(resolve(template).as_deref())
+        } else {
+            // Literal up to the next template that closes (an unclosed `{{`
+            // is literal to the end).
+            let first = rest.chars().next().map_or(1, char::len_utf8);
+            let next = match rest[first..].find("{{") {
+                Some(at) if rest[first + at + 2..].contains("}}") => first + at,
+                _ => rest.len(),
+            };
+            let literal = &rest[..next];
+            rest = &rest[next..];
+            step(Some(literal))
+        };
+        if !more {
+            return false;
+        }
+    }
+    ends[TARGET.len()]
 }
 
 #[derive(Debug, Clone)]
@@ -668,6 +864,53 @@ pub(crate) fn prepare_http_with_redaction_names(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_templated_header_name_may_name_host_only_if_its_fixed_text_fits() {
+        for raw in ["{{h}}", "{{a}}st", "H{{x}}t", "{{a}}{{b}}", "HOST", "ho{{x}}", "{{x}}ost{{y}}", "{{a}}s{{b}}"] {
+            assert!(super::may_name_host(raw), "{raw}");
+        }
+        // Only a closed `{{…}}` is a template, as the resolver reads it.
+        for raw in ["X-Trace-{{$uuid}}", "{{x}}-id", "Hostname{{x}}", "{{x}}hosts", "X-{{a}}", "{{a}}x{{b}}"] {
+            assert!(!super::may_name_host(raw), "{raw}");
+        }
+        for raw in ["X%Trace-{{$uuid}}", "{{unclosed", "h{%x%}", "{{a}}{{b", "h{x}t", "%{{a}}", "é{{a}}", "ü"] {
+            assert!(!super::may_name_host(raw), "{raw}");
+        }
+        // A template known before sending is its fixed text.
+        let fixed = |t: &str| match t {
+            "{{tracePrefix}}" => Some("X-Trace-".to_string()),
+            "{{ho}}" => Some("HO".to_string()),
+            _ => None,
+        };
+        for raw in ["{{tracePrefix}}{{$uuid}}", "{{$uuid}}{{tracePrefix}}", "{{ho}}"] {
+            assert!(!super::may_name_host_as_resolved(raw, fixed), "{raw}");
+        }
+        for raw in ["{{ho}}{{$uuid}}", "{{ho}}st", "{{tracePrefix}}"] {
+            assert_eq!(super::may_name_host_as_resolved(raw, fixed), raw != "{{tracePrefix}}", "{raw}");
+        }
+        // Pieces are matched as they are read: once Host is ruled out, no
+        // template after it is resolved.
+        let calls = std::cell::Cell::new(0);
+        let counted = |t: &str| {
+            calls.set(calls.get() + 1);
+            fixed(t)
+        };
+        let tail = "{{v}}".repeat(32);
+        for (raw, resolved) in [(format!("X-{tail}"), 0), (format!("{{{{tracePrefix}}}}{tail}"), 1), (format!("h{{{{ho}}}}{tail}"), 1)] {
+            calls.set(0);
+            assert!(!super::may_name_host_as_resolved(&raw, counted), "{raw}");
+            assert_eq!(calls.get(), resolved, "{raw}");
+        }
+        // A long name takes one pass with a bounded state, whatever its
+        // pieces: no recursion, no revisited suffix.
+        let started = std::time::Instant::now();
+        assert!(!super::may_name_host(&"{{a}}h".repeat(200_000)));
+        assert!(!super::may_name_host(&format!("{}x", "{{a}}o".repeat(200_000))));
+        assert!(super::may_name_host(&format!("{}st", "{{a}}".repeat(200_000))));
+        assert!(!super::may_name_host(&format!("{}{{{{a}}}}t", "h{{a}}".repeat(200_000))));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
     use super::*;
 
     #[test]
@@ -799,6 +1042,134 @@ mod tests {
         let r = Resolver::new(vec![crate::vars::VarLayer { label: "environment:test".into(), vars }], Some(1));
         let attachments = crate::context::MemoryAttachments::default();
         prepare_http(spec, &r, &attachments, &EffectiveSettings::default(), false, &["https"]).unwrap()
+    }
+
+    /// The Host header source is reported apart from the authority it
+    /// gives: a Host header equal to the URL's authority is still one.
+    #[test]
+    fn preflight_host_header_tells_a_host_header_from_the_url() {
+        use anvil_domain::auth::{AuthConfig, KeyLocation};
+        use anvil_domain::request::KeyValue;
+        use anvil_domain::secret::SensitiveValue;
+        let resolve = |template: &str, _: &str| (!template.contains("{{")).then(|| template.to_string());
+        let mut inf = vec![];
+        let target = parse_target("https://shop.example/v1", &["https", "http"], &mut inf).unwrap();
+        let spec = RequestSpec::http("GET", "https://shop.example/v1");
+        let ctx = crate::ExecutionContext::standalone(spec.clone());
+        assert_eq!(preflight_host_header(&ctx, resolve), Some(None));
+        assert_eq!(preflight_authority(&ctx, &target, resolve).as_deref(), Some("shop.example"));
+
+        let mut own = spec.clone();
+        own.headers.push(KeyValue::new("Host", "shop.example"));
+        let ctx = crate::ExecutionContext::standalone(own);
+        assert_eq!(preflight_host_header(&ctx, resolve), Some(Some("shop.example".into())));
+        assert_eq!(preflight_authority(&ctx, &target, resolve).as_deref(), Some("shop.example"));
+
+        let mut keyed = spec.clone();
+        let value = SensitiveValue::Template { value: "api.shop.example".into() };
+        keyed.auth = AuthConfig::ApiKey { name: "host".into(), value, location: KeyLocation::Header };
+        let ctx = crate::ExecutionContext::standalone(keyed);
+        assert_eq!(preflight_host_header(&ctx, resolve), Some(Some("api.shop.example".into())));
+
+        let mut dynamic = spec.clone();
+        dynamic.headers.push(KeyValue::new("{{$randomFrom Host|X-Trace}}", "v"));
+        let ctx = crate::ExecutionContext::standalone(dynamic.clone());
+        assert_eq!(preflight_host_header(&ctx, resolve), None);
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
+        assert_eq!(preflight_authority(&ctx, &target, resolve), None);
+        // A per-send name whose fixed text rules Host out leaves a fixed
+        // Host as sent; the authority stays unproven.
+        let mut traced = spec.clone();
+        traced.headers.push(KeyValue::new("Host", "api.shop.example"));
+        traced.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "v"));
+        let ctx = crate::ExecutionContext::standalone(traced);
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), Some(Some("api.shop.example".into())));
+        assert_eq!(preflight_host_header(&ctx, resolve), None);
+        assert_eq!(preflight_authority(&ctx, &target, resolve), None);
+        // Every configured Host field, in order (which go on the wire is up
+        // to the transport): a later
+        // one, or a later name that may be Host, not known before sending is
+        // `None`; a known API key Host replaces them all.
+        let mut fields = spec.clone();
+        fields.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "v"));
+        fields.headers.push(KeyValue::new("Host", "api.shop.example"));
+        fields.headers.push(KeyValue::new("Host", "second.example"));
+        fields.headers.push(KeyValue::new("Host", "{{$randomFrom a.example|b.example}}"));
+        fields.headers.push(KeyValue::new("{{$randomFrom Host|X-Other}}", "v"));
+        let ctx = crate::ExecutionContext::standalone(fields.clone());
+        let expected = vec![Some("api.shop.example".to_string()), Some("second.example".into()), None, None];
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(expected));
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), Some(Some("api.shop.example".into())));
+        let value = SensitiveValue::Template { value: "key.shop.example".into() };
+        fields.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: KeyLocation::Header };
+        let ctx = crate::ExecutionContext::standalone(fields.clone());
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![Some("key.shop.example".into())]));
+        // So does one whose value is not known before sending: one Host
+        // field, its value unknown; the conservative lookup knows none.
+        let value = SensitiveValue::Template { value: "{{$randomFrom a.example|b.example}}".into() };
+        fields.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: KeyLocation::Header };
+        let ctx = crate::ExecutionContext::standalone(fields.clone());
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![None]));
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
+        assert_eq!(preflight_host_header(&ctx, resolve), None);
+        // So does a token written as Host whose value is not known before
+        // sending: a JWT (signed when sent), or a JWT-SVID fetched from the
+        // Workload API or read from a file then.
+        let token = serde_json::json!({"kind": "template", "value": "t"});
+        let svid = |source: serde_json::Value, prefix: &str| serde_json::json!({"type": "jwt_svid", "config": {"source": source, "audiences": ["a"], "header_name": " host ", "prefix": prefix}});
+        for auth in [
+            serde_json::json!({"type": "jwt", "algorithm": "HS256", "signing_key": token, "claims": {}, "header_name": "Host", "prefix": ""}),
+            svid(serde_json::json!({"kind": "workload_api"}), ""),
+            svid(serde_json::json!({"kind": "file", "path": "/run/svid.token"}), ""),
+        ] {
+            fields.auth = serde_json::from_value(auth).unwrap();
+            let ctx = crate::ExecutionContext::standalone(fields.clone());
+            assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![None]));
+            assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
+            assert_eq!(preflight_host_header(&ctx, resolve), None);
+        }
+        // A JWT-SVID supplied as a value is sent as it resolves: trimmed,
+        // after the prefix. The conservative lookup still knows none.
+        let fixed = serde_json::json!({"kind": "template", "value": " svid.example "});
+        for (prefix, sent) in [("", "svid.example"), ("Bearer", "Bearer svid.example")] {
+            fields.auth = serde_json::from_value(svid(serde_json::json!({"kind": "value", "token": fixed}), prefix)).unwrap();
+            let ctx = crate::ExecutionContext::standalone(fields.clone());
+            assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![Some(sent.to_string())]));
+            assert_eq!(preflight_host_header_as_sent(&ctx, resolve), Some(Some(sent.to_string())));
+            assert_eq!(preflight_host_header(&ctx, resolve), None);
+        }
+        // One whose value is not known before sending (per send) is unknown.
+        let per_send_token = serde_json::json!({"kind": "template", "value": "{{$randomFrom a.example|b.example}}"});
+        fields.auth = serde_json::from_value(svid(serde_json::json!({"kind": "value", "token": per_send_token}), "")).unwrap();
+        let ctx = crate::ExecutionContext::standalone(fields.clone());
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![None]));
+
+        // An API key that writes a known Host replaces a configured Host
+        // header (or a header whose name may be Host) not known before
+        // sending: as sent, the Host is known; the authority stays unproven.
+        let mut per_send = spec;
+        per_send.headers.push(KeyValue::new("Host", "{{$randomFrom a.example|b.example}}"));
+        let ctx = crate::ExecutionContext::standalone(per_send.clone());
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
+        // A first Host whose value changes per send keeps its place: the
+        // later fields stay known. A name that may be Host before every Host
+        // field leaves which is first unknown.
+        let mut second = per_send.clone();
+        second.headers.push(KeyValue::new("Host", "second.example"));
+        let ctx = crate::ExecutionContext::standalone(second.clone());
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![None, Some("second.example".into())]));
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
+        second.headers.insert(0, KeyValue::new("{{$randomFrom Host|X-Other}}", "v"));
+        let ctx = crate::ExecutionContext::standalone(second);
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), None);
+        let value = SensitiveValue::Template { value: "api.shop.example".into() };
+        for mut keyed in [per_send, dynamic] {
+            keyed.auth = AuthConfig::ApiKey { name: "Host".into(), value: value.clone(), location: KeyLocation::Header };
+            let ctx = crate::ExecutionContext::standalone(keyed);
+            assert_eq!(preflight_host_header(&ctx, resolve), None);
+            assert_eq!(preflight_authority(&ctx, &target, resolve), None);
+            assert_eq!(preflight_host_header_as_sent(&ctx, resolve), Some(Some("api.shop.example".into())));
+        }
     }
 
     fn holds(body: &[u8], s: &str) -> bool {
