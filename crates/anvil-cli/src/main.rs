@@ -1012,9 +1012,10 @@ async fn run(cli: Cli) -> Result<i32> {
                             terminal_safe(name)
                         );
                     }
-                    // An id is matched before a name, so a name that is
-                    // another profile's id selects that profile.
-                    if pm.list().iter().any(|p| p.profile_id != created && p.profile_id == name.trim()) {
+                    // An id is matched before a name, exactly, so a name
+                    // (kept as typed) that is another profile's id selects
+                    // that profile.
+                    if pm.list().iter().any(|p| p.profile_id != created && p.profile_id == *name) {
                         eprintln!(
                             "note: '{}' is another profile's id, which --profile selects by it; name this one by its id, printed above, with --profile",
                             terminal_safe(name)
@@ -1207,9 +1208,10 @@ async fn run_with_app(cli: &Cli) -> Result<i32> {
                         w.meta.id
                     );
                 }
-                // An id is matched before a name, so a name that is another
-                // workspace's id selects that workspace.
-                if others.iter().any(|o| o.meta.id.to_string() == w.name.trim()) {
+                // An id is matched before a name, exactly, so a name (kept
+                // trimmed) that is another workspace's id selects that
+                // workspace.
+                if others.iter().any(|o| o.meta.id.to_string() == w.name) {
                     eprintln!(
                         "note: '{}' is another workspace's id, which commands that take a workspace select by it; name this one by its id ({})",
                         terminal_safe(&w.name),

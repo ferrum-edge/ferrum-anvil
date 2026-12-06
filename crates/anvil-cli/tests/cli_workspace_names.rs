@@ -186,4 +186,15 @@ fn a_name_that_is_another_ones_id_is_noted_on_create() {
     assert!(stdout(&out).contains("Original"), "{}", stdout(&out));
     let out = anvil(&data, &["--profile", &new.profile_id, "workspace", "list"]);
     assert!(out.status.success() && stdout(&out).trim().is_empty(), "{}{}", stdout(&out), stderr(&out));
+    // A profile name is kept as typed: padded with spaces it is not the id,
+    // selects the profile it names, and gets no such note.
+    let padded = format!(" {first} ");
+    let out = anvil(&data, &["profile", "create", &padded]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("is another profile's id"), "{}", stderr(&out));
+    let padded_id = ProfileManager::new(&data).list().into_iter().find(|p| p.display_name == padded).unwrap().profile_id;
+    let out = anvil(&data, &["--profile", &padded_id, "workspace", "create", "InPadded"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = anvil(&data, &["--profile", &padded, "workspace", "list"]);
+    assert!(stdout(&out).contains("InPadded") && !stdout(&out).contains("Original"), "{}", stdout(&out));
 }
