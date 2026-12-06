@@ -8,6 +8,21 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **Retry-After and Allow are no longer restated:** The 429, 503 and 405
+  explanations copied the header's text as it came, so a server could word
+  part of Anvil's explanation. They now say only that the header is there,
+  in fixed words ("the evidence has its value", or, for an empty `Allow`,
+  that the resource allows no method); the value stays in the finding's
+  evidence (rule `http.status` version 3), which `anvil send` now prints
+  beneath the finding, quoted as a JSON string that decodes to the value
+  (with terminal-unsafe characters as JSON escapes;
+  `evidence: Retry-After header as received: "31"`), or, for a field that
+  is empty or only spaces and tabs, as `evidence: Allow header (empty)`
+  (likewise for `Retry-After`). Header evidence is now
+  redacted as the response's headers are: a header name added to the
+  redaction names, or a hidden authentication parameter, masks it too, and
+  a value hiding a secret once percent-decoded is withheld whole.
+
 - **CLI errors print each sentence once:** When an error's message is
   exactly its cause's message (a wrong profile passphrase, a modified bundle,
   a wrong export passphrase, a bundle that does not match its schema), the
