@@ -19,7 +19,9 @@
 //! before committing.
 
 use crate::commands::{R, e};
-use crate::draft_authority::{Binding, Facts, ProxyBinding, TlsBinding, alone, carries_vault_authority, changes, names_a_secret};
+use crate::draft_authority::{
+    Binding, Changes, Facts, ProxyBinding, TlsBinding, alone, carries_vault_authority, changes, has_no_url, names_a_secret,
+};
 use crate::presence::{Presence, Prompt, confirm, fenced, shown};
 use crate::state::DesktopState;
 use anvil_app::exec::refuse_linked_files;
@@ -342,9 +344,7 @@ impl WorkspaceSnapshot {
 /// anywhere; adding a URL or auth later via `request_save` or a draft send
 /// still requires confirmation.
 fn is_blank_placeholder(spec: &RequestSpec) -> bool {
-    let url = spec.url.trim();
-    let blank_url = url.is_empty() || url.eq_ignore_ascii_case("https://");
-    blank_url
+    has_no_url(&spec.url)
         && spec.protocol == Protocol::Http
         && matches!(spec.auth, AuthConfig::Inherit | AuthConfig::None)
         && matches!(spec.body, Body::None)
@@ -436,14 +436,19 @@ fn build_request_create_plan(ws_name: &str, req_name: &str, affected: Vec<Affect
 fn build_request_save_plan(ws_name: &str, req_name: &str, affected: Vec<Affected>) -> Option<ConfirmPlan> {
     let first = affected.first()?;
     let (lead, mut lines) = match &first.before {
-        Some((before_b, before_f)) => (
-            format!(
-                "Saving changes to the request “{}” would use credentials or secret values from the workspace “{}” differently:",
-                shown(req_name),
-                shown(ws_name)
-            ),
-            changes(&first.after.0, &first.after.1, before_b, before_f),
-        ),
+        Some((before_b, before_f)) => {
+            let Changes { lines, differs } = changes(&first.after.0, &first.after.1, before_b, before_f);
+            // No difference to show: the lead does not claim one.
+            let how = if differs { " differently" } else { ", and Anvil cannot confirm that it uses them as before" };
+            (
+                format!(
+                    "Saving changes to the request “{}” would use credentials or secret values from the workspace “{}”{how}:",
+                    shown(req_name),
+                    shown(ws_name)
+                ),
+                lines,
+            )
+        }
         None => (
             format!(
                 "Saving changes to the request “{}” would use credentials or secret values from the workspace “{}”:",
@@ -470,10 +475,11 @@ fn build_request_save_plan(ws_name: &str, req_name: &str, affected: Vec<Affected
 
 fn build_scope_plan(title: &'static str, subject: String, affected: Vec<Affected>) -> Option<ConfirmPlan> {
     let first = affected.first()?;
-    let mut lines = match &first.before {
+    let Changes { mut lines, differs } = match &first.before {
         Some((before_b, before_f)) => changes(&first.after.0, &first.after.1, before_b, before_f),
-        None => alone(&first.after.0, &first.after.1),
+        None => Changes { lines: alone(&first.after.0, &first.after.1), differs: true },
     };
+    let how = if differs { " differently" } else { ", and Anvil cannot confirm that they use them as before" };
     let mut seen_requests = HashSet::new();
     let mut named_requests = Vec::new();
     for item in &affected {
@@ -493,7 +499,7 @@ fn build_scope_plan(title: &'static str, subject: String, affected: Vec<Affected
         lines.push(format!("Environment: “{}”", shown(env_name)));
     }
     let message = format!(
-        "Destination: {}\n\n{subject} would use credentials or secret values from the workspace “{}” differently:\n• {}\n\nOnly continue if you made these changes yourself.",
+        "Destination: {}\n\n{subject} would use credentials or secret values from the workspace “{}”{how}:\n• {}\n\nOnly continue if you made these changes yourself.",
         first.after.1.destination,
         shown(&first.ws_name),
         lines.join("\n• "),
@@ -1430,6 +1436,188 @@ mod tests {
         assert!(attacker.hits()[0].contains(CANARY));
     }
 
+    /// A save the conservative comparison asks about although no difference
+    /// can be shown (a per-send Host an API key replaces with a fixed one,
+    /// with only the path changed by the request, or only the letter case of
+    /// the URL's host by a workspace variable) does not claim the credentials are used differently, and
+    /// Cancel still refuses it.
+    #[tokio::test]
+    async fn a_save_with_no_difference_to_show_claims_none() {
+        let f = fixture();
+        let variable = |name: &str, value: SensitiveValue, secret: bool| Variable {
+            name: name.into(),
+            value,
+            secret,
+            enabled: true,
+            description: String::new(),
+        };
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        ws.variables.push(variable("apitoken", SensitiveValue::Secret { secret: f.secret.clone() }, true));
+        ws.variables.push(variable("hostname", SensitiveValue::Template { value: "shop.example".into() }, false));
+        f.app.save_workspace(ws).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://{{hostname}}/v1");
+        spec.headers.push(KeyValue::new("Host", "{{$randomFrom a.example|b.example}}"));
+        let value = SensitiveValue::Template { value: "keyed-host.example".into() };
+        spec.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: Default::default() };
+        let saved = f.app.create_request(&f.ws, None, "keyed host", spec).unwrap();
+        let check = |asked: &str, lead: &str| {
+            assert!(asked.contains(lead), "{asked}");
+            assert!(asked.contains(&format!("\n• {}", crate::draft_authority::NOTHING_SHOWN)), "{asked}");
+            assert!(!asked.contains("differently") && !asked.contains("differs") && !asked.contains("Host header"), "{asked}");
+            assert!(!asked.contains("keyed-host.example") && !asked.contains("a.example"), "{asked}");
+        };
+
+        let mut moved = saved.clone();
+        moved.spec.url = "https://{{hostname}}/v2".into();
+        let no = Answer::no();
+        assert_eq!(save_request(&f.st, &no, moved).await, Err(NOT_CONFIRMED.to_string()));
+        check(&no.asked.lock()[0], "from the workspace “Payments”, and Anvil cannot confirm that it uses them as before:");
+        assert_eq!(f.app.request(&saved.meta.id).unwrap().spec.url, "https://{{hostname}}/v1", "nothing saved");
+        // Nor when the only line says the authority cannot be worked out
+        // before sending (a per-send header name that may be Host).
+        let mut plain = RequestSpec::http("GET", "https://shop.example/v1");
+        plain.auth = bearer(&f.secret);
+        let mut traced = f.app.create_request(&f.ws, None, "traced", plain).unwrap();
+        traced.spec.headers.push(KeyValue::new("{{$randomFrom Host|X-Trace}}", "1"));
+        let no = Answer::no();
+        assert_eq!(save_request(&f.st, &no, traced).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("“Payments”, and Anvil cannot confirm that it uses them as before:\n• Request authority: one Anvil cannot work out before sending\n"), "{asked}");
+        assert!(!asked.contains("differently"), "{asked}");
+
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        let upper = SensitiveValue::Template { value: "SHOP.EXAMPLE".into() };
+        ws.variables.iter_mut().filter(|v| v.name == "hostname").for_each(|v| v.value = upper.clone());
+        let no = Answer::no();
+        assert_eq!(save_workspace(&f.st, &no, ws).await, Err(NOT_CONFIRMED.to_string()));
+        check(&no.asked.lock()[0], "from the workspace “Payments”, and Anvil cannot confirm that they use them as before:");
+        let host = f.app.workspace(&f.ws).unwrap().variables.into_iter().find(|v| v.name == "hostname").unwrap();
+        assert_eq!(host.value, SensitiveValue::Template { value: "shop.example".into() }, "nothing saved");
+    }
+
+    /// A workspace save that fixes a variable an OAuth token URL uses, from
+    /// a per-send choice to one of its values, cannot be said to change the
+    /// endpoint: the saved one is not known. The dialog says so and claims
+    /// no difference.
+    #[tokio::test]
+    async fn a_save_fixing_an_unknown_oauth_endpoint_claims_no_difference() {
+        use anvil_domain::auth::{OAuth2Config, OAuthClientAuth, OAuthGrant};
+        let f = fixture();
+        let variable = |value: &str| Variable {
+            name: "issuer".into(),
+            value: SensitiveValue::Template { value: value.into() },
+            secret: false,
+            enabled: true,
+            description: String::new(),
+        };
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        ws.variables.push(variable("{{$randomFrom https://a.example|https://b.example}}"));
+        let ws = f.app.save_workspace(ws).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://shop.example/v1");
+        spec.auth = AuthConfig::OAuth2 {
+            config: OAuth2Config {
+                grant: OAuthGrant::ClientCredentials,
+                token_url: "{{issuer}}/token".into(),
+                authorization_url: String::new(),
+                client_id: "client".into(),
+                client_secret: SensitiveValue::Secret { secret: f.secret.clone() },
+                scope: String::new(),
+                audience: String::new(),
+                client_auth: OAuthClientAuth::RequestBody,
+                token_cache_id: None,
+                refresh_skew_secs: 30,
+            },
+        };
+        f.app.create_request(&f.ws, None, "oauth", spec).unwrap();
+        let mut fixed = ws.clone();
+        fixed.variables.iter_mut().filter(|v| v.name == "issuer").for_each(|v| *v = variable("https://a.example"));
+        let no = Answer::no();
+        assert_eq!(save_workspace(&f.st, &no, fixed).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("from the workspace “Payments”, and Anvil cannot confirm that they use them as before:"), "{asked}");
+        assert!(asked.contains("\n• OAuth endpoint: the saved request's is one Anvil cannot work out before sending"), "{asked}");
+        assert!(!asked.contains("differently") && !asked.contains("resolves differently"), "{asked}");
+    }
+
+    /// One OAuth endpoint that cannot be worked out never hides a known
+    /// change to another: a workspace save that moves the token endpoint
+    /// of an authorization-code profile from one fixed host to another,
+    /// while its authorization endpoint is chosen per send, names the
+    /// change, says the other endpoint cannot be worked out, and leads with
+    /// the difference. No endpoint is shown.
+    #[tokio::test]
+    async fn a_known_oauth_change_beside_an_unknown_endpoint_is_named() {
+        use anvil_domain::auth::{OAuth2Config, OAuthClientAuth, OAuthGrant};
+        let f = fixture();
+        let variable = |value: &str| Variable {
+            name: "issuer".into(),
+            value: SensitiveValue::Template { value: value.into() },
+            secret: false,
+            enabled: true,
+            description: String::new(),
+        };
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        ws.variables.push(variable("https://issuer-a.example"));
+        let ws = f.app.save_workspace(ws).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://shop.example/v1");
+        spec.auth = AuthConfig::OAuth2 {
+            config: OAuth2Config {
+                grant: OAuthGrant::AuthorizationCodePkce,
+                token_url: "{{issuer}}/token".into(),
+                authorization_url: "{{$randomFrom https://login-a.example|https://login-b.example}}/authorize".into(),
+                client_id: "client".into(),
+                client_secret: SensitiveValue::Secret { secret: f.secret.clone() },
+                scope: String::new(),
+                audience: String::new(),
+                client_auth: OAuthClientAuth::RequestBody,
+                token_cache_id: None,
+                refresh_skew_secs: 30,
+            },
+        };
+        f.app.create_request(&f.ws, None, "oauth", spec).unwrap();
+        let mut moved = ws.clone();
+        moved.variables.iter_mut().filter(|v| v.name == "issuer").for_each(|v| *v = variable("https://issuer-b.example"));
+        let no = Answer::no();
+        assert_eq!(save_workspace(&f.st, &no, moved).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("from the workspace “Payments” differently"), "{asked}");
+        assert!(asked.contains("\n• OAuth endpoint: resolves differently than before"), "{asked}");
+        assert!(asked.contains("\n• OAuth endpoint: one Anvil cannot work out before sending"), "{asked}");
+        assert!(!asked.contains("issuer-") && !asked.contains("login-"), "{asked}");
+    }
+
+    /// The Host of a saved request whose URL does not resolve is read for
+    /// the dialog's wording only: the variable it names adds nothing to what
+    /// the request depends on, so a workspace save that edits it is not
+    /// asked about, as before the dialog read it.
+    #[tokio::test]
+    async fn a_host_read_only_for_wording_adds_no_dependency_to_a_workspace_save() {
+        let f = fixture();
+        let plain = |value: &str| Variable {
+            name: "vhost".into(),
+            value: SensitiveValue::Template { value: value.into() },
+            secret: false,
+            enabled: true,
+            description: String::new(),
+        };
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        ws.variables.push(plain("a.example"));
+        f.app.save_workspace(ws).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://{{missing}}/v1");
+        spec.auth = bearer(&f.secret);
+        spec.headers.push(KeyValue::new("Host", "{{vhost}}"));
+        f.app.create_request(&f.ws, None, "unresolved", spec).unwrap();
+
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        ws.variables.retain(|v| v.name != "vhost");
+        ws.variables.push(plain("b.example"));
+        let no = Answer::no();
+        save_workspace(&f.st, &no, ws).await.unwrap();
+        assert_eq!(no.times(), 0, "{:?}", no.asked.lock());
+        let vhost = f.app.workspace(&f.ws).unwrap().variables.into_iter().find(|v| v.name == "vhost").unwrap();
+        assert_eq!(vhost.value, SensitiveValue::Template { value: "b.example".into() });
+    }
+
     #[tokio::test]
     async fn workspace_save_adding_dns_override_fails_unless_confirmed() {
         let f = fixture();
@@ -1760,6 +1948,23 @@ mod tests {
         });
         assert_eq!(save_request(&f.st, &race, moved).await, Err(CHANGED_MEANWHILE.to_string()));
         assert_eq!(f.app.request(&saved.meta.id).unwrap().spec.url, "https://other.example/v1");
+
+        // A concurrent save that only spells out the authority the URL
+        // already gives (a Host header equal to it) changes nothing sent:
+        // the confirmed change still holds.
+        let current = f.app.request(&saved.meta.id).unwrap();
+        let mut hosted = current.clone();
+        hosted.spec.headers.push(KeyValue::new("Host", "api.other.example"));
+        let app_for_race = f.app.clone();
+        let race_saved = current.clone();
+        let race = Answer::with(true, move || {
+            let mut other = race_saved.clone();
+            other.spec.headers.push(KeyValue::new("Host", "other.example"));
+            app_for_race.save_request(other).unwrap();
+        });
+        assert!(save_request(&f.st, &race, hosted).await.is_ok());
+        assert_eq!(race.times(), 1);
+        assert_eq!(f.app.request(&saved.meta.id).unwrap().spec.headers, vec![KeyValue::new("Host", "api.other.example")]);
 
         // Lock while dialog is open -> refused with LOCKED.
         let mut moved_again = f.app.request(&saved.meta.id).unwrap();
