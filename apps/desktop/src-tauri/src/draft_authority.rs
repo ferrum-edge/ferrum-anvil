@@ -465,9 +465,10 @@ struct AuthoritySource {
     /// transport sends any is not known here): `None` where one is not
     /// known before sending. Never printed.
     later_hosts: Vec<Option<RedactedSecret>>,
-    /// Whether the transport is known to send no Host field at all (an HTTP
-    /// request forced to HTTP/2 or HTTP/3, which sends the authority alone),
-    /// so no later one can go on the wire.
+    /// Whether the transport is known to send no configured later Host field
+    /// (gRPC, which writes its one Host or `:authority` from the first; an
+    /// HTTP, MCP or event-stream request forced to HTTP/2 or HTTP/3, which
+    /// sends the authority alone), so no later one can go on the wire.
     later_hosts_dropped: bool,
 }
 
@@ -602,11 +603,21 @@ impl Binding {
             source: AuthoritySource {
                 host,
                 later_hosts,
-                later_hosts_dropped: spec.protocol == Protocol::Http
-                    && matches!(
+                later_hosts_dropped: match spec.protocol {
+                    // Every gRPC wire sends one Host (gRPC-Web over
+                    // HTTP/1.1) or `:authority`, from the first Host field,
+                    // and drops each configured one.
+                    Protocol::Grpc => true,
+                    // HTTP (and MCP, sent as HTTP) and an event stream forced
+                    // to HTTP/2 or HTTP/3 send the authority alone.
+                    Protocol::Http | Protocol::Mcp | Protocol::Sse => matches!(
                         settings.http_version,
                         HttpVersionPolicy::Http2Only | HttpVersionPolicy::H2c | HttpVersionPolicy::Http3Only
                     ),
+                    // A WebSocket bootstrap may use HTTP/1.1 whatever the
+                    // policy; raw TCP and UDP send no headers.
+                    Protocol::WebSocket | Protocol::Tcp | Protocol::Udp => false,
+                },
             },
             masque,
             transport: [spec.grpc.as_ref().map(|g| g.plaintext), spec.tcp.as_ref().map(|t| t.tls), spec.udp.as_ref().map(|u| u.dtls)],
@@ -1560,15 +1571,49 @@ mod tests {
         // leaves the same per-send one; the sheet still asks.
         let mut forced_varying = forced.clone();
         forced_varying.headers[2] = KeyValue::new("Host", "{{$randomFrom c.example|d.example}}");
+        // gRPC (gRPC-Web over HTTP/1.1 included) writes one Host from the
+        // first field whatever the policy; an event stream and MCP forced to
+        // HTTP/2 send the authority alone.
+        let mut varying_http1 = saved.clone();
+        varying_http1.headers[2] = KeyValue::new("Host", "{{$randomFrom c.example|d.example}}");
+        let mut grpc_web = varying_http1.clone();
+        grpc_web.protocol = Protocol::Grpc;
+        grpc_web.grpc = Some(
+            serde_json::from_value(serde_json::json!({
+                "service": "shop.Orders", "method": "List", "schema": {"kind": "reflection"}, "messages": ["{}"], "wire": "grpc_web"
+            }))
+            .unwrap(),
+        );
+        let mut forced_sse = forced_varying.clone();
+        forced_sse.protocol = Protocol::Sse;
+        forced_sse.sse = Some(serde_json::from_value(serde_json::json!({})).unwrap());
+        let mut forced_mcp = forced_varying.clone();
+        forced_mcp.protocol = Protocol::Mcp;
+        forced_mcp.mcp = Some(serde_json::from_value(serde_json::json!({"operation": {"kind": "tools_list"}})).unwrap());
         for (what, saved, draft) in [
             ("both forced, second changed", forced.clone(), edit(&forced, &|d| d.headers[2] = KeyValue::new("Host", "second-b.example"))),
             ("both forced, URL only", forced_varying.clone(), edit(&forced_varying, &|d| d.url = "https://other.example/v1".into())),
+            ("gRPC-Web, URL only", grpc_web.clone(), edit(&grpc_web, &|d| d.url = "https://other.example/v1".into())),
+            ("forced SSE, URL only", forced_sse.clone(), edit(&forced_sse, &|d| d.url = "https://other.example/v1".into())),
+            ("forced MCP, URL only", forced_mcp.clone(), edit(&forced_mcp, &|d| d.url = "https://other.example/v1".into())),
         ] {
             let rid = f.app.create_request(&f.ws, None, what, saved).unwrap().meta.id;
             let no = Answer::no();
             assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()), "{what}");
             let asked = no.asked.lock()[0].clone();
             assert!(!asked.contains("after the first"), "{what}: {asked}");
+        }
+        // The same requests over HTTP/1.1 (an event stream, MCP) can send
+        // their later field: the line stays.
+        for (what, protocol) in [("SSE, URL only", Protocol::Sse), ("MCP, URL only", Protocol::Mcp)] {
+            let mut saved = if protocol == Protocol::Sse { forced_sse.clone() } else { forced_mcp.clone() };
+            saved.settings.http_version = Some(HttpVersionPolicy::Http1Only);
+            let rid = f.app.create_request(&f.ws, None, what, saved.clone()).unwrap().meta.id;
+            let no = Answer::no();
+            let draft = edit(&saved, &|d| d.url = "https://other.example/v1".into());
+            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()), "{what}");
+            let asked = no.asked.lock()[0].clone();
+            assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{what}: {asked}");
         }
         // Only the draft forced: the saved request can send its later field.
         let rid = f.app.create_request(&f.ws, None, "draft forced", saved.clone()).unwrap().meta.id;

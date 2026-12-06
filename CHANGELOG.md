@@ -29,7 +29,8 @@ and the [security and support policy](SECURITY.md#supported-versions).
   configured header whose per-send name may be Host (the first Host header
   names the authority, and is the one compared; a configured later one,
   which not every transport sends, is named only as one that may differ, and
-  not at all when both requests are forced to HTTP/2 or HTTP/3), compares each OAuth token
+  not at all when neither request can send one: both gRPC, or both HTTP,
+  MCP or event-stream requests forced to HTTP/2 or HTTP/3), compares each OAuth token
   and authorization endpoint in its place so one it cannot work out never
   hides a known change to another (an OAuth profile added or removed is
   named as such), never shows a Host value, and names the secret variables in scope that made it ask (up to

@@ -701,8 +701,11 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   may differ from send to send however the two are written), the dialog
   says only that a configured Host field after the first may differ, which
   claims no difference, never with a value (and says nothing of them when
-  both requests are HTTP requests forced to HTTP/2 or HTTP/3, which send
-  the authority alone); an API key header whose name changes per send and
+  neither request can send one: both are gRPC requests, whose every wire
+  writes one Host or `:authority` from the first Host field and drops the
+  configured ones, or both are HTTP, MCP or event-stream requests forced to
+  HTTP/2 or HTTP/3, which send the authority alone; a WebSocket bootstrap
+  may use HTTP/1.1 whatever the policy); an API key header whose name changes per send and
   may be Host leaves the authority unknown whatever the header order, since
   a key that writes Host replaces every configured Host, and one whose fixed
   text rules Host out changes nothing; when the
