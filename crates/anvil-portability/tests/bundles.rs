@@ -276,6 +276,555 @@ fn credential_named_literals_never_reach_the_readable_objects() {
     assert_eq!(opened.graph.requests, expected.requests, "encrypted transfer restores every literal");
 }
 
+/// A literal under a credential-named query parameter typed into a URL field
+/// (`anvil add --url '…?api_key=…'` keeps the query in the URL) never
+/// reaches the readable objects: the URL is extracted whole, with a preview
+/// warning naming the parameters, and encrypted transfer restores it.
+#[test]
+fn credential_named_query_parameters_in_a_url_never_reach_the_readable_objects() {
+    let mut g = sample();
+    let url = "https://api.example.com/v1/items?access_token=PLAINQUERYSECRET1&page=2&api_key=PLAINQUERYSECRET2";
+    g.requests[0].spec.url = url.into();
+    // Encoded names are decoded before the check, and a fragment is part of
+    // the exported text too. Userinfo and credential-named parameters: the
+    // warning names both.
+    g.requests[1].spec.url =
+        "https://user:PLAINQUERYSECRET6@api.example.com/cb?client_secret=PLAINQUERYSECRET7&state=s1#id%5Ftoken=PLAINQUERYSECRET3".into();
+    // A saved revision keeps its own URL: escaped braces are literal text to
+    // the resolver, and a value is checked whole, past a `?` in it.
+    let mut rev = with_revision(&mut g);
+    rev.spec.url = "https://api.example.com/v0/items?api_key=%7B%7BPLAINQUERYSECRET4%7D%7D&token={{t}}?PLAINQUERYSECRET5".into();
+    // The digest the app records: of the spec, credential included.
+    let digest = |spec: &RequestSpec| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(serde_json::to_vec(spec).unwrap()));
+    rev.spec_sha256 = digest(&rev.spec);
+    g.revisions[0] = rev.clone();
+    // An untouched revision keeps its digest.
+    let mut plain = with_revision(&mut g);
+    plain.spec.url = "https://api.example.com/v1/list?page=2".into();
+    plain.spec.headers.clear();
+    plain.spec.auth = Default::default();
+    plain.spec_sha256 = digest(&plain.spec);
+    *g.revisions.last_mut().unwrap() = plain.clone();
+    // A name holding the credential it carries is not shown either, and a
+    // gateway's console link is read as a URL parser reads it (a tab in the
+    // name is dropped, so `pass\tword` is `password`).
+    g.requests[1].spec.url.push_str("&apikey_PLAINQUERYSECRET8=PLAINQUERYSECRET8");
+    let mut gateway = integration(g.workspaces[0].meta.id);
+    let anvil_domain::integration::IntegrationKind::FerrumGateway { console_url, .. } = &mut gateway.kind;
+    *console_url = Some("https://console.example/ui?pass\tword=PLAINQUERYSECRET9".into());
+    g.integrations.push(gateway);
+    // A gateway's diagnostic reference lookup is extracted too, and the
+    // warning says an import removes it.
+    let mut looked_up = integration(g.workspaces[0].meta.id);
+    looked_up.name = "lookup gateway".into();
+    let anvil_domain::integration::IntegrationKind::FerrumGateway { detail, .. } = &mut looked_up.kind;
+    *detail = Some(anvil_domain::integration::DiagnosticDetailAccess {
+        base_url: "https://admin.example/x?api_key=PLAINQUERYSECRET32".into(),
+        credential: SensitiveValue::Template { value: "{{admin_token}}".into() },
+        namespace: None,
+    });
+    g.integrations.push(looked_up);
+    // A template whose value may hold a `?`, `#`, `&` or `=` (any of its
+    // definitions in the bundle, through its aliases) can supply the query's
+    // start, a parameter or a value: the literal text after it is withheld.
+    let mut templated = g.requests[0].clone();
+    templated.meta = Meta::new();
+    templated.name = "templated base".into();
+    templated.spec.url = "{{base}}&pwd=PLAINQUERYSECRET10".into();
+    g.requests.push(templated);
+    // A `?` after a template-supplied boundary is part of the value, and a
+    // template inside the query can supply a separator.
+    let mut combined = g.requests[0].clone();
+    combined.meta = Meta::new();
+    combined.name = "templated base and token".into();
+    combined.spec.url = "{{base}}&token={{t}}?PLAINQUERYSECRET12".into();
+    g.requests.push(combined);
+    let mut in_query = g.requests[0].clone();
+    in_query.meta = Meta::new();
+    in_query.name = "template in the query".into();
+    in_query.spec.url = "https://api.example.com/x?page={{p}}api_key=PLAINQUERYSECRET13".into();
+    g.requests.push(in_query);
+    // A template can supply the fragment's start too, so a literal `#` is
+    // part of a whole value, and once it has begun the query a `?` is part
+    // of a name.
+    for (name, url) in [
+        ("template-supplied fragment", "{{base}}&api_key={{k}}#PLAINQUERYSECRET14"),
+        ("name with a `?`", "{{base}}&access_token?x=PLAINQUERYSECRET15"),
+        // Right after a template, which may have begun the query or the
+        // fragment, a `?` or `#` can be part of the name.
+        ("template-led name with a `?`", "{{base}}api_key?v=PLAINQUERYSECRET16"),
+        ("template-led name with a `#`", "{{base}}api_key#v=PLAINQUERYSECRET17"),
+        // In a query literal text began, a template in a value may supply
+        // the next `&`: a `/` in the name after it does not make it a path.
+        ("template-led name with a `/` in a query", "https://api.example.com/x?q={{v}}api_key/x?y=PLAINQUERYSECRET18"),
+        // A template where a name may begin there may supply it and its `=`.
+        ("template-supplied name and `=`", "https://api.example.com/x?page=1&{{auth}}PLAINQUERYSECRET19"),
+        // So may a variable the bundle gives a value ending in one, anywhere.
+        ("variable-supplied name and `=`", "{{token_prefix}}PLAINQUERYSECRET20"),
+        // Through six levels of aliases.
+        ("alias chain", "{{alias1}}PLAINQUERYSECRET21"),
+        ("variable-supplied name with a `?`", "{{query_mark}}PLAINQUERYSECRET22"),
+        // Any definition counts: the folder's and each of twenty
+        // environments'.
+        ("folder definition over environments", "{{env_prefix}}PLAINQUERYSECRET23"),
+        // A value the variable begins and the URL's literal text continues.
+        ("value begun by a variable", "{{partial}}PLAINQUERYSECRET24"),
+        // A vault secret's value is not read: it may hold anything.
+        ("vault-backed prefix", "{{vaulted}}PLAINQUERYSECRET25"),
+        // A definition whose name is stored padded does not hide the plain one.
+        ("padded and plain definitions", "{{padded}}PLAINQUERYSECRET26"),
+        // A `$randomFrom` choice is sent as written: one holding a whole
+        // assignment is a credential wherever the helper is.
+        ("random choice assignment", "https://api.example.com/x?q=1&{{$randomFrom x|access_token=PLAINQUERYSECRET27}}"),
+        // After a variable that may supply a name and its `=`, a choice with
+        // no URL syntax of its own may be the value.
+        ("random choice after a variable", "{{token_prefix}}{{$randomFrom PLAINQUERYSECRET28|PLAINQUERYSECRET28}}"),
+        // A reference is looked up by the name as written: `c=d` is not the
+        // variable `c-d` the bundle defines.
+        ("masked spelling of another name", "https://api.example.com/x?api_key={{ c=d }}"),
+        // A parser drops a tab only after the resolver has read the braces
+        // it splits as literal text: no reference, and a credential name.
+        ("braces split by a tab", "https://api.example.com/x?pass\tword={\t{PLAINQUERYSECRET30}}"),
+        ("userinfo braces split by a tab", "https:/\t/{\t{PLAINQUERYSECRET31}}@api.example.com/x"),
+    ] {
+        let mut r = g.requests[0].clone();
+        r.meta = Meta::new();
+        r.name = name.into();
+        r.spec.url = url.into();
+        g.requests.push(r);
+    }
+    // A fixed path's `&` and `=` begin no parameter, and a template with no
+    // definition fails to resolve when sent: that URL stays readable.
+    let readable = "https://api.example.test/items&token=summary?page={{page}}";
+    let mut fixed_path = g.requests[0].clone();
+    fixed_path.meta = Meta::new();
+    fixed_path.name = "fixed path".into();
+    fixed_path.spec.url = readable.into();
+    g.requests.push(fixed_path);
+    // A credential parameter whose value is one reference to a variable the
+    // bundle defines, whatever its name, carries no literal.
+    let hyphenated = "https://api.example.com/x?api_key={{api-key}}";
+    let mut defined_reference = g.requests[0].clone();
+    defined_reference.meta = Meta::new();
+    defined_reference.name = "defined reference".into();
+    defined_reference.spec.url = hyphenated.into();
+    g.requests.push(defined_reference);
+    // Nor one to a defined name that holds URL syntax, looked up and
+    // decoded as written.
+    let equals_name = "https://api.example.com/x?api_key={{a=b}}&token={{a&b}}&pwd={{a?b}}&password={{a+b}}&client_secret={{part%20name}}&secret={{tenant\t-key}}#access_token={{a#b}}";
+    let mut equals_reference = g.requests[0].clone();
+    equals_reference.meta = Meta::new();
+    equals_reference.name = "defined name with an `=`".into();
+    equals_reference.spec.url = equals_name.into();
+    g.requests.push(equals_reference);
+    // Nor does a templated host's path, whose `host` holds no URL syntax.
+    let readable_path = "{{host}}/oauth/token?grant_type=client_credentials";
+    let mut templated_path = g.requests[0].clone();
+    templated_path.meta = Meta::new();
+    templated_path.name = "templated path".into();
+    templated_path.spec.url = readable_path.into();
+    g.requests.push(templated_path);
+    // So can one in a saved revision's URL.
+    let mut base_rev = with_revision(&mut g);
+    base_rev.spec.url = "{{base}}&api_key=PLAINQUERYSECRET11".into();
+    *g.revisions.last_mut().unwrap() = base_rev;
+    // And a choice after a variable that may supply a name and its `=`.
+    let mut choice_rev = with_revision(&mut g);
+    choice_rev.spec.url = "https://api.example.com/x?q=1&{{auth}}{{$randomFrom PLAINQUERYSECRET29|PLAINQUERYSECRET29}}".into();
+    *g.revisions.last_mut().unwrap() = choice_rev.clone();
+    g.workspaces[0].variables.push(Variable::plain("token_prefix", "https://api.example.com/x?access_token="));
+    for (name, value) in [
+        ("base", "https://api.example.com/x?v=1"),
+        ("p", "1&"),
+        ("v", "x&"),
+        ("auth", "api_key="),
+        ("partial", "https://api.example.com/x?access_token=AB"),
+        (" padded ", "https://api.example.com"),
+        ("padded", "https://api.example.com/x?access_token="),
+        ("host", "https://api.example.com"),
+        ("a=b", "plain"),
+        ("a&b", "plain"),
+        ("a?b", "plain"),
+        ("a#b", "plain"),
+        ("a+b", "plain"),
+        ("part%20name", "plain"),
+        ("tenant\t-key", "plain"),
+        ("c-d", "plain"),
+    ] {
+        g.workspaces[0].variables.push(Variable::plain(name, value));
+    }
+    let secret = g
+        .requests
+        .iter()
+        .find_map(|r| match &r.spec.auth {
+            AuthConfig::ApiKey { value: SensitiveValue::Secret { secret }, .. } => Some(secret.clone()),
+            _ => None,
+        })
+        .unwrap();
+    for name in ["vaulted", "api-key"] {
+        g.workspaces[0].variables.push(Variable {
+            name: name.into(),
+            value: SensitiveValue::Secret { secret: secret.clone() },
+            secret: true,
+            enabled: true,
+            description: String::new(),
+        });
+    }
+    for level in 1..6 {
+        g.workspaces[0].variables.push(Variable::plain(&format!("alias{level}"), &format!("{{{{alias{}}}}}", level + 1)));
+    }
+    g.workspaces[0].variables.push(Variable::plain("alias6", "https://api.example.com/x?api_key="));
+    g.workspaces[0].variables.push(Variable::plain("query_mark", "https://api.example.com/x?q=1&access_token?x="));
+    let template_env = g.environments[0].clone();
+    for i in 0..20 {
+        let mut env = template_env.clone();
+        env.meta = Meta::new();
+        env.name = format!("stage {i}");
+        env.variables = vec![Variable::plain("env_prefix", &format!("https://e{i}.example/x?page="))];
+        g.environments.push(env);
+    }
+    let folder = g.folders.iter_mut().find(|f| f.meta.id == g.requests[0].folder_id.unwrap()).unwrap();
+    folder.variables.push(Variable::plain("env_prefix", "https://api.example.com/x?access_token="));
+    let secrets = (1..=32).map(|i| format!("PLAINQUERYSECRET{i}")).collect::<Vec<_>>();
+    let leaked = |text: &str| secrets.iter().filter(|v| text.contains(v.as_str())).count();
+
+    let (bytes, preview) = bundle::write_redacting(&g, &opts(ExportMode::ShareSafely, None), &[]).unwrap();
+    assert_eq!(leaked(&text_of(&bytes)), 0, "share safely");
+    let warning = preview
+        .manifest
+        .content_warnings
+        .iter()
+        .find(|w| w.pointer.ends_with("/spec/url") && w.reason.contains("'access_token', 'api_key'"))
+        .unwrap_or_else(|| panic!("{:?}", preview.manifest.content_warnings));
+    assert!(warning.reason.contains("the whole URL is exported as {{secret_url}}"), "{}", warning.reason);
+    assert!(preview.manifest.excluded.iter().any(|e| e.contains("secret_url")), "{:?}", preview.manifest.excluded);
+    assert!(preview.manifest.content_warnings.iter().any(|w| w.reason.contains("'id_token'")), "{:?}", preview.manifest.content_warnings);
+    let both = preview
+        .manifest
+        .content_warnings
+        .iter()
+        .find(|w| w.reason.contains("password in the URL"))
+        .unwrap_or_else(|| panic!("{:?}", preview.manifest.content_warnings));
+    assert!(
+        both.reason.contains(
+            "and carries a literal value in the credential-named query parameters 'client_secret', 'id_token', \
+             (another credential-named parameter, name not shown)"
+        ),
+        "{}",
+        both.reason
+    );
+    assert!(
+        preview.manifest.content_warnings.iter().any(|w| w.pointer.ends_with("/console_url") && w.reason.contains("'password'")),
+        "{:?}",
+        preview.manifest.content_warnings
+    );
+    let lookup = preview
+        .manifest
+        .content_warnings
+        .iter()
+        .find(|w| w.pointer.ends_with("/detail/base_url"))
+        .unwrap_or_else(|| panic!("{:?}", preview.manifest.content_warnings));
+    assert!(lookup.reason.contains("an import removes the gateway profile's diagnostic reference lookup"), "{}", lookup.reason);
+    assert!(!lookup.reason.contains("restored"), "{}", lookup.reason);
+    assert_eq!(leaked(&serde_json::to_string(&preview).unwrap()), 0, "nor does the preview");
+    assert_eq!(opened_console(&bytes, None), "{{secret_console_url}}");
+    let opened = bundle::open(&bytes, None).unwrap();
+    let (kept, withheld): (Vec<_>, Vec<_>) = opened
+        .graph
+        .requests
+        .iter()
+        .partition(|r| ["fixed path", "templated path", "defined reference", "defined name with an `=`"].contains(&r.name.as_str()));
+    assert!(withheld.iter().all(|r| r.spec.url.starts_with("{{secret_url")), "{:?}", opened.graph.requests);
+    assert_eq!(kept.iter().map(|r| r.spec.url.as_str()).collect::<Vec<_>>(), [readable, hyphenated, equals_name, readable_path]);
+    let opened_rev = |id| opened.graph.revisions.iter().find(|r| r.id == id).unwrap();
+    assert!(opened_rev(rev.id).spec.url.starts_with("{{secret_url"), "{:?}", opened.graph.revisions);
+    assert!(opened_rev(choice_rev.id).spec.url.starts_with("{{secret_url"), "{:?}", opened.graph.revisions);
+    // The redacted revision's digest of the original spec is not carried.
+    assert!(!text_of(&bytes).contains(&rev.spec_sha256));
+    assert_eq!(opened_rev(rev.id).spec_sha256, "0".repeat(64));
+    assert_eq!(opened_rev(plain.id).spec_sha256, plain.spec_sha256, "{:?}", opened_rev(plain.id).spec);
+
+    let pass = "correct horse battery";
+    let (bytes, _) = bundle::write_redacting(&g, &opts(ExportMode::EncryptedTransfer, Some(pass)), &[]).unwrap();
+    // Every entry but the sealed vault is readable: none holds a value.
+    assert_eq!(leaked(&text_of(&bytes)), 0, "encrypted transfer");
+    assert_eq!(opened_console(&bytes, Some(pass)), "https://console.example/ui?pass\tword=PLAINQUERYSECRET9");
+    let opened = bundle::open(&bytes, Some(pass)).unwrap();
+    let mut expected = g.clone();
+    let _ = validate::validate_and_normalize(&mut expected).unwrap();
+    assert_eq!(opened.graph.requests, expected.requests, "encrypted transfer restores the URLs");
+    for (got, want) in opened.graph.revisions.iter().zip(&expected.revisions) {
+        assert_eq!(got.spec, want.spec, "and the revisions'");
+    }
+    // The restored revision's digest is computed again from its spec.
+    assert_eq!(opened_rev_digest(&opened, rev.id), digest(&rev.spec));
+    assert_eq!(opened_rev_digest(&opened, rev.id), rev.spec_sha256);
+    assert!(!objects_of(&bytes).contains(&rev.spec_sha256), "nor its digest");
+}
+
+/// The digest of revision `id` as opened.
+fn opened_rev_digest(opened: &anvil_portability::Opened, id: Id) -> String {
+    opened.graph.revisions.iter().find(|r| r.id == id).unwrap().spec_sha256.clone()
+}
+
+/// Included history carries no URL with a credential by the export's rule
+/// (a name only the importer's rule knows, such as `pwd`, too), in either
+/// mode, in any readable entry: a structured URL field is judged whole (an
+/// absolute URL, one stored as written by a local preparation failure,
+/// scheme-less or templated, and a proxy URL), and a URL in prose up to
+/// whitespace (an apostrophe does not end it). A response header that is or
+/// holds a URL reference, relative ones included (`Location`, `Link`,
+/// `Refresh`), is judged too. Other URLs stay, and the preview and the
+/// written bundle list the same exclusions. A URL field kept as written by a
+/// request that failed before it was sent, still holding a template, is
+/// withheld whatever its variables now say.
+#[test]
+fn history_urls_with_a_credential_never_reach_the_bundle() {
+    let mut g = sample();
+    let ws = Some(g.workspaces[0].meta.id);
+    g.workspaces[0].variables.push(Variable::plain("history_prefix", "https://api.example.com/x?access_token="));
+    let top = g.folders.iter_mut().find(|f| f.parent_id.is_none()).unwrap();
+    top.variables.push(Variable::plain("folder_prefix", "https://api.example.com/y?api_key="));
+    let nested = g.requests.iter().find(|r| r.folder_id.is_some_and(|f| f != top.meta.id)).unwrap().meta.id;
+    let record = |url: &str, proxy: Option<&str>, summary: &str| {
+        let mut rec = execution_record(ws);
+        rec.prepared.url = url.into();
+        rec.prepared.proxy = proxy.map(Into::into);
+        rec.outcome.summary = summary.into();
+        serde_json::to_value(&rec).unwrap()
+    };
+    let with_headers = |mut v: serde_json::Value, headers: &[(&str, &str)]| {
+        use anvil_domain::execution::{BodyCapture, BodyCompleteness, HeaderEntry, ResponseRecord};
+        let response = ResponseRecord {
+            status: 302,
+            reason: None,
+            http_version: "HTTP/1.1".into(),
+            headers: headers.iter().map(|(name, value)| HeaderEntry { name: (*name).into(), value: (*value).into() }).collect(),
+            trailers: vec![],
+            trailers_received: false,
+            body: BodyCapture {
+                completeness: BodyCompleteness::Complete,
+                wire_bytes: 0,
+                declared_length: Some(0),
+                captured_bytes: 0,
+                display_truncated: false,
+                content_type: None,
+                content_encoding: None,
+                decoded_bytes: None,
+                decoding: None,
+                decoding_detail: None,
+                blob_sha256: None,
+            },
+        };
+        v["response"] = serde_json::to_value(response).unwrap();
+        v
+    };
+    g.history = vec![
+        with_headers(
+            record(
+                "https://api.example.com/v1/items?pwd=PLAINHISTORYSECRET1&page=2",
+                None,
+                "redirected to https://api.example.com/v2/items?page=2",
+            ),
+            &[
+                ("Location", "/login?pwd=PLAINHISTORYSECRET6"),
+                ("link", "</next?page=2>; rel=next, </prev?pwd=PLAINHISTORYSECRET7>; rel=prev"),
+                ("Refresh", "0; url=/r?pwd=PLAINHISTORYSECRET8"),
+                ("Content-Location", "/v2/items?page=2"),
+            ],
+        ),
+        record("api.example.com/v1/items?pwd=PLAINHISTORYSECRET2", Some("http://u:PLAINHISTORYSECRET3@proxy.example:3128"), "not sent"),
+        record(
+            "{{base}}&token={{t}}?PLAINHISTORYSECRET4",
+            None,
+            // A later URL joined to an earlier one without a space is read
+            // from its own start.
+            "see https://api.example.com/it's?pwd=PLAINHISTORYSECRET5 and https://api.example.com/ok?q=1,https://api.example.com/next?token=PLAINHISTORYSECRET22",
+        ),
+        // A `Link`'s `anchor` is a URL reference too, and each matching
+        // target counts; a `Refresh` URL runs past an apostrophe, unquoted
+        // or in double quotes.
+        with_headers(
+            record("https://api.example.com/v1/ok", None, "ok"),
+            &[
+                ("Link", r#"</a?page=1>; rel=x; anchor="/doc?pwd=PLAINHISTORYSECRET9""#),
+                ("Link", "</b?pwd=PLAINHISTORYSECRET10>; rel=y, </c?token=PLAINHISTORYSECRET11>; rel=z"),
+                ("Refresh", r#"5; url="/it's?pwd=PLAINHISTORYSECRET12""#),
+                ("Refresh", "5;URL=/o'k?pwd=PLAINHISTORYSECRET13"),
+                ("Link", r#"</a?page=1>; rel=x; anchor="/doc?page=2""#),
+                // A quoted anchor is read as it means: unescaped.
+                ("Link", r#"</a>; rel=x; anchor="/doc?p\wd=PLAINHISTORYSECRET14""#),
+                // A quoted parameter that holds `;anchor=` never takes the
+                // start of the real anchor after it.
+                ("Link", r#"</a>; title="see ;anchor=", </b>; anchor="/doc?pwd=PLAINHISTORYSECRET21""#),
+                // A relative reference with an `@` in its path has no
+                // authority; a scheme-relative one begins with its own.
+                ("Referer", "people@example.test/settings"),
+                ("Location", "//u:PLAINHISTORYSECRET23@c.example/next"),
+                // The redirect handler's parser skips extra slashes and
+                // backslashes before an http or https authority.
+                ("Location", "https:///u:PLAINHISTORYSECRET24@c.example/next"),
+                ("Content-Location", r"\\u:PLAINHISTORYSECRET25@c.example/"),
+            ],
+        ),
+        // A finding's URL evidence (a problem report's relative instance)
+        // is judged whole, and its copy in the remediation with it.
+        {
+            use anvil_domain::diagnostics::*;
+            let mut v = record("https://api.example.com/v1/orders", None, "409");
+            let instance = "/orders/7?pwd=PLAINHISTORYSECRET15";
+            let evidence = |key: &str, value: &str| Evidence {
+                source: EvidenceSource::BodyContent,
+                key: key.into(),
+                value: value.into(),
+                attempt: None,
+            };
+            v["findings"] = serde_json::to_value(vec![DiagnosticFinding {
+                code: "http.problem_details".into(),
+                rule_id: "http.status".into(),
+                rule_version: 1,
+                title: "The API reported a problem".into(),
+                explanation: "The response carries a problem report.".into(),
+                scope: SourceScope::LocalClient,
+                confidence: Confidence::Likely,
+                severity: Severity::Warning,
+                evidence: vec![evidence("body.problem.instance", instance), evidence("body.problem.type", "/problems/conflict")],
+                alternatives: vec![],
+                does_not_prove: vec![],
+                remediation: vec![Remediation {
+                    text: format!("quote the problem report's instance \"{instance}\""),
+                    owner: Owner::Caller,
+                }],
+                owner: Owner::ApiOwner,
+                confirm_with: vec![],
+            }])
+            .unwrap();
+            v
+        },
+        // A preparation failure keeps the URL as written, in the summary
+        // and its one attempt.
+        {
+            use anvil_domain::execution::{AttemptObservation, AttemptReason, ByteCounts, DispatchState};
+            let url = "{{folder_prefix}}PLAINHISTORYSECRET16";
+            let mut rec = execution_record(ws);
+            rec.request_id = Some(nested);
+            rec.prepared.url = url.into();
+            rec.attempts = vec![AttemptObservation {
+                index: 0,
+                reason: AttemptReason::Initial,
+                method: "GET".into(),
+                url: url.into(),
+                started_at: rec.started_at,
+                connection: None,
+                phases: vec![],
+                dispatch: DispatchState::NotDispatched,
+                bytes: ByteCounts::default(),
+                response_status: None,
+                failure: None,
+                duration_us: 0,
+                early_data: None,
+            }];
+            serde_json::to_value(&rec).unwrap()
+        },
+        record("{{history_prefix}}PLAINHISTORYSECRET17", None, "not prepared"),
+        // What a template resolved to when the record was kept is not
+        // known (the variable may have been edited, disabled or removed
+        // since): a URL field that still holds one is withheld whatever it
+        // reads as now.
+        record("{{gone_prefix}}PLAINHISTORYSECRET20", None, "not prepared"),
+        record("{{baseUrl}}/orders", None, "not prepared"),
+        // A problem report's `type` that begins its `instance`: both are
+        // withheld from the remediation that quotes them, whole.
+        {
+            use anvil_domain::diagnostics::*;
+            let mut v = record("https://api.example.com/v1/orders", None, "409");
+            let (kind, instance) = ("/p?pwd=PLAINHISTORYSECRET18", "/p?pwd=PLAINHISTORYSECRET18&id=PLAINHISTORYSECRET19");
+            let evidence = |key: &str, value: &str| Evidence {
+                source: EvidenceSource::BodyContent,
+                key: key.into(),
+                value: value.into(),
+                attempt: None,
+            };
+            v["findings"] = serde_json::to_value(vec![DiagnosticFinding {
+                code: "http.problem_details".into(),
+                rule_id: "http.status".into(),
+                rule_version: 1,
+                title: "The API reported a problem".into(),
+                explanation: "The response carries a problem report.".into(),
+                scope: SourceScope::LocalClient,
+                confidence: Confidence::Likely,
+                severity: Severity::Warning,
+                evidence: vec![evidence("body.problem.type", kind), evidence("body.problem.instance", instance)],
+                alternatives: vec![],
+                does_not_prove: vec![],
+                remediation: vec![Remediation {
+                    text: format!("see the problem type \"{kind}\" and quote its instance \"{instance}\""),
+                    owner: Owner::Caller,
+                }],
+                owner: Owner::ApiOwner,
+                confirm_with: vec![],
+            }])
+            .unwrap();
+            v
+        },
+    ];
+    let secrets = (1..=25).map(|i| format!("PLAINHISTORYSECRET{i}")).collect::<Vec<_>>();
+    for (mode, pass) in [(ExportMode::ShareSafely, None), (ExportMode::EncryptedTransfer, Some("correct horse battery"))] {
+        let opts = ExportOptions { include_history: true, ..opts(mode, pass) };
+        let dry = bundle::preview_redacting(&g, &opts, &[]).unwrap();
+        let (bytes, preview) = bundle::write_redacting(&g, &opts, &[]).unwrap();
+        let text = text_of(&bytes);
+        assert!(secrets.iter().all(|v| !text.contains(v.as_str())), "{mode:?}");
+        assert_eq!(dry.manifest.excluded, preview.manifest.excluded, "{mode:?}: the preview lists what the bundle leaves out");
+        assert!(
+            preview.manifest.excluded.iter().any(|e| e.starts_with("27 URLs withheld from history records")),
+            "{:?}",
+            preview.manifest.excluded
+        );
+        let opened = bundle::open(&bytes, pass).unwrap();
+        let h = &opened.graph.history;
+        assert_eq!(h[0]["prepared"]["url"], anvil_domain::secret::REDACTED, "{mode:?}");
+        assert_eq!(h[0]["outcome"]["summary"], "redirected to https://api.example.com/v2/items?page=2");
+        let headers: Vec<(&str, &str)> = h[0]["response"]["headers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["name"].as_str().unwrap(), e["value"].as_str().unwrap()))
+            .collect();
+        let r = anvil_domain::secret::REDACTED;
+        assert_eq!(headers, [("Location", r), ("link", r), ("Refresh", r), ("Content-Location", "/v2/items?page=2")], "{mode:?}");
+        assert_eq!(h[1]["prepared"]["url"], anvil_domain::secret::REDACTED);
+        assert_eq!(h[1]["prepared"]["proxy"], anvil_domain::secret::REDACTED);
+        assert_eq!(h[2]["prepared"]["url"], anvil_domain::secret::REDACTED);
+        assert_eq!(h[2]["outcome"]["summary"], format!("see {r} and https://api.example.com/ok?q=1,{r}"), "{mode:?}");
+        let values: Vec<&str> = h[3]["response"]["headers"].as_array().unwrap().iter().map(|e| e["value"].as_str().unwrap()).collect();
+        assert_eq!(
+            values,
+            [r, r, r, r, r#"</a?page=1>; rel=x; anchor="/doc?page=2""#, r, r, "people@example.test/settings", r, r, r],
+            "{mode:?}"
+        );
+        assert_eq!(h[3]["prepared"]["url"], "https://api.example.com/v1/ok");
+        let finding = &h[4]["findings"][0];
+        assert_eq!(finding["evidence"][0]["value"], r, "{mode:?}");
+        assert_eq!(finding["evidence"][1]["value"], "/problems/conflict");
+        assert_eq!(finding["remediation"][0]["text"], format!("quote the problem report's instance \"{r}\""));
+        assert_eq!(h[5]["prepared"]["url"], r, "{mode:?}");
+        assert_eq!(h[5]["attempts"][0]["url"], r, "{mode:?}");
+        assert_eq!(h[6]["prepared"]["url"], r, "{mode:?}");
+        assert_eq!(h[7]["prepared"]["url"], r, "{mode:?}");
+        assert_eq!(h[8]["prepared"]["url"], r, "{mode:?}");
+        let finding = &h[9]["findings"][0];
+        assert_eq!(finding["remediation"][0]["text"], format!("see the problem type \"{r}\" and quote its instance \"{r}\""));
+    }
+}
+
+/// The console link of the bundle's one gateway profile, as opened.
+fn opened_console(bytes: &[u8], pass: Option<&str>) -> String {
+    let opened = bundle::open(bytes, pass).unwrap();
+    let anvil_domain::integration::IntegrationKind::FerrumGateway { console_url, .. } = &opened.graph.integrations[0].kind;
+    console_url.clone().unwrap_or_default()
+}
+
 #[test]
 fn data_004_wrong_passphrase_fails_safely() {
     let g = sample();
@@ -825,6 +1374,77 @@ fn dropped_files_with_one_name_stay_distinct() {
         })
         .collect();
     assert_eq!(paths, ["baseline.csv", "candidate.csv"]);
+}
+
+/// A revision an encrypted transfer rewrote for good (a stored file it
+/// leaves out, now a linked file) keeps the zero digest even when its URL,
+/// extracted too, is restored: the next save of the original spec still
+/// records a revision.
+#[test]
+fn a_revision_with_a_left_out_file_keeps_no_digest_when_its_url_is_restored() {
+    let mut g = sample();
+    let data = b"user,password\nalice,tok-SENSITIVE-elsewhere\n".to_vec();
+    let sha = hex_sha(&data);
+    let attachment =
+        AttachmentRef::Stored { sha256: sha.clone(), size: data.len() as u64, file_name: "users.csv".into(), media_type: None };
+    // The data of a dataset with sensitive columns elsewhere in the profile.
+    g.withheld.insert(sha.clone());
+    g.attachments.insert(sha, data);
+    let part = MultipartPart {
+        name: "f".into(),
+        enabled: true,
+        content: MultipartContent::File { attachment, file_name: None },
+        content_type: None,
+    };
+    g.requests[0].spec.body = Body::Multipart { parts: vec![part] };
+    g.requests[0].spec.url = "https://api.example.com/x?access_token=LEFTOUTURLSECRET".into();
+    let digest = |spec: &RequestSpec| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(serde_json::to_vec(spec).unwrap()));
+    let mut rev = with_revision(&mut g);
+    rev.spec_sha256 = digest(&rev.spec);
+    *g.revisions.last_mut().unwrap() = rev.clone();
+    // Its URL alone extracted: restored, the digest is computed again.
+    let mut url_only = with_revision(&mut g);
+    url_only.spec.body = Body::None;
+    url_only.spec_sha256 = digest(&url_only.spec);
+    *g.revisions.last_mut().unwrap() = url_only.clone();
+    // So is one whose linked file was already linked: the export changed
+    // nothing in it that the import does not restore.
+    let mut already_linked = with_revision(&mut g);
+    let part = MultipartPart {
+        name: "f".into(),
+        enabled: true,
+        content: MultipartContent::File { attachment: AttachmentRef::LinkedFile { path: "/data/mine.csv".into() }, file_name: None },
+        content_type: None,
+    };
+    already_linked.spec.body = Body::Multipart { parts: vec![part] };
+    already_linked.spec_sha256 = digest(&already_linked.spec);
+    *g.revisions.last_mut().unwrap() = already_linked.clone();
+
+    let pass = Some("correct horse battery");
+    let (bytes, _) = bundle::write_redacting(&g, &opts(ExportMode::EncryptedTransfer, pass), &[]).unwrap();
+    assert!(!text_of(&bytes).contains("LEFTOUTURLSECRET"));
+    let opened = bundle::open(&bytes, pass).unwrap();
+    let got = opened.graph.revisions.iter().find(|r| r.id == rev.id).unwrap();
+    assert_eq!(got.spec.url, rev.spec.url, "the URL is restored");
+    let Body::Multipart { parts } = &got.spec.body else { panic!("not multipart") };
+    assert!(matches!(&parts[0].content, MultipartContent::File { attachment: AttachmentRef::LinkedFile { .. }, .. }), "{parts:?}");
+    assert_eq!(got.spec_sha256, "0".repeat(64));
+    assert_eq!(opened_rev_digest(&opened, url_only.id), url_only.spec_sha256);
+    let linked = opened.graph.revisions.iter().find(|r| r.id == already_linked.id).unwrap();
+    assert_eq!(linked.spec, already_linked.spec, "restored as it was");
+    assert_eq!(linked.spec_sha256, already_linked.spec_sha256);
+
+    // A second transfer of what the first opened keeps the zero digest the
+    // first kept: its file is now linked, but a save must still record a
+    // revision.
+    let (again, _) = bundle::write_redacting(&opened.graph, &opts(ExportMode::EncryptedTransfer, pass), &[]).unwrap();
+    assert!(!text_of(&again).contains("LEFTOUTURLSECRET"));
+    let reopened = bundle::open(&again, pass).unwrap();
+    let got = reopened.graph.revisions.iter().find(|r| r.id == rev.id).unwrap();
+    assert_eq!(got.spec.url, rev.spec.url, "the URL is restored again");
+    assert_eq!(got.spec_sha256, "0".repeat(64));
+    assert_eq!(opened_rev_digest(&reopened, url_only.id), url_only.spec_sha256);
+    assert_eq!(opened_rev_digest(&reopened, already_linked.id), already_linked.spec_sha256);
 }
 
 #[test]
@@ -1505,6 +2125,14 @@ fn full_backups_are_never_written_or_opened_as_bundles() {
     let backup_kind = ExportOptions { kind: BundleKind::Backup, ..opts(ExportMode::EncryptedTransfer, Some(pass)) };
     assert!(matches!(bundle::write_redacting(&sample(), &backup_kind, &[]), Err(BundleError::FullBackupNotABundle)));
     assert!(matches!(bundle::preview_redacting(&sample(), &backup_kind, &[]), Err(BundleError::FullBackupNotABundle)));
+    // So with history included: refused before any history is read.
+    for full in [
+        ExportOptions { include_history: true, ..backup_kind },
+        ExportOptions { include_history: true, ..opts(ExportMode::FullBackup, Some(pass)) },
+    ] {
+        assert!(matches!(bundle::write_redacting(&sample(), &full, &[]), Err(BundleError::FullBackupNotABundle)));
+        assert!(matches!(bundle::preview_redacting(&sample(), &full, &[]), Err(BundleError::FullBackupNotABundle)));
+    }
 
     // Manifest metadata that describes a full backup is refused with or
     // without its passphrase, before objects or the vault are read. The

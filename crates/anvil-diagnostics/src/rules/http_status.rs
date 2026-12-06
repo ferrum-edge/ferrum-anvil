@@ -13,6 +13,20 @@ use crate::Draft;
 use crate::facts::ProblemDetails;
 use anvil_domain::diagnostics::{Confidence, EvidenceSource as E, Owner, Remediation, Severity, SourceScope};
 
+/// What the explanation says of a `Retry-After` header: that it is there,
+/// never its value.
+pub const RETRY_AFTER_SENTENCE: &str =
+    "The response carries a Retry-After header (how long to wait before retrying); the evidence has its value.";
+
+/// What the explanation says of an `Allow` header: that it is there, never
+/// its value.
+pub const ALLOW_SENTENCE: &str = "The response carries an Allow header (the methods the resource allows); the evidence has its value.";
+
+/// What the explanation says of an `Allow` header whose every field is
+/// empty: that the resource allows no method. Emptiness holds no server
+/// text.
+pub const ALLOW_EMPTY_SENTENCE: &str = "The response carries an empty Allow header: the resource allows no method.";
+
 pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>) {
     let Some(r) = ctx.input.response else { return };
     if matches!(ctx.input.protocol, anvil_domain::request::Protocol::Grpc) {
@@ -47,22 +61,32 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>) {
         .var("reason", r.reason.clone().unwrap_or_default())
         .var("host", ctx.target_host());
     // Version 2: quotes an RFC 9457 problem report.
-    d.rule_version = 2;
+    // Version 3: names a Retry-After or Allow header without restating it.
+    d.rule_version = 3;
     for h in ["www-authenticate", "retry-after", "allow", "x-ratelimit-remaining", "ratelimit-remaining"] {
         for v in r.header_values(h) {
             d = d.ev_at(E::HttpHeader, &format!("header.{h}"), v.to_string(), idx);
         }
     }
-    if let Some(ra) = r.header_values("retry-after").first() {
-        d = d.var("retry_after", format!("The response asks the caller to wait {ra} before retrying."));
+    // A header's value is the server's text: the explanation only says the
+    // header is there, in Anvil's own fixed words, so no part of the value
+    // can read as Anvil's explanation, and none needs redacting from it.
+    // The evidence carries each value as received (redacted like the
+    // record's headers).
+    d = d.var("retry_after", if r.header_values("retry-after").is_empty() { String::new() } else { RETRY_AFTER_SENTENCE.into() });
+    // An empty `Allow` means no method is allowed (RFC 9110, section
+    // 10.2.1); that it is empty is no text of the server's. Only HTTP's
+    // optional whitespace (space, tab; section 5.6.3) counts as empty: a
+    // field of other whitespace is malformed text, left to the evidence.
+    let allow = r.header_values("allow");
+    let allow = if allow.is_empty() {
+        String::new()
+    } else if allow.iter().all(|v| v.trim_matches([' ', '\t']).is_empty()) {
+        ALLOW_EMPTY_SENTENCE.into()
     } else {
-        d = d.var("retry_after", String::new());
-    }
-    if let Some(allow) = r.header_values("allow").first() {
-        d = d.var("allow", format!("Allowed methods reported by the response: {allow}."));
-    } else {
-        d = d.var("allow", String::new());
-    }
+        ALLOW_SENTENCE.into()
+    };
+    d = d.var("allow", allow);
     if let Some(e) = &ctx.body.json_error {
         d = d.ev_at(E::BodyContent, "body.error", e.clone(), idx);
     }

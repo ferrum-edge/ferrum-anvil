@@ -124,6 +124,876 @@ fn url_field_has_credential(url: &str) -> bool {
     }
 }
 
+/// The query (and fragment) parameters of a URL field whose value is
+/// literal and whose name is a credential name ([`sensitive_name`]) or a
+/// template (it may resolve to one), as the KeyValue rule treats a `params`
+/// entry. The query is what follows the first `?` before the first `#`, the
+/// fragment what follows that `#`, and each is split on `&` only, as the
+/// engine's redactor reads a URL, so a `?` or `#`-free value is checked
+/// whole. A value is literal unless it is blank both form-decoded (`+` as a
+/// space) and percent-decoded (`+` kept, as a request target and the
+/// importers keep it), or, in a templated field (one the template resolver
+/// resolves: `values` gives what its variables can supply, and a reference's
+/// value is never read as part of the URL, see
+/// [`credential_query_params_of`]), exactly one variable reference as the
+/// resolver sees it, before
+/// any decoding, that decoding leaves unchanged: escaped braces
+/// (`%7B%7Bx%7D%7D`) are literal text, as the importers treat them. In a
+/// field used as written (a gateway profile's `console_url`) every value is
+/// literal and a name is only its decoded text. A name matches when its form
+/// decoding or its percent decoding (as the redactor reads it) is a
+/// credential name. A fragment is never sent, but it is part of the exported
+/// text (`#access_token=…`). The URL is read both as stored and as a URL
+/// parser reads it ([`parser_spelling`]), since a browser or HTTP client
+/// gets the parsed one. Each parameter is described by [`param_label`], so
+/// no text of the URL reaches the readable warning; each label once, in the
+/// order they appear.
+fn credential_query_params(url: &str, extra: &[String], values: Option<&TemplateValues>) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    for spelling in [Some(url.to_string()), parser_spelling(url, values.is_some())].into_iter().flatten() {
+        for label in credential_query_params_of(&spelling, extra, values) {
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+    }
+    labels
+}
+
+/// `url` as the WHATWG URL parser (`url::Url::parse`, and a browser) reads
+/// it, when that differs from the stored text: ASCII tabs and line breaks
+/// removed, and leading and trailing C0 controls and spaces trimmed. In a
+/// `templated` field each `{{…}}` reference (as the resolver reads one in
+/// the stored text) is kept as written: the resolver looks its name up
+/// before the URL is parsed. The resolver has then already read every other
+/// brace as literal text, so a brace outside those references is written
+/// `%7B` or `%7D`, a literal brace to every later reading: removing a tab
+/// never joins `{\t{name}}` into a reference the resolver did not see.
+fn parser_spelling(url: &str, templated: bool) -> Option<String> {
+    let line_break = |c: char| matches!(c, '\t' | '\n' | '\r');
+    let trimmed = url.trim_matches(|c: char| c <= ' ');
+    // The stored text in pieces, each a reference (kept as written) or not.
+    let mut pieces = Vec::new();
+    let mut rest = trimmed;
+    while let Some(open) = rest.find("{{").filter(|_| templated) {
+        let Some(close) = rest[open + 2..].find("}}").map(|c| open + 2 + c + 2) else { break };
+        pieces.push((&rest[..open], false));
+        pieces.push((&rest[open..close], true));
+        rest = &rest[close..];
+    }
+    pieces.push((rest, false));
+    if trimmed.len() == url.len() && !pieces.iter().any(|(text, reference)| !reference && text.contains(line_break)) {
+        return None;
+    }
+    let mut parsed = String::with_capacity(url.len());
+    for (text, reference) in pieces {
+        if reference {
+            parsed.push_str(text);
+            continue;
+        }
+        for c in text.chars().filter(|c| !line_break(*c)) {
+            match c {
+                '{' if templated => parsed.push_str("%7B"),
+                '}' if templated => parsed.push_str("%7D"),
+                c => parsed.push(c),
+            }
+        }
+    }
+    Some(parsed)
+}
+
+/// A fixed description of a credential-named query parameter whose
+/// (decoded) name is `name`: the standard name itself when it is exactly one
+/// of the known credential names, so a readable warning still says which
+/// one; otherwise a generic label, since a name matched by a fragment or by
+/// the user's extra names, or a templated name, may itself carry credential
+/// material.
+fn param_label(name: &str) -> &'static str {
+    use anvil_domain::credential_names::{
+        ENGINE_SENSITIVE_HEADERS, ENGINE_SENSITIVE_NAME_PARTS, IMPORT_CREDENTIAL_EXACT, IMPORT_CREDENTIAL_HEADERS, IMPORT_CREDENTIAL_PARTS,
+        OAUTH_SECRET_FORM_FIELDS,
+    };
+    const COMMON_QUERY_NAMES: &[&str] = &["access_token", "id_token", "auth_token", "api_token", "x-amz-signature", "x-amz-credential"];
+    let n = name.trim().to_ascii_lowercase();
+    [
+        ENGINE_SENSITIVE_HEADERS,
+        ENGINE_SENSITIVE_NAME_PARTS,
+        IMPORT_CREDENTIAL_EXACT,
+        IMPORT_CREDENTIAL_HEADERS,
+        IMPORT_CREDENTIAL_PARTS,
+        OAUTH_SECRET_FORM_FIELDS,
+        COMMON_QUERY_NAMES,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|known| **known == n)
+    .copied()
+    .unwrap_or(OTHER_PARAM)
+}
+
+/// The label of a credential-named parameter whose name is not shown.
+const OTHER_PARAM: &str = "(another credential-named parameter, name not shown)";
+
+/// [`credential_query_params`] for one spelling of the URL. In a templated
+/// field (`values` given), the query, the fragment and each parameter are
+/// read from the URL's literal text, with each reference's own text kept out
+/// of that reading (its `?`, `#`, `&` and `=` read as `-`, so a reference
+/// stays as literal or as plain as it was), since a template can supply
+/// those characters only through its value. A template whose value may
+/// hold one ([`TemplateValues::may_supply_syntax`]) can begin a query, a
+/// fragment, a parameter or a value anywhere after it, so any literal text
+/// after it (other than whitespace) may be a credential value: the URL then
+/// counts a parameter whose name is not shown.
+fn credential_query_params_of(url: &str, extra: &[String], values: Option<&TemplateValues>) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::new();
+    let mut note = |label: &'static str| {
+        if !names.contains(&label) {
+            names.push(label);
+        }
+    };
+    let read: std::borrow::Cow<'_, str> = match values {
+        Some(values) if url.contains("{{") => {
+            let (masked, text_after_syntax) = mask_references(url, values);
+            if text_after_syntax {
+                note(OTHER_PARAM);
+            }
+            std::borrow::Cow::Owned(masked)
+        }
+        _ => std::borrow::Cow::Borrowed(url),
+    };
+    let (base, fragment) = match read.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (read.as_ref(), None),
+    };
+    let query = base.split_once('?').map(|(_, q)| q);
+    for pair in query.into_iter().chain(fragment).flat_map(|list| list.split('&')) {
+        // Masking keeps every byte where it was, so the pair's own text is
+        // at the same place in `url`: a value is classified from it (a
+        // reference by the name the resolver looks up), the URL's syntax
+        // from the masked reading.
+        let at = pair.as_ptr() as usize - read.as_ptr() as usize;
+        if let Some(label) = credential_pair(pair, &url[at..at + pair.len()], extra, values) {
+            note(label);
+        }
+    }
+    names
+}
+
+/// The characters through which a template's value can change how a URL's
+/// literal text is read: where the query, the fragment, a parameter or a
+/// value begins.
+const URL_SYNTAX: [char; 4] = ['?', '#', '&', '='];
+
+/// `url` with the `?`, `#`, `&` and `=` inside each `{{…}}` reference (as
+/// the resolver reads one: the first `}}` closes it; an unterminated `{{` is
+/// literal text) read as `-`, and whether the URL must be withheld: literal
+/// text other than whitespace follows a reference that may supply URL
+/// syntax, or a dynamic helper's own text (a `$randomFrom` choice, sent as
+/// written) holds URL syntax. Linear.
+fn mask_references(url: &str, values: &TemplateValues) -> (String, bool) {
+    let mut out = String::with_capacity(url.len());
+    let (mut armed, mut text_after) = (false, false);
+    let mut rest = url;
+    while let Some(open) = rest.find("{{") {
+        let literal = &rest[..open];
+        text_after |= armed && !literal.trim().is_empty();
+        out.push_str(literal);
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("}}") else {
+            rest = &rest[open..];
+            break;
+        };
+        let expr = after[..close].trim();
+        // A helper's own text is the URL's text: a `$randomFrom` choice
+        // that holds URL syntax may carry a whole assignment of its own,
+        // and after a reference that may supply URL syntax, any helper
+        // given text of its own (a `$randomFrom` choice) may be a value.
+        let helper_text = expr.strip_prefix('$').is_some_and(|h| h.trim().contains(char::is_whitespace));
+        text_after |= (armed && helper_text) || (expr.starts_with('$') && expr.contains(URL_SYNTAX));
+        armed |= values.may_supply_syntax(expr);
+        out.push_str("{{");
+        out.extend(after[..close].chars().map(|c| if URL_SYNTAX.contains(&c) { '-' } else { c }));
+        out.push_str("}}");
+        rest = &after[close + 2..];
+    }
+    text_after |= armed && !rest.trim().is_empty();
+    out.push_str(rest);
+    (out, text_after)
+}
+
+/// What the variables a bundle defines can put into a templated URL. A
+/// reference can change how the URL's literal text is read only if its value
+/// holds a `?`, `#`, `&` or `=`; this records which names may have such a
+/// value. The sender resolves a name from one definition chosen by scope,
+/// environment and order; the export does not repeat that choice but takes
+/// every definition of the name anywhere in the graph, in any workspace,
+/// environment or folder, enabled or not, under its name as stored and
+/// trimmed, and follows each `{{alias}}` in it the same way, to any depth. A
+/// name may supply URL syntax when one of its definitions holds one of those
+/// characters (a `$randomFrom` choice that holds one included), or is a vault
+/// secret whose value the export does not read, or refers to a name that
+/// may; so may a response extraction's variable and a dataset's sensitive
+/// column, which a run sets. A name with no definition here fails to resolve
+/// when sent, so it supplies nothing. This over-approximates the sender, so a
+/// URL may be withheld that would never carry a credential.
+#[derive(Debug, Default)]
+pub struct TemplateValues {
+    /// The names the graph defines a variable of, as stored and trimmed.
+    defined: HashSet<String>,
+    /// The names that may supply URL syntax.
+    syntax: HashSet<String>,
+    /// No value is known: every variable may (a history record's URL, whose
+    /// values at the time are not known).
+    unknown: bool,
+}
+
+impl TemplateValues {
+    /// The variables of `objects.json` as the export holds it, before
+    /// anything is extracted: every object with a `name` and a `value` that
+    /// is a sensitive value (`{"kind": "template", "value": …}`, or a vault
+    /// secret), wherever it is; every response extraction's `variable`; and
+    /// every dataset's `sensitive_columns`.
+    pub fn of(v: &serde_json::Value) -> TemplateValues {
+        let mut definitions: Vec<(&str, Option<&str>)> = Vec::new();
+        let mut set_by_runs: Vec<&str> = Vec::new();
+        collect_definitions(v, &mut definitions, &mut set_by_runs);
+        fn mark(values: &mut TemplateValues, name: &str, queue: &mut Vec<String>) {
+            for key in [name, name.trim()] {
+                if values.syntax.insert(key.to_string()) {
+                    queue.push(key.to_string());
+                }
+            }
+        }
+        let mut values = TemplateValues::default();
+        // The names whose definitions refer to each name.
+        let mut referred_by: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut queue: Vec<String> = Vec::new();
+        for (name, _) in &definitions {
+            values.defined.insert(name.to_string());
+            values.defined.insert(name.trim().to_string());
+        }
+        for name in &set_by_runs {
+            mark(&mut values, name, &mut queue);
+        }
+        for (name, value) in &definitions {
+            let Some(text) = value else {
+                mark(&mut values, name, &mut queue);
+                continue;
+            };
+            if text.contains(URL_SYNTAX) {
+                mark(&mut values, name, &mut queue);
+            }
+            for expr in references(text).filter(|e| !e.starts_with('$')) {
+                referred_by.entry(expr).or_default().push(*name);
+            }
+        }
+        while let Some(name) = queue.pop() {
+            for referrer in referred_by.get(name.as_str()).into_iter().flatten() {
+                mark(&mut values, referrer, &mut queue);
+            }
+        }
+        values
+    }
+
+    /// No variable's value is known: every variable may supply URL syntax.
+    pub fn unknown() -> TemplateValues {
+        TemplateValues { defined: HashSet::new(), syntax: HashSet::new(), unknown: true }
+    }
+
+    /// Whether the reference `expr` (trimmed, as the resolver reads it) may
+    /// expand to text that holds URL syntax: a dynamic helper whose own
+    /// text holds one (only `$randomFrom` repeats its text), or a variable
+    /// that may ([`TemplateValues`]).
+    pub fn may_supply_syntax(&self, expr: &str) -> bool {
+        match expr.strip_prefix('$') {
+            Some(helper) => helper.contains(URL_SYNTAX),
+            None => self.unknown || self.syntax.contains(expr),
+        }
+    }
+}
+
+/// The variables in `v` (see [`TemplateValues::of`]): each name with its
+/// text, `None` for a value that is not text here (a vault secret); and
+/// each name a run sets (a response extraction's variable, a dataset's
+/// sensitive column).
+fn collect_definitions<'v>(v: &'v serde_json::Value, out: &mut Vec<(&'v str, Option<&'v str>)>, extracted: &mut Vec<&'v str>) {
+    match v {
+        serde_json::Value::Object(map) => {
+            if let (Some(serde_json::Value::String(name)), Some(value @ serde_json::Value::Object(sensitive))) =
+                (map.get("name"), map.get("value"))
+                && sensitive.contains_key("kind")
+            {
+                let text = (sensitive.get("kind").and_then(|k| k.as_str()) == Some("template"))
+                    .then(|| value.get("value").and_then(|t| t.as_str()))
+                    .flatten();
+                out.push((name, text));
+            }
+            if let Some(serde_json::Value::String(name)) = map.get("variable") {
+                extracted.push(name);
+            }
+            if let Some(serde_json::Value::Array(columns)) = map.get("sensitive_columns") {
+                extracted.extend(columns.iter().filter_map(|c| c.as_str()));
+            }
+            map.values().for_each(|x| collect_definitions(x, out, extracted));
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_definitions(x, out, extracted)),
+        _ => {}
+    }
+}
+
+/// The expressions of the `{{…}}` references in `text`, trimmed, as the
+/// resolver reads them (the first `}}` closes one).
+fn references(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let open = rest.find("{{")?;
+        let after = &rest[open + 2..];
+        let close = after.find("}}")?;
+        rest = &after[close + 2..];
+        Some(after[..close].trim())
+    })
+}
+
+/// The label of `pair` (`name=value`) when it carries a literal value under a
+/// credential name (see [`credential_query_params`]).
+/// `pair` is the pair as the URL's syntax is read (in a templated field,
+/// each reference's URL syntax masked), `original` the same bytes as
+/// written, from which the value is classified.
+fn credential_pair(pair: &str, original: &str, extra: &[String], values: Option<&TemplateValues>) -> Option<&'static str> {
+    if pair.is_empty() {
+        return None;
+    }
+    let (raw_name, raw_value) = match pair.find('=') {
+        Some(eq) => (&pair[..eq], &original[eq + 1..]),
+        None => (pair, ""),
+    };
+    if !value_is_literal(raw_value, values) {
+        return None;
+    }
+    name_label(raw_name, extra, values.is_some())
+}
+
+/// Whether a parameter value carries literal text (see
+/// [`credential_query_params`]): not blank (form- and percent-decoded) and,
+/// in a `templated` field, not exactly one reference. (A redaction marker is
+/// literal text here: only history the engine redacted carries one that
+/// stands for a withheld value, [`history_url_has_credential`].)
+///
+/// Its cost is the run of whitespace and `%XX` escapes it begins with plus,
+/// when that run ends at a `{{`, that template and the whitespace after it;
+/// the whole value is decoded only when it holds nothing else.
+fn value_is_literal(raw_value: &str, values: Option<&TemplateValues>) -> bool {
+    let templated = values.is_some();
+    let b = raw_value.as_bytes();
+    // The leading run of whitespace and percent escapes.
+    let mut lead = 0;
+    while lead < b.len() {
+        if b[lead] == b'%' && b.get(lead + 1).is_some_and(u8::is_ascii_hexdigit) && b.get(lead + 2).is_some_and(u8::is_ascii_hexdigit) {
+            lead += 3;
+        } else if let Some(c) = raw_value[lead..].chars().next().filter(|c| c.is_whitespace()) {
+            lead += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if lead == b.len() {
+        // Nothing but whitespace and escapes ('+' is not among them, so both
+        // decodings agree): literal unless they decode to whitespace.
+        return !percent_encoding::percent_decode_str(raw_value).decode_utf8_lossy().trim().is_empty();
+    }
+    // Something else follows: not blank. In a templated field, exactly one
+    // reference (whitespace around it allowed) that decoding leaves as it
+    // is carries nothing.
+    if !templated || !raw_value[lead..].starts_with("{{") {
+        return true;
+    }
+    let Some(close) = raw_value[lead + 2..].find("}}").map(|c| lead + 2 + c + 2) else { return true };
+    if !raw_value[close..].chars().all(char::is_whitespace) {
+        return true;
+    }
+    // Only the text around the reference is URL-decoded: the resolver reads
+    // the reference as written (a `+` or `%20` in its name included) before
+    // the URL is parsed.
+    let around = format!("{}{}", &raw_value[..lead], &raw_value[close..]);
+    if form_decoded(&around) != around {
+        return true;
+    }
+    // A reference in the strictest syntax, or one to a variable the bundle
+    // defines under any name the resolver looks up (`{{api-key}}`), with
+    // nothing but whitespace around it.
+    let expr = raw_value[lead + 2..close - 2].trim();
+    let defined = raw_value[..lead].trim().is_empty() && !expr.starts_with('$') && values.is_some_and(|v| v.defined.contains(expr));
+    !(is_pure_reference(raw_value) || defined)
+}
+
+/// The label of a parameter name that is a credential name, or, in a
+/// `templated` field, holds a template (it may resolve to one).
+fn name_label(raw_name: &str, extra: &[String], templated: bool) -> Option<&'static str> {
+    if raw_name.is_empty() {
+        return None;
+    }
+    let form = form_decoded(raw_name);
+    let percent = percent_encoding::percent_decode_str(raw_name).decode_utf8_lossy();
+    let name = if sensitive_name(&percent, extra) && !sensitive_name(&form, extra) { percent.into_owned() } else { form };
+    if (templated && raw_name.contains("{{")) || sensitive_name(&name, extra) {
+        Some(if raw_name.contains("{{") { OTHER_PARAM } else { param_label(&name) })
+    } else {
+        None
+    }
+}
+
+/// An exported history record with every URL that carries a credential by
+/// the export's rule withheld (a literal value under a credential-named
+/// query or fragment parameter, or a userinfo), and how many URLs were; or
+/// `None` when none does, so an unchanged record is never copied. A
+/// structured URL field (`url`, any `*_url`, `proxy`, `endpoint`,
+/// `location`) is judged whole, as written or with a template (a local
+/// preparation failure stores the request's URL as written, which need not
+/// be absolute), and becomes [`anvil_domain::secret::REDACTED`]; so does the
+/// value of a header entry (`{"name": …, "value": …}`) that holds a URL
+/// reference, which may be relative, carrying one: `Location`,
+/// `Content-Location` and `Referer` judged whole, each `<…>` target and
+/// `anchor` of a `Link` (a quoted one unescaped), and the URL of a
+/// `Refresh` (each counted); so is the value of a diagnostic finding's URL
+/// evidence (`{"key": …, "value": …}` under
+/// [`anvil_domain::diagnostics::URL_EVIDENCE_KEYS`], which may be relative),
+/// with each copy of it in that finding's other text. In any
+/// other string each embedded `scheme://…` URL (up to whitespace, `"`, `<`
+/// or `>`) is judged and replaced. The engine redacted the record when it
+/// was stored, by its own (narrower) name rule and the redaction names of
+/// that time; the export rule is applied again here, to records stored
+/// before too. A structured URL field that still holds a template (a
+/// request that failed before it was sent keeps its URL as written) is
+/// withheld whatever it reads as: what its templates resolved to when it
+/// was recorded is not known, and today's variables need not be those.
+pub fn redact_history_record(record: &serde_json::Value, extra: &[String]) -> Option<(serde_json::Value, usize)> {
+    let mut path = Vec::new();
+    let mut edits = Vec::new();
+    let context = HistoryContext { extra };
+    let withheld = history_edits(record, None, &context, Copies::default(), &mut path, &mut edits);
+    if edits.is_empty() {
+        return None;
+    }
+    let mut copy = record.clone();
+    for (path, text) in edits {
+        let mut at = &mut copy;
+        for step in &path {
+            at = match step {
+                Step::Key(k) => &mut at[k.as_str()],
+                Step::Index(i) => &mut at[*i],
+            };
+        }
+        *at = serde_json::Value::String(text);
+    }
+    Some((copy, withheld))
+}
+
+/// What [`history_edits`] judges a record by: the extra redaction names.
+struct HistoryContext<'a> {
+    extra: &'a [String],
+}
+
+/// The withheld URL evidence values of the diagnostic finding a part of a
+/// history record is in, which its prose may quote, with one matcher built
+/// for them per finding (a part with no finding of its own borrows its
+/// parent's).
+#[derive(Clone, Copy, Default)]
+struct Copies<'c> {
+    /// Whether the finding has any such value.
+    any: bool,
+    /// The values, when they have a matcher.
+    patterns: &'c [String],
+    /// Their matcher (all occurrences, overlapping ones too); `None` with
+    /// values when they are past [`COPY_PATTERN_BYTES`] (then none is copied)
+    /// or it could not be built, and then every string of the finding other
+    /// than a typed field is withheld whole.
+    matcher: Option<&'c aho_corasick::AhoCorasick>,
+    /// The length of the shortest value.
+    shortest: usize,
+}
+
+/// The most bytes of URL evidence values one finding's matcher is built
+/// for: the matcher's temporary memory grows with them. A finding past it
+/// gets no matcher ([`Copies::spans`]).
+const COPY_PATTERN_BYTES: usize = 1 << 20;
+
+/// The keys of a diagnostic finding whose values are typed (an enum, a
+/// machine code or evidence key), which never quote evidence and are kept
+/// as they are when a finding's prose is withheld whole.
+const TYPED_FINDING_KEYS: [&str; 8] = ["code", "rule_id", "scope", "confidence", "severity", "source", "key", "owner"];
+
+impl Copies<'_> {
+    /// Where the copies occur in `text`, the value of member `key`, as
+    /// spans: every occurrence of every copy, overlapping or not, so that
+    /// neither a copy that is a prefix of another (a problem report's `type`
+    /// and `instance` on one path) nor one that begins inside another and
+    /// runs past it leaves part of either behind. A finding with no matcher
+    /// (its values past [`COPY_PATTERN_BYTES`]), or a string with more
+    /// occurrences than a few per byte, is withheld whole, other than a typed
+    /// field ([`TYPED_FINDING_KEYS`]); a string shorter than every copy holds
+    /// none. The spans kept are disjoint, so they take no more memory than
+    /// the copies that fit in `text`.
+    fn spans(&self, text: &str, key: Option<&str>, out: &mut Vec<(usize, usize)>) {
+        if !self.any || text.len() < self.shortest {
+            return;
+        }
+        let whole = |out: &mut Vec<(usize, usize)>| {
+            if !key.is_some_and(|k| TYPED_FINDING_KEYS.contains(&k)) {
+                out.push((0, text.len()));
+            }
+        };
+        let Some(m) = self.matcher else { return whole(out) };
+        // Occurrences come in order of their end: each is merged with the
+        // ones it overlaps as it comes, so only disjoint spans are kept.
+        let limit = 4 * text.len() + 64;
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (n, f) in m.find_overlapping_iter(text).enumerate() {
+            if n == limit {
+                return whole(out);
+            }
+            let (mut start, end) = (f.start(), f.end());
+            while let Some(&(s, e)) = merged.last().filter(|(_, e)| start < *e) {
+                start = start.min(s);
+                debug_assert!(e <= end);
+                merged.pop();
+            }
+            merged.push((start, end));
+        }
+        out.extend(merged);
+    }
+}
+
+/// `text` with each span of `spans` (in any order, overlapping or not)
+/// withheld: overlapping spans are withheld together, as one.
+fn withhold_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
+    spans.sort_unstable();
+    let mut out = String::new();
+    let mut at = 0;
+    let mut spans = spans.into_iter().peekable();
+    while let Some((start, mut end)) = spans.next() {
+        while let Some(&(_, next_end)) = spans.peek().filter(|(next, _)| *next < end) {
+            end = end.max(next_end);
+            spans.next();
+        }
+        out.push_str(&text[at..start.max(at)]);
+        out.push_str(anvil_domain::secret::REDACTED);
+        at = at.max(end);
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// One step into a JSON value.
+#[derive(Clone)]
+enum Step {
+    Key(String),
+    Index(usize),
+}
+
+/// Whether the history URL `t` carries a credential by the export's rule.
+/// A value the engine already withheld (exactly its redaction marker, as
+/// written or percent-encoded, which the URL serializer may have done)
+/// carries nothing: only here, in history the engine redacted, is the
+/// marker taken as such. A scheme-relative reference (`//user:pass@host/…`)
+/// begins with its authority; any other reference without a scheme begins
+/// with one only where the field may hold a host without a scheme
+/// (`schemeless_host`: a request URL as written, a URL evidence value),
+/// not in a header's relative reference (`people@example.test/settings`
+/// is a path).
+fn history_url_has_credential(t: &str, extra: &[String], schemeless_host: bool) -> bool {
+    let unmarked = without_redaction_markers(t);
+    let t = unmarked.as_ref();
+    let has_scheme = |u: &str| {
+        let scheme = u.find("://").map_or("", |at| &u[..at]);
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    };
+    let userinfo = |u: &str| {
+        if joined_userinfo(u) {
+            return true;
+        }
+        if u.starts_with("//") {
+            url_field_has_credential(u) || url_field_has_credential(&format!("http:{u}"))
+        } else if has_scheme(u) {
+            url_field_has_credential(u)
+        } else {
+            schemeless_host && (url_field_has_credential(u) || url_field_has_credential(&format!("http://{u}")))
+        }
+    };
+    userinfo(t)
+        || parser_spelling(t, true).is_some_and(|p| userinfo(&p))
+        || !credential_query_params(t, extra, None).is_empty()
+        || !credential_query_params(t, extra, Some(&TemplateValues::unknown())).is_empty()
+}
+
+/// Whether `u`, read as the engine reads a redirect's `Location` (the URL
+/// parser joins it to the request's URL, skipping extra `/` and `\` before
+/// an http or https authority: `https:///user:pw@host`, `\\user:pw@host`,
+/// or `https:user:pw@host` from an http request), has a userinfo. The
+/// request's URL is not known here, so `u` is joined to an http and to an
+/// https URL, and either reading counts. A reference that begins with three
+/// or more of `/` and `\` is read from its authority too: that parser
+/// refuses it, but a browser reads it so. A relative path
+/// (`people@example.test/settings`) stays a path.
+fn joined_userinfo(u: &str) -> bool {
+    let has_userinfo = |j: url::Url| !j.username().is_empty() || j.password().is_some();
+    let joined = ["http://base.invalid/", "https://base.invalid/"]
+        .into_iter()
+        .any(|base| url::Url::parse(base).ok().and_then(|b| b.join(u).ok()).is_some_and(has_userinfo));
+    let after_slashes = u.trim_start_matches(['/', '\\']);
+    joined || (u.len() - after_slashes.len() > 2 && url_field_has_credential(&format!("http://{after_slashes}")))
+}
+
+/// `t` with each redaction marker the engine may have written into a
+/// history URL (as written, or percent-encoded in either case) taken out.
+fn without_redaction_markers(t: &str) -> std::borrow::Cow<'_, str> {
+    let marker = anvil_domain::secret::REDACTED;
+    let encoded = percent_encoding::utf8_percent_encode(marker, percent_encoding::NON_ALPHANUMERIC).to_string();
+    let forms = [marker.to_string(), encoded.clone(), encoded.to_ascii_lowercase()];
+    if !forms.iter().any(|f| t.contains(f.as_str())) {
+        return std::borrow::Cow::Borrowed(t);
+    }
+    let mut out = t.to_string();
+    for f in &forms {
+        out = out.replace(f.as_str(), "");
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// How many URL references (relative or not) the header `name: value` of a
+/// history record holds that carry a credential by the export's rule: the
+/// whole value of a `Location`, `Content-Location` or `Referer`, each `<…>`
+/// target and each `anchor` parameter of a `Link` (RFC 8288 §3.2), the URL
+/// of a `Refresh` ([`refresh_url`]).
+fn history_header_credentials(name: &str, value: &str, extra: &[String]) -> usize {
+    use std::sync::LazyLock;
+    // Each `<` begins a candidate target, which runs to the next `>` or
+    // `<` (a URI reference holds neither): read without the quote state, a
+    // `<` in a quoted parameter only adds a candidate, and a real target
+    // after it is still read from its own `<`.
+    static LINK: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"<([^<>]*)").unwrap());
+    // Each `;anchor=` begins a candidate anchor, read on its own (also one
+    // inside another parameter's quoted value, which only adds a
+    // candidate), so a quoted parameter before a real anchor never takes
+    // its start.
+    static ANCHOR: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i);\s*anchor\s*=\s*").unwrap());
+    let name = name.trim();
+    let judged = |u: &str| usize::from(history_url_has_credential(u.trim(), extra, false));
+    if ["location", "content-location", "referer"].iter().any(|h| name.eq_ignore_ascii_case(h)) {
+        judged(value)
+    } else if name.eq_ignore_ascii_case("link") {
+        let targets: usize = LINK.captures_iter(value).map(|c| judged(&c[1])).sum();
+        let anchors: usize = ANCHOR.find_iter(value).map(|m| judged(&anchor_value(&value[m.end()..]))).sum();
+        targets + anchors
+    } else if name.eq_ignore_ascii_case("refresh") {
+        judged(refresh_url(value))
+    } else {
+        0
+    }
+}
+
+/// The `anchor` value `rest` begins with: a quoted string as it means it (to
+/// its closing quote, each quoted pair `\x` the character it escapes), or a
+/// token up to `;`, `,` or whitespace. A quoted string ends at the first
+/// unescaped quote, so reading every candidate takes one pass in all.
+fn anchor_value(rest: &str) -> std::borrow::Cow<'_, str> {
+    let Some(quoted) = rest.strip_prefix('"') else {
+        let end = rest.find(|c: char| c == ';' || c == ',' || c.is_whitespace()).unwrap_or(rest.len());
+        return std::borrow::Cow::Borrowed(&rest[..end]);
+    };
+    let mut out = String::new();
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => break,
+            '\\' => out.extend(chars.next()),
+            c => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// The URL of a `Refresh` value as the HTML Standard reads it: past the
+/// delay and a `;` or `,`, an optional `url=`, then a URL that runs to the
+/// end, or, when it opens with a quote, to that same quote (another kind
+/// of quote is part of it).
+fn refresh_url(value: &str) -> &str {
+    let s = value.trim_start().trim_start_matches(|c: char| c.is_ascii_digit() || c == '.').trim_start();
+    let s = s.strip_prefix([';', ',']).unwrap_or(s).trim_start();
+    let s = match s.get(..3) {
+        Some(u) if u.eq_ignore_ascii_case("url") && s[3..].trim_start().starts_with('=') => s[3..].trim_start()[1..].trim_start(),
+        _ => s,
+    };
+    match s.chars().next() {
+        Some(q @ ('\'' | '"')) => {
+            let rest = &s[1..];
+            rest.find(q).map_or(rest, |end| &rest[..end])
+        }
+        _ => s.trim_end(),
+    }
+}
+
+/// The edits [`redact_history_record`] makes in `v`, the value of member
+/// `key` at `path`, each the path of a string and its new text; returns how
+/// many URLs they withhold. `copies` are the withheld URL evidence values of
+/// the diagnostic finding `v` is in, which its prose (an explanation, a
+/// remediation step) may quote: each copy is withheld too. A string's copies
+/// and its URLs that carry a credential are both found in its original text
+/// and withheld together, so withholding a copy never changes how a URL
+/// around it is read.
+fn history_edits(
+    v: &serde_json::Value,
+    key: Option<&str>,
+    context: &HistoryContext<'_>,
+    copies: Copies<'_>,
+    path: &mut Vec<Step>,
+    edits: &mut Vec<(Vec<Step>, String)>,
+) -> usize {
+    use std::sync::LazyLock;
+    static URL: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"(?i)[a-z][a-z0-9+.\-]*://[^\s"<>]+"#).unwrap());
+    /// The most URL starts after the first one run is judged from.
+    const MAX_URL_STARTS: usize = 16;
+    match v {
+        serde_json::Value::String(text) => {
+            let extra = context.extra;
+            let url_field = key.is_some_and(|k| matches!(k, "url" | "proxy" | "endpoint" | "location") || k.ends_with("_url"));
+            if url_field && (text.contains("{{") || history_url_has_credential(text, extra, true)) {
+                edits.push((path.clone(), anvil_domain::secret::REDACTED.to_string()));
+                return 1;
+            }
+            let mut spans = Vec::new();
+            copies.spans(text, key, &mut spans);
+            let mut withheld = 0;
+            for url in URL.find_iter(text) {
+                // A run may hold more than one URL (`…?q=1,https://…`): it is
+                // judged from its own start and from each later URL start in
+                // it, each to the run's end, so a later URL's query is never
+                // read as an earlier one's value. Past a few starts the run
+                // is withheld whole, so the scan stays linear.
+                let run = url.as_str();
+                let later: Vec<usize> = later_url_starts(run).take(MAX_URL_STARTS + 1).collect();
+                if later.len() > MAX_URL_STARTS {
+                    withheld += 1;
+                    spans.push((url.start(), url.end()));
+                    continue;
+                }
+                for at in std::iter::once(0).chain(later) {
+                    if history_url_has_credential(&run[at..], extra, false) {
+                        withheld += 1;
+                        spans.push((url.start() + at, url.end()));
+                    }
+                }
+            }
+            if !spans.is_empty() {
+                edits.push((path.clone(), withhold_spans(text, spans)));
+            }
+            withheld
+        }
+        serde_json::Value::Array(items) => {
+            let mut withheld = 0;
+            for (i, x) in items.iter().enumerate() {
+                path.push(Step::Index(i));
+                withheld += history_edits(x, key, context, copies, path, edits);
+                path.pop();
+            }
+            withheld
+        }
+        serde_json::Value::Object(map) => {
+            let extra = context.extra;
+            // A diagnostic finding's URL evidence (`{"key": …, "value": …}`
+            // under a key the engine reads as a URL, which may be relative)
+            // is judged whole, and its copies in the finding's prose with it.
+            let url_evidence = |e| withheld_url_evidence(e, extra);
+            // A finding's own withheld evidence values (with any of a finding
+            // it is in) get one matcher, built here; any other part borrows
+            // its parent's.
+            // Borrowed until they are known to fit the matcher's bound.
+            let own: Vec<&str> = match map.get("evidence") {
+                Some(serde_json::Value::Array(evidence)) => evidence.iter().filter_map(url_evidence).filter(|v| !v.is_empty()).collect(),
+                _ => Vec::new(),
+            };
+            let (matcher, patterns);
+            let copies = if own.is_empty() {
+                copies
+            } else {
+                let shortest = own.iter().map(|v| v.len()).chain(copies.any.then_some(copies.shortest)).min().unwrap_or(0);
+                let bytes = own.iter().map(|v| v.len()).chain(copies.patterns.iter().map(String::len)).fold(0usize, usize::saturating_add);
+                if (copies.any && copies.matcher.is_none()) || bytes > COPY_PATTERN_BYTES {
+                    Copies { any: true, patterns: &[], matcher: None, shortest }
+                } else {
+                    let mut all: Vec<String> = own.iter().map(|v| v.to_string()).collect();
+                    all.extend(copies.patterns.iter().cloned());
+                    matcher = aho_corasick::AhoCorasick::builder().match_kind(aho_corasick::MatchKind::Standard).build(&all).ok();
+                    patterns = all;
+                    Copies { any: true, patterns: &patterns, matcher: matcher.as_ref(), shortest }
+                }
+            };
+            let header = match (map.get("name"), map.get("value")) {
+                (Some(serde_json::Value::String(name)), Some(serde_json::Value::String(value))) => {
+                    history_header_credentials(name, value, extra)
+                }
+                _ => usize::from(url_evidence(v).is_some()),
+            };
+            if header > 0 {
+                path.push(Step::Key("value".into()));
+                edits.push((path.clone(), anvil_domain::secret::REDACTED.to_string()));
+                path.pop();
+            }
+            let mut withheld = header;
+            for (k, x) in map {
+                // A header or evidence value withheld whole is not read again.
+                if header > 0 && k == "value" {
+                    continue;
+                }
+                path.push(Step::Key(k.clone()));
+                withheld += history_edits(x, Some(k.as_str()), context, copies, path, edits);
+                path.pop();
+            }
+            withheld
+        }
+        _ => 0,
+    }
+}
+
+/// Where each URL after the first begins in `run`, a URL up to whitespace,
+/// `"`, `<` or `>` that may hold more (`…?q=1,https://…`): at each later
+/// `://`, the scheme before it (letters, digits, `+`, `.` and `-` from its
+/// first letter). Each scheme is read back only to the previous `://`'s
+/// `:` or `/`, so finding them all takes one pass.
+fn later_url_starts(run: &str) -> impl Iterator<Item = usize> + '_ {
+    let scheme_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-');
+    let bytes = run.as_bytes();
+    run.match_indices("://").skip(1).filter_map(move |(colon, _)| {
+        let mut start = colon;
+        while start > 0 && scheme_char(bytes[start - 1]) {
+            start -= 1;
+        }
+        (start..colon).find(|&i| bytes[i].is_ascii_alphabetic())
+    })
+}
+
+/// The value of a diagnostic finding's URL evidence item `e`
+/// (`{"key": …, "value": …}` under a key the engine reads as a URL, which
+/// may be relative) when it carries a credential by the export's rule.
+fn withheld_url_evidence<'v>(e: &'v serde_json::Value, extra: &[String]) -> Option<&'v str> {
+    match (e.get("key"), e.get("value")) {
+        (Some(serde_json::Value::String(k)), Some(serde_json::Value::String(value)))
+            if anvil_domain::diagnostics::URL_EVIDENCE_KEYS.contains(&k.as_str())
+                && history_url_has_credential(value.trim(), extra, true) =>
+        {
+            Some(value)
+        }
+        _ => None,
+    }
+}
+
+/// `s` decoded as one `application/x-www-form-urlencoded` component, whole:
+/// each `+` a space and each `%XX` its byte (an `&` or `=` in it, such as
+/// one inside a template, is part of it).
+fn form_decoded(s: &str) -> String {
+    percent_encoding::percent_decode_str(&s.replace('+', " ")).decode_utf8_lossy().into_owned()
+}
+
 /// Whether free text `s` holds a URL with credentials: at every `://`
 /// (whose scheme may end in a reference, `{{scheme}}://`), any `@` before the
 /// end of the text or (until a `{{` has been seen, since a spaced reference
@@ -195,6 +1065,8 @@ pub struct Sanitized {
     by_value: HashMap<(String, String), String>,
     /// The next numeric suffix to try for each base name.
     next: HashMap<String, usize>,
+    /// What each variable the graph defines can put into a templated URL.
+    values: TemplateValues,
 }
 
 impl Sanitized {
@@ -266,7 +1138,8 @@ fn used_names(v: &serde_json::Value, out: &mut HashSet<String>) {
 pub fn sanitize(v: &mut serde_json::Value, extra: &[String]) -> Sanitized {
     let mut reserved = HashSet::new();
     used_names(v, &mut reserved);
-    let mut s = Sanitized { extracted: vec![], warnings: vec![], reserved, by_value: HashMap::new(), next: HashMap::new() };
+    let values = TemplateValues::of(v);
+    let mut s = Sanitized { extracted: vec![], warnings: vec![], reserved, by_value: HashMap::new(), next: HashMap::new(), values };
     walk(v, String::new(), "", extra, &mut s);
     s
 }
@@ -366,18 +1239,42 @@ fn walk(v: &mut serde_json::Value, ptr: String, key: &str, extra: &[String], s: 
                 // it can be trusted to be free of a credential.
                 // An OAuth endpoint (`token_url`, `authorization_url`) or any
                 // other `*_url` field gets the same rule.
-                if (k == "url" || k.ends_with("_url"))
-                    && let Some(serde_json::Value::String(text)) = map.get(&k)
-                    && url_field_has_credential(text)
-                {
-                    let text = text.clone();
+                // So is one whose query carries a literal value under a
+                // credential name (`?api_key=…`, `?access_token=…`), as a
+                // `params` entry of that name would be extracted.
+                let url_text = map.get(&k).and_then(|x| x.as_str()).filter(|_| k == "url" || k.ends_with("_url"));
+                let userinfo = url_text
+                    .is_some_and(|t| url_field_has_credential(t) || parser_spelling(t, true).is_some_and(|p| url_field_has_credential(&p)));
+                // The request URL, OAuth endpoints and a MASQUE proxy are
+                // resolved as templates; any other `*_url` (a gateway
+                // profile's `console_url`) is used as written.
+                let templated = matches!(k.as_str(), "url" | "token_url" | "authorization_url" | "proxy_url");
+                let values = templated.then_some(&s.values);
+                let query = url_text.map(|t| credential_query_params(t, extra, values)).unwrap_or_default();
+                if let Some(text) = url_text.filter(|_| userinfo || !query.is_empty()) {
+                    let text = text.to_string();
                     let ph = s.placeholder_for(&k, &text);
+                    let mut reasons = Vec::new();
+                    if userinfo {
+                        reasons.push("contains a password in the URL (or a template beside an '@' in its authority)".to_string());
+                    }
+                    if !query.is_empty() {
+                        let quoted: Vec<String> =
+                            query.iter().map(|n| if *n == OTHER_PARAM { n.to_string() } else { format!("'{n}'") }).collect();
+                        let noun = if quoted.len() == 1 { "parameter" } else { "parameters" };
+                        reasons.push(format!("carries a literal value in the credential-named query {noun} {}", quoted.join(", ")));
+                    }
+                    let what = reasons.join(" and ");
+                    // Opening any bundle removes a gateway profile's
+                    // diagnostic reference lookup, this URL with it.
+                    let after = if child_ptr.starts_with("/integrations/") && child_ptr.contains("/detail/") {
+                        "an import removes the gateway profile's diagnostic reference lookup, this URL with it; configure the lookup again on the target"
+                    } else {
+                        "restored by an encrypted-transfer import; a share-safely recipient must re-enter it"
+                    };
                     s.warnings.push(ContentWarning {
                         pointer: child_ptr.clone(),
-                        reason: format!(
-                            "{k} contains a password in the URL (or a template beside an '@' in its authority); the whole URL \
-                             is exported as {{{{{ph}}}}}, restored by an encrypted-transfer import; a share-safely recipient must re-enter it"
-                        ),
+                        reason: format!("{k} {what}; the whole URL is exported as {{{{{ph}}}}}, {after}"),
                     });
                     s.extracted.push(Extracted { pointer: child_ptr, placeholder: ph.clone(), value: text });
                     map.insert(k, serde_json::Value::String(format!("{{{{{ph}}}}}")));
@@ -473,6 +1370,458 @@ mod tests {
         assert_eq!(s.extracted.len(), 3);
         restore(&mut v, &s.extracted).unwrap();
         assert_eq!(v, original);
+    }
+
+    #[test]
+    fn credential_query_parameters_decide_a_url_field() {
+        // Every variable these URLs name has a value that supplies no URL
+        // syntax: a reference's value never begins a query or a parameter.
+        let plain = TemplateValues::default();
+        let names = |url: &str| credential_query_params(url, &["x-tenant".to_string(), "x+key".to_string()], Some(&plain));
+        assert_eq!(names("https://a.example/x?access_token=t1&api_key=k1&page=2"), ["access_token", "api_key"]);
+        assert_eq!(names("https://a.example/x?api%5Fkey=k1&api_key=k2"), ["api_key"], "decoded, each once");
+        assert_eq!(names("https://a.example/x?q=1#access_token=t1"), ["access_token"], "a fragment is exported text too");
+        // A name that is not exactly a known credential name is not shown: it
+        // may hold credential material itself.
+        assert_eq!(names("https://a.example/x?x-tenant=t1"), [OTHER_PARAM], "extra redaction names");
+        assert_eq!(names("https://a.example/x?{{name}}=v1"), [OTHER_PARAM], "a templated name may resolve to one");
+        assert_eq!(names("https://a.example/x?apikey_S3CR3T=S3CR3T&Api_Key=k1"), [OTHER_PARAM, "api_key"]);
+        // A URL parser drops tabs and line breaks, so a browser or client
+        // reads the name they interrupt: the parsed spelling is checked too.
+        assert_eq!(names("https://a.example/x?pass\tword=k1"), ["password"]);
+        assert_eq!(names("https://a.example/x?sec\r\nret=k1#x"), ["secret"]);
+        assert_eq!(credential_query_params("https://console.example/x?pass\nwd=k1", &[], None), ["passwd"]);
+        // Removing a tab never makes a reference the resolver did not see:
+        // `{\t{k1}}` is sent as the literal text `{{k1}}`, under the name a
+        // parser reads.
+        assert_eq!(names("https://a.example/x?pass\tword={\t{k1}}"), ["password"]);
+        assert_eq!(names("https://a.example/x?pass\tword={{k1}\n}"), ["password"]);
+        assert_eq!(names("https://a.example/x?pass\tword={\t{{key}}"), ["password"]);
+        assert!(names("https://a.example/x?pass\tword={{key}}").is_empty(), "a reference is kept as written");
+        // So in a userinfo, which only the parsed spelling has here.
+        let split = "https:/\t/{\t{pw}}@a.example/{{p}}";
+        assert!(!url_field_has_credential(split));
+        assert_eq!(parser_spelling(split, true).as_deref(), Some("https://%7B%7Bpw%7D%7D@a.example/{{p}}"));
+        assert!(url_field_has_credential("https://%7B%7Bpw%7D%7D@a.example/") && !url_field_has_credential("https://{{pw}}@a.example/"));
+        assert_eq!(parser_spelling("https://a.example/{x}\t", false).as_deref(), Some("https://a.example/{x}"));
+        // Escaped braces are literal text to the resolver: a credential.
+        assert_eq!(names("https://a.example/x?api_key=%7B%7Bkey%7D%7D"), ["api_key"]);
+        assert_eq!(names("https://a.example/x?api_key={{key}}%20"), ["api_key"]);
+        // A `?` or a `#`-free value is checked whole.
+        assert_eq!(names("https://a.example/x?api_key={{key}}?k-123"), ["api_key"]);
+        assert_eq!(names("https://a.example/x?q=1#access_token={{t}}?k-123"), ["access_token"]);
+        assert_eq!(names("https://a.example/x?state=?&api_key=k-1"), ["api_key"]);
+        // A `+` in a name is a space to a form decoder and a `+` to the
+        // redactor: either spelling matches.
+        assert_eq!(names("https://a.example/x?x+key=k-1"), [OTHER_PARAM]);
+        // In a request URL the query and its parameters are read from the
+        // literal text: a reference's own `?`, `&`, `#` or `=` is not one.
+        assert_eq!(names("{{base}}?api_key=k1"), ["api_key"]);
+        assert_eq!(names("https://{{host}}/x?q={{v}}&pwd=k1"), ["pwd"]);
+        assert!(names("{{base}}&api_key=k1").is_empty(), "with no `?`, `&api_key=` is part of the path");
+        assert!(names("https://a.example/x?page={{p}}api_key=k1").is_empty(), "`p` supplies no `&`: one value of `page`");
+        assert!(names("https://a.example/x?page=1&{{auth}}k1").is_empty(), "`auth` supplies no `=`: a name without a value");
+        assert_eq!(mask_references("x?q={{a?b=c}}&p#{{ k&#}}", &plain).0, "x?q={{a-b-c}}&p#{{ k--}}");
+        assert_eq!(names("https://a.example/x?{{a#b}}=k1"), [OTHER_PARAM], "a templated name may resolve to one");
+        assert_eq!(names("https://a.example/x?page=1&{{name}}=k1#x"), [OTHER_PARAM]);
+        assert!(names("https://a.example/x?{{name}}={{v}}&q=2").is_empty());
+        assert!(names("https://a.example/x?api_key={{k}}#frag").is_empty());
+        for url in [
+            "https://a.example/x?{{auth}}&page=2",
+            "https://a.example/x?{{auth}}{{more}}",
+            "https://a.example/x?file={{name}}.png",
+            "https://a.example/files/{{name}}.png",
+            "{{base}}users",
+            "https://{{sub}}.example.com",
+            "https://api.example.test/items&token=summary?page={{page}}",
+            "https://api.example.test/items&token=summary#{{f}}",
+            "https://{{host}}/oauth/token?grant_type=client_credentials&client_id={{id}}",
+            "{{base}}?page=2",
+            "{{auth_url}}?response_type=code&client_id={{id}}&scope=openid",
+            "{{base}}/items/{{id}}?expand=owner&api_key={{key}}",
+            "https://a.example/x?api_key={{key}}#api_key={{key}}",
+        ] {
+            assert!(names(url).is_empty(), "{url}: {:?}", names(url));
+        }
+        // A reference whose value may supply URL syntax makes any literal
+        // text after it a possible value.
+        let unknown = TemplateValues {
+            defined: HashSet::new(),
+            syntax: ["base", "auth", "a", "b", "x", "p"].map(String::from).into(),
+            unknown: false,
+        };
+        let names_unknown = |url: &str| credential_query_params(url, &[], Some(&unknown));
+        for url in ["{{base}}&api_key=k1", "{{base}}k1", "https://a.example/x?page=1&{{auth}}k1", "{{base}}/items", "x{{a}} {{b}}y"] {
+            assert_eq!(names_unknown(url), [OTHER_PARAM], "{url}");
+        }
+        for url in ["{{base}}", "https://a.example/x?q={{a}}  {{b}} ", "https://a.example/{{p}}", "https://a.example/x?q={{$uuid}}k1"] {
+            assert!(names_unknown(url).is_empty(), "{url}: {:?}", names_unknown(url));
+        }
+        assert_eq!(names_unknown("https://a.example/x?q={{$randomFrom a|b&api_key=}}k1"), [OTHER_PARAM]);
+        // A `$randomFrom` choice is sent as written: one holding URL syntax
+        // may be a whole assignment, wherever the helper is.
+        assert_eq!(names("https://a.example/x?q=1&{{$randomFrom x|access_token=k1}}"), [OTHER_PARAM]);
+        assert!(names("https://a.example/x?q={{$randomFrom a|b}}").is_empty());
+        assert_eq!(names("https://a.example/x?api_key={{$randomFrom k1|k2}}"), ["api_key"]);
+        // A single reference to a variable the bundle defines is no literal,
+        // whatever its name (the resolver looks the name up as written).
+        let hyphen = TemplateValues { defined: ["api-key".to_string()].into(), syntax: HashSet::new(), unknown: false };
+        assert!(credential_query_params("https://a.example/x?api_key={{ api-key }}", &[], Some(&hyphen)).is_empty());
+        assert_eq!(credential_query_params("https://a.example/x?api_key={{api-key}}", &[], Some(&plain)), ["api_key"]);
+        assert_eq!(credential_query_params("https://a.example/x?api_key=%20{{api-key}}", &[], Some(&hyphen)), ["api_key"]);
+        assert_eq!(credential_query_params("https://a.example/x?api_key={{$api-key}}", &[], Some(&hyphen)), ["api_key"]);
+        // In a field used as written, as in history, `{{` is text.
+        assert!(credential_query_params("{{base}}&api_key=k1", &[], None).is_empty(), "as written, there is no query");
+        // In an object, a value that reads as the redaction marker is the
+        // user's text like any other (nothing redacted it); only history the
+        // engine redacted carries the marker for a withheld value.
+        for marked in ["https://a.example/x?token=‹redacted›", "https://a.example/x?token=%E2%80%B9redacted%E2%80%BA"] {
+            assert_eq!(names(marked), ["token"], "{marked}");
+            assert!(!history_url_has_credential(marked, &[], true), "{marked}");
+        }
+        assert!(history_url_has_credential("https://a.example/x?token=k1%E2%80%B9redacted%E2%80%BA", &[], true));
+        // Literal pluses are not blank: a request target keeps them.
+        assert_eq!(names("https://a.example/x?api_key=+++"), ["api_key"]);
+        assert_eq!(names("https://a.example/x?api_key=%2B"), ["api_key"]);
+        // A field used as written resolves no reference: it is literal text.
+        let as_written = |url: &str| credential_query_params(url, &[], None);
+        assert_eq!(as_written("https://console.example/x?api_key={{key}}"), ["api_key"]);
+        assert!(as_written("https://console.example/x?{{name}}=v1&api_key=&api_key=%20").is_empty());
+        // Many references in one URL take one pass.
+        let started = std::time::Instant::now();
+        let url = format!("{{{{base}}}}?a={}", "{{x}}=".repeat(40_000));
+        assert_eq!(credential_query_params(&url, &[], Some(&unknown)), [OTHER_PARAM]);
+        let url = format!("{{{{base}}}}?{}&api_key=k1", "{{x}}?".repeat(40_000));
+        assert_eq!(credential_query_params(&url, &[], Some(&plain)), ["api_key"]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        // Many distinct names are collected in one pass, each label once.
+        let many: Vec<String> = (0..20_000).map(|i| format!("access_token_{i}=v")).collect();
+        let url = format!("https://a.example/x?{}&access_token=w", many.join("&"));
+        assert_eq!(credential_query_params(&url, &[], Some(&plain)), [OTHER_PARAM, "access_token"]);
+        for url in [
+            "https://a.example/x",
+            "https://a.example/x?page=2&q=search",
+            "https://a.example/x?api_key=",
+            "https://a.example/x?api_key={{key}}",
+            "https://a.example/x?api_key=%20",
+            "https://a.example/x?api_key={{ key }}#api_key={{key}}",
+            "https://a.example/x?api_key",
+        ] {
+            assert!(names(url).is_empty(), "{url}: {:?}", names(url));
+        }
+        let mut v = serde_json::json!({"requests": [{"spec": {
+            "url": "https://a.example/x?api_key=k-123",
+            "auth": {"type": "oauth2", "token_url": "https://idp.example/token?client_secret=cs-456"}
+        }}], "integrations": [{"kind": "ferrum_gateway", "console_url": "https://console.example/ui?api_key={{key}}"}]});
+        let original = v.clone();
+        let s = sanitize(&mut v, &[]);
+        let text = v.to_string();
+        assert!(!text.contains("k-123") && !text.contains("cs-456"), "{text}");
+        assert_eq!(s.extracted.len(), 3, "a console link is used as written: its reference-shaped value is literal");
+        assert!(!text.contains("api_key={{key}}"), "{text}");
+        assert!(
+            s.warnings.iter().any(|w| w
+                .reason
+                .starts_with("token_url carries a literal value in the credential-named query parameter 'client_secret';"))
+        );
+        assert!(s.extracted.iter().any(|e| e.pointer == "/integrations/0/console_url"), "{:?}", s.extracted);
+        restore(&mut v, &s.extracted).unwrap();
+        assert_eq!(v, original);
+    }
+
+    /// A reference's value can change how a URL's literal text is read only
+    /// through a `?`, `#`, `&` or `=`. Every definition of a name anywhere in
+    /// the graph counts, enabled or not, through its aliases to any depth; a
+    /// vault secret, a response extraction's variable and a dataset's
+    /// sensitive column may give any text; a name with no definition fails
+    /// to resolve. Literal text after such a reference
+    /// withholds the URL whole.
+    #[test]
+    fn a_variable_that_may_supply_url_syntax_withholds_the_text_after_it() {
+        let var = |name: &str, value: &str, enabled: bool| serde_json::json!({"name": name, "value": {"kind": "template", "value": value}, "secret": false, "enabled": enabled});
+        let vault = |name: &str| serde_json::json!({"name": name, "value": {"kind": "secret", "secret": "00000000-0000-0000-0000-000000000001"}, "secret": true, "enabled": true});
+        let oauth = |token_url: &str| serde_json::json!({"kind": "o_auth2", "config": {"token_url": token_url, "authorization_url": ""}});
+        let mut alias_chain: Vec<serde_json::Value> =
+            (1..40).map(|i| var(&format!("a{i}"), &format!("{{{{a{}}}}}", i + 1), true)).collect();
+        alias_chain.push(var("a40", "https://a.example/x?api_key=", true));
+        let mut v = serde_json::json!({
+            "workspaces": [{"id": "w", "variables": alias_chain, "auth": oauth("{{nested_open}}PLAINSYNTAXSECRET1")}],
+            "environments": [
+                {"id": "e1", "workspace_id": "w", "variables": [var("prefix", "https://a.example/x?access_token=", true), var("host", "https://a.example", true)]},
+                {"id": "e2", "workspace_id": "w", "variables": [var("prefix", "https://a.example/x", true), var(" padded ", "https://a.example/?pwd=", true), var("padded", "https://a.example", true)]},
+            ],
+            "folders": [
+                {"id": "sealed", "workspace_id": "w", "import_root": true, "use_workspace_scope": false, "variables": []},
+                {"id": "open", "workspace_id": "w", "parent_id": "sealed", "import_root": true, "use_workspace_scope": true,
+                 "variables": [var("nested_open", "https://a.example/x?client_secret=", true), var("off", "https://a.example/x?pwd=", false), vault("vaulted")]},
+            ],
+            "scenarios": [{"id": "s", "workspace_id": "w", "steps": [{"extract": [{"variable": "captured", "from": "body"}]}]}],
+            "datasets": [{"id": "d", "workspace_id": "w", "name": "rows", "sensitive_columns": ["column"]}],
+            "requests": [
+                {"id": "r1", "workspace_id": "w", "spec": {"url": "{{prefix}}PLAINSYNTAXSECRET2"}},
+                {"id": "r2", "workspace_id": "w", "spec": {"url": "{{a1}}PLAINSYNTAXSECRET3"}},
+                {"id": "r3", "workspace_id": "w", "spec": {"url": "{{vaulted}}PLAINSYNTAXSECRET4"}},
+                {"id": "r4", "workspace_id": "w", "spec": {"url": "{{column}}PLAINSYNTAXSECRET5"}},
+                {"id": "r5", "workspace_id": "w", "spec": {"url": "{{off}}PLAINSYNTAXSECRET6"}},
+                {"id": "r6", "workspace_id": "w", "spec": {"url": "{{padded}}PLAINSYNTAXSECRET7"}},
+                {"id": "r7", "workspace_id": "w", "spec": {"url": "{{captured}}PLAINSYNTAXSECRET8"}},
+                {"id": "r8", "workspace_id": "w", "spec": {"url": "{{prefix}}access_tok{{host}}PLAINSYNTAXSECRET9"}},
+                {"id": "r9", "workspace_id": "w", "spec": {"url": "{{host}}/readable-1?page={{prefix}}"}},
+                {"id": "r10", "workspace_id": "w", "spec": {"url": "{{host}}/readable-2?q={{$uuid}}&page=2"}},
+                {"id": "r11", "workspace_id": "w", "spec": {"url": "{{prefix}}{{a1}} "}},
+                {"id": "r12", "workspace_id": "w", "spec": {"url": "{{undefined}}/readable-3"}},
+            ],
+            "revisions": [{"request_id": "r2", "spec": {"url": "{{a1}}PLAINSYNTAXSECRET10"}}],
+        });
+        let original = v.clone();
+        let s = sanitize(&mut v, &[]);
+        let text = v.to_string();
+        assert!(!text.contains("PLAINSYNTAXSECRET"), "{text}");
+        for url in [
+            "{{host}}/readable-1?page={{prefix}}",
+            "{{host}}/readable-2?q={{$uuid}}&page=2",
+            "{{prefix}}{{a1}} ",
+            "{{undefined}}/readable-3",
+        ] {
+            assert!(text.contains(&serde_json::to_string(url).unwrap()), "{url}: {text}");
+        }
+        assert!(s.warnings.iter().any(|w| w.pointer == "/requests/0/spec/url" && w.reason.contains(OTHER_PARAM)), "{:?}", s.warnings);
+        restore(&mut v, &s.extracted).unwrap();
+        assert_eq!(v, original);
+
+        // The analysis is linear: a long alias chain, many environments and
+        // folders each defining many names, and a URL with many references.
+        let started = std::time::Instant::now();
+        let chain: Vec<serde_json::Value> = (0..20_000).map(|i| var(&format!("c{i}"), &format!("x{{{{c{}}}}}", i + 1), true)).collect();
+        let environments: Vec<serde_json::Value> = (0..2_000)
+            .map(|i| serde_json::json!({"id": format!("e{i}"), "workspace_id": "w", "variables": [var(&format!("n{i}"), "https://a.example", true), var("c20000", "y", true)]}))
+            .collect();
+        let url = format!("{}/readable", (0..2_000).map(|i| format!("{{{{n{i}}}}}")).collect::<String>());
+        let mut big = serde_json::json!({
+            "workspaces": [{"id": "w", "variables": chain}],
+            "environments": environments,
+            "requests": [{"id": "r", "workspace_id": "w", "spec": {"url": url.clone()}}, {"id": "r2", "workspace_id": "w", "spec": {"url": "{{c0}}/readable"}}],
+        });
+        sanitize(&mut big, &[]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(big["requests"][0]["spec"]["url"], url.as_str());
+        assert_eq!(big["requests"][1]["spec"]["url"], "{{c0}}/readable");
+    }
+
+    #[test]
+    fn history_urls_with_a_credential_are_withheld() {
+        let mut record = serde_json::json!({
+            "prepared": {"url": "https://a.example/x?pwd=h-1&page=2"},
+            "attempts": [{"note": "redirected to https://b.example/ok?q=1, then to https://u:h-2@c.example/ and back"}],
+            "kept": "https://a.example/x?token=‹redacted›",
+            "fragment": ["see https://d.example/cb#access_token=h-3"],
+        });
+        let unchanged = serde_json::json!({"prepared": {"url": "https://a.example/x?page=2"}});
+        assert!(redact_history_record(&unchanged, &[]).is_none(), "an unchanged record is not copied");
+        let (redacted, withheld) = redact_history_record(&record, &[]).unwrap();
+        assert_eq!(withheld, 3);
+        record = redacted;
+        let text = record.to_string();
+        assert!(!text.contains("h-1") && !text.contains("h-2") && !text.contains("h-3"), "{text}");
+        assert!(text.contains("https://b.example/ok?q=1") && text.contains("https://a.example/x?token=‹redacted›"), "{text}");
+        assert_eq!(record["prepared"]["url"], anvil_domain::secret::REDACTED);
+        // A finding's URL evidence, relative ones included, is judged whole,
+        // and its copies in the finding's prose are withheld with it.
+        let finding = serde_json::json!({"findings": [{
+            "explanation": "The report names instance /orders/7?pwd=h-4.",
+            "evidence": [
+                {"source": "body_structure", "key": "body.problem.instance", "value": "/orders/7?pwd=h-4"},
+                {"source": "body_structure", "key": "body.problem.type", "value": "/problems/out-of-stock"},
+            ],
+            "remediation": [{"text": "quote the problem report's instance \"/orders/7?pwd=h-4\"", "owner": "caller"}],
+        }]});
+        let (redacted, withheld) = redact_history_record(&finding, &[]).unwrap();
+        assert_eq!(withheld, 1);
+        let text = redacted.to_string();
+        assert!(!text.contains("h-4"), "{text}");
+        assert_eq!(redacted["findings"][0]["evidence"][0]["value"], anvil_domain::secret::REDACTED);
+        assert_eq!(redacted["findings"][0]["evidence"][1]["value"], "/problems/out-of-stock");
+        // A quoted `Link` anchor is read unescaped.
+        let link = serde_json::json!({"headers": [{"name": "Link", "value": r#"</a>; rel=x; anchor="/doc?p\wd=h-5""#}]});
+        let (redacted, withheld) = redact_history_record(&link, &[]).unwrap();
+        assert_eq!((redacted["headers"][0]["value"].as_str(), withheld), (Some(anvil_domain::secret::REDACTED), 1));
+        // A relative evidence URL quoted inside a longer absolute URL: the
+        // copy and the URL are found in the original text and withheld
+        // together, so the URL's later credential cannot stay readable.
+        let quoted = serde_json::json!({"findings": [{
+            "explanation": "See https://api.example.com/orders/7?pwd=h-6&token=h-7 for details.",
+            "evidence": [{"source": "body_structure", "key": "body.problem.instance", "value": "/orders/7?pwd=h-6"}],
+        }]});
+        let (redacted, withheld) = redact_history_record(&quoted, &[]).unwrap();
+        let text = redacted.to_string();
+        assert!(!text.contains("h-6") && !text.contains("h-7"), "{text}");
+        assert_eq!(redacted["findings"][0]["explanation"], "See ‹redacted› for details.");
+        assert_eq!(withheld, 2, "the evidence and the URL that holds its copy");
+        // A scheme-relative reference begins with its authority.
+        let relative = serde_json::json!({"headers": [{"name": "Location", "value": "//u:h-8@c.example/next"}]});
+        let (redacted, _) = redact_history_record(&relative, &[]).unwrap();
+        assert_eq!(redacted["headers"][0]["value"], anvil_domain::secret::REDACTED);
+        assert!(!history_url_has_credential("//c.example/next?page=2", &[], false));
+        // A header's relative reference with an `@` in its path has no
+        // authority; a URL field or evidence value may be a host without a
+        // scheme.
+        assert!(!history_url_has_credential("people@example.test/settings", &[], false));
+        assert!(history_url_has_credential("people@example.test/settings", &[], true));
+        assert!(history_url_has_credential("//people:pw@example.test/settings", &[], false));
+        // The redirect handler's parser skips extra slashes and backslashes
+        // before an http or https authority, and reads `https:` with no
+        // slash from an http request as one; a browser reads `///` so too.
+        for reference in [
+            "https:///people:pw@example.test/settings",
+            "http:\\\\people:pw@example.test/",
+            "///people:pw@example.test/",
+            "\\\\people:pw@example.test/",
+            "https:people:pw@example.test/",
+            "https:/\\/people@example.test/",
+        ] {
+            assert!(history_url_has_credential(reference, &[], false), "{reference}");
+        }
+        for path in ["/people@example.test/settings", "./people:pw@example.test", "?next=people@example.test", "mailto:people@example.test"]
+        {
+            assert!(!history_url_has_credential(path, &[], false), "{path}");
+        }
+        // One finding with many withheld evidence URLs, each quoted in its
+        // own evidence item and in the prose: one matcher, linear time.
+        let evidence: Vec<serde_json::Value> = (0..20_000)
+            .map(|i| serde_json::json!({"source": "body_structure", "key": "body.problem.instance", "value": format!("/o/{i}?pwd=v{i}")}))
+            .collect();
+        let prose = (0..20_000).map(|i| format!("/o/{i}?pwd=v{i}")).collect::<Vec<_>>().join(" ");
+        let big = serde_json::json!({"findings": [{"explanation": prose, "evidence": evidence}]});
+        let started = std::time::Instant::now();
+        let (redacted, withheld) = redact_history_record(&big, &[]).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(withheld, 20_000);
+        assert!(!redacted.to_string().contains("?pwd=v"));
+    }
+
+    #[test]
+    fn each_url_joined_into_one_run_of_prose_is_read_from_its_own_start() {
+        let text = |t: &str| serde_json::json!({"outcome": {"summary": t}});
+        for (prose, kept) in [
+            ("see https://a.example/x?q=1,https://b.example/y?token=h-1 now", "see https://a.example/x?q=1,‹redacted› now"),
+            // The scheme begins at its first letter.
+            ("see https://a.example/x?q=1https://b.example/y?token=h-1", "see https://a.example/x?q=1‹redacted›"),
+            // A URL as an earlier one's credential value: the earlier one.
+            ("see https://a.example/x?token=https://c.example/z", "see ‹redacted›"),
+        ] {
+            let (redacted, _) = redact_history_record(&text(prose), &[]).unwrap_or_else(|| panic!("{prose}"));
+            assert_eq!(redacted["outcome"]["summary"], kept, "{prose}");
+        }
+        assert!(redact_history_record(&text("see https://a.example/x?q=1,https://b.example/y?page=2"), &[]).is_none());
+        // Past a few starts in one run, it is withheld whole, in bounded time.
+        let many = format!("https://a.example/?q={}", ",https://b.example/".repeat(100_000));
+        let started = std::time::Instant::now();
+        let (redacted, withheld) = redact_history_record(&text(&many), &[]).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!((redacted["outcome"]["summary"].as_str(), withheld), (Some(anvil_domain::secret::REDACTED), 1));
+    }
+
+    #[test]
+    fn a_link_target_after_a_quoted_angle_bracket_is_read_from_its_own() {
+        // A `<` in a quoted title, then query text, then a real relative
+        // target with a credential: the target is read from its own `<`.
+        let link = serde_json::json!({"headers": [{"name": "Link", "value": r#"</a>; title="<?q#x", </o?pwd=h-1>; rel=next"#}]});
+        let (redacted, withheld) = redact_history_record(&link, &[]).unwrap();
+        assert_eq!((redacted["headers"][0]["value"].as_str(), withheld), (Some(anvil_domain::secret::REDACTED), 1));
+        let plain = serde_json::json!({"headers": [{"name": "Link", "value": r#"</a>; title="<?q#x", </o?page=2>; rel=next"#}]});
+        assert!(redact_history_record(&plain, &[]).is_none());
+        // A quoted parameter that holds `;anchor=` (its closing quote read as
+        // an opening one) never takes the start of the real anchor after it.
+        for value in [r#"</a>; title="see ;anchor=", </b>; anchor="/doc?pwd=h-2""#, r#"</a>; title="x;anchor=", </b>; anchor=/doc?pwd=h-3"#]
+        {
+            let link = serde_json::json!({"headers": [{"name": "Link", "value": value}]});
+            let (redacted, withheld) = redact_history_record(&link, &[]).unwrap_or_else(|| panic!("{value}"));
+            // (A candidate read from inside the quoted parameter may be
+            // counted too.)
+            assert_eq!(redacted["headers"][0]["value"], anvil_domain::secret::REDACTED, "{value}");
+            assert!(withheld >= 1, "{value}");
+        }
+        let plain =
+            serde_json::json!({"headers": [{"name": "Link", "value": r#"</a>; title="see ;anchor=", </b>; anchor="/doc?page=2""#}]});
+        assert!(redact_history_record(&plain, &[]).is_none());
+        // Many candidates take one pass.
+        let many = format!("</a>; title=\"{}", ";anchor=x".repeat(100_000));
+        let started = std::time::Instant::now();
+        assert!(redact_history_record(&serde_json::json!({"headers": [{"name": "Link", "value": many}]}), &[]).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn overlapping_copies_of_evidence_are_withheld_whole() {
+        // A copy that begins inside another and runs past it, and one that
+        // is a prefix of another: no part of any is left.
+        let finding = serde_json::json!({"findings": [{
+            "explanation": "Seen: /o/7?pwd=h-1/t?token=h-2 and /p?pwd=h-3&token=h-4.",
+            "severity": "error",
+            "evidence": [
+                {"source": "body_content", "key": "body.problem.instance", "value": "/o/7?pwd=h-1"},
+                {"source": "body_content", "key": "body.problem.type", "value": "h-1/t?token=h-2"},
+                {"source": "body_content", "key": "body.problem.type", "value": "/p?pwd=h-3"},
+                {"source": "body_content", "key": "body.problem.instance", "value": "/p?pwd=h-3&token=h-4"},
+            ],
+        }]});
+        let (redacted, _) = redact_history_record(&finding, &[]).unwrap();
+        let text = redacted.to_string();
+        assert!((1..=4).all(|i| !text.contains(&format!("h-{i}"))), "{text}");
+        assert_eq!(redacted["findings"][0]["explanation"], "Seen: ‹redacted› and ‹redacted›.");
+    }
+
+    #[test]
+    fn a_finding_with_evidence_past_the_matcher_bound_withholds_its_prose_and_keeps_typed_fields() {
+        // Evidence values past the bound, together, get no matcher: the
+        // finding's prose is withheld whole and its typed fields kept (as
+        // long as a value, so not left out for being shorter than every
+        // copy), in bounded time.
+        let values: Vec<String> = (0..COPY_PATTERN_BYTES / 10).map(|i| format!("/o/{i}?pwd=v{i}")).collect();
+        assert!(values.iter().map(String::len).sum::<usize>() > COPY_PATTERN_BYTES);
+        let evidence: Vec<serde_json::Value> =
+            values.iter().map(|v| serde_json::json!({"source": "body_content", "key": "body.problem.instance", "value": v})).collect();
+        let finding = serde_json::json!({"findings": [{
+            "code": "server.problem.reported", "rule_id": "server.problem.reported", "severity": "error", "owner": "api_owner",
+            "explanation": "Instance /o/5?pwd=v5 failed.",
+            "alternatives": ["none"],
+            "evidence": evidence,
+            "remediation": [{"text": "fetch /o/7?pwd=v7 again", "owner": "caller"}],
+        }]});
+        let started = std::time::Instant::now();
+        let (redacted, withheld) = redact_history_record(&finding, &[]).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(withheld, values.len());
+        let f = &redacted["findings"][0];
+        assert!(!redacted.to_string().contains("?pwd=v"));
+        assert_eq!(f["explanation"], anvil_domain::secret::REDACTED);
+        assert_eq!(f["remediation"][0]["text"], anvil_domain::secret::REDACTED);
+        assert_eq!(f["alternatives"][0], "none", "shorter than every copy: holds none");
+        for (k, v) in
+            [("code", "server.problem.reported"), ("rule_id", "server.problem.reported"), ("severity", "error"), ("owner", "api_owner")]
+        {
+            assert_eq!(f[k], v);
+        }
+        assert_eq!(f["evidence"][0]["key"], "body.problem.instance");
+        assert_eq!(f["evidence"][0]["source"], "body_content");
+        assert_eq!(f["remediation"][0]["owner"], "caller");
+        // One value past the bound, with a copy in long prose: the same.
+        let long = format!("/o?pwd={}", "x".repeat(COPY_PATTERN_BYTES));
+        let finding = serde_json::json!({"findings": [{
+            "code": "server.problem.reported", "severity": "error",
+            "explanation": format!("{} {long} {}", "a".repeat(1 << 20), "b".repeat(1 << 20)),
+            "evidence": [{"source": "body_content", "key": "body.problem.instance", "value": long}],
+        }]});
+        let started = std::time::Instant::now();
+        let (redacted, withheld) = redact_history_record(&finding, &[]).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(withheld, 1);
+        let f = &redacted["findings"][0];
+        assert_eq!(
+            (f["explanation"].as_str(), f["evidence"][0]["value"].as_str()),
+            (Some(anvil_domain::secret::REDACTED), Some(anvil_domain::secret::REDACTED))
+        );
+        assert_eq!((f["code"].as_str(), f["severity"].as_str()), (Some("server.problem.reported"), Some("error")));
     }
 
     #[test]

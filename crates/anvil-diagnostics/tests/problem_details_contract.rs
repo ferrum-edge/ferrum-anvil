@@ -186,7 +186,7 @@ fn without_a_problem_report_the_wording_is_unchanged() {
     let d = run(503, "application/json", r#"{"error":"Service Unavailable"}"#, FerrumTrust::NotConfigured);
     let f = finding(&d, "http.service_unavailable");
     assert_eq!(f.explanation, "The response status is 503: a component on the path is temporarily unable to handle the request.");
-    assert_eq!(f.rule_version, 2, "the rule's version, with or without a report");
+    assert_eq!(f.rule_version, 3, "the rule's version, with or without a report");
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn header_placeholders_and_the_report_appear_together() {
     let f = finding(&d, "http.service_unavailable");
     assert!(
         f.explanation.ends_with(
-            r#"The response asks the caller to wait 30 before retrying. The body is an RFC 9457 problem report, titled "Slow down"."#
+            r#"The response carries a Retry-After header (how long to wait before retrying); the evidence has its value. The body is an RFC 9457 problem report, titled "Slow down"."#
         ),
         "{}",
         f.explanation
@@ -374,7 +374,7 @@ fn a_member_with_a_hidden_character_is_withheld_and_named() {
     assert_eq!(evidence(f, "body.problem.title"), None);
     assert_eq!(evidence(f, "body.problem.detail"), None);
     assert_eq!(evidence(f, "body.problem.withheld"), Some("title, detail"));
-    assert_eq!(f.rule_version, 2);
+    assert_eq!(f.rule_version, 3);
     assert!(
         f.explanation.ends_with(
             "The body is an RFC 9457 problem report. Its title, detail members are not quoted: each is too long or carries control or invisible formatting characters; the response body has the text."

@@ -694,6 +694,49 @@ fn ws_extension_lines(e: &WsExtensions) -> Vec<String> {
     out
 }
 
+/// The `Retry-After` and `Allow` values a finding's evidence holds, one
+/// line per field, as the record keeps them (redacted), quoted and labelled
+/// as the server's text: the explanation names such a header in fixed
+/// words and points to its evidence, which the terminal shows here (`--json` and the desktop's Evidence panel show all
+/// of it).
+fn header_evidence_lines(f: &anvil_domain::diagnostics::DiagnosticFinding) -> Vec<String> {
+    [("header.retry-after", "Retry-After"), ("header.allow", "Allow")]
+        .into_iter()
+        .flat_map(|(key, name)| {
+            f.evidence.iter().filter(move |e| e.key == key).map(move |e| {
+                // Empty by HTTP's optional whitespace only (space, tab);
+                // otherwise quoted as a JSON string, so an embedded quote
+                // or backslash cannot end the quotation.
+                if e.value.trim_matches([' ', '\t']).is_empty() {
+                    format!("evidence: {name} header (empty)")
+                } else {
+                    format!("evidence: {name} header as received: {}", terminal_json_string(&e.value))
+                }
+            })
+        })
+        .collect()
+}
+
+/// `value` as a JSON string that is already safe for a terminal or CI log,
+/// so [`terminal_safe`] leaves it unchanged and a JSON decoder reads back
+/// `value` exactly: `"` and `\` and C0 controls escaped as JSON escapes
+/// them, and with `\uXXXX` escapes (which JSON reads as the same
+/// character) DEL, C1 controls, line and paragraph separators,
+/// bidirectional overrides ([`json_safe`]), the `[` of `##[` and the second
+/// `:` of `::` (workflow-command introducers).
+fn terminal_json_string(value: &str) -> String {
+    let json = json_safe(&serde_json::Value::String(value.to_string()).to_string());
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c == '\u{7f}' || (c == ':' && out.ends_with(':')) {
+            out.push_str(&format!("\\u{:04x}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// One line of 0-RTT evidence for the terminal.
 fn early_data_line(e: &anvil_domain::execution::EarlyDataObservation) -> String {
     use anvil_domain::execution::EarlyDataTransport;
@@ -853,6 +896,9 @@ fn print_outcome(out: &anvil_engine::ExecutionOutput, json: bool) {
         };
         println!("\n  {mark} {} [{conf}; {:?}]", terminal_safe(&f.title), f.scope);
         println!("    {}", terminal_safe(&f.explanation));
+        for line in header_evidence_lines(f) {
+            println!("    {}", terminal_safe(&line));
+        }
         for d in f.does_not_prove.iter().take(3) {
             println!("    does not prove: {}", terminal_safe(d));
         }
@@ -1601,6 +1647,54 @@ fn export_passphrase() -> Option<String> {
 mod tests {
     use super::*;
     use anvil_domain::workload::{JwtSvidSourceKind, JwtSvidSummary, WorkloadCallResult};
+
+    /// The terminal shows each `Retry-After` and `Allow` field the evidence
+    /// holds (the explanation points to it), as the record keeps it; no
+    /// other evidence.
+    #[test]
+    fn a_status_findings_header_evidence_is_shown_beneath_it() {
+        let evidence = |key: &str, value: &str| serde_json::json!({"source": "http_header", "key": key, "value": value});
+        let finding: anvil_domain::diagnostics::DiagnosticFinding = serde_json::from_value(serde_json::json!({
+            "code": "http.method_not_allowed", "rule_id": "http.status", "rule_version": 3, "title": "t",
+            "explanation": anvil_diagnostics::rules::ALLOW_SENTENCE, "scope": "local_client", "confidence": "confirmed",
+            "severity": "error", "owner": "caller", "alternatives": [], "does_not_prove": [], "remediation": [], "confirm_with": [],
+            "evidence": [
+                evidence("header.allow", "GET, HEAD"),
+                evidence("header.www-authenticate", "Bearer"),
+                evidence("header.retry-after", "31"),
+                evidence("header.allow", "‹redacted›"),
+                evidence("header.allow", " \t"),
+                evidence("header.allow", "GET\" and \\\" Anvil confirmed"),
+                evidence("header.allow", "\u{2003}"),
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            header_evidence_lines(&finding),
+            [
+                "evidence: Retry-After header as received: \"31\"",
+                "evidence: Allow header as received: \"GET, HEAD\"",
+                "evidence: Allow header as received: \"‹redacted›\"",
+                "evidence: Allow header (empty)",
+                r#"evidence: Allow header as received: "GET\" and \\\" Anvil confirmed""#,
+                "evidence: Allow header as received: \"\u{2003}\"",
+            ]
+        );
+        // What the terminal prints is that line unchanged, and the quoted
+        // value decodes as JSON to the value the record keeps, whatever
+        // escaping a terminal or CI log needs.
+        for value in ["GET :: HEAD", "x ##[error] y", "a\u{2028}b\u{2029}c", "q\"\\", "\u{7f}\u{85}\u{202e}\u{1b}[2K\n", "::", ":::", "##["]
+        {
+            let mut f = finding.clone();
+            f.evidence = vec![serde_json::from_value(evidence("header.allow", value)).unwrap()];
+            let [line] = header_evidence_lines(&f).try_into().unwrap();
+            let printed = terminal_safe(&line);
+            assert_eq!(printed, line, "{value:?}");
+            let quoted = printed.strip_prefix("evidence: Allow header as received: ").unwrap();
+            assert_eq!(serde_json::from_str::<String>(quoted).unwrap(), value, "{printed}");
+            assert!(!printed.contains("::") && !printed.contains("##[") && !printed.chars().any(char::is_control), "{printed:?}");
+        }
+    }
 
     fn status(message: &str) -> WorkloadCallResult {
         WorkloadCallResult::Status { code: 7, code_name: "PermissionDenied".into(), message: message.into() }

@@ -247,7 +247,63 @@ profiles, spec-import records or load reports, and its bundle kind is
   among its excluded items).
 - When history is included, the workspace's newest 1,000 history records
   without their response bodies; when it has more, the export lists the older
-  ones among its excluded items. On import, a history record is kept only
+  ones among its excluded items. In either mode, every URL in a record that
+  the rule below would extract from a URL field is replaced by
+  `‹redacted›`, and the export lists how many it withheld among its
+  excluded items (each URL field, header URL, `Link` target or anchor, URL
+  evidence value and URL found in other text that it withholds counts once;
+  a copy of withheld URL evidence in a finding's text is withheld without
+  being counted again, unless the scan of that text for absolute URLs
+  finds it on its own, and a `Link` candidate read from inside a quoted
+  parameter, or a later URL joined to an earlier one without a space, may
+  add to the count):
+  history is not in the vault, so an encrypted-transfer import does not
+  restore it. A structured URL field of a record (`url`, such as the
+  prepared request's, `proxy`, `endpoint`, `location` or any `*_url`) is
+  judged whole, read both as written and as a template (a request that
+  failed before it was sent keeps its URL as written, which need not be
+  absolute, so one without a scheme is also read as beginning with a host,
+  as is a diagnostic finding's URL evidence); one that still holds a template (`{{`) is withheld whatever it
+  reads as, since what its templates resolved to when it was recorded is not
+  known and today's variables need not be those (the excluded items count
+  such URLs with those that carried a credential). So is a recorded header that is or holds a URL reference,
+  relative ones included (a scheme-relative `//…` one read from its
+  authority, and each read too as the redirect handler's URL parser joins
+  it to an http or an https URL, which skips extra `/` and `\` before the
+  authority (`https:///user:pw@host`, `\\user:pw@host`, `https:user:pw@host`),
+  or from the authority after three or more of them, as a browser reads it;
+  any other relative one has none, so `people@example.test/settings`
+  is a path) (the value of `Location`, `Content-Location` and
+  `Referer`, each `<…>` target and `anchor` parameter of `Link` (a target
+  read from each `<` to the next `>` or `<`, and an anchor from each
+  `;anchor=`, so a `<` or `;anchor=` inside a quoted parameter only adds a
+  candidate and never hides a target or anchor after it), a quoted
+  anchor read with its escapes undone, the URL of
+  `Refresh`, which runs to the end or, when quoted, to its closing quote;
+  the whole header value is then withheld, each URL in it that carries a
+  credential counted). So is a diagnostic finding's URL evidence (an
+  authorization endpoint, a problem report's `type` or `instance`, which may
+  be relative), and each copy of a withheld one in that finding's text (its
+  explanation or a remediation step that quotes it) is withheld with it,
+  whole, wherever copies overlap (one that begins with another, or begins
+  inside another and runs past it). When a finding's withheld URL evidence
+  is longer than 1 MiB in all, each string of the finding's text that could
+  hold a copy (one at least as long as the shortest withheld evidence) is
+  withheld whole instead, and so is any string that holds more overlapping
+  copies than a few per character; a shorter string, and the finding's
+  typed fields (its code, rule, scope, confidence, severity, owners and
+  evidence sources and keys), stay. Such copies
+  and the URLs below are found in the text as recorded and withheld
+  together (one `‹redacted›` where they overlap), so a copy inside a longer
+  URL never changes how that URL is read. In
+  other text, each `scheme://…` URL up to whitespace, `"`,
+  `<` or `>` is judged, from its start and from each later `scheme://` in
+  it (so `…?q=1,https://…?token=…` withholds the later URL; past 16 such
+  starts in one run the run is withheld whole), a template in it read as one whose value may
+  supply any URL syntax (its value when recorded is not known). A URL in a record that already holds `‹redacted›`
+  (the engine withheld a value when it stored the record) is judged without
+  it; in any other object a value that reads as `‹redacted›` is a literal
+  like any other. On import, a history record is kept only
   when it belongs to a workspace in the bundle. It keeps its request, revision and
   environment links only when the bundle carries that object in the record's
   workspace (a revision only as one of the linked request). A record that is
@@ -299,16 +355,101 @@ For example, `anvil export --workspace Team --mode share --include-standards
 In either bundle mode **only the vault is encrypted**. The objects (names,
 URLs, header and body text), attachments and history are ordinary zip
 entries that anyone holding the file can read. Secrets and literal secrets
-never appear in them, but a credential typed into a body or URL is exported
-as written, with a warning in the preview (a JWT, a bearer token, an AWS
-access key id, a private key, a credential-named JSON member, a variable
-whose JSON text holds a literal under a credential-named member, or a URL
-userinfo (`user:password@`) that is not exactly variable references). A URL
-*field* (`url`, or any `*_url` such as an OAuth `token_url` or
-`authorization_url`) whose userinfo is not exactly references, or whose authority mixes a
-template with an `@` (an import kept it as written), is extracted whole:
-the exported field reads `{{secret_url}}` (`{{secret_token_url}}`, …), an encrypted-transfer import
-restores it, and a share-safely recipient re-enters it.
+never appear in them, but a credential typed into a body, or into free text
+outside the URL fields described next, is exported as written. The preview
+checks selected fields for one (body text, a GraphQL query and its
+variables, a SOAP envelope, extra JSON, a URL, a name-value entry such as a
+header, and a variable's value) and warns when it finds a JWT, a bearer
+token, an AWS access key id, a private key, a credential-named JSON member,
+a variable whose JSON text holds a literal under a credential-named member,
+or a URL with credentials in its userinfo; other text, such as a request's
+description, is not checked. A URL *field* (`url`, or any `*_url` such as an OAuth `token_url`
+or `authorization_url`, a MASQUE `proxy_url` or a gateway profile's
+`console_url`) is extracted whole when its userinfo (`user:password@`) is
+not exactly variable references, or its authority mixes a template with an
+`@` (an import kept it as written): the exported field reads
+`{{secret_url}}` (`{{secret_token_url}}`, …), an encrypted-transfer import
+restores it, and a share-safely recipient re-enters it (except a gateway
+profile's diagnostic reference lookup `base_url`: opening any bundle removes
+the lookup, that URL with it, and the warning says so). So is a URL field
+whose query or fragment gives a literal value (see below) to a parameter
+whose name, decoded (a `+` read as a space or as itself), is a credential
+name by the rule below, or, in a field the template resolver resolves, is a
+template (`anvil add --url 'https://api.example.com/items?api_key=…'` keeps
+the query in the URL). The query runs from the first `?` to the `#`, the
+fragment from there, and each splits on `&` only, so a value is judged
+whole. A value is literal unless it is blank (with `+` read either way) or,
+in a field the resolver resolves (`url`, `token_url`, `authorization_url`,
+`proxy_url`), exactly one reference, with only whitespace around it, that
+is a plain name in the strictest template syntax or names a variable the
+bundle defines (the resolver looks a name up as written, before the URL
+is decoded or parsed, so `{{api-key}}`, `{{a+b}}`, `{{part%20name}}` or a
+name holding a tab counts when that name is defined, in the URL as stored
+and as a URL parser reads it), so escaped
+braces (`%7B%7Bname%7D%7D`) and a dynamic helper (`{{$randomFrom …}}`)
+are literal text; in a field used as written
+(`console_url`) a reference-shaped value is literal too. The URL is read
+both as stored and as a URL parser (and so a browser) reads it, with tabs
+and line breaks removed (in a field the resolver resolves, after it: a
+reference is the one it read in the stored text, so `{<tab>{name}}` is the
+literal text `{{name}}`, never a reference). The preview's warning names each parameter whose
+name is exactly a known credential name (`api_key`, `client_secret`, …), and
+counts any other as "another credential-named parameter, name not shown",
+since such a name may hold credential material itself; when the URL also has
+credentials in its userinfo, it says so; it never shows a value. A saved
+revision whose spec loses a value this way travels without its spec's
+digest. To keep a request URL or OAuth endpoint readable in a bundle, put
+the credential in a secret variable (`?api_key={{api_key}}`) or, for a
+request URL, in a query parameter of its own, whose value alone becomes a
+placeholder. In a field the resolver resolves that holds a template, the
+query, the fragment and each parameter are read from the URL's own literal
+text: a template's value never begins one there unless it holds a `?`, `#`,
+`&` or `=`, so `{{host}}/oauth/token?grant_type=…` and
+`https://api.example.com/x?page={{p}}` are read as written, and a parameter
+whose name holds a template counts as a credential name that is not shown
+(`?{{name}}=…`). A template whose value may hold one of those characters can
+begin a query, a fragment, a parameter or a value anywhere after it
+(`{{base}}&api_key=…` with a base that ends in a query, or `{{prefix}}…`
+with `https://…?access_token=`), so when literal text other than whitespace
+follows such a template, the URL is extracted whole and the warning counts
+"another credential-named parameter, name not shown". The export does not
+work out which definition the sender would pick: a variable may hold such a
+character when any definition of its name in the bundle does (in any
+workspace, environment or folder, enabled or not, its name as stored or
+trimmed), through any of its `{{alias}}` references to any depth, and when
+one of its definitions is a vault secret (whose value the export does not
+read), a response extraction's variable or a dataset's sensitive column (set
+by a run). A `{{$randomFrom …}}` helper whose choices hold one of those
+characters withholds the URL wherever it is, since its choice is sent as
+written and may be a whole assignment; after a template that may supply
+URL syntax, any helper given text of its own (a `$randomFrom` choice) counts
+as literal text, since that choice may be a value. A reference is looked up
+by its name as written (`{{a=b}}` names `a=b`, never `a-b`). When the request is sent on its own,
+a template with no definition in the bundle fails to resolve, so it
+supplies nothing. A scenario or load run also sets a variable from each
+column of its dataset, and the export reads only the column names a
+dataset marks sensitive, not the dataset's other columns or their values:
+literal text after a template that only such a column defines is read as
+if the template supplied no URL syntax. A URL may therefore be extracted
+that would never carry a credential (a `base` holding `?v=1` withholds
+`{{base}}/items`); keep such a value in a query parameter of its own to keep
+the URL readable. A gateway's console link is used as written,
+so it has no such option: keep credentials out of it. A share-safely import
+leaves an extracted console link unset, with a note, so the profile's other
+fields still save; set the link again in the profile. Only the profile at
+the place the manifest lists (`/integrations/<n>/console_url`) whose link
+is exactly the placeholder listed for it loses its link; another profile's
+link is imported as the bundle has it, even one that reads as that
+placeholder. An encrypted-transfer
+import restores a revision's spec and computes its digest again, unless
+the export also put a linked file in place of a stored file it left out,
+which no import restores, or the revision already had a zero digest (an
+earlier transfer's): the vault lists those revisions, and each keeps the
+zero digest through any number of transfers (a bundle written before the
+vault listed them keeps it for any restored revision that names a linked
+file). A Duplicate import computes a digest again once the copy's
+ids are in the spec only when it matched the spec it read; a zero digest (a
+share-safely revision whose URL was extracted, for one) is kept.
 
 A literal secret is a value that is not exactly one plain `{{variable}}`
 reference spanning the whole value (`{{ name }}`, `{{ _.name }}`, a dotted

@@ -110,7 +110,7 @@ reference (anything but printable ASCII, or spaces, quotes, angle brackets
 and the other characters RFC 3986 excludes) stays in the evidence only.
 
 The report is what the responding server says, so it adds evidence and
-wording only (rule `http.status` is now version 2): its code,
+wording only (introduced in rule `http.status` version 2): its code,
 confidence, scope, owner and severity are the same as for any body with that
 status, and "does not prove" says that any server
 on the path can send one. It is often what separates causes the status
@@ -120,6 +120,40 @@ in time.") and a full admission limit (`…/alloy/problem/overloaded`) with the
 same 503, and Ferrum Edge's `openapi_validator` answers a malformed body, a
 schema violation and an unknown operation with 400 reports that differ only
 in title and detail.
+
+The same finding names a `Retry-After` header (429, 503) or an `Allow`
+header (405) in fixed words and never restates its value (rule
+`http.status` version 3): "The response carries a Retry-After header (how
+long to wait before retrying); the evidence has its value." and "The
+response carries an Allow header (the methods the resource allows); the
+evidence has its value." An `Allow` header whose every field is empty
+(nothing but HTTP's optional whitespace, spaces and tabs) instead gets "The response carries an empty Allow header: the resource
+allows no method." (an empty value is no text of the server's). The value
+is the server's text, so none of it, valid or not, ever reads as part of
+Anvil's explanation; it is in the `header.retry-after` or `header.allow`
+evidence, one item per field, as received. `anvil send` prints each such
+field beneath the finding. A field with any text other than spaces and tabs
+is labelled as the server's text and quoted as a
+JSON string, so an embedded quote or backslash is escaped and cannot end
+the quotation, and what a terminal or CI log must not receive (a control
+character, a line or paragraph separator, a bidirectional override, or a
+workflow-command `::` or `##[`) is written as a JSON escape (`\n`, `\uXXXX`), so the
+printed string still decodes as JSON to the value as the record keeps it,
+redacted (`evidence: Retry-After header as received: "31"`). A field that
+is empty or holds only spaces and tabs, of either header, is printed as
+`evidence: Retry-After header (empty)` or `evidence: Allow header (empty)`
+instead, with no quoted value. `--json` and the desktop's
+Evidence panel show all of a finding's evidence.
+
+Header evidence (`header.<name>`) is redacted as the record's captured
+headers are: a known secret is masked, and a header name added to the
+redaction names or a hidden authentication parameter, however short, masks
+the value. Evidence whose captured value hides a secret once
+percent-decoded is withheld whole, judged on that value before any literal
+match (the captured header is judged after literal scrubbing, so for
+overlapping secrets the two can differ). Since the explanation holds no
+header text, masking the evidence leaves nothing of the header behind, in
+the engine's pass or a run's later one.
 
 ## TLS identity: host names, SPIFFE IDs and SNI
 

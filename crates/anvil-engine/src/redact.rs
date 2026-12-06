@@ -43,10 +43,18 @@ const MAX_DECODE_ROUNDS: usize = 3;
 /// `Link` and `Refresh` embed URLs in a larger value and are handled apart.
 const URL_HEADERS: &[&str] = &["location", "content-location", "referer"];
 
-/// Diagnostic evidence keys whose values are URLs, or `host/path` without a
-/// scheme. An RFC 9457 problem report's `type` and `instance` are URI
-/// references (a server can put a trace URL with a token in `instance`).
-const URL_EVIDENCE: &[&str] = &["redirect.authorization_endpoint", "body.problem.type", "body.problem.instance"];
+use anvil_domain::diagnostics::URL_EVIDENCE_KEYS as URL_EVIDENCE;
+
+/// Derived, non-raw-header diagnostic evidence keys under the `header.`
+/// namespace (for example, catalog-known challenge scheme names extracted from
+/// `WWW-Authenticate`). Excluded from raw-header name-based redaction so a
+/// sensitive substring in the key name does not mask the derived metadata;
+/// values are still scrubbed with [`Redactor::metadata_text`].
+///
+/// Kept as an explicit allowlist rather than skipping dotted names, because
+/// `.` is a valid RFC 9110 header token character (`tchar`) and a real dotted
+/// header such as `x.auth-token` must still be redacted as a header.
+const DERIVED_HEADER_EVIDENCE: &[&str] = &["header.www-authenticate.schemes"];
 
 // The engine's credential names live in `anvil_domain::credential_names`,
 // which the bundle export sanitizer reads too.
@@ -581,11 +589,34 @@ impl Redactor {
     /// remediation steps. Other text
     /// can quote response metadata (header values, the reason phrase), so a
     /// reversibly encoded secret in it is withheld like in the metadata.
+    ///
+    /// Header evidence (`header.<name>`) is redacted as that header is in the
+    /// record ([`Redactor::headers`]: a header name the user marks sensitive
+    /// and a hidden auth parameter, however short, mask it too), and is
+    /// withheld whole when its captured value hides a secret once decoded,
+    /// judged before a literal match can break that secret up. Keys in
+    /// [`DERIVED_HEADER_EVIDENCE`] carry derived, non-raw-header metadata
+    /// (such as `header.www-authenticate.schemes`) and bypass raw-header
+    /// name-based masking, falling through to [`Redactor::metadata_text`] so
+    /// known secrets are still scrubbed.
     pub fn finding(&self, f: &mut DiagnosticFinding) {
         f.title = self.metadata_text(&f.title);
         // (original, redacted) for each URL-valued evidence item that changed.
         let mut urls: Vec<(String, String)> = Vec::new();
         for e in &mut f.evidence {
+            if let Some(name) = e
+                .key
+                .strip_prefix("header.")
+                .filter(|_| !URL_EVIDENCE.contains(&e.key.as_str()) && !DERIVED_HEADER_EVIDENCE.contains(&e.key.as_str()))
+            {
+                e.value = if self.hides_secret(&e.value) {
+                    REDACTED.to_string()
+                } else {
+                    let shown = self.headers(&[HeaderEntry { name: name.to_string(), value: e.value.clone() }]);
+                    shown.into_iter().next().map_or_else(|| REDACTED.to_string(), |h| h.value)
+                };
+                continue;
+            }
             if !URL_EVIDENCE.contains(&e.key.as_str()) {
                 e.value = self.metadata_text(&e.value);
                 continue;

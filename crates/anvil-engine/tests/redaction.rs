@@ -1554,3 +1554,222 @@ fn late_learned_encoded_secrets_cannot_hide_behind_masked_metadata_structure() {
     second.record_metadata(&mut record);
     assert_eq!(record.assertion_results[0].actual.as_deref(), Some(REDACTED));
 }
+
+/// The generic status finding for a 405 whose `Allow` is `allow`.
+fn status_405_finding(allow: &str) -> anvil_domain::diagnostics::DiagnosticFinding {
+    status_finding(405, "Allow", allow, "http.method_not_allowed")
+}
+
+/// The generic status finding `code` for a `status` response with one
+/// header `name: value`.
+fn status_finding(status: u16, name: &str, value: &str, code: &str) -> anvil_domain::diagnostics::DiagnosticFinding {
+    status_response_finding(status, &[(name, value)], None, code)
+}
+
+/// The generic status finding `code` for a `status` response with the
+/// header fields `headers` and, if given, an `application/problem+json`
+/// body `problem`.
+fn status_response_finding(
+    status: u16,
+    headers: &[(&str, &str)],
+    problem: Option<&str>,
+    code: &str,
+) -> anvil_domain::diagnostics::DiagnosticFinding {
+    use anvil_domain::execution::{BodyCapture, BodyCompleteness, HeaderEntry, ResponseRecord};
+    let body = problem.unwrap_or("").as_bytes();
+    let r = ResponseRecord {
+        status,
+        reason: None,
+        http_version: "HTTP/1.1".into(),
+        headers: headers.iter().map(|(name, value)| HeaderEntry { name: (*name).into(), value: (*value).into() }).collect(),
+        trailers: vec![],
+        trailers_received: false,
+        body: BodyCapture {
+            completeness: BodyCompleteness::Complete,
+            wire_bytes: body.len() as u64,
+            declared_length: Some(body.len() as u64),
+            captured_bytes: body.len() as u64,
+            display_truncated: false,
+            content_type: problem.map(|_| "application/problem+json".to_string()),
+            content_encoding: None,
+            decoded_bytes: None,
+            decoding: None,
+            decoding_detail: None,
+            blob_sha256: None,
+        },
+    };
+    let protocol_status = anvil_domain::outcome::ProtocolStatus::Http { status, reason: None };
+    let d = anvil_diagnostics::diagnose(&anvil_diagnostics::DiagnosticInput {
+        protocol: anvil_domain::request::Protocol::Http,
+        method: "PUT",
+        preparation_failure: None,
+        attempts: &[],
+        response: Some(&r),
+        body,
+        stream: None,
+        protocol_status: &protocol_status,
+        trust: &anvil_diagnostics::FerrumTrust::NotConfigured,
+        tls_verification_enabled: true,
+        credentials_stripped_on_redirect: false,
+        protocol_fallback_from: None,
+        workload: None,
+        gateway_detail: None,
+        redact: None,
+    });
+    d.findings.into_iter().find(|f| f.code == code).expect("status finding")
+}
+
+/// The status finding for a 405 with one `Allow` field per entry of `fields`.
+fn status_405_fields(fields: &[&str]) -> anvil_domain::diagnostics::DiagnosticFinding {
+    let headers: Vec<(&str, &str)> = fields.iter().map(|v| ("Allow", *v)).collect();
+    status_response_finding(405, &headers, None, "http.method_not_allowed")
+}
+
+/// No part of a `Retry-After` or `Allow` value is in the explanation, so a
+/// secret the response echoes in one (inside the field, across its methods
+/// or its padding, or crossing into the text after it) is withheld from the
+/// evidence and has nothing to leave behind in the explanation, after one
+/// redaction pass or two (the engine's, then a run's that learns another
+/// value), with or without a problem report whose URI repeats the opening
+/// sentence's words.
+#[test]
+fn a_secret_in_a_status_header_leaves_no_part_in_the_finding() {
+    let problem = r#"{"type": "body", "title": "Not allowed"}"#;
+    for (status, name, value, code, problem, secrets) in [
+        (405, "Allow", "ALPHA,BRAVO", "http.method_not_allowed", None, vec!["PHA,BRA"]),
+        (405, "Allow", "ALPHA, BRAVO", "http.method_not_allowed", Some(problem), vec!["body", "PHA, BRAVO. The body"]),
+        (405, "Allow", "ALPHA,BRAVO", "http.method_not_allowed", Some(problem), vec!["tatu", "A, B"]),
+        (405, "Allow", "ALPHA,BRAVO", "http.method_not_allowed", Some(problem), vec!["tatu", "HA,BR"]),
+        (405, "Allow", "\tSECRETVERB, GET", "http.method_not_allowed", None, vec!["\tSECRETVERB"]),
+        (429, "Retry-After", " 7654321\t", "http.too_many_requests", None, vec!["7654321\t"]),
+        (503, "Retry-After", "7654321", "http.service_unavailable", Some(problem), vec!["7654321"]),
+    ] {
+        let mut f = status_response_finding(status, &[(name, value)], problem, code);
+        let sentence =
+            if name == "Allow" { anvil_diagnostics::rules::ALLOW_SENTENCE } else { anvil_diagnostics::rules::RETRY_AFTER_SENTENCE };
+        assert!(f.explanation.contains(sentence), "{}", f.explanation);
+        // One pass with every secret, then one pass for each in turn.
+        let mut twice = f.clone();
+        Redactor::new(secrets.iter().map(|s| s.to_string()).collect(), vec![]).finding(&mut f);
+        for s in &secrets {
+            Redactor::new(vec![s.to_string()], vec![]).finding(&mut twice);
+        }
+        let echoed = secrets.iter().any(|s| value.contains(s));
+        for f in [&f, &twice] {
+            let key = format!("header.{}", name.to_ascii_lowercase());
+            let field = &f.evidence.iter().find(|e| e.key == key).unwrap().value;
+            assert_eq!(field != value, echoed, "{value:?} {secrets:?}: {field}");
+            for s in &secrets {
+                assert!(!f.explanation.contains(s), "{s:?} in {}", f.explanation);
+            }
+            // No four characters of the value are in the explanation.
+            let chars: Vec<char> = value.chars().collect();
+            for window in chars.windows(4) {
+                let w: String = window.iter().collect();
+                assert!(!f.explanation.contains(&w), "{value:?} {secrets:?}: {w:?} in {}", f.explanation);
+            }
+        }
+    }
+}
+
+/// A header name the user marks sensitive masks its evidence, though no
+/// secret value is known; the explanation's fixed sentence stays.
+#[test]
+fn a_header_name_marked_sensitive_masks_its_evidence() {
+    for (status, name, value, code) in
+        [(405, "Allow", "GET, PURGE", "http.method_not_allowed"), (429, "Retry-After", "86400", "http.too_many_requests")]
+    {
+        let mut f = status_finding(status, name, value, code);
+        let before = f.explanation.clone();
+        Redactor::new(vec![], vec![name.to_ascii_lowercase()]).finding(&mut f);
+        let key = format!("header.{}", name.to_ascii_lowercase());
+        let kept: Vec<&str> = f.evidence.iter().filter(|e| e.key == key).map(|e| e.value.as_str()).collect();
+        assert_eq!(kept, [REDACTED], "{:?}", f.evidence);
+        assert_eq!(f.explanation, before);
+    }
+    // Repeated fields of a method the marker's own text holds are masked
+    // once each, the explanation unchanged.
+    let mut f = status_405_fields(&["e"; 6]);
+    let before = f.explanation.clone();
+    Redactor::new(vec![], vec!["allow".to_string()]).finding(&mut f);
+    let kept: Vec<&str> = f.evidence.iter().filter(|e| e.key == "header.allow").map(|e| e.value.as_str()).collect();
+    assert_eq!(kept, [REDACTED; 6], "{:?}", f.evidence);
+    assert_eq!(f.explanation, before);
+}
+
+/// A hidden auth parameter, however short, in a later `Allow` field is
+/// masked in the finding's evidence as in the response's headers.
+#[test]
+fn a_hidden_parameter_in_a_later_field_masks_its_evidence() {
+    let resolver = Resolver::new(vec![], None);
+    resolver.hidden_parameters.lock().push("Qb".into());
+    let r = Redactor::for_execution(&resolver, &[]);
+    let mut f = status_405_fields(&["GET", "Qb"]);
+    r.finding(&mut f);
+    let allow: Vec<&str> = f.evidence.iter().filter(|e| e.key == "header.allow").map(|e| e.value.as_str()).collect();
+    assert_eq!(allow, ["GET", REDACTED]);
+    assert!(!f.explanation.contains("Qb"), "{}", f.explanation);
+}
+
+/// A captured header value holding a secret once decoded is withheld,
+/// though a literal match of another secret overlaps it and would break
+/// the decoded match up.
+#[test]
+fn a_decoded_secret_under_an_overlapping_literal_match_is_withheld_from_header_evidence() {
+    let mut f = status_405_finding("KEY1%2DSECRET");
+    Redactor::new(vec!["KEY1".to_string(), "Y1-SECRET".to_string()], vec![]).finding(&mut f);
+    assert_eq!(f.evidence.iter().find(|e| e.key == "header.allow").unwrap().value, REDACTED);
+    for text in std::iter::once(&f.explanation).chain(f.evidence.iter().map(|e| &e.value)) {
+        assert!(!text.contains("SECRET") && !text.contains("2D"), "{text}");
+    }
+}
+
+/// Derived `header.www-authenticate.schemes` evidence (catalog-known scheme
+/// names) is not masked by raw-header name-based redaction, while known
+/// secrets embedded in it are still scrubbed via `metadata_text`. Raw
+/// `header.www-authenticate` and dotted real headers such as
+/// `header.x.auth-token` remain redacted as headers.
+#[test]
+fn derived_www_authenticate_schemes_evidence_is_preserved_while_raw_headers_stay_redacted() {
+    use anvil_domain::diagnostics::{Confidence, DiagnosticFinding, Evidence, EvidenceSource, Owner, Severity, SourceScope};
+
+    let ev = |key: &str, value: &str| Evidence { source: EvidenceSource::HttpHeader, key: key.into(), value: value.into(), attempt: None };
+    let mut f = DiagnosticFinding {
+        code: "http.status.unauthorized".into(),
+        rule_id: "http_status".into(),
+        rule_version: 3,
+        title: "Unauthorized (401)".into(),
+        explanation: "The server rejected the request.".into(),
+        scope: SourceScope::UpstreamApplication,
+        confidence: Confidence::Confirmed,
+        severity: Severity::Warning,
+        evidence: vec![
+            ev("header.www-authenticate.schemes", "hmac, dpop"),
+            ev("header.www-authenticate.schemes", "hmac, SecretScheme77"),
+            ev("header.www-authenticate.schemes", "hmac, %53ecretScheme77"),
+            ev("header.www-authenticate", "Bearer realm=\"api\""),
+            ev("header.x.auth-token", "plain-dotted-header-value"),
+        ],
+        alternatives: vec![],
+        does_not_prove: vec![],
+        remediation: vec![],
+        owner: Owner::Caller,
+        confirm_with: vec![],
+    };
+
+    Redactor::new(vec!["SecretScheme77".into()], vec![]).finding(&mut f);
+
+    let values: Vec<(&str, &str)> = f.evidence.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
+    assert_eq!(
+        values,
+        vec![
+            ("header.www-authenticate.schemes", "hmac, dpop"),
+            ("header.www-authenticate.schemes", &format!("hmac, {REDACTED}")),
+            ("header.www-authenticate.schemes", REDACTED),
+            ("header.www-authenticate", REDACTED),
+            ("header.x.auth-token", REDACTED),
+        ]
+    );
+    let json = serde_json::to_string(&f).unwrap();
+    assert!(!reveals(&json, "SecretScheme77"), "{json}");
+}

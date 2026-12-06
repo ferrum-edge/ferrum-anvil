@@ -77,6 +77,12 @@ pub enum EvidenceSource {
     Assertion,
 }
 
+/// Diagnostic evidence keys whose values are URLs, or `host/path` without a
+/// scheme. An RFC 9457 problem report's `type` and `instance` are URI
+/// references (a server can put a trace URL with a token in `instance`).
+/// The engine's redactor and the bundle export judge these as URLs.
+pub const URL_EVIDENCE_KEYS: &[&str] = &["redirect.authorization_endpoint", "body.problem.type", "body.problem.instance"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Evidence {
     pub source: EvidenceSource,

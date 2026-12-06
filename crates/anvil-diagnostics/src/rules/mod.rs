@@ -16,6 +16,8 @@ mod tls;
 mod transport;
 mod workload;
 
+pub use http_status::{ALLOW_EMPTY_SENTENCE, ALLOW_SENTENCE, RETRY_AFTER_SENTENCE};
+
 use crate::Draft;
 use crate::facts::{BodyFacts, DiagnosticInput};
 use anvil_domain::execution::{AttemptObservation, Direction, TransportFailure};

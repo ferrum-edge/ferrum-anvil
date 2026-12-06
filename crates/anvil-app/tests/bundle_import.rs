@@ -100,6 +100,12 @@ fn new_app(root: &std::path::Path, name: &str) -> App {
 /// Re-pack a bundle after editing its manifest, recomputing the checksums
 /// (they detect corruption, not deliberate edits).
 fn edit_manifest(bytes: &[u8], edit: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
+    edit_entry(bytes, "manifest.json", edit)
+}
+
+/// Re-pack a bundle after editing one of its JSON entries, recomputing the
+/// checksums.
+fn edit_entry(bytes: &[u8], entry: &str, edit: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut entries = Vec::new();
     for i in 0..z.len() {
@@ -110,7 +116,7 @@ fn edit_manifest(bytes: &[u8], edit: impl Fn(&mut serde_json::Value)) -> Vec<u8>
     }
     let mut checks = std::collections::BTreeMap::new();
     for (n, b) in &mut entries {
-        if n == "manifest.json" {
+        if n == entry {
             let mut m: serde_json::Value = serde_json::from_slice(b).unwrap();
             edit(&mut m);
             *b = serde_json::to_vec(&m).unwrap();
@@ -284,6 +290,30 @@ fn duplicating_twice_gives_two_independent_copies() {
     assert_eq!(a.store.list_secret_ids(Some(&w2)).unwrap(), s2);
 }
 
+/// A Duplicate copy of a revision whose URL an encrypted transfer extracted
+/// and restored, and whose spec names a vault secret the copy gives a new
+/// id, carries the digest of its own spec: saving it unchanged records no
+/// new revision.
+#[test]
+fn a_duplicated_restored_revision_has_the_digest_of_its_remapped_spec() {
+    let root = tempfile::tempdir().unwrap();
+    let a = new_app(root.path(), "a");
+    let ws = a.create_workspace("Payments").unwrap();
+    let token = a.set_secret(&ws.meta.id, "bearer", TOKEN).unwrap();
+    let mut spec = RequestSpec::http("GET", "https://api.example.test/items?access_token=PLAINDUPLICATESECRET");
+    spec.auth = AuthConfig::Bearer { token: SensitiveValue::Secret { secret: token }, prefix: "Bearer".into() };
+    a.create_request(&ws.meta.id, None, "Check token", spec).unwrap();
+    let (bytes, _) = a.export_with_standards(Some(&ws.meta.id), ExportMode::EncryptedTransfer, Some(EXPORT_PASS), false, false).unwrap();
+    let rep = a.import_approved(&bytes, Some(EXPORT_PASS), ConflictPolicy::Duplicate, &ImportApproval::default()).unwrap();
+    let copy_ws: Id = rep.workspace_ids[0].parse().unwrap();
+    let copy = a.requests(&copy_ws).unwrap().remove(0);
+    assert_eq!(copy.spec.url, "https://api.example.test/items?access_token=PLAINDUPLICATESECRET");
+    let rev = copy.revision_id.unwrap();
+    assert_eq!(a.revision(&rev).unwrap().spec_sha256, anvil_app::workspace::spec_hash(&copy.spec));
+    let saved = a.save_request(copy.clone()).unwrap();
+    assert_eq!(saved.revision_id, Some(rev), "an unchanged save records no new revision");
+}
+
 #[test]
 fn merge_import_keeps_an_existing_secret() {
     let root = tempfile::tempdir().unwrap();
@@ -407,7 +437,15 @@ async fn a_duplicate_without_the_secret_never_uses_its_sources() {
     let rep = a.import_approved(&bytes, None, ConflictPolicy::Duplicate, &ImportApproval::default()).unwrap();
     assert_eq!(rep.missing_secrets.len(), 1, "{:?}", rep.missing_secrets);
     let copy_ws: Id = rep.workspace_ids[0].parse().unwrap();
-    let copy = a.requests(&copy_ws).unwrap().remove(0);
+    let mut copy = a.requests(&copy_ws).unwrap().remove(0);
+    // The URL's literal `token` query parameter is a credential too: the
+    // bundle carries the URL as a placeholder, so the copy stops on it.
+    assert_eq!(copy.spec.url, "{{secret_url}}");
+    let out = a.send(Some(copy.meta.id), &copy_ws, None, SendOptions::default(), EventCtx::none(), CancellationToken::new()).await.unwrap();
+    assert!(out.record.findings.iter().any(|f| f.code == "local.unresolved_variable"), "{:?}", out.record.findings);
+    // With the URL typed in again, the copy still lacks the bearer secret.
+    copy.spec.url = url.clone();
+    let copy = a.save_request(copy).unwrap();
     refused_auth(&a, &copy_ws, &copy.meta.id).await;
     assert_eq!(fx.log.count_requests(), 0, "the copy never sent its source's secret");
     assert_eq!(send(&a, &ws.meta.id, &original.meta.id).await, 200, "the source still works");
@@ -1265,5 +1303,222 @@ fn merge_never_stores_vault_data_without_its_sensitive_dataset() {
     let (bytes, _) = b.export_with_standards(Some(&ws), ExportMode::ShareSafely, None, false, false).unwrap();
     for (name, data) in bundle_entries(&bytes) {
         assert!(!holds(&data, CELL), "{name} carries the sensitive value");
+    }
+}
+
+/// A share-safely bundle takes a credential-bearing console link out of a
+/// gateway profile; the import leaves the link unset (and says so), so the
+/// recipient can still save other changes to the profile.
+#[test]
+fn a_gateway_whose_console_link_was_withheld_imports_without_one_and_saves() {
+    use anvil_domain::integration::{IntegrationKind, IntegrationProfile};
+    use anvil_domain::tls::HostBinding;
+    let root = tempfile::tempdir().unwrap();
+    let a = new_app(root.path(), "a");
+    let ws = a.create_workspace("Gateways").unwrap().meta.id;
+    let now = anvil_domain::Timestamp::now();
+    a.save_integration(IntegrationProfile {
+        id: Id::new(),
+        workspace_id: ws,
+        name: "Edge".into(),
+        kind: IntegrationKind::FerrumGateway {
+            hosts: vec![HostBinding { host: "gw.example.com".into(), port: None }],
+            compatibility_id: anvil_diagnostics::ferrum::DEFAULT_COMPATIBILITY_ID.into(),
+            require_verified_tls: false,
+            detail: None,
+            console_url: Some("https://foundry.example/gateways/gw-1?access_token=PLAINCONSOLESECRET".into()),
+        },
+        created_at: now,
+        updated_at: now,
+    })
+    .unwrap();
+    let (bytes, _) = a.export_with_standards(Some(&ws), ExportMode::ShareSafely, None, false, false).unwrap();
+    for (name, data) in bundle_entries(&bytes) {
+        assert!(!holds(&data, "PLAINCONSOLESECRET"), "{name}");
+    }
+
+    let b = new_app(root.path(), "b");
+    let preview = b.import_preview(&bytes, None, ConflictPolicy::Duplicate).unwrap();
+    let note = "Imported gateway profile 'Edge' has no console link";
+    assert!(preview.warnings.iter().any(|w| w.starts_with(note)), "{:?}", preview.warnings);
+    let report = b.import_approved(&bytes, None, ConflictPolicy::Duplicate, &ImportApproval::default()).unwrap();
+    assert!(report.warnings.iter().any(|w| w.starts_with(note)), "{:?}", report.warnings);
+    let imported: Id = report.workspace_ids[0].parse().unwrap();
+    let mut p = b.integrations(&imported).unwrap().remove(0);
+    let IntegrationKind::FerrumGateway { console_url, .. } = &p.kind;
+    assert_eq!(console_url, &None);
+    p.name = "Edge (renamed)".into();
+    assert_eq!(b.save_integration(p).unwrap().name, "Edge (renamed)");
+}
+
+/// The import leaves out exactly the console link the manifest lists: the
+/// profile at the listed place whose link is the placeholder listed for it.
+/// Another profile of the same bundle whose link reads as that placeholder
+/// (carried as written) keeps it.
+#[test]
+fn only_the_listed_profile_loses_its_console_link() {
+    use anvil_domain::integration::{IntegrationKind, IntegrationProfile};
+    use anvil_domain::tls::HostBinding;
+    let ws = Workspace {
+        meta: Meta::new(),
+        name: "Gateways".into(),
+        description: String::new(),
+        settings: Default::default(),
+        variables: vec![],
+        auth: AuthConfig::Inherit,
+        active_environment_id: None,
+    };
+    let now = anvil_domain::Timestamp::now();
+    let profile = |name: &str, link: &str| IntegrationProfile {
+        id: Id::new(),
+        workspace_id: ws.meta.id,
+        name: name.into(),
+        kind: IntegrationKind::FerrumGateway {
+            hosts: vec![HostBinding { host: format!("{}.example.com", name.to_lowercase()), port: None }],
+            compatibility_id: anvil_diagnostics::ferrum::DEFAULT_COMPATIBILITY_ID.into(),
+            require_verified_tls: false,
+            detail: None,
+            console_url: Some(link.into()),
+        },
+        created_at: now,
+        updated_at: now,
+    };
+    let withheld = profile("Withheld", "https://foundry.example/gateways/gw-1?access_token=PLAINCONSOLESECRET");
+    let legacy = profile("Legacy", "https://foundry.example/gateways/gw-2");
+    let g = PortableGraph { workspaces: vec![ws], integrations: vec![withheld, legacy], ..Default::default() };
+    let opts = ExportOptions {
+        kind: BundleKind::Workspace,
+        mode: ExportMode::ShareSafely,
+        passphrase: None,
+        include_history: false,
+        kdf: KdfParams::testing(),
+        app_version: "test",
+    };
+    let bytes = bundle::write_redacting(&g, &opts, &[]).unwrap().0;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&bundle_entries(&bytes).into_iter().find(|(n, _)| n == "manifest.json").unwrap().1).unwrap();
+    let listed: Vec<&serde_json::Value> =
+        manifest["placeholders"].as_array().unwrap().iter().filter(|p| p["pointer"].as_str().unwrap().ends_with("/console_url")).collect();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["pointer"], "/integrations/0/console_url");
+    let placeholder = format!("{{{{{}}}}}", listed[0]["placeholder"].as_str().unwrap());
+    // An earlier Anvil carried the second profile's link as written, and it
+    // reads as the placeholder listed for the first.
+    let bytes = edit_entry(&bytes, "workspace/objects.json", |objects| {
+        let link = &mut objects["integrations"][1]["console_url"];
+        assert_eq!(link, "https://foundry.example/gateways/gw-2");
+        *link = serde_json::Value::String(placeholder.clone());
+    });
+    for policy in [ConflictPolicy::Duplicate, ConflictPolicy::Merge] {
+        let root = tempfile::tempdir().unwrap();
+        let b = new_app(root.path(), "b");
+        let preview = b.import_preview(&bytes, None, policy).unwrap();
+        let report = b.import_approved(&bytes, None, policy, &ImportApproval::default()).unwrap();
+        for warnings in [&preview.warnings, &report.warnings] {
+            let notes: Vec<&String> = warnings.iter().filter(|w| w.contains("has no console link")).collect();
+            assert_eq!(notes.len(), 1, "{policy:?}: {warnings:?}");
+            assert!(notes[0].starts_with("Imported gateway profile 'Withheld' has no console link"), "{policy:?}: {notes:?}");
+        }
+        let imported: Id = report.workspace_ids[0].parse().unwrap();
+        let links: std::collections::HashMap<String, Option<String>> = b
+            .integrations(&imported)
+            .unwrap()
+            .into_iter()
+            .map(|p| {
+                let IntegrationKind::FerrumGateway { console_url, .. } = p.kind;
+                (p.name, console_url)
+            })
+            .collect();
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert_eq!(links["Withheld"], None, "{policy:?}");
+        assert_eq!(links["Legacy"].as_deref(), Some(placeholder.as_str()), "{policy:?}");
+    }
+    // A pointer whose index is not canonical (`00`) names no field: no
+    // link is left out.
+    let odd = edit_manifest(&bytes, |m| {
+        for p in m["placeholders"].as_array_mut().unwrap() {
+            if p["pointer"] == "/integrations/0/console_url" {
+                p["pointer"] = "/integrations/00/console_url".into();
+            }
+        }
+    });
+    let root = tempfile::tempdir().unwrap();
+    let b = new_app(root.path(), "b");
+    let report = b.import_approved(&odd, None, ConflictPolicy::Duplicate, &ImportApproval::default()).unwrap();
+    assert!(!report.warnings.iter().any(|w| w.contains("has no console link")), "{:?}", report.warnings);
+    let imported: Id = report.workspace_ids[0].parse().unwrap();
+    assert!(
+        b.integrations(&imported).unwrap().iter().all(|p| {
+            let IntegrationKind::FerrumGateway { console_url, .. } = &p.kind;
+            console_url.as_deref() == Some(placeholder.as_str())
+        }),
+        "both keep the placeholder text"
+    );
+}
+
+/// Only a link a share-safely bundle withheld is left out: an encrypted
+/// transfer restores a console link as the bundle has it, even one with a
+/// user name that an earlier import accepted and the console opener refuses,
+/// and a reference-shaped link an earlier import accepted is imported as
+/// written from either kind of bundle, since neither withheld it.
+#[test]
+fn a_console_link_no_bundle_withheld_is_imported_as_the_bundle_has_it() {
+    use anvil_domain::integration::{IntegrationKind, IntegrationProfile};
+    use anvil_domain::tls::HostBinding;
+    let cases = [
+        (ExportMode::EncryptedTransfer, "https://ops:LEGACYCONSOLESECRET@foundry.example/gateways/gw-1"),
+        (ExportMode::EncryptedTransfer, "{{console}}"),
+        (ExportMode::ShareSafely, "{{console}}"),
+    ];
+    for (mode, link) in cases {
+        let ws = Workspace {
+            meta: Meta::new(),
+            name: "Gateways".into(),
+            description: String::new(),
+            settings: Default::default(),
+            variables: vec![],
+            auth: AuthConfig::Inherit,
+            active_environment_id: None,
+        };
+        let now = anvil_domain::Timestamp::now();
+        let profile = IntegrationProfile {
+            id: Id::new(),
+            workspace_id: ws.meta.id,
+            name: "Edge".into(),
+            kind: IntegrationKind::FerrumGateway {
+                hosts: vec![HostBinding { host: "gw.example.com".into(), port: None }],
+                compatibility_id: anvil_diagnostics::ferrum::DEFAULT_COMPATIBILITY_ID.into(),
+                require_verified_tls: false,
+                detail: None,
+                console_url: Some(link.into()),
+            },
+            created_at: now,
+            updated_at: now,
+        };
+        let g = PortableGraph { workspaces: vec![ws], integrations: vec![profile], ..Default::default() };
+        let pass = (mode == ExportMode::EncryptedTransfer).then_some(EXPORT_PASS);
+        let opts = ExportOptions {
+            kind: BundleKind::Workspace,
+            mode,
+            passphrase: pass,
+            include_history: false,
+            kdf: KdfParams::testing(),
+            app_version: "test",
+        };
+        let bytes = bundle::write_redacting(&g, &opts, &[]).unwrap().0;
+        for (name, data) in bundle_entries(&bytes) {
+            assert!(!holds(&data, "LEGACYCONSOLESECRET"), "{name}");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let b = new_app(root.path(), "b");
+        let note = "Imported gateway profile 'Edge' has no console link";
+        let preview = b.import_preview(&bytes, pass, ConflictPolicy::Duplicate).unwrap();
+        assert!(!preview.warnings.iter().any(|w| w.starts_with(note)), "{mode:?} {link}: {:?}", preview.warnings);
+        let report = b.import_approved(&bytes, pass, ConflictPolicy::Duplicate, &ImportApproval::default()).unwrap();
+        assert!(!report.warnings.iter().any(|w| w.starts_with(note)), "{mode:?} {link}: {:?}", report.warnings);
+        let imported: Id = report.workspace_ids[0].parse().unwrap();
+        let p = b.integrations(&imported).unwrap().remove(0);
+        let IntegrationKind::FerrumGateway { console_url, .. } = &p.kind;
+        assert_eq!(console_url.as_deref(), Some(link), "{mode:?}");
     }
 }
