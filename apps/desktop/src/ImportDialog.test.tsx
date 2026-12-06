@@ -156,6 +156,18 @@ describe("import dialog cancellation", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("shows a shadowed-name note that first appears at import time", async () => {
+    const note =
+      "An imported workspace's id is another workspace's name: 'ws-1' now selects the imported workspace 'W', not the workspace named 'WS-1' (ws-0), since ids are matched first. Select that one by its id ws-0 or rename it, or import with Duplicate, which gives the imported workspaces new ids.";
+    backend({ import_preview: () => report, import_apply: () => ({ ...report, warnings: [note] }) });
+    const { onImported, onClose } = await previewed();
+    fireEvent.click(button("Import"));
+    const shown = await screen.findByTestId("import-applied-notes");
+    expect(shown.textContent).toContain(note);
+    expect(onImported).toHaveBeenCalledWith(["ws-1"]);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("words a busy refusal instead of showing the raw code", async () => {
     backend({
       import_preview: () => {
