@@ -679,7 +679,9 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   case or when one names the URL's own authority, and also when the authority
   they give is unchanged; raw TCP and UDP send no Host, so none is named and
   their authority is the URL's even when a configured Host changes per send), and
-  a Host value is never shown; when the draft's URL is known, an authority not known before sending,
+  a Host value is never shown (an API key that writes a known Host settles a
+  configured one not known before sending, as the send does, though the
+  confirmation still treats that authority as unknown); when the draft's URL is known, an authority not known before sending,
   such as one a header whose name changes per send may set, is named as the
   request authority, not as a Host header, and a saved request whose
   authority is not known is described only as that, unless it has no URL at

@@ -63,15 +63,35 @@ pub fn preflight_authority(
 /// The Host header value the request sends, from its headers (or gRPC
 /// metadata) or an API key that writes one, as [`preflight_authority`]
 /// resolves it: `Some(None)` when none is set, so the URL names the
-/// authority, and `None` when it is not known before sending.
+/// authority, and `None` when it is not known before sending (any header
+/// name or Host value that does not resolve, even one an API key's Host
+/// would replace).
 pub fn preflight_host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Option<String>) -> Option<Option<String>> {
+    host_header(ctx, resolve, false)
+}
+
+/// [`preflight_host_header`] as the send path settles it: an API key that
+/// writes a known Host replaces every configured Host header, so a
+/// configured header name or Host value not known before sending leaves it
+/// known. For wording; [`preflight_authority`] stays conservative.
+pub fn preflight_host_header_as_sent(
+    ctx: &crate::ExecutionContext,
+    resolve: impl Fn(&str, &str) -> Option<String>,
+) -> Option<Option<String>> {
+    host_header(ctx, resolve, true)
+}
+
+fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Option<String>, as_sent: bool) -> Option<Option<String>> {
     use anvil_domain::auth::{AuthConfig, KeyLocation};
 
+    /// Applies the Host `auth` writes to `headers`, setting `wrote` when it
+    /// writes one.
     fn auth_host(
         auth: &AuthConfig,
         ctx: &crate::ExecutionContext,
         resolve: &impl Fn(&str, &str) -> Option<String>,
         headers: &mut Vec<(String, String)>,
+        wrote: &mut bool,
     ) -> Option<()> {
         match auth {
             AuthConfig::ApiKey { name, value, location: KeyLocation::Header } => {
@@ -81,6 +101,7 @@ pub fn preflight_host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&st
                     let value = resolve(&raw, "auth.value")?;
                     headers.retain(|(name, _)| !name.eq_ignore_ascii_case("host"));
                     headers.push((name, value));
+                    *wrote = true;
                 }
             }
             AuthConfig::Jwt { header_name, .. } if header_name.eq_ignore_ascii_case("host") => {
@@ -91,7 +112,7 @@ pub fn preflight_host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&st
             }
             AuthConfig::Multi { profiles } => {
                 for profile in profiles {
-                    auth_host(profile, ctx, resolve, headers)?;
+                    auth_host(profile, ctx, resolve, headers, wrote)?;
                 }
             }
             _ => {}
@@ -102,14 +123,31 @@ pub fn preflight_host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&st
     let mut headers = Vec::new();
     let metadata = ctx.spec.grpc.as_ref().filter(|_| ctx.spec.protocol == anvil_domain::request::Protocol::Grpc);
     let inputs = ctx.spec.headers.iter().chain(metadata.into_iter().flat_map(|g| &g.metadata));
+    // A configured header whose name or Host value is not known; as sent,
+    // an API key's Host can still replace it.
+    let mut unknown = false;
     for header in inputs.filter(|header| header.enabled) {
-        let name = resolve(header.name.trim(), "headers.name")?;
+        let Some(name) = resolve(header.name.trim(), "headers.name") else {
+            if !as_sent {
+                return None;
+            }
+            unknown = true;
+            continue;
+        };
         if name.eq_ignore_ascii_case("host") {
-            headers.push((name, resolve(&header.value, "headers.value")?));
+            match resolve(&header.value, "headers.value") {
+                Some(value) => headers.push((name, value)),
+                None if as_sent => unknown = true,
+                None => return None,
+            }
         }
     }
     let (_, auth) = ctx.effective_auth();
-    auth_host(&auth, ctx, &resolve, &mut headers)?;
+    let mut wrote = false;
+    auth_host(&auth, ctx, &resolve, &mut headers, &mut wrote)?;
+    if unknown && !wrote {
+        return None;
+    }
     Some(headers.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("host")).map(|(_, value)| value))
 }
 
@@ -836,11 +874,28 @@ mod tests {
         let ctx = crate::ExecutionContext::standalone(keyed);
         assert_eq!(preflight_host_header(&ctx, resolve), Some(Some("api.shop.example".into())));
 
-        let mut dynamic = spec;
+        let mut dynamic = spec.clone();
         dynamic.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "v"));
-        let ctx = crate::ExecutionContext::standalone(dynamic);
+        let ctx = crate::ExecutionContext::standalone(dynamic.clone());
         assert_eq!(preflight_host_header(&ctx, resolve), None);
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
         assert_eq!(preflight_authority(&ctx, &target, resolve), None);
+
+        // An API key that writes a known Host replaces a configured Host
+        // header (or a header whose name may be Host) not known before
+        // sending: as sent, the Host is known; the authority stays unproven.
+        let mut per_send = spec;
+        per_send.headers.push(KeyValue::new("Host", "{{$randomFrom a.example|b.example}}"));
+        let ctx = crate::ExecutionContext::standalone(per_send.clone());
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
+        let value = SensitiveValue::Template { value: "api.shop.example".into() };
+        for mut keyed in [per_send, dynamic] {
+            keyed.auth = AuthConfig::ApiKey { name: "Host".into(), value: value.clone(), location: KeyLocation::Header };
+            let ctx = crate::ExecutionContext::standalone(keyed);
+            assert_eq!(preflight_host_header(&ctx, resolve), None);
+            assert_eq!(preflight_authority(&ctx, &target, resolve), None);
+            assert_eq!(preflight_host_header_as_sent(&ctx, resolve), Some(Some("api.shop.example".into())));
+        }
     }
 
     fn holds(body: &[u8], s: &str) -> bool {

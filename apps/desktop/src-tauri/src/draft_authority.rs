@@ -45,7 +45,9 @@ use anvil_domain::tls::{
 };
 use anvil_engine::ExecutionOutput;
 use anvil_engine::context::ExecutionContext;
-use anvil_engine::prepare::{Target, parse_target, preflight_authority, preflight_host_header, split_origin};
+use anvil_engine::prepare::{
+    Target, parse_target, preflight_authority, preflight_host_header, preflight_host_header_as_sent, split_origin,
+};
 use anvil_engine::vars::{DEFERRED_SECRET_VALUE, Resolver, VarEntry, is_deferred_secret, mask_dynamic};
 use anvil_transport::recorder::EventCtx;
 use serde_json::Value;
@@ -448,8 +450,8 @@ pub(crate) struct Binding {
 struct AuthoritySource {
     /// The Host header the request sends, from a header or an API key that
     /// writes one, known even when the URL is not: `Some(None)` for none,
-    /// `None` when it is not known before sending.
-    host: Option<Option<String>>,
+    /// `None` when it is not known before sending. Never printed.
+    host: Option<Option<RedactedSecret>>,
 }
 
 impl PartialEq for AuthoritySource {
@@ -466,21 +468,24 @@ impl Binding {
         let target = url_target(ctx, &r);
         let origin = target.as_ref().map(origin_of);
         // With a known URL the authority depends on the Host header, so its
-        // lookup is part of the binding. Without one the binding does not
-        // read the Host: the dialog does, for its wording only, through a
+        // lookup is part of the binding, conservatively: any Host input not
+        // known before sending leaves it unknown. The dialog reads the Host
+        // for its wording only, as the send path settles it (an API key's
+        // known Host replaces a configured one not known), through a
         // resolver of its own, so the variables it reads add nothing to what
         // the binding depends on (and to what a save must confirm).
-        let host = if target.is_some() {
-            preflight_host_header(ctx, |template, field| fixed(&r, template, field))
-        } else {
-            let words = fixed_resolver(ctx);
-            preflight_host_header(ctx, |template, field| fixed(&words, template, field))
-        };
-        let authority = target.as_ref().zip(host.as_ref()).map(|(t, host)| host.clone().unwrap_or_else(|| t.authority.clone()));
+        let authority = target.as_ref().and_then(|t| {
+            preflight_host_header(ctx, |template, field| fixed(&r, template, field)).map(|host| host.unwrap_or_else(|| t.authority.clone()))
+        });
         // Raw TCP and UDP send no headers: whatever Host the request
         // configures, the dialog names none. The binding still compares
         // `authority` as before.
-        let host = if matches!(ctx.spec.protocol, Protocol::Tcp | Protocol::Udp) { Some(None) } else { host };
+        let host = if matches!(ctx.spec.protocol, Protocol::Tcp | Protocol::Udp) {
+            Some(None)
+        } else {
+            let words = fixed_resolver(ctx);
+            preflight_host_header_as_sent(ctx, |template, field| fixed(&words, template, field)).map(|host| host.map(RedactedSecret))
+        };
         let masque = masque_route(ctx, &r);
         let auth = effective_auth_binding(ctx);
         let mut oauth_endpoints = Vec::new();
@@ -833,8 +838,9 @@ fn authority_change(draft: &Binding, saved: &Binding, saved_has_url: bool) -> Op
     // the change made.
     let drafted = draft.source.host.as_ref()?;
     let Some(kept) = saved.source.host.as_ref() else {
-        return (url_known && saved_has_url && draft.authority != saved.authority)
-            .then(|| format!("Request authority: the saved request's is {UNKNOWN}"));
+        // The draft's authority is known here (its URL and Host are), the
+        // saved one's is not: they cannot be compared.
+        return (url_known && saved_has_url).then(|| format!("Request authority: the saved request's is {UNKNOWN}"));
     };
     match (drafted, kept) {
         (Some(d), Some(k)) if d != k => Some("Host header: differs from the saved request's".into()),
@@ -1342,6 +1348,63 @@ mod tests {
                 assert!(!asked.contains("authority") && !asked.contains(UNKNOWN), "{request_id:?}: {asked}");
             }
         }
+    }
+
+    /// An API key that writes a known Host replaces a configured Host that
+    /// changes per send, as the send path does: the dialog says a Host is set
+    /// by these changes, not that the authority is unknown, and never shows
+    /// a value; the confirmation still compares conservatively and asks.
+    #[tokio::test]
+    async fn an_api_keys_known_host_settles_a_per_send_host_for_the_wording() {
+        let f = fixture();
+        let (rid, saved) = f.saved("https://shop.example/v1", bearer(&f.secret));
+        let mut draft = saved.clone();
+        draft.headers.push(KeyValue::new("Host", "{{$randomFrom a.example|b.example}}"));
+        let value = SensitiveValue::Template { value: "keyed-host.example".into() };
+        draft.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: Default::default() };
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft.clone()).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Host header: set by these changes"), "{asked}");
+        assert!(!asked.contains(UNKNOWN) && !asked.contains("keyed-host.example") && !asked.contains("a.example"), "{asked}");
+        // The binding's authority stays unknown: it never matches.
+        let ctx = f.app.build_context(Some(rid), &f.ws, Some(draft), &SendOptions::default()).unwrap();
+        assert!(!Binding::of(&ctx).matches(&Binding::of(&ctx)));
+    }
+
+    /// A saved HTTP request whose Host changes per send has an authority not
+    /// known before sending; a draft that turns it into a raw socket with a
+    /// fixed URL (whose authority is the URL's) says so, and is asked.
+    #[tokio::test]
+    async fn a_switch_to_a_raw_socket_names_the_saved_unknown_authority() {
+        let f = fixture();
+        let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
+        saved.auth = bearer(&f.secret);
+        saved.headers.push(KeyValue::new("Host", "{{$randomFrom a.example|b.example}}"));
+        let rid = f.app.create_request(&f.ws, None, "per-send host", saved.clone()).unwrap().meta.id;
+        let mut draft = RequestSpec { url: "tcp://shop.example:443".into(), ..saved };
+        draft.protocol = Protocol::Tcp;
+        draft.tcp = Some(serde_json::from_value(serde_json::json!({"payloads": []})).unwrap());
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains(&format!("\n• Request authority: the saved request's is {UNKNOWN}")), "{asked}");
+        assert!(!asked.contains("Host header") && !asked.contains("a.example"), "{asked}");
+    }
+
+    /// The Host a binding reads for the dialog's wording is never printed by
+    /// its debug output (nor so by a persistence fingerprint's), also when
+    /// it is read only for wording: a URL that does not resolve leaves the
+    /// binding's authority fields empty.
+    #[test]
+    fn a_bindings_debug_output_shows_no_wording_host() {
+        let mut spec = RequestSpec::http("GET", "{{missing}}");
+        spec.headers.push(KeyValue::new("Host", "hidden-host.example"));
+        let binding = Binding::of(&ExecutionContext::standalone(spec));
+        assert_eq!((&binding.authority, &binding.masked_authority), (&None, &None));
+        assert_eq!(binding.source.host, Some(Some(RedactedSecret("hidden-host.example".into()))));
+        let shown = format!("{binding:?}");
+        assert!(!shown.contains("hidden-host.example") && shown.contains("<redacted>"), "{shown}");
     }
 
     /// The secret variables in scope are named once each, at most five, as
