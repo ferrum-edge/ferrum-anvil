@@ -150,9 +150,12 @@ fn host_fields(
                     *wrote = true;
                 }
             }
-            // A signed token written as Host (a JWT, or a JWT-SVID) replaces
-            // every configured Host with a value not known before sending:
-            // as sent, that one field, its value unknown.
+            // A token written as Host (a JWT, or a JWT-SVID) replaces every
+            // configured Host: as sent, that one field. A JWT is signed when
+            // sent, so its value is not known before; nor is a JWT-SVID's
+            // fetched from the Workload API or read from a file then. A
+            // JWT-SVID supplied as a value is sent as it resolves (trimmed,
+            // after the prefix). The conservative lookup knows none.
             AuthConfig::Jwt { header_name, .. } if header_name.eq_ignore_ascii_case("host") => {
                 if !as_sent {
                     return None;
@@ -165,8 +168,19 @@ fn host_fields(
                 if !as_sent {
                     return None;
                 }
+                let value = match &config.source {
+                    anvil_domain::workload::JwtSvidSource::Value { token } => {
+                        crate::context::resolve_sensitive(token, ctx.secrets.as_ref())
+                            .ok()
+                            .and_then(|(raw, _)| resolve(&raw, "auth.jwt_svid.token"))
+                            .map(
+                                |t| if config.prefix.is_empty() { t.trim().to_string() } else { format!("{} {}", config.prefix, t.trim()) },
+                            )
+                    }
+                    _ => None,
+                };
                 headers.clear();
-                headers.push(None);
+                headers.push(value);
                 *wrote = true;
             }
             AuthConfig::Multi { profiles } => {
@@ -1098,11 +1112,15 @@ mod tests {
         assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![None]));
         assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
         assert_eq!(preflight_host_header(&ctx, resolve), None);
-        // So does a signed token written as Host (a JWT, or a JWT-SVID).
+        // So does a token written as Host whose value is not known before
+        // sending: a JWT (signed when sent), or a JWT-SVID fetched from the
+        // Workload API or read from a file then.
         let token = serde_json::json!({"kind": "template", "value": "t"});
+        let svid = |source: serde_json::Value, prefix: &str| serde_json::json!({"type": "jwt_svid", "config": {"source": source, "audiences": ["a"], "header_name": " host ", "prefix": prefix}});
         for auth in [
             serde_json::json!({"type": "jwt", "algorithm": "HS256", "signing_key": token, "claims": {}, "header_name": "Host", "prefix": ""}),
-            serde_json::json!({"type": "jwt_svid", "config": {"source": {"kind": "value", "token": token}, "audiences": ["a"], "header_name": " host "}}),
+            svid(serde_json::json!({"kind": "workload_api"}), ""),
+            svid(serde_json::json!({"kind": "file", "path": "/run/svid.token"}), ""),
         ] {
             fields.auth = serde_json::from_value(auth).unwrap();
             let ctx = crate::ExecutionContext::standalone(fields.clone());
@@ -1110,6 +1128,21 @@ mod tests {
             assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
             assert_eq!(preflight_host_header(&ctx, resolve), None);
         }
+        // A JWT-SVID supplied as a value is sent as it resolves: trimmed,
+        // after the prefix. The conservative lookup still knows none.
+        let fixed = serde_json::json!({"kind": "template", "value": " svid.example "});
+        for (prefix, sent) in [("", "svid.example"), ("Bearer", "Bearer svid.example")] {
+            fields.auth = serde_json::from_value(svid(serde_json::json!({"kind": "value", "token": fixed}), prefix)).unwrap();
+            let ctx = crate::ExecutionContext::standalone(fields.clone());
+            assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![Some(sent.to_string())]));
+            assert_eq!(preflight_host_header_as_sent(&ctx, resolve), Some(Some(sent.to_string())));
+            assert_eq!(preflight_host_header(&ctx, resolve), None);
+        }
+        // One whose value is not known before sending (per send) is unknown.
+        let per_send_token = serde_json::json!({"kind": "template", "value": "{{$randomFrom a.example|b.example}}"});
+        fields.auth = serde_json::from_value(svid(serde_json::json!({"kind": "value", "token": per_send_token}), "")).unwrap();
+        let ctx = crate::ExecutionContext::standalone(fields.clone());
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![None]));
 
         // An API key that writes a known Host replaces a configured Host
         // header (or a header whose name may be Host) not known before

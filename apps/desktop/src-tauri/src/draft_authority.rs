@@ -1756,13 +1756,16 @@ mod tests {
         let asked = no.asked.lock()[0].clone();
         assert!(asked.contains(UNKNOWN_AUTHORITY), "{asked}");
         assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{asked}");
-        // So does a signed token written as Host (a JWT, or a JWT-SVID).
+        // So does a token written as Host whose value is not known before
+        // sending: a JWT (signed when sent), or a JWT-SVID fetched from the
+        // Workload API or read from a file then.
         let token = serde_json::json!({"kind": "template", "value": "t"});
+        let svid = |source: serde_json::Value| serde_json::json!({"type": "jwt_svid", "config": {"source": source, "audiences": ["a"], "header_name": "Host", "prefix": ""}});
         for auth in [
             serde_json::json!({"type": "jwt", "algorithm": "HS256", "signing_key": token, "claims": {}, "header_name": "Host", "prefix": ""}),
-            serde_json::json!({"type": "jwt_svid", "config": {"source": {"kind": "value", "token": token}, "audiences": ["a"], "header_name": "Host"}}),
+            svid(serde_json::json!({"kind": "workload_api"})),
         ] {
-            let what = auth["type"].clone();
+            let what = auth.to_string();
             let auth: AuthConfig = serde_json::from_value(auth).unwrap();
             let no = Answer::no();
             let draft = edit(&saved, &|d| d.auth = auth.clone());
@@ -1771,6 +1774,18 @@ mod tests {
             assert!(asked.contains(UNKNOWN_AUTHORITY), "{what}: {asked}");
             assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{what}: {asked}");
         }
+        // A JWT-SVID supplied as a value is sent as it resolves: the Host it
+        // writes is known to differ, never shown.
+        let canary = "svid-canary.example";
+        let auth: AuthConfig =
+            serde_json::from_value(svid(serde_json::json!({"kind": "value", "token": {"kind": "template", "value": canary}}))).unwrap();
+        let no = Answer::no();
+        let draft = edit(&saved, &|d| d.auth = auth.clone());
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Host header: differs from the saved request's"), "{asked}");
+        assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{asked}");
+        assert!(!asked.contains(UNKNOWN_AUTHORITY) && !asked.contains(canary), "{asked}");
         // Only the draft forced: the saved request can send its later field.
         let rid = f.app.create_request(&f.ws, None, "draft forced", saved.clone()).unwrap().meta.id;
         let no = Answer::no();
