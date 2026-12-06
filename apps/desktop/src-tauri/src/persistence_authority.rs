@@ -479,6 +479,8 @@ fn build_scope_plan(title: &'static str, subject: String, affected: Vec<Affected
         Some((before_b, before_f)) => changes(&first.after.0, &first.after.1, before_b, before_f),
         None => alone(&first.after.0, &first.after.1),
     };
+    // Judged before the request and environment lines are added.
+    let how = if no_difference_shown(&lines) { ", and Anvil cannot confirm that they use them as before" } else { " differently" };
     let mut seen_requests = HashSet::new();
     let mut named_requests = Vec::new();
     for item in &affected {
@@ -497,7 +499,6 @@ fn build_scope_plan(title: &'static str, subject: String, affected: Vec<Affected
     if let Some(env_name) = &first.env_name {
         lines.push(format!("Environment: “{}”", shown(env_name)));
     }
-    let how = if no_difference_shown(&lines) { ", and Anvil cannot confirm that they use them as before" } else { " differently" };
     let message = format!(
         "Destination: {}\n\n{subject} would use credentials or secret values from the workspace “{}”{how}:\n• {}\n\nOnly continue if you made these changes yourself.",
         first.after.1.destination,
@@ -1473,6 +1474,17 @@ mod tests {
         assert_eq!(save_request(&f.st, &no, moved).await, Err(NOT_CONFIRMED.to_string()));
         check(&no.asked.lock()[0], "from the workspace “Payments”, and Anvil cannot confirm that it uses them as before:");
         assert_eq!(f.app.request(&saved.meta.id).unwrap().spec.url, "https://{{hostname}}/v1", "nothing saved");
+        // Nor when the only line says the authority cannot be worked out
+        // before sending (a per-send header name that may be Host).
+        let mut plain = RequestSpec::http("GET", "https://shop.example/v1");
+        plain.auth = bearer(&f.secret);
+        let mut traced = f.app.create_request(&f.ws, None, "traced", plain).unwrap();
+        traced.spec.headers.push(KeyValue::new("{{$randomFrom Host|X-Trace}}", "1"));
+        let no = Answer::no();
+        assert_eq!(save_request(&f.st, &no, traced).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("“Payments”, and Anvil cannot confirm that it uses them as before:\n• Request authority: one Anvil cannot work out before sending\n"), "{asked}");
+        assert!(!asked.contains("differently"), "{asked}");
 
         let mut ws = f.app.workspace(&f.ws).unwrap();
         let upper = SensitiveValue::Template { value: "SHOP.EXAMPLE".into() };

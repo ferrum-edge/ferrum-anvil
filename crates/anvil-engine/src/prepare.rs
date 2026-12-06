@@ -73,7 +73,9 @@ pub fn preflight_host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&st
 /// [`preflight_host_header`] as the send path settles it: an API key that
 /// writes a known Host replaces every configured Host header, so a
 /// configured header name or Host value not known before sending leaves it
-/// known. For wording; [`preflight_authority`] stays conservative.
+/// known, and a header name not known before sending whose fixed text rules
+/// Host out (`X-Trace-{{$uuid}}`) changes nothing. For wording;
+/// [`preflight_authority`] stays conservative.
 pub fn preflight_host_header_as_sent(
     ctx: &crate::ExecutionContext,
     resolve: impl Fn(&str, &str) -> Option<String>,
@@ -131,7 +133,9 @@ fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Op
             if !as_sent {
                 return None;
             }
-            unknown = true;
+            // A name whose fixed text rules Host out (`X-Trace-{{$uuid}}`)
+            // leaves the Host as it is.
+            unknown |= may_name_host(header.name.trim());
             continue;
         };
         if name.eq_ignore_ascii_case("host") {
@@ -149,6 +153,38 @@ fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Op
         return None;
     }
     Some(headers.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("host")).map(|(_, value)| value))
+}
+
+/// Whether a header name written with templates (`{{…}}`, each of which
+/// may resolve to any text) can resolve to `Host`, case ignored: its fixed
+/// text must fit around the templates. Any other `{` or `%` counts as a
+/// template too.
+fn may_name_host(raw: &str) -> bool {
+    // The fixed pieces, `None` for a template.
+    let mut pieces: Vec<Option<String>> = Vec::new();
+    let mut rest = raw;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("{{") {
+            let Some(end) = after.find("}}") else { return true };
+            pieces.push(None);
+            rest = &after[end + 2..];
+            continue;
+        }
+        let next = rest.find("{{").unwrap_or(rest.len());
+        if rest[..next].contains(['{', '%']) {
+            return true;
+        }
+        pieces.push(Some(rest[..next].to_ascii_lowercase()));
+        rest = &rest[next..];
+    }
+    fn fits(pieces: &[Option<String>], text: &str) -> bool {
+        match pieces.split_first() {
+            None => text.is_empty(),
+            Some((Some(fixed), more)) => text.strip_prefix(fixed.as_str()).is_some_and(|t| fits(more, t)),
+            Some((None, more)) => (0..=text.len()).any(|at| fits(more, &text[at..])),
+        }
+    }
+    fits(&pieces, "host")
 }
 
 #[derive(Debug, Clone)]
@@ -714,6 +750,16 @@ pub(crate) fn prepare_http_with_redaction_names(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_templated_header_name_may_name_host_only_if_its_fixed_text_fits() {
+        for raw in ["{{h}}", "{{a}}st", "H{{x}}t", "{{a}}{{b}}", "HOST", "ho{{x}}", "{{x}}ost{{y}}", "{{unclosed", "h{%x%}"] {
+            assert!(super::may_name_host(raw), "{raw}");
+        }
+        for raw in ["X-Trace-{{$uuid}}", "{{x}}-id", "Hostname{{x}}", "{{x}}hosts", "X-{{a}}", "{{a}}x{{b}}"] {
+            assert!(!super::may_name_host(raw), "{raw}");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -875,10 +921,19 @@ mod tests {
         assert_eq!(preflight_host_header(&ctx, resolve), Some(Some("api.shop.example".into())));
 
         let mut dynamic = spec.clone();
-        dynamic.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "v"));
+        dynamic.headers.push(KeyValue::new("{{$randomFrom Host|X-Trace}}", "v"));
         let ctx = crate::ExecutionContext::standalone(dynamic.clone());
         assert_eq!(preflight_host_header(&ctx, resolve), None);
         assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
+        assert_eq!(preflight_authority(&ctx, &target, resolve), None);
+        // A per-send name whose fixed text rules Host out leaves a fixed
+        // Host as sent; the authority stays unproven.
+        let mut traced = spec.clone();
+        traced.headers.push(KeyValue::new("Host", "api.shop.example"));
+        traced.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "v"));
+        let ctx = crate::ExecutionContext::standalone(traced);
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), Some(Some("api.shop.example".into())));
+        assert_eq!(preflight_host_header(&ctx, resolve), None);
         assert_eq!(preflight_authority(&ctx, &target, resolve), None);
 
         // An API key that writes a known Host replaces a configured Host

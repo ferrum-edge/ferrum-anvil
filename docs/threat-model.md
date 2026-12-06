@@ -685,11 +685,14 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   such as one a header whose name changes per send may set, is named as the
   request authority, not as a Host header, and a saved request whose
   authority is not known is described only as that, unless it has no URL at
-  all, which the destination line already says; when the comparison asks
-  although no difference can be shown, the dialog says only that it cannot
-  confirm the credentials are used as before, and claims no difference, in
-  its opening sentence or its lines; so do the request and scope save
-  dialogs), then the secret variables in scope, by name (the first
+  all, which the destination line already says; a configured header whose
+  name changes per send counts as one that may be Host only when its fixed
+  text allows it, so `X-Trace-{{$uuid}}` leaves a fixed Host known; when the
+  comparison asks although no difference can be shown, or it can only say
+  what cannot be worked out before sending (a request authority or OAuth
+  endpoint), the dialog's opening sentence says it cannot confirm the
+  credentials are used as before, and claims no difference; so do the
+  request and scope save dialogs), then the secret variables in scope, by name (the first
   five, with a count of the rest), since one in scope is enough to ask even
   when the request uses none. The desktop's send, preview and session
   commands take no per-send settings override (the CLI's `run_override` has no
