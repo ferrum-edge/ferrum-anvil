@@ -236,9 +236,24 @@ pub fn remap_all(g: &mut PortableGraph) -> Result<HashMap<Id, Id>, serde_json::E
             secret_map.insert(id, Id::new());
         }
     }
+    // A revision's digest is of its spec as stored. Rewriting the ids its
+    // spec names changes that spec, so a digest that matched it (the app's,
+    // or one an encrypted-transfer open computed for a restored spec) is
+    // computed again for the rewritten spec; any other (an export's zero
+    // digest) is kept.
+    let digest = |spec: &anvil_domain::request::RequestSpec| -> Result<String, serde_json::Error> {
+        use sha2::{Digest, Sha256};
+        Ok(hex::encode(Sha256::digest(serde_json::to_vec(spec)?)))
+    };
+    let current: Vec<bool> = g.revisions.iter().map(|r| digest(&r.spec).map(|d| d == r.spec_sha256)).collect::<Result<_, _>>()?;
     let mut v = serde_json::to_value(&*g)?;
     rewrite(&mut v, &map, &secret_map);
     let mut ng: PortableGraph = serde_json::from_value(v)?;
+    for (revision, matched) in ng.revisions.iter_mut().zip(current) {
+        if matched {
+            revision.spec_sha256 = digest(&revision.spec)?;
+        }
+    }
     ng.attachments = std::mem::take(&mut g.attachments);
     ng.history = std::mem::take(&mut g.history);
     // Execution records can hold captured user data, so only their own

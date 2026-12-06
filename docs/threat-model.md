@@ -132,7 +132,9 @@ against it).
 - **Credential leakage via redirects or logs:** cross-origin credential
   stripping; redaction by name and by exact secret value across records,
   history, reports, exports and support bundles; a warning for keys in query
-  strings.
+  strings; an export extracts a URL field whose query or fragment holds a
+  literal value under a credential name whole (see the export bundle entry
+  below).
   - Headers, query parameters, form fields and gRPC metadata the user marks
     sensitive are redacted by name and by value, in the effective-request
     preview as in records and history.
@@ -535,7 +537,14 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   (names, URLs, header and body text), attachments and history are ordinary
   zip entries that anyone holding the file can read, in either mode. Secrets
   and sensitive literals never appear in them, but credentials typed into
-  free text (a body or URL) are only warned about on export. A sensitive
+  free text (a body) are only warned about on export. A URL field whose
+  userinfo holds a credential, or whose query or fragment holds a literal
+  value under a credential name (`?api_key=…`, or literal text after a
+  template whose value may supply a `?`, `#`, `&` or `=`), is extracted whole, and when
+  history is included, such a URL in a history record (a structured URL
+  field, a URL-valued header such as a relative `Location`, a `Link`
+  target or `anchor`, or a `Refresh` URL, or a diagnostic finding's URL
+  evidence, judged whole, or a URL in its text) is withheld (`‹redacted›`) in either mode. A sensitive
   literal is a field marked sensitive or one under any name the engine, the
   importer, the OAuth token request or the user's extra redaction names
   treat as a credential

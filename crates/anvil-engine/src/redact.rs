@@ -43,10 +43,7 @@ const MAX_DECODE_ROUNDS: usize = 3;
 /// `Link` and `Refresh` embed URLs in a larger value and are handled apart.
 const URL_HEADERS: &[&str] = &["location", "content-location", "referer"];
 
-/// Diagnostic evidence keys whose values are URLs, or `host/path` without a
-/// scheme. An RFC 9457 problem report's `type` and `instance` are URI
-/// references (a server can put a trace URL with a token in `instance`).
-const URL_EVIDENCE: &[&str] = &["redirect.authorization_endpoint", "body.problem.type", "body.problem.instance"];
+use anvil_domain::diagnostics::URL_EVIDENCE_KEYS as URL_EVIDENCE;
 
 // The engine's credential names live in `anvil_domain::credential_names`,
 // which the bundle export sanitizer reads too.

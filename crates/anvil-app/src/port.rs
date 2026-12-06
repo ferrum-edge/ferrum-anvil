@@ -283,6 +283,7 @@ impl App {
     pub fn import_preview(&self, bytes: &[u8], passphrase: Option<&str>, policy: ConflictPolicy) -> Result<ImportReport> {
         let bundle_sha256 = file_sha256(bytes);
         let opened = bundle::open(bytes, passphrase)?;
+        let withheld_links = withheld_console_links(&opened.manifest);
         let mut graph = opened.graph;
         for ruleset in &mut graph.rulesets {
             crate::standards::normalize_imported_ruleset(ruleset)?;
@@ -310,6 +311,7 @@ impl App {
         // Named as the import will name them (see `workspace_names`), here
         // and in the device-identity note.
         let skip = |id: &Id| policy == ConflictPolicy::Merge && existing.objects.contains(id);
+        warnings.extend(drop_withheld_console_links(&mut graph, &withheld_links, &skip));
         let workspaces = workspace_names(&graph.workspaces, &existing.workspaces, policy, &skip);
         let named: Vec<Workspace> =
             graph.workspaces.iter().zip(&workspaces).map(|(w, name)| Workspace { name: name.clone(), ..w.clone() }).collect();
@@ -430,6 +432,7 @@ impl App {
     ) -> Result<ImportReport> {
         approval.check_file(bytes, "imported")?;
         let opened = bundle::open(bytes, passphrase)?;
+        let withheld_links = withheld_console_links(&opened.manifest);
         let mut g = opened.graph;
         for ruleset in &mut g.rulesets {
             crate::standards::normalize_imported_ruleset(ruleset)?;
@@ -585,6 +588,7 @@ impl App {
                     s.put(kind::PROXY_PROFILE, &p.id, Some(&p.workspace_id), None, 0.0, p)?;
                 }
             }
+            notes.extend(drop_withheld_console_links(&mut g, &withheld_links, &skip));
             // An imported gateway profile for hosts a profile of the same
             // workspace already covers would shadow it (or be shadowed by it):
             // only the first match is used. Say so instead of either silently.
@@ -847,6 +851,58 @@ fn missing_secrets(g: &PortableGraph) -> Vec<String> {
 fn gateway_hosts_overlap(a: &IntegrationProfile, b: &IntegrationProfile) -> bool {
     let (IntegrationKind::FerrumGateway { hosts: x, .. }, IntegrationKind::FerrumGateway { hosts: y, .. }) = (&a.kind, &b.kind);
     x.iter().any(|h| y.iter().any(|k| h.host.eq_ignore_ascii_case(&k.host) && (h.port.is_none() || k.port.is_none() || h.port == k.port)))
+}
+
+/// The `{{placeholder}}` text a share-safely bundle left where it took out
+/// a gateway profile's console link, by the profile's place in the bundle's
+/// `integrations` list, as its manifest lists them (pointer
+/// `/integrations/<n>/console_url`); none for another mode. The list keeps
+/// its order through the import (a Duplicate import's fresh ids included),
+/// so the place still names the profile the manifest meant.
+fn withheld_console_links(manifest: &bundle::Manifest) -> HashMap<usize, String> {
+    if manifest.mode != ExportMode::ShareSafely {
+        return HashMap::new();
+    }
+    manifest
+        .placeholders
+        .iter()
+        .filter_map(|p| {
+            let index = p.pointer.strip_prefix("/integrations/")?.strip_suffix("/console_url")?;
+            // A JSON Pointer array index: `0`, or digits without a leading
+            // zero (RFC 6901), as the restore that follows pointers reads it.
+            let canonical = index == "0" || (!index.is_empty() && !index.starts_with('0') && index.bytes().all(|b| b.is_ascii_digit()));
+            let index = index.parse::<usize>().ok().filter(|_| canonical)?;
+            Some((index, format!("{{{{{}}}}}", p.placeholder)))
+        })
+        .collect()
+}
+
+/// Leaves out the console link of each gateway profile the import writes
+/// that the share-safely bundle withheld: the profile at a place its
+/// manifest lists for a console link (`withheld`, [`withheld_console_links`])
+/// whose link is exactly the placeholder listed for that place, which is
+/// not a link Anvil opens, since the link is used as written, never
+/// resolved; so the profile can be edited and saved. Any other link (one an
+/// encrypted-transfer bundle restored, a reference-shaped one a bundle
+/// carries as written, or another profile's link that happens to read as a
+/// listed placeholder) is imported as the bundle has it. One note for each.
+fn drop_withheld_console_links(g: &mut PortableGraph, withheld: &HashMap<usize, String>, skip: &dyn Fn(&Id) -> bool) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (index, p) in g.integrations.iter_mut().enumerate() {
+        let Some(placeholder) = withheld.get(&index) else { continue };
+        if skip(&p.id) {
+            continue;
+        }
+        let IntegrationKind::FerrumGateway { console_url, .. } = &mut p.kind;
+        if console_url.as_deref().is_some_and(|raw| raw == placeholder) {
+            *console_url = None;
+            notes.push(format!(
+                "Imported gateway profile '{}' has no console link: the share-safely bundle left a placeholder where it took out a link with a credential. Set it again in the profile.",
+                p.name
+            ));
+        }
+    }
+    notes
 }
 
 /// The names the bundle's workspaces `incoming` have once `policy` applies,

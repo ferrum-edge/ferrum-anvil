@@ -115,6 +115,50 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `CI` set it still fails, so a hosted runner that changes the behavior is
   noticed (#648).
 
+- **Credential-named query parameters in a URL are extracted on export:** A
+  request URL typed with its query (`anvil add --url '…?api_key=…'`) kept a
+  literal value under a credential-named parameter (`api_key`,
+  `access_token`, …) as written in share-safely and encrypted-transfer
+  bundles. Such a URL field (`url`, any `*_url`), including a fragment
+  parameter, is now extracted whole like a URL with a password: it reads as
+  a placeholder in the bundle (`{{secret_url}}` for a request URL, for
+  example), the preview warns and names the standard credential parameters
+  (never a value, nor a name that may hold one), and an encrypted-transfer
+  import restores it (a gateway profile's diagnostic reference lookup,
+  whose `base_url` is extracted the same way, is still removed by every
+  import, and its warning says so). In a templated URL the query is read from its literal
+  text; literal text after a template whose value may supply a `?`, `#`,
+  `&` or `=` (any definition of it in the bundle, through its aliases, a
+  vault-backed one, a response extraction's variable or a dataset's
+  sensitive column), or a `$randomFrom` choice holding one or following
+  such a template, withholds the URL too. A saved revision
+  whose spec the export changes no longer carries the digest of its
+  original spec; an encrypted-transfer import computes it again from the
+  restored spec, unless the export also put a linked file in place of a
+  stored file it left out, or the revision already had a zero digest (the
+  vault lists those revisions), which keeps the zero digest, through any
+  number of transfers. When history is included, such a URL in a history record
+  (a structured URL field, a URL-valued header such as a relative
+  `Location`, a `Link` target or `anchor`, or a `Refresh` URL, or a
+  diagnostic finding's URL evidence such as a problem report's relative
+  `instance`, judged whole, with its copies in that finding's text,
+  overlapping ones included, or past a bound each string of the finding's
+  text long enough to hold one (or holding too many) whole, or a
+  URL in its text, each read from its own start, and any URL kept as written with a template by a
+  request that failed before it was sent) is withheld in either mode and
+  the export says how many it withheld (a copy of withheld evidence in a
+  finding's text counts only when the scan for URLs in that text finds it
+  on its own); only the records that change are
+  copied, and the export stops with its size error as soon as the history
+  it would carry passes the entry budget.
+  A Duplicate import computes a revision's digest again for the copy's
+  remapped ids when it matched the revision's spec; an export's zero digest
+  (a share-safely revision whose URL was extracted, for one) is kept. A
+  share-safely import leaves a gateway profile's console link unset, with a
+  note, where its manifest lists that profile's link and the link is
+  exactly the listed placeholder, so the profile can still be saved; any
+  other link is imported as the bundle has it.
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Anvil (`anvil-v1.0.0`), the local-first desktop

@@ -546,16 +546,19 @@ dependencies = [
 name = "anvil-portability"
 version = "1.0.0"
 dependencies = [
+ "aho-corasick",
  "anvil-domain",
  "anvil-storage",
  "base64 0.23.1",
  "bytes",
  "hex",
+ "percent-encoding",
  "regex",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.21",
+ "url",
  "zeroize",
  "zip",
 ]

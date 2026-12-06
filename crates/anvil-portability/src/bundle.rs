@@ -8,7 +8,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Cursor, Read, Seek, Write};
 use zip::write::SimpleFileOptions;
 
@@ -160,6 +160,15 @@ pub struct VaultPayload {
     /// plaintext `attachments/` entry ([`sensitive_dataset_hashes`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attachments: BTreeMap<String, String>,
+    /// The revisions (by their place in `objects.json`) whose zero digest
+    /// stays when the values taken out of them are restored: each whose spec
+    /// the export changed in a way no import undoes (a stored file it left
+    /// out, now a linked file), and each that already had a zero digest
+    /// (an earlier transfer's, kept so a save still records a revision).
+    /// Absent in a bundle written before this was recorded: a restored
+    /// revision that names any linked file then keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero_digest_revisions: Option<Vec<usize>>,
 }
 
 /// The content hash of the stored data of every dataset with sensitive
@@ -306,6 +315,15 @@ fn sealed_overhead(graph: &PortableGraph, vault: &VaultPayload) -> u64 {
     vault.attachments.keys().map(|h| graph.attachments.get(h).map_or(0, |d| base64_len(d.len()))).sum()
 }
 
+/// Whether `v` names a linked file anywhere: stops at the first.
+fn names_linked_file(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Object(o) => o.get("kind").and_then(|k| k.as_str()) == Some("linked_file") || o.values().any(names_linked_file),
+        serde_json::Value::Array(a) => a.iter().any(names_linked_file),
+        _ => false,
+    }
+}
+
 /// Base64 length of `n` bytes.
 fn base64_len(n: usize) -> u64 {
     (n as u64).div_ceil(3) * 4
@@ -430,6 +448,9 @@ pub fn prepare_redacting(
     }
     charge_total_bytes(sealed_len, &mut remaining)?;
     let mut objects = serde_json::to_value(graph)?;
+    // A revision that already has a zero digest keeps it.
+    let mut zero_digest: BTreeSet<usize> =
+        graph.revisions.iter().enumerate().filter(|(_, r)| r.spec_sha256 == ZERO_DIGEST).map(|(i, _)| i).collect();
     if !dropped.is_empty() {
         // Each request's spec, and each dataset's attachment, on its own.
         for (list, field) in [("requests", "spec"), ("datasets", "attachment")] {
@@ -441,13 +462,26 @@ pub fn prepare_redacting(
         }
         // A rewritten revision no longer has its spec's hash: it must not
         // match a later save of that spec, which then records a revision.
-        for item in objects.get_mut("revisions").and_then(|l| l.as_array_mut()).into_iter().flatten() {
+        for (i, item) in objects.get_mut("revisions").and_then(|l| l.as_array_mut()).into_iter().flatten().enumerate() {
             if item.get_mut("spec").is_some_and(|v| unlink_dropped(v, &dropped)) {
-                item["spec_sha256"] = serde_json::Value::String("0".repeat(64));
+                item["spec_sha256"] = serde_json::Value::String(ZERO_DIGEST.into());
+                zero_digest.insert(i);
             }
         }
     }
     let san = sanitize::sanitize(&mut objects, redaction_names);
+    // A revision whose spec the sanitizer changed no longer has its spec's
+    // hash either. Left in place, that unkeyed digest of the original spec
+    // would let a reader test guesses at what was taken out, and would match
+    // a later save of the original spec, which then records no revision.
+    // The sanitizer records every value it takes out, so the revisions it
+    // changed are the ones its records point into.
+    let changed: HashSet<usize> = san.extracted.iter().filter_map(|e| sanitized_revision(&e.pointer)).collect();
+    for (i, item) in objects.get_mut("revisions").and_then(|l| l.as_array_mut()).into_iter().flatten().enumerate() {
+        if changed.contains(&i) {
+            item["spec_sha256"] = serde_json::Value::String(ZERO_DIGEST.into());
+        }
+    }
     let mut excluded = graph.omitted.clone();
     // Stored files whose content could not be read here travel without it.
     for u in crate::validate::uncarried_attachments(graph)? {
@@ -493,6 +527,7 @@ pub fn prepare_redacting(
     if encrypted {
         vault.secrets = graph.secrets.clone();
         vault.literals = san.extracted.clone();
+        vault.zero_digest_revisions = Some(zero_digest.into_iter().collect());
         // Each sealed file stays an empty string here: the preflight charges
         // its base64 length ([`sealed_overhead`]), and only the writer encodes
         // it, after the preflight passed.
@@ -677,6 +712,7 @@ fn charge_json<T: Serialize>(
 
 fn export_preflight(
     graph: &PortableGraph,
+    history: &[Cow<'_, serde_json::Value>],
     opts: &ExportOptions<'_>,
     manifest: &Manifest,
     objects: &serde_json::Value,
@@ -698,10 +734,10 @@ fn export_preflight(
         charge_entry_bytes(&name, data.len() as u64, &mut remaining, limits)?;
         names.push(name);
     }
-    if opts.include_history && !graph.history.is_empty() {
+    if opts.include_history && !history.is_empty() {
         let name = "history/records.jsonl";
         let mut writer = LengthWriter { bytes: 0, bound: remaining.min(limits.entry), json: NodeCounter::default() };
-        for record in &graph.history {
+        for record in history {
             serde_json::to_writer(&mut writer, record)
                 .map_err(|e| if e.is_io() { export_size_error(name, limits) } else { BundleError::Json(e) })?;
             writer.write_all(b"\n").map_err(|_| export_size_error(name, limits))?;
@@ -750,20 +786,78 @@ pub fn preview_redacting(
     opts: &ExportOptions<'_>,
     redaction_names: &[String],
 ) -> Result<ExportPreview, BundleError> {
-    let prepared = prepare_redacting(graph, opts, redaction_names)?;
-    preview_prepared(graph, opts, prepared, READ_LIMITS)
+    let (history, withheld) = exported_history(graph, opts, redaction_names, READ_LIMITS)?;
+    let mut prepared = prepare_redacting(graph, opts, redaction_names)?;
+    note_withheld_history(&mut prepared.0, withheld);
+    preview_prepared(graph, &history, opts, prepared, READ_LIMITS)
+}
+
+/// `graph`'s history as the bundle carries it: when history is included,
+/// every URL in it that carries a credential by the export's rule is
+/// withheld ([`sanitize::redact_history_record`]), with how many were. Only
+/// a record that changes is copied; every other record, and the rest of the
+/// graph (attachment bytes included), stays borrowed. Each record is charged
+/// to the history entry's budget as it is made, so copies past the budget
+/// are never kept: the export stops with the size error
+/// [`export_preflight`] would give.
+fn exported_history<'g>(
+    graph: &'g PortableGraph,
+    opts: &ExportOptions<'_>,
+    redaction_names: &[String],
+    limits: ReadLimits,
+) -> Result<(Vec<Cow<'g, serde_json::Value>>, usize), BundleError> {
+    // A full backup is no bundle: refused before any history is read, as
+    // [`prepare_redacting`] refuses it.
+    if is_full_backup(opts.kind, opts.mode) {
+        return Err(BundleError::FullBackupNotABundle);
+    }
+    if !opts.include_history {
+        return Ok((Vec::new(), 0));
+    }
+    let name = "history/records.jsonl";
+    let mut budget = LengthWriter { bytes: 0, bound: limits.total.min(limits.entry), json: NodeCounter::default() };
+    let mut withheld = 0;
+    let mut history = Vec::with_capacity(graph.history.len());
+    for h in &graph.history {
+        let record = match sanitize::redact_history_record(h, redaction_names) {
+            Some((redacted, n)) => {
+                withheld += n;
+                Cow::Owned(redacted)
+            }
+            None => Cow::Borrowed(h),
+        };
+        serde_json::to_writer(&mut budget, &record)
+            .map_err(|e| if e.is_io() { export_size_error(name, limits) } else { BundleError::Json(e) })?;
+        budget.write_all(b"\n").map_err(|_| export_size_error(name, limits))?;
+        history.push(record);
+    }
+    Ok((history, withheld))
+}
+
+/// Lists the history URLs [`exported_history`] withheld among what the
+/// bundle leaves out.
+fn note_withheld_history(manifest: &mut Manifest, withheld: usize) {
+    if withheld > 0 {
+        let noun = if withheld == 1 { "URL" } else { "URLs" };
+        manifest
+            .excluded
+            .push(format!(
+                "{withheld} {noun} withheld from history records (each one that carried a credential or still held a template whose recorded value is not known, and any run of joined URLs too long to judge one by one; a copy of withheld URL evidence is withheld without being counted unless found on its own)"
+            ));
+    }
 }
 
 type PreparedExport = (Manifest, serde_json::Value, VaultPayload);
 
 fn preview_prepared(
     graph: &PortableGraph,
+    history: &[Cow<'_, serde_json::Value>],
     opts: &ExportOptions<'_>,
     prepared: PreparedExport,
     limits: ReadLimits,
 ) -> Result<ExportPreview, BundleError> {
     let (manifest, objects, vault) = prepared;
-    export_preflight(graph, opts, &manifest, &objects, &vault, limits)?;
+    export_preflight(graph, history, opts, &manifest, &objects, &vault, limits)?;
     Ok(ExportPreview {
         manifest,
         secrets_included: vault.secrets.len(),
@@ -797,19 +891,22 @@ pub fn write_redacting(
     opts: &ExportOptions<'_>,
     redaction_names: &[String],
 ) -> Result<(Vec<u8>, ExportPreview), BundleError> {
-    let prepared = prepare_redacting(graph, opts, redaction_names)?;
-    write_prepared(graph, opts, prepared, READ_LIMITS)
+    let (history, withheld) = exported_history(graph, opts, redaction_names, READ_LIMITS)?;
+    let mut prepared = prepare_redacting(graph, opts, redaction_names)?;
+    note_withheld_history(&mut prepared.0, withheld);
+    write_prepared(graph, &history, opts, prepared, READ_LIMITS)
 }
 
 fn write_prepared(
     graph: &PortableGraph,
+    history: &[Cow<'_, serde_json::Value>],
     opts: &ExportOptions<'_>,
     prepared: PreparedExport,
     limits: ReadLimits,
 ) -> Result<(Vec<u8>, ExportPreview), BundleError> {
     let (mut manifest, objects, mut vault) = prepared;
     // Check exact serialized lengths before payload buffers, ZIP output or KDF work.
-    export_preflight(graph, opts, &manifest, &objects, &vault, limits)?;
+    export_preflight(graph, history, opts, &manifest, &objects, &vault, limits)?;
     let mut files: Vec<(String, Cow<'_, [u8]>)> = Vec::new();
     files.push(("workspace/objects.json".into(), Cow::Owned(serde_json::to_vec_pretty(&objects)?)));
     for (hash, data) in plaintext_attachments(graph) {
@@ -818,9 +915,9 @@ fn write_prepared(
         }
         files.push((format!("attachments/{hash}"), Cow::Borrowed(data.as_slice())));
     }
-    if opts.include_history && !graph.history.is_empty() {
+    if opts.include_history && !history.is_empty() {
         let mut jsonl = Vec::new();
-        for h in &graph.history {
+        for h in history {
             jsonl.extend_from_slice(&serde_json::to_vec(h)?);
             jsonl.push(b'\n');
         }
@@ -1363,6 +1460,9 @@ fn open_archive<R: Read + Seek>(
     let mut secrets_restored = false;
     let mut secrets = BTreeMap::new();
     let mut sealed_attachments = BTreeMap::new();
+    // Revisions whose spec the vault restored (see the digest below).
+    let mut restored_revisions: HashSet<usize> = HashSet::new();
+    let mut zero_digest_revisions: Option<HashSet<usize>> = None;
     if let Some(v) = &manifest.vault {
         let salt = vault_salt.as_ref().ok_or_else(|| BundleError::Invalid("vault salt".into()))?;
         let pass = passphrase.ok_or(BundleError::PassphraseRequired)?;
@@ -1383,6 +1483,8 @@ fn open_archive<R: Read + Seek>(
             return Err(BundleError::Invalid("the encrypted vault does not match the manifest's placeholders".into()));
         }
         sanitize::restore(&mut objects, &payload.literals).map_err(BundleError::Invalid)?;
+        restored_revisions = payload.literals.iter().filter_map(|l| sanitized_revision(&l.pointer)).collect();
+        zero_digest_revisions = payload.zero_digest_revisions.map(|listed| listed.into_iter().collect());
         secrets = payload.secrets;
         sealed_attachments = payload.attachments;
         secrets_restored = true;
@@ -1390,6 +1492,26 @@ fn open_archive<R: Read + Seek>(
     let mut graph: PortableGraph = serde_json::from_value(objects)
         .map_err(|e| BundleError::Invalid(format!("objects.json does not match schema {}: {e}", manifest.schema_version)))?;
     graph.secrets = secrets;
+    // The export left out the digest of a revision whose spec it changed. Its
+    // spec restored, the digest is computed again here, as the app records
+    // it, so saving the same spec again records no new revision. Not for a
+    // revision the export also changed in a way no restore undoes (a stored
+    // file it left out, now a linked file): the next save of the original
+    // spec must still record a revision; nor for one that already had a zero
+    // digest when exported. The vault lists those; a bundle written before
+    // it did counts any restored revision naming a linked file.
+    for (i, rev) in graph.revisions.iter_mut().enumerate() {
+        if !restored_revisions.contains(&i) || rev.spec_sha256 != ZERO_DIGEST {
+            continue;
+        }
+        let keep = match &zero_digest_revisions {
+            Some(listed) => listed.contains(&i),
+            None => names_linked_file(&serde_json::to_value(&rev.spec)?),
+        };
+        if !keep {
+            rev.spec_sha256 = hex::encode(Sha256::digest(serde_json::to_vec(&rev.spec)?));
+        }
+    }
     for (name, info) in &entries {
         if let Some(h) = name.strip_prefix("attachments/") {
             let (data, digest) = read_entry(&mut zr, name, info, &mut remaining, limits)?;
@@ -1439,6 +1561,17 @@ fn open_archive<R: Read + Seek>(
     // A gateway profile's diagnostic reference lookup never arrives in a bundle.
     warnings.extend(crate::validate::clear_gateway_lookups(&mut graph));
     Ok(Opened { manifest, graph, warnings, secrets_restored, sealed_attachments: sealed })
+}
+
+/// The digest the export writes for a revision whose spec it changed.
+const ZERO_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// The index of the revision whose spec a sanitizer record at `pointer`
+/// (`/revisions/<i>/spec` or below it) changed, if it is one.
+fn sanitized_revision(pointer: &str) -> Option<usize> {
+    let rest = pointer.strip_prefix("/revisions/")?;
+    let (index, field) = rest.split_once('/')?;
+    (field == "spec" || field.starts_with("spec/")).then(|| index.parse().ok()).flatten()
 }
 
 #[cfg(test)]
@@ -1937,6 +2070,42 @@ mod read_tests {
     }
 
     #[test]
+    fn redacted_history_is_charged_to_its_budget_as_it_is_made() {
+        let mut graph = PortableGraph::default();
+        for i in 0..50 {
+            graph
+                .history
+                .push(serde_json::json!({"prepared": {"url": format!("https://a.example/x?pwd=h-{i}")}, "note": "x".repeat(1000)}));
+        }
+        let opts = ExportOptions {
+            kind: BundleKind::Workspace,
+            mode: ExportMode::ShareSafely,
+            passphrase: None,
+            include_history: true,
+            kdf: KdfParams::testing(),
+            app_version: "test",
+        };
+        let (history, withheld) = exported_history(&graph, &opts, &[], READ_LIMITS).unwrap();
+        assert_eq!(withheld, 50);
+        let exact: u64 = history.iter().map(|r| serde_json::to_vec(r).unwrap().len() as u64 + 1).sum();
+        assert!(exported_history(&graph, &opts, &[], ReadLimits { entry: exact, ..READ_LIMITS }).is_ok());
+        // One byte short, or a budget the first records already fill: the
+        // export stops with the size error, keeping no more copies.
+        for entry in [exact - 1, 3000] {
+            let error = exported_history(&graph, &opts, &[], ReadLimits { entry, ..READ_LIMITS }).unwrap_err();
+            assert!(matches!(error, BundleError::Limits(_)), "{error}");
+        }
+        // A full backup is refused before its history is read, whatever the
+        // budget (a backup kind, or the full-backup mode).
+        let backup_kind = ExportOptions { kind: BundleKind::Backup, ..opts };
+        let full_mode = ExportOptions { mode: ExportMode::FullBackup, ..opts };
+        for full in [backup_kind, full_mode] {
+            let error = exported_history(&graph, &full, &[], ReadLimits { entry: 3000, ..READ_LIMITS }).unwrap_err();
+            assert!(matches!(error, BundleError::FullBackupNotABundle), "{error}");
+        }
+    }
+
+    #[test]
     fn export_preflight_counts_exact_metadata_payload_history_and_vault_lengths() {
         for mode in [ExportMode::ShareSafely, ExportMode::EncryptedTransfer] {
             let graph = export_boundary_graph("private-test-value");
@@ -1959,13 +2128,31 @@ mod read_tests {
             }
             let limits = boundary_limits(&files);
             let (_, objects, vault) = prepare_redacting(&graph, &opts, &[]).unwrap();
-            export_preflight(&graph, &opts, &preview.manifest, &objects, &vault, limits).unwrap();
+            export_preflight(
+                &graph,
+                &graph.history.iter().map(Cow::Borrowed).collect::<Vec<_>>(),
+                &opts,
+                &preview.manifest,
+                &objects,
+                &vault,
+                limits,
+            )
+            .unwrap();
             for smaller in [
                 ReadLimits { total: limits.total - 1, ..limits },
                 ReadLimits { entry: limits.entry - 1, ..limits },
                 ReadLimits { entries: limits.entries - 1, ..limits },
             ] {
-                let error = export_preflight(&graph, &opts, &preview.manifest, &objects, &vault, smaller).unwrap_err();
+                let error = export_preflight(
+                    &graph,
+                    &graph.history.iter().map(Cow::Borrowed).collect::<Vec<_>>(),
+                    &opts,
+                    &preview.manifest,
+                    &objects,
+                    &vault,
+                    smaller,
+                )
+                .unwrap_err();
                 assert!(matches!(error, BundleError::Limits(_)));
                 assert!(!error.to_string().contains("private-test-value"));
             }
@@ -2013,7 +2200,8 @@ mod read_tests {
             // second prepare whose fractional timestamp length could differ.
             prepared.0.created_at = "2026-10-04T00:00:00Z".parse().unwrap();
             let data = prepared.clone();
-            let (bytes, written) = write_prepared(&graph, &opts, data, READ_LIMITS).unwrap();
+            let (bytes, written) =
+                write_prepared(&graph, &graph.history.iter().map(Cow::Borrowed).collect::<Vec<_>>(), &opts, data, READ_LIMITS).unwrap();
             let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
             let mut files = Vec::new();
             for index in 0..archive.len() {
@@ -2030,11 +2218,12 @@ mod read_tests {
             }
             let limits = ReadLimits { nodes, ..boundary_limits(&files) };
             let data = prepared.clone();
-            let dry = preview_prepared(&graph, &opts, data, limits).unwrap();
+            let dry = preview_prepared(&graph, &graph.history.iter().map(Cow::Borrowed).collect::<Vec<_>>(), &opts, data, limits).unwrap();
             assert_eq!(dry.manifest.counts, written.manifest.counts);
             assert_eq!(dry.secrets_included, written.secrets_included);
             let data = prepared.clone();
-            let (exact, _) = write_prepared(&graph, &opts, data, limits).unwrap();
+            let (exact, _) =
+                write_prepared(&graph, &graph.history.iter().map(Cow::Borrowed).collect::<Vec<_>>(), &opts, data, limits).unwrap();
             let (archive, _) = tracked(&exact);
             let pass = (mode == ExportMode::EncryptedTransfer).then_some("correct horse battery");
             let opened = open_archive(&exact, archive, pass, limits).unwrap();
@@ -2056,9 +2245,12 @@ mod read_tests {
                 ReadLimits { nodes: limits.nodes - 1, ..limits },
             ] {
                 let data = prepared.clone();
-                let dry_error = preview_prepared(&graph, &opts, data, smaller).unwrap_err();
+                let dry_error =
+                    preview_prepared(&graph, &graph.history.iter().map(Cow::Borrowed).collect::<Vec<_>>(), &opts, data, smaller)
+                        .unwrap_err();
                 let data = prepared.clone();
-                let write_error = write_prepared(&graph, &opts, data, smaller).unwrap_err();
+                let write_error =
+                    write_prepared(&graph, &graph.history.iter().map(Cow::Borrowed).collect::<Vec<_>>(), &opts, data, smaller).unwrap_err();
                 for error in [dry_error, write_error] {
                     assert!(matches!(error, BundleError::Limits(_)));
                     assert!(!error.to_string().contains("private-boundary-value"));
@@ -2077,9 +2269,10 @@ mod read_tests {
                 let cheap = ExportOptions { kdf: KdfParams::testing(), ..opts };
                 let smaller = ReadLimits { total: limits.total - 1, ..limits };
                 let data = prepared.clone();
-                preview_prepared(&graph, &cheap, data, smaller).unwrap();
+                preview_prepared(&graph, &graph.history.iter().map(Cow::Borrowed).collect::<Vec<_>>(), &cheap, data, smaller).unwrap();
                 let data = prepared.clone();
-                let (cheap_bytes, _) = write_prepared(&graph, &cheap, data, smaller).unwrap();
+                let (cheap_bytes, _) =
+                    write_prepared(&graph, &graph.history.iter().map(Cow::Borrowed).collect::<Vec<_>>(), &cheap, data, smaller).unwrap();
                 let (archive, _) = tracked(&cheap_bytes);
                 open_archive(&cheap_bytes, archive, pass, smaller).unwrap();
             }
@@ -2122,7 +2315,16 @@ mod read_tests {
                 objects = serde_json::json!({"sample": "x".repeat(4096)});
             }
             let limits = ReadLimits { entry: 2048, ..READ_LIMITS };
-            let error = export_preflight(&graph, &opts, &manifest, &objects, &vault, limits).unwrap_err();
+            let error = export_preflight(
+                &graph,
+                &graph.history.iter().map(Cow::Borrowed).collect::<Vec<_>>(),
+                &opts,
+                &manifest,
+                &objects,
+                &vault,
+                limits,
+            )
+            .unwrap_err();
             assert!(matches!(error, BundleError::Limits(_)));
             assert!(error.to_string().contains(name), "{name}: {error}");
             assert!(!error.to_string().contains("private-test-value"));
