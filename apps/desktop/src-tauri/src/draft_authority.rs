@@ -475,20 +475,44 @@ impl PartialEq for AuthoritySource {
 
 impl Eq for AuthoritySource {}
 
-/// A context's secrets as the dialog's wording reads them where the
-/// binding's own lookup has read none: no vault value is read (each lookup fails, so what depends
-/// on one is not known); everything else is the context's own.
-struct VaultUnread(Arc<dyn anvil_engine::context::SecretResolver>);
+/// A context's secrets as the binding's own lookups read them, each vault
+/// value they read kept for the dialog's wording ([`ReadAlready`]).
+struct ReadByBinding {
+    inner: Arc<dyn anvil_engine::context::SecretResolver>,
+    read: std::sync::Mutex<std::collections::HashMap<Id, Result<zeroize::Zeroizing<String>, String>>>,
+}
 
-impl anvil_engine::context::SecretResolver for VaultUnread {
-    fn resolve(&self, _: &anvil_domain::secret::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
-        Err("not read for the dialog's wording".into())
+impl anvil_engine::context::SecretResolver for ReadByBinding {
+    fn resolve(&self, r: &anvil_domain::secret::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
+        let value = self.inner.resolve(r);
+        self.read.lock().unwrap_or_else(|e| e.into_inner()).insert(r.id, value.clone());
+        value
     }
     fn validate_context(&self) -> Result<(), String> {
-        self.0.validate_context()
+        self.inner.validate_context()
     }
     fn variable_secret(&self, layer: usize, variable: usize) -> Option<anvil_domain::secret::SecretRef> {
-        self.0.variable_secret(layer, variable)
+        self.inner.variable_secret(layer, variable)
+    }
+}
+
+/// A context's secrets as the dialog's wording reads them: only the vault
+/// values the binding's own lookups already read ([`ReadByBinding`]); any
+/// other lookup fails, so what depends on it is not known, and the wording
+/// is never the first to read a vault value (one an OAuth endpoint's policy
+/// check must come before). Everything else is the context's own.
+struct ReadAlready(Arc<ReadByBinding>);
+
+impl anvil_engine::context::SecretResolver for ReadAlready {
+    fn resolve(&self, r: &anvil_domain::secret::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
+        let read = self.0.read.lock().unwrap_or_else(|e| e.into_inner());
+        read.get(&r.id).cloned().unwrap_or_else(|| Err("not read for the dialog's wording".into()))
+    }
+    fn validate_context(&self) -> Result<(), String> {
+        self.0.inner.validate_context()
+    }
+    fn variable_secret(&self, layer: usize, variable: usize) -> Option<anvil_domain::secret::SecretRef> {
+        self.0.inner.variable_secret(layer, variable)
     }
 }
 
@@ -497,6 +521,11 @@ impl Binding {
         let r = fixed_resolver(ctx);
         let target = url_target(ctx, &r);
         let origin = target.as_ref().map(origin_of);
+        // The authority lookups below read the vault through `recorded`, so
+        // the wording can reuse what they read and nothing more.
+        let recorded = Arc::new(ReadByBinding { inner: ctx.secrets.clone(), read: Default::default() });
+        let mut lookups = ctx.clone();
+        lookups.secrets = recorded.clone();
         // With a known URL the authority depends on the Host header, so its
         // lookup is part of the binding, conservatively: any Host input not
         // known before sending leaves it unknown. The dialog reads the Host
@@ -505,35 +534,9 @@ impl Binding {
         // resolver of its own, so the variables it reads add nothing to what
         // the binding depends on (and to what a save must confirm).
         let authority = target.as_ref().and_then(|t| {
-            preflight_host_header(ctx, |template, field| fixed(&r, template, field)).map(|host| host.unwrap_or_else(|| t.authority.clone()))
+            preflight_host_header(&lookups, |template, field| fixed(&r, template, field))
+                .map(|host| host.unwrap_or_else(|| t.authority.clone()))
         });
-        // Raw TCP and UDP send no headers: whatever Host the request
-        // configures, the dialog names none. The binding still compares
-        // `authority` as before. The wording reads a vault value only where
-        // the binding's own lookup already has (it settled `authority`,
-        // which takes the auth's Host with it): otherwise, with no URL that
-        // parses or a header that stopped that lookup first, the wording
-        // would be the first to read it, and an API key that writes the Host
-        // may share a vault reference with an OAuth credential whose
-        // endpoint must pass its policy check before any alias of it is
-        // read. A Host such a key writes from the vault is then not known;
-        // configured Host headers still are.
-        let fields = if matches!(ctx.spec.protocol, Protocol::Tcp | Protocol::Udp) {
-            Some(vec![])
-        } else {
-            let words = fixed_resolver(ctx);
-            let lookup = |ctx: &ExecutionContext| preflight_host_fields_as_sent(ctx, |template, field| fixed(&words, template, field));
-            if authority.is_none() {
-                let mut unread = ctx.clone();
-                unread.secrets = Arc::new(VaultUnread(ctx.secrets.clone()));
-                lookup(&unread)
-            } else {
-                lookup(ctx)
-            }
-        };
-        let mut fields = fields.map(|f| f.into_iter().map(|v| v.map(RedactedSecret)));
-        let host = fields.as_mut().map(|f| f.next().flatten());
-        let later_hosts: Vec<Option<RedactedSecret>> = fields.map(|f| f.collect()).unwrap_or_default();
         let masque = masque_route(ctx, &r);
         let auth = effective_auth_binding(ctx);
         let mut oauth_endpoints = Vec::new();
@@ -545,8 +548,28 @@ impl Binding {
         let masked_authority = authority.clone().or_else(|| {
             masked_target
                 .as_ref()
-                .and_then(|t| preflight_authority(ctx, t, |template, field| r.resolve(&mask_dynamic(template, PER_SEND), field).ok()))
+                .and_then(|t| preflight_authority(&lookups, t, |template, field| r.resolve(&mask_dynamic(template, PER_SEND), field).ok()))
         });
+        // Raw TCP and UDP send no headers: whatever Host the request
+        // configures, the dialog names none. The binding still compares
+        // `authority` as before. The wording reads only the vault values the
+        // lookups above read (with a fixed URL, or with per-send stand-ins):
+        // otherwise (no URL that parses, or a header that stopped both
+        // first) it would be the first to read one, and an API key that
+        // writes the Host may share a vault reference with an OAuth
+        // credential whose endpoint must pass its policy check before any
+        // alias of it is read. A Host such a key writes from a value not
+        // read is then not known; configured Host headers still are.
+        let fields = if matches!(ctx.spec.protocol, Protocol::Tcp | Protocol::Udp) {
+            Some(vec![])
+        } else {
+            let words = fixed_resolver(ctx);
+            lookups.secrets = Arc::new(ReadAlready(recorded));
+            preflight_host_fields_as_sent(&lookups, |template, field| fixed(&words, template, field))
+        };
+        let mut fields = fields.map(|f| f.into_iter().map(|v| v.map(RedactedSecret)));
+        let host = fields.as_mut().map(|f| f.next().flatten());
+        let later_hosts: Vec<Option<RedactedSecret>> = fields.map(|f| f.collect()).unwrap_or_default();
         let masked_masque = masque.clone().or_else(|| masked_masque_route(ctx, &r));
 
         let oauth_known = oauth_endpoints.iter().all(|(t, a)| t.is_some() && a.is_some());
@@ -1738,6 +1761,26 @@ mod tests {
         // The binding's authority stays unknown: it never matches.
         let ctx = f.app.build_context(Some(rid), &f.ws, Some(draft), &SendOptions::default()).unwrap();
         assert!(!Binding::of(&ctx).matches(&Binding::of(&ctx)));
+    }
+
+    /// A vault-backed API key that writes the Host, beside a header whose
+    /// per-send name cannot be Host: the fixed lookup stops at that header,
+    /// the one with per-send stand-ins reads the key, and the wording reuses
+    /// what it read: the Host the key sets is named (never its value), not
+    /// called unknown.
+    #[tokio::test]
+    async fn a_vault_keys_host_read_by_the_binding_is_named() {
+        let f = fixture();
+        let (rid, saved) = f.saved("https://shop.example/v1", bearer(&f.secret));
+        let mut draft = saved.clone();
+        draft.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "1"));
+        let value = SensitiveValue::Secret { secret: f.secret.clone() };
+        draft.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: Default::default() };
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• Host header: set by these changes"), "{asked}");
+        assert!(!asked.contains(UNKNOWN_AUTHORITY) && !asked.contains("vault-canary-token"), "{asked}");
     }
 
     /// A confirmation the conservative comparison asks for although no

@@ -694,8 +694,8 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   transport takes it); the Host line compares only that first Host. Whether
   a configured Host field after it is sent at all is up to the transport
   (HTTP/2 and HTTP/3 send the authority alone, some HTTP/1.1 transports,
-  gRPC-Web among them, write one Host from it, and which version a request
-  ends on is not known before sending), so when the configured later fields
+  gRPC-Web among them, write one Host from it, and unless the request forces
+  a version, which one it negotiates is not known before sending), so when the configured later fields
   differ in any way, or either side has one not known before sending (which
   may differ from send to send however the two are written), the dialog
   says only that a configured Host field after the first may differ, which
