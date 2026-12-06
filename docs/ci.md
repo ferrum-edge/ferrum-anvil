@@ -20,7 +20,7 @@ pass.
 | `ci.yml` | every PR, push to `main`, manual | Ubuntu 26.04, macOS 15, Windows 2025 (Rust); Ubuntu (the rest) | Formatting, clippy `-D warnings`, workspace tests, both desktop feature sets compile, the OS credential store round trip, renderer tests and build, contracts and the diagnostic catalog in sync, supply-chain policy, no secrets |
 | `lab.yml` | PRs touching `crates/`, `lab/`, `catalog/`, Cargo files, `vendor/`, the workflow or the setup action (all profiles; core profile on macOS); nightly and manual (all profiles by default) | Ubuntu 26.04, macOS 15 | Failure-matrix scenarios against the real, checksum-pinned Ferrum Edge release binary, with and without a trusted Ferrum profile |
 | `e2e.yml` | PRs touching the desktop app, crates, catalog, `lab/` or the release check; push to `main`; manual | macOS 15, Windows 2025, Ubuntu 26.04 (under Xvfb) | The native app, built with the test-only `e2e` feature, works end to end through the real Rust engine (and, on macOS and Linux, through the core lab gateway), and the release check rejects that build |
-| `release.yml` | tag `anvil-v*`; manual (dry run by default; set `dry_run: false` from a tag to publish a release) | macOS 15 (arm64 + x86_64 cross), Ubuntu 26.04, Windows 2025 | Installers and CLI binaries without test hooks, checksums, SBOMs, license report, release evidence, and (for tagged non-dry-run runs) a **published** GitHub release. See [release.md](release.md) |
+| `release.yml` | tag `anvil-v*`; manual (dry run by default; set `dry_run: false` from a tag to publish a release) | macOS 15 (arm64 + x86_64 cross), Ubuntu 26.04, Windows 2025 | Installers and CLI binaries without test hooks, checksums, SBOMs, license report, release evidence, and (for tagged non-dry-run runs) a **published** GitHub release, then the `ferrum-anvil-*` crates on crates.io (preflight dry-runs that publish on every run). See [release.md](release.md) |
 | `release-smoke.yml` | manual (`gh workflow run release-smoke.yml -f tag=anvil-vX.Y.Z`, required after automated `GITHUB_TOKEN` publishing); manual UI release publication (`release: published`); PRs touching the workflow or `scripts/release-smoke/` | macOS 15 (arm64), macOS 15 Intel, Windows 2025 (NSIS, MSI), Ubuntu 26.04 (`.deb`, AppImage), Fedora 44 container (`.rpm`) | The published, unsigned packages install natively on fresh runners, the installed app launches with its window and webview, and the release CLI imports the example and makes a loopback call (REL-001). See [release.md](release.md#clean-install-smoke-rel-001) |
 | `bundle-resources.yml` | PRs touching `crates/anvil-portability/**`, `crates/anvil-app/src/port.rs`, `crates/anvil-app/tests/bundle_import.rs` or the workflow itself; manual | Ubuntu 26.04, macOS 15 | Peak-memory regression ceilings for bundle preview/import against the policy and two baselines. See [bundle-resource-policy.md](security/bundle-resource-policy.md#hosted-qualification) |
 | `website-evidence.yml` | every release run (called from `release.yml`, tagged or dry run, beside the build; gates tagged release publishing); manual; PRs and pushes to `main` that change the workflow (e.g. the pin) | Ubuntu 26.04 | The website's JavaScript tests, including its Anvil navigation, download and capability tests (`node --test "tests/**/*.test.js"`, as its own `test.yml` runs them, no live network checks) pass at the pinned `ferrum-edge/ferrumedge` commit; uploads `website-evidence.json` (website SHA, command, counts, Anvil release tag). Failure-matrix REL-006, REL-007, REL-008 |
@@ -81,10 +81,10 @@ packages together by hand, then update both lockfiles in the same change.
 
 | Job | Steps |
 | --- | --- |
-| **Rust** (3 OSes) | `npm run build` (anvil-desktop embeds `apps/desktop/dist` at compile time) → `cargo fmt --all --check` (Linux) → `cargo clippy --locked --workspace --all-targets -- -D warnings` → `cargo check -p anvil-desktop` → `cargo check -p anvil-desktop --features e2e` → `cargo check --target x86_64-apple-darwin -p anvil-auth -p anvil-transport` (macOS only, the AWS-LC crates for the cross-built release target) → `cargo check -p anvil-auth` (Windows only, the crate on its own) → `cargo test --locked --workspace --exclude anvil-desktop --no-fail-fast` → `cargo test --locked -p anvil-desktop --lib` (not on Windows) → `cargo test -p anvil-storage --test os_keychain -- --ignored` (the real OS credential store; on Linux inside a D-Bus session with an unlocked gnome-keyring) |
+| **Rust** (3 OSes) | `npm run build` (anvil-desktop embeds `apps/desktop/dist` at compile time) → `cargo fmt --check` (Linux) → `cargo clippy --locked --workspace --all-targets -- -D warnings` → `cargo check -p anvil-desktop` → `cargo check -p anvil-desktop --features e2e` → `cargo check --target x86_64-apple-darwin -p ferrum-anvil-auth -p ferrum-anvil-transport` (macOS only, the AWS-LC crates for the cross-built release target) → `cargo check -p ferrum-anvil-auth` (Windows only, the crate on its own) → `cargo test --locked --workspace --exclude anvil-desktop --no-fail-fast` → `cargo test --locked -p anvil-desktop --lib` (not on Windows) → `cargo test -p ferrum-anvil-storage --test os_keychain -- --ignored` (the real OS credential store; on Linux inside a D-Bus session with an unlocked gnome-keyring) |
 | **Frontend** | `npm ci` → `npm run typecheck` → `npm run e2e:typecheck` → `npm test` (vitest, jsdom) → `npm run build` → `npm audit --omit=dev --audit-level=high` |
-| **Contract & catalog drift** | `cargo run -p anvil-cli -- schema --out contracts/schemas` and `npm run contracts`, then fail if `contracts/` or `apps/desktop/src/generated/` changed; `cargo test -p anvil-diagnostics --test catalog_drift` |
-| **Supply chain & licensing** | `cargo deny --locked check` (cargo-deny 0.20.2); `node scripts/licenses.mjs --check`; `node --test scripts/tests/release-notes.test.mjs` (release notes generator, including the current version's CHANGELOG section, per-platform signing and version 1 evidence; the release signing-route selection; the vendored NSIS template against its Tauri CLI version; the release jobs' `github.sha` checkouts and preflight's moved-ref guard, run in a git fixture); `node --test scripts/tests/updater-manifest.test.mjs` (the signature checks behind `latest.json` refuse another key, a bad signature, an altered artifact and a wrong signed version); `python3 -I scripts/tests/test_release_smoke_record.py` (the release smoke's failure classes: step, finalize and summary, including a job that stopped before recording); `python3 -I scripts/tests/test_matrix_coverage.py` (the failure-matrix classifier's `pinned` cap and `requires` gate; on pull requests, `ci.yml` runs as it is on `main`, because the "trusted required workflows" ruleset pins it there, so `release-smoke.yml`'s `unit-tests` job also runs both Python test files against the PR's own scripts); `scripts/release-check.sh` (dependency-graph check only) |
+| **Contract & catalog drift** | `cargo run -p ferrum-anvil-cli -- schema --out contracts/schemas` and `npm run contracts`, then fail if `contracts/` or `apps/desktop/src/generated/` changed; `cargo test -p ferrum-anvil-diagnostics --test catalog_drift` |
+| **Supply chain & licensing** | `cargo deny --locked check` (cargo-deny 0.20.2); `node scripts/licenses.mjs --check`; `node --test scripts/tests/release-notes.test.mjs` (release notes generator, including the current version's CHANGELOG section, per-platform signing and version 1 evidence; the release signing-route selection; the vendored NSIS template against its Tauri CLI version; the release jobs' `github.sha` checkouts and preflight's moved-ref guard, run in a git fixture; the `crates-io` job's guards: last, upstream tag releases only, `release` environment, the token in its publish step alone); `node --test scripts/tests/updater-manifest.test.mjs` (the signature checks behind `latest.json` refuse another key, a bad signature, an altered artifact and a wrong signed version); `python3 -I scripts/tests/test_release_smoke_record.py` (the release smoke's failure classes: step, finalize and summary, including a job that stopped before recording); `python3 -I scripts/tests/test_matrix_coverage.py` (the failure-matrix classifier's `pinned` cap and `requires` gate; on pull requests, `ci.yml` runs as it is on `main`, because the "trusted required workflows" ruleset pins it there, so `release-smoke.yml`'s `unit-tests` job also runs both Python test files against the PR's own scripts); `scripts/release-check.sh` (dependency-graph check only) |
 | **Release checker** (Ubuntu 26.04) | the pinned trusted AppImage extractor (`.github/actions/trusted-appimage-extractor`) → `python3 -I scripts/tests/test_release_check.py` |
 | **Secret scan** | gitleaks 8.30.1 (downloaded and SHA-256 verified) over the full history of the checked-out commit and over the working tree, with `.gitleaks.toml`. For a PR the commit is its merge commit, so the PR's commits and all of `main` are scanned; other branches are not |
 
@@ -150,24 +150,24 @@ From the repository root:
 ```sh
 # Rust (as the Rust job)
 (cd apps/desktop && npm ci && npm run build)
-cargo fmt --all --check
+cargo fmt --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo check --locked -p anvil-desktop
 cargo check --locked -p anvil-desktop --features e2e
-rustup target add x86_64-apple-darwin && cargo check --locked --target x86_64-apple-darwin -p anvil-auth -p anvil-transport   # macOS only
-cargo check --locked -p anvil-auth       # Windows only
+rustup target add x86_64-apple-darwin && cargo check --locked --target x86_64-apple-darwin -p ferrum-anvil-auth -p ferrum-anvil-transport   # macOS only
+cargo check --locked -p ferrum-anvil-auth       # Windows only
 ulimit -n 4096; cargo test --locked --workspace --exclude anvil-desktop --no-fail-fast
 cargo test --locked -p anvil-desktop --lib   # not on Windows
-cargo test --locked -p anvil-storage --test os_keychain -- --ignored   # uses your real OS credential store
+cargo test --locked -p ferrum-anvil-storage --test os_keychain -- --ignored   # uses your real OS credential store
 
 # Frontend
 (cd apps/desktop && npm run typecheck && npm run e2e:typecheck && npm test && npm run build)
 
 # Contract and catalog drift
-cargo run --locked -p anvil-cli -- schema --out contracts/schemas
+cargo run --locked -p ferrum-anvil-cli -- schema --out contracts/schemas
 (cd apps/desktop && npm run contracts)
 git status --porcelain contracts apps/desktop/src/generated   # must print nothing
-cargo test --locked -p anvil-diagnostics --test catalog_drift
+cargo test --locked -p ferrum-anvil-diagnostics --test catalog_drift
 
 # Supply chain
 cargo install --locked cargo-deny@0.20.2

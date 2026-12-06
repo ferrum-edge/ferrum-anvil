@@ -32,7 +32,7 @@ gateway-attributed findings, capped at "likely" (see
 ## Regenerating
 
 ```bash
-cargo build -p anvil-cli -p anvil-lab
+cargo build -p ferrum-anvil-cli -p anvil-lab
 target/debug/anvil-lab up core &   # lab gateway on 127.0.0.1:18080
 scripts/make-samples.sh
 ```

@@ -1,11 +1,21 @@
 [package]
-name = "anvil-storage"
+name = "ferrum-anvil-storage"
 description = "Encrypted local persistence: per-profile data key, passphrase/recovery/OS-keychain unlock, backend-enforced lock, durable migrations, history retention"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
-publish.workspace = true
+repository.workspace = true
+# Published to crates.io (the workspace default is unpublished).
+publish = true
+keywords = ["encryption", "storage", "sqlite", "keychain"]
+categories = ["cryptography", "database"]
+# Only what the build needs: tests, examples and their fixtures stay in the repository.
+include = ["src/**"]
+
+# The library keeps its pre-rename name, so `use anvil_storage::` is unchanged.
+[lib]
+name = "anvil_storage"
 
 [dependencies]
 anvil-domain.workspace = true

@@ -5,7 +5,7 @@
 //!
 //! Ignored by default so a developer's own keychain is never touched (or a
 //! permission prompt raised) by a plain `cargo test`. CI runs it on all three
-//! platforms with `cargo test -p anvil-storage --test os_keychain -- --ignored`;
+//! platforms with `cargo test -p ferrum-anvil-storage --test os_keychain -- --ignored`;
 //! Linux CI provides a Secret Service with gnome-keyring in a D-Bus session.
 //!
 //! The tests take [`os_store`] so they run one at a time. The Windows

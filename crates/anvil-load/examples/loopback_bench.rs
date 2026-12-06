@@ -6,7 +6,7 @@
 //! scenario lasts a few seconds.
 //!
 //! ```text
-//! cargo build --release -p anvil-load --bins --examples
+//! cargo build --release -p ferrum-anvil-load --bins --examples
 //! target/release/examples/loopback_bench
 //! ```
 

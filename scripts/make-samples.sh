@@ -2,7 +2,7 @@
 # Regenerate samples/: a portable sample workspace and saved sample reports,
 # produced by the real CLI against the real core lab gateway.
 #
-#   cargo build -p anvil-cli -p anvil-lab
+#   cargo build -p ferrum-anvil-cli -p anvil-lab
 #   target/debug/anvil-lab up core &      # Ferrum Edge lab gateway on 127.0.0.1:18080
 #   scripts/make-samples.sh
 #
@@ -17,7 +17,7 @@ gw="${ANVIL_SAMPLE_GATEWAY:-http://127.0.0.1:18080}"
 out="$root/samples"
 
 curl -s -o /dev/null -m 2 "$gw/" || { echo "no lab gateway at $gw (run: anvil-lab up core)" >&2; exit 2; }
-[ -x "$anvil" ] || { echo "build the CLI first: cargo build -p anvil-cli" >&2; exit 2; }
+[ -x "$anvil" ] || { echo "build the CLI first: cargo build -p ferrum-anvil-cli" >&2; exit 2; }
 
 data="$(mktemp -d "${TMPDIR:-/tmp}/anvil-samples.XXXXXX")"
 trap 'rm -rf "$data"' EXIT

@@ -13,3 +13,5 @@
 /results/lab
 __pycache__/
 *.pyc
+/vendor/*/target
+/vendor/*/Cargo.lock

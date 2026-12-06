@@ -632,7 +632,7 @@ server ran in the benchmark process on the same machine; the load engine ran
 in a separate `anvil-load-worker` process, whose own CPU/RSS is reported.
 The host was shared with other builds (1-minute load average 9–26 during
 runs), so these are observations of a contended laptop, not baselines.
-Reproduce with `cargo build --release -p anvil-load --bins --examples` and
+Reproduce with `cargo build --release -p ferrum-anvil-load --bins --examples` and
 `target/release/examples/loopback_bench` (1 s warmup on timed runs).
 
 | Scenario (5–6 s) | Observed | Worker CPU (mean / peak, % of one core) | Worker peak RSS |

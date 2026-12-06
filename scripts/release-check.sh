@@ -15,8 +15,8 @@
 # Checks
 #   1. graph    `cargo tree` for anvil-desktop with the release feature set
 #               (targets: all) must not contain tauri-plugin-wdio-webdriver,
-#               the `e2e` feature or anvil-identity's `mock-provider`
-#               feature.                                 (skip with --no-graph)
+#               the `e2e` feature or (ferrum-)anvil-identity's
+#               `mock-provider` feature.                 (skip with --no-graph)
 #   2. content  no executable may contain strings unique to the embedded
 #               WebDriver plugin or to the E2E profile unlock; each artifact
 #               must contain at least one Anvil marker string, so a
@@ -144,6 +144,7 @@ if [ "$graph" = 1 ]; then
   tree="$work/tree.txt"
   if (cd "$root" && cargo tree --locked -p anvil-desktop --target all -e normal,build,features --prefix none ${feat_args[@]+"${feat_args[@]}"}) >"$tree" 2>"$work/tree.err"; then
     if grep -q "tauri-plugin-wdio-webdriver" "$tree" || grep -q 'anvil-desktop feature "e2e"' "$tree" ||
+      # Also matches the package's crates.io name, ferrum-anvil-identity.
       grep -q 'anvil-identity feature "mock-provider"' "$tree"; then
       fail "graph: tauri-plugin-wdio-webdriver / feature e2e / feature mock-provider is in the release dependency graph"
       graph_result="fail"

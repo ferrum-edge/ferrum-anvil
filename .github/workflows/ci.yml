@@ -50,9 +50,11 @@ jobs:
       - name: Build frontend (for anvil-desktop compilation)
         working-directory: apps/desktop
         run: npm run build
+      # Workspace members only: `--all` would also take in the vendored forks
+      # (path dependencies), which keep upstream's formatting (vendor/README.md).
       - name: cargo fmt
         if: runner.os == 'Linux'
-        run: cargo fmt --all --check
+        run: cargo fmt --check
       - name: Compile the Swift branding helper (without generating assets)
         if: runner.os == 'macOS'
         run: swift build --package-path apps/desktop/scripts
@@ -70,12 +72,12 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           rustup target add x86_64-apple-darwin
-          cargo check --locked --target x86_64-apple-darwin -p anvil-auth -p anvil-transport
+          cargo check --locked --target x86_64-apple-darwin -p ferrum-anvil-auth -p ferrum-anvil-transport
       # A single-crate build gets no help from workspace feature unification;
       # anvil-auth must still select aws-lc-rs/prebuilt-nasm on its own.
       - name: cargo check anvil-auth on its own (aws-lc prebuilt NASM)
         if: runner.os == 'Windows'
-        run: cargo check --locked -p anvil-auth
+        run: cargo check --locked -p ferrum-anvil-auth
       - name: cargo test (workspace except the desktop shell)
         shell: bash
         run: |
@@ -103,10 +105,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends gnome-keyring dbus
-          dbus-run-session -- sh -c 'printf "anvil-ci" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test --locked -p anvil-storage --test os_keychain -- --ignored'
+          dbus-run-session -- sh -c 'printf "anvil-ci" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test --locked -p ferrum-anvil-storage --test os_keychain -- --ignored'
       - name: OS credential store round trip (macOS Keychain / Windows Credential Manager)
         if: runner.os != 'Linux'
-        run: cargo test --locked -p anvil-storage --test os_keychain -- --ignored
+        run: cargo test --locked -p ferrum-anvil-storage --test os_keychain -- --ignored
 
   frontend:
     name: Frontend
@@ -150,7 +152,7 @@ jobs:
           tauri-deps: "false"
           cache-key: contracts
       - name: Regenerate JSON Schemas (anvil schema)
-        run: cargo run --locked -p anvil-cli -- schema --out contracts/schemas
+        run: cargo run --locked -p ferrum-anvil-cli -- schema --out contracts/schemas
       - name: Regenerate TypeScript bindings
         working-directory: apps/desktop
         run: npm run contracts
@@ -158,12 +160,12 @@ jobs:
         run: |
           git add -N contracts apps/desktop/src/generated
           if ! git diff --exit-code --stat -- contracts apps/desktop/src/generated; then
-            echo "::error::Generated contracts are stale. Run 'cargo run -p anvil-cli -- schema --out contracts/schemas' and 'npm run contracts' (apps/desktop), then commit."
+            echo "::error::Generated contracts are stale. Run 'cargo run -p ferrum-anvil-cli -- schema --out contracts/schemas' and 'npm run contracts' (apps/desktop), then commit."
             git diff -- contracts apps/desktop/src/generated | head -200
             exit 1
           fi
       - name: Diagnostic catalog drift (finding codes ⇄ catalog wording)
-        run: cargo test --locked -p anvil-diagnostics --test catalog_drift
+        run: cargo test --locked -p ferrum-anvil-diagnostics --test catalog_drift
 
   supply-chain:
     name: Supply chain & licensing

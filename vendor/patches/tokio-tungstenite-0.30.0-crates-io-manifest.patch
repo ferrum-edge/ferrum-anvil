@@ -1,0 +1,43 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,7 +12,7 @@
+ [package]
+ edition = "2018"
+ rust-version = "1.85"
+-name = "tokio-tungstenite"
++name = "ferrum-anvil-tokio-tungstenite"
+ version = "0.30.0"
+ authors = [
+     "Daniel Abramov <dabramov@snapview.de>",
+@@ -31,9 +31,9 @@
+ autoexamples = false
+ autotests = false
+ autobenches = false
+-description = "Tokio binding for Tungstenite, the Lightweight stream-based WebSocket implementation"
++description = "Ferrum Anvil's fork of tokio-tungstenite 0.30.0 (snapview/tokio-tungstenite), the Tokio binding for Tungstenite: the source is unchanged; it builds on ferrum-anvil-tungstenite (the permessage-deflate patch) instead of tungstenite. The library is still named tokio_tungstenite. See vendor/README.md in ferrum-anvil."
+ homepage = "https://github.com/snapview/tokio-tungstenite"
+-documentation = "https://docs.rs/tokio-tungstenite/0.30.0"
++documentation = "https://docs.rs/ferrum-anvil-tokio-tungstenite/0.30.0"
+ readme = "README.md"
+ keywords = [
+     "websocket",
+@@ -47,7 +47,7 @@
+     "concurrency",
+ ]
+ license = "MIT"
+-repository = "https://github.com/snapview/tokio-tungstenite"
++repository = "https://github.com/ferrum-edge/ferrum-anvil"
+ 
+ [package.metadata.docs.rs]
+ all-features = true
+@@ -182,7 +182,9 @@
+ default-features = false
+ 
+ [dependencies.tungstenite]
+-version = "0.30.0"
++version = "=0.30.0"
++path = "../tungstenite-0.30.0-deflate"
++package = "ferrum-anvil-tungstenite"
+ default-features = false
+ 
+ [dependencies.webpki-roots]

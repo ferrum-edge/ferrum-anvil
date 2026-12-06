@@ -1,0 +1,41 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,20 +12,26 @@
+ [package]
+ edition = "2021"
+ rust-version = "1.70"
+-name = "h3"
++name = "ferrum-anvil-h3"
+ version = "0.0.8"
+ authors = [
+     "Sean McArthur <sean@seanmonstar.com>",
+     "Jean-Christophe BEGUE <jc.begue@pm.me>",
+ ]
+ build = false
++include = [
++    "src/**/*",
++    "LICENSE",
++    "README.md",
++]
+ autolib = false
+ autobins = false
+ autoexamples = false
+ autotests = false
+ autobenches = false
+-description = "An async HTTP/3 implementation."
+-documentation = "https://docs.rs/h3"
++description = "Ferrum Anvil's patched fork of h3 0.0.8 (hyperium/h3), an async HTTP/3 implementation: adds the RFC 9220 Protocol::WEBSOCKET backport, bounds a frame's declared length before buffering it, delivers buffered bytes before a connection error and can peek buffered trailers. The library is still named h3. See vendor/README.md in ferrum-anvil."
++homepage = "https://github.com/hyperium/h3"
++documentation = "https://docs.rs/ferrum-anvil-h3"
+ readme = "README.md"
+ keywords = [
+     "http3",
+@@ -38,7 +44,7 @@
+     "web-programming::http-server",
+ ]
+ license = "MIT"
+-repository = "https://github.com/hyperium/h3"
++repository = "https://github.com/ferrum-edge/ferrum-anvil"
+ 
+ [features]
+ i-implement-a-third-party-backend-and-opt-into-breaking-changes = []

@@ -1,5 +1,40 @@
 # Vendored crates
 
+Each directory here is a fork of a crates.io crate. Anvil's published crates
+(`ferrum-anvil-*`, docs/release.md "crates.io") must compile from crates.io
+alone, and crates.io ignores `[patch]`, so every fork is a dependency in its
+own right, published under a new name:
+
+| Directory | Published as | Library name | Upstream |
+| --- | --- | --- | --- |
+| `tungstenite-0.30.0-deflate/` | `ferrum-anvil-tungstenite` 0.30.0 | `tungstenite` | tungstenite 0.30.0 |
+| `tokio-tungstenite-0.30.0/` | `ferrum-anvil-tokio-tungstenite` 0.30.0 | `tokio_tungstenite` | tokio-tungstenite 0.30.0 |
+| `h3-0.0.8-rfc9220/` | `ferrum-anvil-h3` 0.0.8 | `h3` | h3 0.0.8 |
+| `h3-quinn-0.0.10-stop-sending/` | `ferrum-anvil-h3-quinn` 0.0.10 | `h3_quinn` | h3-quinn 0.0.10 |
+
+The root `Cargo.toml` depends on each under its upstream key with `package =`,
+an exact `version =` and `path =` (`h3 = { package = "ferrum-anvil-h3", ... }`),
+so the source keeps `use h3::` and nothing in the graph uses the upstream
+crates (check: `cargo tree --locked --target all -e all -i h3` finds no
+package). Each fork's `Cargo.toml` carries one more patch,
+`patches/<crate>-<version>-crates-io-manifest.patch`: the package name, the
+`include` list (the registry's `.cargo_vcs_info.json` and `Cargo.toml.orig` are
+reserved names and must not be packaged), description, documentation and
+repository (`homepage` still names upstream), and, for the two that depend on
+another fork, that dependency (`package =`, `path =`, exact `version =`). The
+library name is upstream's, so no source file changes for the rename. Every
+fork keeps its upstream license and license files.
+
+The release workflow publishes the forks first, in the order of the table
+(`.github/scripts/publish_crates.py --manifest ...`). A fork's published
+version can never be replaced: a change to a fork's files needs a new version
+in its `Cargo.toml` (and the exact `version =` in the root `Cargo.toml`), for
+example a pre-release such as `0.0.8-ferrum.1`, never a build-metadata suffix
+alone (crates.io ignores it).
+
+`vendor/` stays excluded from the workspace, so the forks are not linted or
+tested as Anvil code.
+
 ## `h3-0.0.8-rfc9220/`
 
 `h3` 0.0.8 exactly as published on crates.io (checksum
@@ -85,16 +120,17 @@ client, which is Anvil's only role:
 
 No other file differs from the published crate.
 
-The workspace uses it through `[patch.crates-io]` in `Cargo.toml` (so
-`h3-quinn` 0.0.10 links against it too), and `vendor/` is excluded from the
-workspace so the crate is not linted or tested as Anvil code. The license is
-upstream's MIT license (`h3-0.0.8-rfc9220/LICENSE`).
+The workspace depends on it as `ferrum-anvil-h3` (see the top of this file),
+and so does the `h3-quinn` fork. The license is upstream's MIT license
+(`h3-0.0.8-rfc9220/LICENSE`).
 
 **Retire it** when an `h3` release after 0.0.8 includes `Protocol::WEBSOCKET`,
 bounds a frame's declared length before buffering it, delivers buffered
 bytes before a connection error (hyperium/h3#339) and can return buffered
-trailers before FIN: bump `h3` (and `h3-quinn`) in `Cargo.toml`, delete the
-`[patch.crates-io]` entry, this directory and the patches, remove the CI step,
+trailers before FIN: point the `h3` (and `h3-quinn`) dependencies in
+`Cargo.toml` back at the crates.io release (drop `package =` and `path =`),
+delete this directory and the patches, drop the fork from the release
+workflow's `crates-io` job, remove the CI step,
 and regenerate `THIRD_PARTY_LICENSES.md`. Until a release has all four,
 re-vendor it with the patches it still needs instead. ferrum-edge carries
 the same h3 fixes in its own vendored copy (`vendor/h3-0.0.8-ferrum-patched`),
@@ -108,6 +144,7 @@ patch -d <unpacked h3-0.0.8> -p1 < vendor/patches/h3-0.0.8-rfc9220-websocket.pat
 patch -d <unpacked h3-0.0.8> -p1 < vendor/patches/h3-0.0.8-frame-limits.patch
 patch -d <unpacked h3-0.0.8> -p1 < vendor/patches/h3-0.0.8-drain-before-connection-error.patch
 patch -d <unpacked h3-0.0.8> -p1 < vendor/patches/h3-0.0.8-peek-buffered-trailers.patch
+patch -d <unpacked h3-0.0.8> -p1 < vendor/patches/h3-0.0.8-crates-io-manifest.patch
 diff -ru <unpacked h3-0.0.8> vendor/h3-0.0.8-rfc9220   # only Cargo.lock (and .cargo-ok) differ
 ```
 
@@ -142,12 +179,15 @@ send again, so the stream is dropped first and quinn stops it with code 0,
 which is not an HTTP/3 error code (hyperium/h3#361, open). Anvil reports the
 code it sends, so the patch applies it immediately instead.
 
-The workspace uses it through `[patch.crates-io]` in `Cargo.toml`, like `h3`
-above. The license is upstream's MIT license (`h3-quinn-0.0.10-stop-sending/LICENSE`).
+The workspace depends on it as `ferrum-anvil-h3-quinn`, and it depends on
+`ferrum-anvil-h3` (its optional `datagram` feature still names upstream
+`h3-datagram`, which needs upstream `h3`; Anvil never enables it). The license
+is upstream's MIT license (`h3-quinn-0.0.10-stop-sending/LICENSE`).
 
 **Retire it** when an `h3-quinn` release applies `stop_sending` while a read is
-outstanding (hyperium/h3#361): bump `h3-quinn` in `Cargo.toml`, delete the
-`[patch.crates-io]` entry, this directory and the patch, and regenerate
+outstanding (hyperium/h3#361): point the `h3-quinn` dependency in `Cargo.toml`
+back at the crates.io release, delete this directory and the patches, drop
+the fork from the release workflow's `crates-io` job, and regenerate
 `THIRD_PARTY_LICENSES.md`. That depends on the `h3` vendor above: each
 `h3-quinn` release so far has required the `h3` released with it, so the fixed
 `h3-quinn` will most likely need an `h3` newer than 0.0.8. Retire the `h3`
@@ -158,7 +198,8 @@ To check the vendored copy against crates.io:
 ```bash
 cargo download h3-quinn@0.0.10   # or unpack ~/.cargo/registry/src/*/h3-quinn-0.0.10
 patch -d <unpacked h3-quinn-0.0.10> -p1 < vendor/patches/h3-quinn-0.0.10-stop-sending.patch
-diff -r <unpacked h3-quinn-0.0.10> vendor/h3-quinn-0.0.10-stop-sending   # only Cargo.lock differs
+patch -d <unpacked h3-quinn-0.0.10> -p1 < vendor/patches/h3-quinn-0.0.10-crates-io-manifest.patch
+diff -r <unpacked h3-quinn-0.0.10> vendor/h3-quinn-0.0.10-stop-sending   # only Cargo.lock (and .cargo-ok) differ
 ```
 
 ## `tungstenite-0.30.0-deflate/`
@@ -226,22 +267,49 @@ cannot limit the LZ77 window, so it could not honour a server's
 for that answer Anvil sends its messages uncompressed (RSV1 clear), which
 RFC 7692 §6 allows.
 
-The workspace uses it through `[patch.crates-io]` (so `tokio-tungstenite`
-0.30.0 links against it too) and a direct `tungstenite` dependency that turns
-the feature on. The license is upstream's MIT OR Apache-2.0
+The workspace depends on it as `ferrum-anvil-tungstenite`, directly (turning
+the feature on) and through the `tokio-tungstenite` fork below. The license is upstream's MIT OR Apache-2.0
 (`LICENSE-MIT`, `LICENSE-APACHE`).
 
 **Retire it** when a tungstenite release ships permessage-deflate: bump
 `tungstenite`/`tokio-tungstenite`, map the adapter's use of `DeflateConfig`,
 the three error variants and the RSV1 rules onto the upstream API (keeping
 the negotiation in `ws_deflate.rs`, or moving to upstream's if it validates
-answers as strictly), delete the `[patch.crates-io]` entry, this directory and
-the patch, and regenerate `THIRD_PARTY_LICENSES.md`.
+answers as strictly), point both dependencies back at crates.io, delete this
+directory, `tokio-tungstenite-0.30.0/` and their patches, drop both forks from
+the release workflow's `crates-io` job, and regenerate `THIRD_PARTY_LICENSES.md`.
 
 To check the vendored copy against crates.io:
 
 ```bash
 cargo download tungstenite@0.30.0   # or unpack ~/.cargo/registry/src/*/tungstenite-0.30.0
 patch -d <unpacked tungstenite-0.30.0> -p1 < vendor/patches/tungstenite-0.30.0-permessage-deflate.patch
+patch -d <unpacked tungstenite-0.30.0> -p1 < vendor/patches/tungstenite-0.30.0-crates-io-manifest.patch
 diff -r <unpacked tungstenite-0.30.0> vendor/tungstenite-0.30.0-deflate   # only Cargo.lock and .cargo-ok differ
+```
+
+## `tokio-tungstenite-0.30.0/`
+
+`tokio-tungstenite` 0.30.0 exactly as published on crates.io (checksum
+`17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71`, built
+from snapview/tokio-tungstenite per its `.cargo_vcs_info.json`), without the
+published `Cargo.lock`, and with one change:
+`patches/tokio-tungstenite-0.30.0-crates-io-manifest.patch`. No source file
+differs. It exists only because the published tokio-tungstenite depends on
+crates.io's `tungstenite`, which lacks the permessage-deflate codec above;
+the fork depends on `ferrum-anvil-tungstenite` (`=0.30.0`) instead, so the
+whole graph has one tungstenite. Before, `[patch.crates-io]` did the same for
+the workspace, but crates.io ignores `[patch]`. The license is upstream's MIT
+license (`LICENSE`).
+
+**Retire it** with the tungstenite fork above, or earlier if a
+tokio-tungstenite release can be built on the forked tungstenite some other
+way.
+
+To check the vendored copy against crates.io:
+
+```bash
+cargo download tokio-tungstenite@0.30.0   # or unpack ~/.cargo/registry/src/*/tokio-tungstenite-0.30.0
+patch -d <unpacked tokio-tungstenite-0.30.0> -p1 < vendor/patches/tokio-tungstenite-0.30.0-crates-io-manifest.patch
+diff -r <unpacked tokio-tungstenite-0.30.0> vendor/tokio-tungstenite-0.30.0   # only Cargo.lock and .cargo-ok differ
 ```

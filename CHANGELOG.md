@@ -6,6 +6,26 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Added
+
+- **crates.io packages:** The library crates and the CLI are published to
+  crates.io as `ferrum-anvil-*` (`cargo install ferrum-anvil-cli` installs
+  `anvil`), together with the patched forks they need
+  (`ferrum-anvil-h3`, `ferrum-anvil-h3-quinn`, `ferrum-anvil-tungstenite`,
+  `ferrum-anvil-tokio-tungstenite`). The release workflow publishes them after
+  the GitHub release, and its preflight dry-runs the publish
+  ([docs/release.md](docs/release.md#cratesio)).
+
+### Changed
+
+- **Package names:** The workspace packages other than `anvil-desktop`,
+  `anvil-lab` and `anvil-fixtures` are renamed `ferrum-anvil-*` (the `anvil-*`
+  names are taken on crates.io); use the new names with `cargo -p`. Library and
+  binary names are unchanged. The vendored h3, h3-quinn and tungstenite forks
+  are dependencies under `ferrum-anvil-*` names instead of `[patch.crates-io]`
+  entries, and tokio-tungstenite 0.30.0 is vendored unchanged on top of the
+  tungstenite fork.
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Anvil (`anvil-v1.0.0`), the local-first desktop

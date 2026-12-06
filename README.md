@@ -66,7 +66,8 @@ npm run build    # the desktop crate embeds dist/ at compile time
 npx tauri dev    # run the desktop app
 ```
 
-Prefer the terminal? Install the `anvil` CLI:
+Prefer the terminal? Install the `anvil` CLI from crates.io
+(`cargo install ferrum-anvil-cli`) or from a checkout:
 
 ```bash
 cargo install --path crates/anvil-cli

@@ -38,10 +38,10 @@ Do not install dependencies or run local builds, tests, benchmarks, or compilati
 including `cargo build`, `cargo test`, `cargo check`, `cargo clippy`, `npm ci`, `npm run build`,
 `npm test`, `npm run typecheck`, the lab scripts, and wrappers that invoke them. Do not make an
 exception for a targeted check, an ambiguous failure, or a controller's routine validation request.
-Local source inspection, formatting with `cargo fmt --all`, and `git diff --check` are allowed. Two
+Local source inspection, formatting with `cargo fmt`, and `git diff --check` are allowed. Two
 generators are the only exceptions, and only when the assignment changes their inputs. Both need
 `apps/desktop/node_modules`, so for them alone run `npm ci --ignore-scripts` in `apps/desktop`
-first. Regenerate contracts with `cargo run --locked -p anvil-cli -- schema --out contracts/schemas`
+first. Regenerate contracts with `cargo run --locked -p ferrum-anvil-cli -- schema --out contracts/schemas`
 followed by `npm run contracts` in `apps/desktop`, and the third-party license report with
 `node scripts/licenses.mjs` after a dependency change.
 

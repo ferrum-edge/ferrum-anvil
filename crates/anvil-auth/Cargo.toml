@@ -1,11 +1,21 @@
 [package]
-name = "anvil-auth"
+name = "ferrum-anvil-auth"
 description = "Credential generation applied after final request serialization: API key, Basic, Bearer, JWT, OAuth2, Ferrum HMAC v2, DPoP, WS-Security UsernameToken and X.509 XML signatures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
-publish.workspace = true
+repository.workspace = true
+# Published to crates.io (the workspace default is unpublished).
+publish = true
+keywords = ["oauth", "jwt", "hmac", "ws-security", "authentication"]
+categories = ["authentication", "web-programming"]
+# Only what the build needs: tests, examples and their fixtures stay in the repository.
+include = ["src/**"]
+
+# The library keeps its pre-rename name, so `use anvil_auth::` is unchanged.
+[lib]
+name = "anvil_auth"
 
 [dependencies]
 anvil-domain.workspace = true

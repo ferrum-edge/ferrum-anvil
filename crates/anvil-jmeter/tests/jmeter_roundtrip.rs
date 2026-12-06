@@ -3,7 +3,7 @@
 //! downloads the pinned, checksum-verified JMeter release and runs
 //!
 //! ```text
-//! ANVIL_JMETER_HOME=<jmeter dir> cargo test --locked -p anvil-jmeter --test jmeter_roundtrip -- --ignored --test-threads=1
+//! ANVIL_JMETER_HOME=<jmeter dir> cargo test --locked -p ferrum-anvil-jmeter --test jmeter_roundtrip -- --ignored --test-threads=1
 //! ```
 //!
 //! Each test exports an Anvil plan, runs it with `jmeter -n`, imports the

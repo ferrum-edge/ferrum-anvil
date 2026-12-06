@@ -1,11 +1,21 @@
 [package]
-name = "anvil-load"
+name = "ferrum-anvil-load"
 description = "Native load engine: open/closed/iteration scheduling over the shared execution engine, mergeable HDR metrics, worker process, offline reports and run comparison"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
-publish.workspace = true
+repository.workspace = true
+# Published to crates.io (the workspace default is unpublished).
+publish = true
+keywords = ["load-testing", "benchmark", "http", "performance"]
+categories = ["development-tools::testing", "development-tools::profiling"]
+# Only what the build needs: tests, examples and their fixtures stay in the repository.
+include = ["src/**"]
+
+# The library keeps its pre-rename name, so `use anvil_load::` is unchanged.
+[lib]
+name = "anvil_load"
 
 [[bin]]
 name = "anvil-load-worker"

@@ -168,7 +168,7 @@ jobs:
         # a rename must stop the check, not pass it.
         run: |
           set -euo pipefail
-          listed=$(cargo test --locked -p anvil-diagnostics --test contracts_adoption -- --ignored --list --format terse)
+          listed=$(cargo test --locked -p ferrum-anvil-diagnostics --test contracts_adoption -- --ignored --list --format terse)
           for name in $PARITY_TESTS; do
             if ! grep -Fxq "$name: test" <<< "$listed"; then
               echo "::error::contracts_adoption has no ignored test named $name"
@@ -185,7 +185,7 @@ jobs:
         run: |
           set -euo pipefail
           # shellcheck disable=SC2086 # the names are a space-separated list
-          cargo test --locked -p anvil-diagnostics --test contracts_adoption -- --ignored --exact $PARITY_TESTS \
+          cargo test --locked -p ferrum-anvil-diagnostics --test contracts_adoption -- --ignored --exact $PARITY_TESTS \
             | tee "$RUNNER_TEMP/parity.log"
           expected=$(wc -w <<< "$PARITY_TESTS" | tr -d ' ')
           grep -q "test result: ok. $expected passed; 0 failed" "$RUNNER_TEMP/parity.log"

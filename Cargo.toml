@@ -21,7 +21,8 @@ members = [
     "crates/anvil-xml-limits",
     "crates/anvil-jmeter",
 ]
-# Vendored third-party crates are patched in below, not Anvil workspace members.
+# Vendored third-party forks (vendor/README.md) are dependencies below, published
+# to crates.io under their own ferrum-anvil-* names, not Anvil workspace members.
 exclude = ["vendor"]
 
 [workspace.package]
@@ -30,24 +31,31 @@ edition = "2024"
 rust-version = "1.90"
 license-file = "LICENSE"
 repository = "https://github.com/ferrum-edge/ferrum-anvil"
+# Unpublished unless a crate says otherwise: the crates.io packages set
+# `publish = true` (docs/release.md, "crates.io"); anvil-desktop, anvil-lab and
+# anvil-fixtures stay unpublished.
 publish = false
 
 [workspace.dependencies]
-anvil-domain = { path = "crates/anvil-domain" }
-anvil-transport = { path = "crates/anvil-transport" }
-anvil-diagnostics = { path = "crates/anvil-diagnostics" }
-anvil-storage = { path = "crates/anvil-storage" }
-anvil-auth = { path = "crates/anvil-auth" }
-anvil-portability = { path = "crates/anvil-portability" }
-anvil-engine = { path = "crates/anvil-engine" }
-anvil-runner = { path = "crates/anvil-runner" }
-anvil-load = { path = "crates/anvil-load" }
-anvil-app = { path = "crates/anvil-app" }
-anvil-import = { path = "crates/anvil-import" }
-anvil-identity = { path = "crates/anvil-identity" }
-anvil-contract = { path = "crates/anvil-contract" }
-anvil-xml-limits = { path = "crates/anvil-xml-limits" }
-anvil-jmeter = { path = "crates/anvil-jmeter" }
+# Anvil's own crates, published as ferrum-anvil-* (the anvil-* names are taken
+# on crates.io). The keys keep the old names, so `anvil-x.workspace = true` and
+# `use anvil_x::` are unchanged. `version` is required to publish a path
+# dependency; keep it in step with [workspace.package] version on a major bump.
+anvil-domain = { package = "ferrum-anvil-domain", version = "1.0.0", path = "crates/anvil-domain" }
+anvil-transport = { package = "ferrum-anvil-transport", version = "1.0.0", path = "crates/anvil-transport" }
+anvil-diagnostics = { package = "ferrum-anvil-diagnostics", version = "1.0.0", path = "crates/anvil-diagnostics" }
+anvil-storage = { package = "ferrum-anvil-storage", version = "1.0.0", path = "crates/anvil-storage" }
+anvil-auth = { package = "ferrum-anvil-auth", version = "1.0.0", path = "crates/anvil-auth" }
+anvil-portability = { package = "ferrum-anvil-portability", version = "1.0.0", path = "crates/anvil-portability" }
+anvil-engine = { package = "ferrum-anvil-engine", version = "1.0.0", path = "crates/anvil-engine" }
+anvil-runner = { package = "ferrum-anvil-runner", version = "1.0.0", path = "crates/anvil-runner" }
+anvil-load = { package = "ferrum-anvil-load", version = "1.0.0", path = "crates/anvil-load" }
+anvil-app = { package = "ferrum-anvil-app", version = "1.0.0", path = "crates/anvil-app" }
+anvil-import = { package = "ferrum-anvil-import", version = "1.0.0", path = "crates/anvil-import" }
+anvil-identity = { package = "ferrum-anvil-identity", version = "1.0.0", path = "crates/anvil-identity" }
+anvil-contract = { package = "ferrum-anvil-contract", version = "1.0.0", path = "crates/anvil-contract" }
+anvil-xml-limits = { package = "ferrum-anvil-xml-limits", version = "1.0.0", path = "crates/anvil-xml-limits" }
+anvil-jmeter = { package = "ferrum-anvil-jmeter", version = "1.0.0", path = "crates/anvil-jmeter" }
 
 anyhow = "1.0.104"
 thiserror = "2.0.21"
@@ -75,16 +83,27 @@ rustls-native-certs = "0.8.4"
 x509-parser = "0.18.1"
 rcgen = "0.14.10"
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
+# Patched forks, vendored under vendor/ and published to crates.io as
+# ferrum-anvil-* (vendor/README.md): h3 0.0.8 plus the upstream RFC 9220
+# `Protocol::WEBSOCKET` commit (hyperium/h3#236) and Anvil's frame-limit,
+# drain and trailer fixes; h3-quinn 0.0.10 with `stop_sending` applied while a
+# read is outstanding (it panicked); tungstenite 0.30.0 plus an RFC 7692
+# permessage-deflate codec, which no tungstenite release has; tokio-tungstenite
+# 0.30.0 unchanged but built on that tungstenite. The keys keep the upstream
+# names, so `use h3::` etc. are unchanged; the exact versions are the forks'.
+# Nothing in the graph may use the upstream crates (crates.io ignores
+# [patch], so a published crate must name the forks itself).
+#
 # The feature only re-exports h3 internals (no code or dependency change). Anvil
 # uses it for `ConnectionState::settings()`: RFC 9220 forbids sending
 # `:protocol` until the server's SETTINGS enable extended CONNECT. Safe because
-# h3 is pinned to the vendored copy (vendor/README.md).
-h3 = { version = "0.0.8", features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
-h3-quinn = "0.0.10"
-tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
-# The vendored tungstenite's `deflate` feature: the RFC 7692 permessage-deflate
+# h3 is pinned to the fork.
+h3 = { package = "ferrum-anvil-h3", version = "=0.0.8", path = "vendor/h3-0.0.8-rfc9220", features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
+h3-quinn = { package = "ferrum-anvil-h3-quinn", version = "=0.0.10", path = "vendor/h3-quinn-0.0.10-stop-sending" }
+tokio-tungstenite = { package = "ferrum-anvil-tokio-tungstenite", version = "=0.30.0", path = "vendor/tokio-tungstenite-0.30.0", default-features = false, features = ["handshake"] }
+# The forked tungstenite's `deflate` feature: the RFC 7692 permessage-deflate
 # codec (vendor/README.md). Negotiation stays in anvil-transport (ws.rs).
-tungstenite = { version = "0.30.0", default-features = false, features = ["deflate"] }
+tungstenite = { package = "ferrum-anvil-tungstenite", version = "=0.30.0", path = "vendor/tungstenite-0.30.0-deflate", default-features = false, features = ["deflate"] }
 prost = "0.14.4"
 prost-reflect = { version = "0.16.5", features = ["serde"] }
 protox = "0.10.0"
@@ -109,7 +128,7 @@ jsonwebtoken = { version = "12.0.0", default-features = false, features = ["use_
 # AWS-LC behind jsonwebtoken and dimpl. Declared so every crate that reaches it
 # (anvil-auth, and dimpl's users) builds with `prebuilt-nasm`: on Windows x86_64
 # aws-lc-sys then uses the prebuilt NASM objects when `nasm` is not installed,
-# also for a single-crate build such as `cargo test -p anvil-auth`.
+# also for a single-crate build such as `cargo test -p ferrum-anvil-auth`.
 aws-lc-rs = { version = "1.18.2", features = ["prebuilt-nasm"] }
 p256 = { version = "0.14.0", features = ["ecdsa", "pem", "pkcs8"] }
 serde_norway = "0.9.42"
@@ -155,13 +174,3 @@ unsafe_code = "deny"
 # codes, deadline) that flow into ExecutionRecord unchanged. They are returned
 # once per failed attempt, never on a hot path, so boxing them buys nothing.
 result_large_err = "allow"
-
-# h3 0.0.8 plus the upstream RFC 9220 `Protocol::WEBSOCKET` commit
-# (hyperium/h3#236), unreleased as of 0.0.8; h3-quinn 0.0.10 with
-# `stop_sending` applied while a read is outstanding (it panicked); tungstenite
-# 0.30.0 plus an RFC 7692 permessage-deflate codec, which no tungstenite release
-# has. See vendor/README.md for the provenance and when to remove these.
-[patch.crates-io]
-h3 = { path = "vendor/h3-0.0.8-rfc9220" }
-h3-quinn = { path = "vendor/h3-quinn-0.0.10-stop-sending" }
-tungstenite = { path = "vendor/tungstenite-0.30.0-deflate" }

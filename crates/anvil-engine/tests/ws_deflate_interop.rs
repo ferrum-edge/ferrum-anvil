@@ -4,7 +4,7 @@
 //! installed, so it is ignored by default:
 //!
 //! ```text
-//! ANVIL_INTEROP_PYTHON=python3.11 cargo test -p anvil-engine --test ws_deflate_interop -- --ignored
+//! ANVIL_INTEROP_PYTHON=python3.11 cargo test -p ferrum-anvil-engine --test ws_deflate_interop -- --ignored
 //! ```
 //!
 //! The fixture supports `websockets` 13.x through 15.x; it feature-detects the

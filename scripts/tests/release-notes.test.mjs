@@ -950,6 +950,46 @@ process.exit(2);
   }
 });
 
+test("crates.io publishing runs last, for upstream tag releases only, with the token in one step", () => {
+  const jobs = workflowJobs();
+  const crates = jobs["crates-io"];
+  assert.ok(crates, "crates-io job exists");
+  assert.match(crates, /\n    if: needs\.preflight\.outputs\.tag != '' && github\.repository == 'ferrum-edge\/ferrum-anvil'\n/);
+  assert.match(crates, /\n    needs: \[preflight, release\]\n/, "it publishes only after the GitHub release succeeded");
+  assert.match(crates, /\n    environment: release\n/, "it runs in the protected release environment");
+  assert.match(crates, /\n    permissions:\n      contents: read\n    env:/, "read-only token");
+  assert.match(crates, /\n    timeout-minutes: \d+\n/);
+  // Only this job reads CARGO_REGISTRY_TOKEN, and only in its publish step.
+  for (const [name, text] of Object.entries(jobs)) {
+    const code = text.replace(/^\s*#.*$/gm, "");
+    if (name !== "crates-io") assert.ok(!code.includes("CARGO_REGISTRY_TOKEN"), `${name} does not see the crates.io token`);
+  }
+  const steps = jobSteps(crates);
+  const withToken = steps.filter((s) => s.includes("secrets.CARGO_REGISTRY_TOKEN"));
+  assert.equal(withToken.length, 1, "one step maps the token");
+  assert.match(withToken[0], /^      - name: Publish to crates\.io\n        env:\n          CARGO_REGISTRY_TOKEN: \$\{\{ secrets\.CARGO_REGISTRY_TOKEN \}\}\n/);
+  assert.match(withToken[0], /python3 -I \.github\/scripts\/publish_crates\.py --expect-version "\$\{TAG#anvil-v\}"/);
+  assert.ok(!/--dry-run|--allow-dirty/.test(withToken[0]));
+  assert.equal(crates.match(/secrets\./g).length, 1, "no other secret");
+  assert.ok(!crates.includes("id-token"), "no OIDC token");
+  const checkout = steps.find((s) => s.includes("uses: actions/checkout@"));
+  assert.match(checkout, /actions\/checkout@[0-9a-f]{40} /);
+  assert.match(checkout, /ref: \$\{\{ github\.sha \}\}/);
+  assert.match(checkout, /persist-credentials: false/);
+  assert.ok(steps[1].startsWith("      - name: Checked out the preflight commit\n"), "the commit guard runs before any checked-out code");
+  // Preflight dry-runs the same publish (same forks, same order), without a token or --allow-dirty.
+  const manifests = (text) => [...text.matchAll(/--manifest (\S+)/g)].map((m) => m[1]);
+  const dry = jobSteps(jobs.preflight).find((s) => s.includes("python3 -I .github/scripts/publish_crates.py"));
+  assert.ok(dry && dry.includes("--dry-run") && !dry.includes("--allow-dirty") && !dry.includes("secrets."));
+  assert.deepEqual(manifests(dry), manifests(withToken[0]));
+  assert.deepEqual(manifests(withToken[0]), [
+    "vendor/tungstenite-0.30.0-deflate/Cargo.toml",
+    "vendor/tokio-tungstenite-0.30.0/Cargo.toml",
+    "vendor/h3-0.0.8-rfc9220/Cargo.toml",
+    "vendor/h3-quinn-0.0.10-stop-sending/Cargo.toml",
+  ]);
+});
+
 test("the performance harness takes only its own app's ui_ready line, and buckets launches by index", () => {
   const script = `
 import importlib.util, json, sys

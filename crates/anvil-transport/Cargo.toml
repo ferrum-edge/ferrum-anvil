@@ -1,11 +1,21 @@
 [package]
-name = "anvil-transport"
+name = "ferrum-anvil-transport"
 description = "Instrumented protocol adapters: typed phase evidence for DNS, TCP, proxy, TLS, HTTP/1.1, HTTP/2, HTTP/3, WebSocket, gRPC framing, SSE, TCP/TLS and UDP/DTLS"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
-publish.workspace = true
+repository.workspace = true
+# Published to crates.io (the workspace default is unpublished).
+publish = true
+keywords = ["http", "http3", "websocket", "grpc", "tls"]
+categories = ["network-programming", "web-programming::http-client"]
+# Only what the build needs: tests, examples and their fixtures stay in the repository.
+include = ["src/**"]
+
+# The library keeps its pre-rename name, so `use anvil_transport::` is unchanged.
+[lib]
+name = "anvil_transport"
 
 [dependencies]
 anvil-domain.workspace = true
