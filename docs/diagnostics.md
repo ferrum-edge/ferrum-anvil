@@ -368,8 +368,9 @@ gateway's own response, so an outcome the challenge singled out says that
 its attribution holds only if the challenge Edge generated for the response
 (a rejecting plugin's, or the route's when the authentication phase answers
 a request without a credential) reached Anvil unchanged, and the finding
-lists that as something it does not prove; a bound diagnostic record or the
-gateway's log shows which outcome it was. An outcome whose catalog describes its
+lists that as something it does not prove; a bound diagnostic record (its
+rejection source and phase) or the correlated gateway log can help identify
+the outcome. An outcome whose catalog describes its
 challenge rather than giving one (a route's merged challenge list) is never
 ruled out this way. The schemes the release names are those of its catalog
 challenges and of the complete quoted challenges in its descriptions. Nothing

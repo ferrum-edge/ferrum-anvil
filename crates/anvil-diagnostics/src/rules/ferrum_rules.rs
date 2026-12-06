@@ -763,7 +763,7 @@ const CHALLENGE_DECIDED: &str = " The response's WWW-Authenticate challenge sing
 /// What a challenge that narrowed the candidates does not prove.
 const CHALLENGE_NOT_PROOF: &str = "That the response carries the WWW-Authenticate challenge Edge generated for it: a gateway response-header \
      policy (such as security_headers) can set or replace that field, and then an outcome the challenge ruled out may have produced the \
-     response. A bound diagnostic record or the gateway's log shows which outcome it was.";
+     response. A bound diagnostic record (its rejection source and phase) or the correlated gateway log can help identify the outcome.";
 
 /// The condition on a list of alternatives a challenge narrowed.
 const CHALLENGE_NARROWED: &str = "That holds only if the response carries the WWW-Authenticate challenge Edge generated for it: a gateway \
