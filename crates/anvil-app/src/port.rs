@@ -307,7 +307,21 @@ impl App {
         }
         let mut warnings = opened.warnings;
         warnings.extend(uncarried_warnings(&uncarried, &stored, "bundle", "imported")?);
-        warnings.extend(crate::device_identity::sealed_note(&graph.workspaces));
+        // Named as the import will name them (see `workspace_names`), here
+        // and in the device-identity note.
+        let skip = |id: &Id| policy == ConflictPolicy::Merge && existing.objects.contains(id);
+        let workspaces = workspace_names(&graph.workspaces, &existing.workspaces, policy, &skip);
+        let named: Vec<Workspace> =
+            graph.workspaces.iter().zip(&workspaces).map(|(w, name)| Workspace { name: name.clone(), ..w.clone() }).collect();
+        // An import the preview can tell will be refused changes no
+        // selector and seals no workspace, so it announces neither (these
+        // notes are added below, once every refusal the preview can tell is
+        // known); its other notes, names and counts are still listed.
+        let mut refused = false;
+        if let Some(e) = uncreatable_workspaces(&named, &existing.workspaces, &skip) {
+            warnings.push(format!("{e}; the import will be refused"));
+            refused = true;
+        }
         if policy == ConflictPolicy::Duplicate {
             let mut hashes: HashSet<String> = local_rulesets.iter().map(|r| hex::encode(Sha256::digest(r.text.as_bytes()))).collect();
             let before = graph.rulesets.len();
@@ -329,6 +343,7 @@ impl App {
             &local_rulesets,
         ) {
             warnings.push(format!("Imported API standards exceed profile limits: {e}; the import will be refused"));
+            refused = true;
         }
         if let Err(e) = crate::standards::layered_for_port(&combined, include_recommended) {
             warnings.push(format!("Imported API standards would not load: {e}"));
@@ -345,6 +360,13 @@ impl App {
             }
         }
         let plan = plan::plan(&graph, &existing, policy);
+        // Replace refuses to overwrite an object or secret of another
+        // workspace (the plan lists them, and the preview shows them).
+        refused |= policy == ConflictPolicy::Replace && !(plan.foreign_objects.is_empty() && plan.foreign_secrets.is_empty());
+        if !refused {
+            warnings.extend(crate::device_identity::sealed_note(&named));
+            warnings.extend(shadowed_names(&named, &existing.workspaces, policy, &skip));
+        }
         Ok(ImportReport {
             plan,
             warnings,
@@ -352,7 +374,7 @@ impl App {
             missing_secrets: missing_secrets(&graph),
             linked_files: graph.linked_files(),
             checkpoint: None,
-            workspaces: graph.workspaces.iter().map(|w| w.name.clone()).collect(),
+            workspaces,
             workspace_ids: vec![],
             full_backup: false,
             api_standards_count: graph.rulesets.len(),
@@ -514,13 +536,18 @@ impl App {
             if let Err(e) = crate::standards::layered_for_port(&combined, include_recommended) {
                 notes.push(format!("Imported API standards would not load: {e}"));
             }
-            // A different workspace with the same name would be
-            // indistinguishable in the UI; label the incoming copy.
-            for w in &mut g.workspaces {
-                if existing.workspaces.iter().any(|(id, name)| *name == w.name && *id != w.meta.id) {
-                    w.name = format!("{} (imported)", w.name);
-                }
+            // A different workspace with the same name (case ignored, as
+            // names are looked up) would be indistinguishable in the UI and
+            // ambiguous to the CLI; label the incoming copy with a name no
+            // other workspace has. The preview names them the same way.
+            let names = workspace_names(&g.workspaces, &existing.workspaces, policy, &skip);
+            for (w, name) in g.workspaces.iter_mut().zip(names) {
+                w.name = name;
             }
+            if let Some(e) = uncreatable_workspaces(&g.workspaces, &existing.workspaces, &skip) {
+                return Ok(Err(AppError::Invalid(format!("{e}; nothing was imported. Import as copies instead."))));
+            }
+            notes.extend(shadowed_names(&g.workspaces, &existing.workspaces, policy, &skip));
             for w in &g.workspaces {
                 if !skip(&w.meta.id) {
                     s.put(kind::WORKSPACE, &w.meta.id, None, None, 0.0, w)?;
@@ -822,6 +849,159 @@ fn gateway_hosts_overlap(a: &IntegrationProfile, b: &IntegrationProfile) -> bool
     x.iter().any(|h| y.iter().any(|k| h.host.eq_ignore_ascii_case(&k.host) && (h.port.is_none() || k.port.is_none() || h.port == k.port)))
 }
 
+/// The names the bundle's workspaces `incoming` have once `policy` applies,
+/// in order: a workspace Merge keeps (`skip`) keeps its stored name; every
+/// other one keeps its own name unless a workspace that stays, or one named
+/// before it, already has it (case ignored), in which case it gets an
+/// imported form of it ([`crate::workspace::ImportedNames`]). A stored
+/// workspace Replace overwrites does not keep its name taken; Duplicate
+/// overwrites none (its copies get new ids).
+fn workspace_names(
+    incoming: &[Workspace],
+    existing: &HashMap<Id, String>,
+    policy: ConflictPolicy,
+    skip: &dyn Fn(&Id) -> bool,
+) -> Vec<String> {
+    let overwritten: HashSet<Id> = if policy == ConflictPolicy::Duplicate {
+        HashSet::new()
+    } else {
+        incoming.iter().map(|w| w.meta.id).filter(|id| !skip(id) && existing.contains_key(id)).collect()
+    };
+    // A workspace id is taken too: a lookup tries ids first, so a name equal
+    // to another workspace's id would select that workspace. Duplicate gives
+    // the bundle's workspaces new ids, so only theirs here are not.
+    let kept_ids = incoming.iter().map(|w| &w.meta.id).filter(|_| policy != ConflictPolicy::Duplicate);
+    let ids: Vec<String> = existing.keys().chain(kept_ids).map(Id::to_string).collect();
+    let mut names = crate::workspace::ImportedNames::new(
+        existing.iter().filter(|(id, _)| !overwritten.contains(*id)).map(|(_, n)| n.as_str()).chain(ids.iter().map(String::as_str)),
+    );
+    // The stored workspaces that keep their name as far as the bundle goes
+    // (they stay, or Replace overwrites them under that name), by that name
+    // as a lookup compares it ([`names_match`]: case ignored), built once.
+    let incoming_names: HashMap<Id, &str> = incoming.iter().map(|w| (w.meta.id, w.name.as_str())).collect();
+    let mut kept_names: HashMap<String, Vec<Id>> = HashMap::new();
+    for (id, name) in existing {
+        let keeps = !overwritten.contains(id)
+            || incoming_names.get(id).is_some_and(|incoming| anvil_domain::workspace::names_match(incoming, name));
+        if keeps {
+            kept_names.entry(name.to_lowercase()).or_default().push(*id);
+        }
+    }
+    // A name that spells the workspace's own kept id selects that workspace
+    // whichever way a lookup goes, so it keeps it unless another workspace
+    // has that name and keeps it as far as the bundle goes (no other row can
+    // take it: the id is taken). Taking it then would move that workspace's
+    // name to this one.
+    let own_id_name = |w: &Workspace| {
+        policy != ConflictPolicy::Duplicate
+            && anvil_domain::workspace::names_match(&w.name, &w.meta.id.to_string())
+            && !kept_names.get(&w.name.to_lowercase()).is_some_and(|ids| ids.iter().any(|id| *id != w.meta.id))
+    };
+    // A workspace keeps its current name first: one Merge skips keeps its
+    // stored name, and one Replace overwrites with the name it already has
+    // here claims it before any other row. Then every other row whose own
+    // name is free reserves it, so a suffix never takes it; the rest get the
+    // first free imported form. A workspace's name thus never moves to
+    // another id, unless the bundle renames that workspace.
+    let mut out: Vec<Option<String>> =
+        incoming
+            .iter()
+            .map(|w| match existing.get(&w.meta.id) {
+                Some(stored) if skip(&w.meta.id) => Some(stored.clone()),
+                Some(stored) if overwritten.contains(&w.meta.id) && anvil_domain::workspace::names_match(stored, &w.name) => {
+                    if own_id_name(w) { Some(w.name.clone()) } else { names.reserve(&w.name) }
+                }
+                _ => None,
+            })
+            .collect();
+    for (slot, w) in out.iter_mut().zip(incoming) {
+        if slot.is_none() && !skip(&w.meta.id) {
+            *slot = if own_id_name(w) { Some(w.name.clone()) } else { names.reserve(&w.name) };
+        }
+    }
+    for (slot, w) in out.iter_mut().zip(incoming) {
+        if slot.is_none() {
+            *slot = Some(names.claim(&w.name));
+        }
+    }
+    out.into_iter().flatten().collect()
+}
+
+/// How the note for a stored workspace name that an imported id shadows
+/// begins (the desktop shows it when it first appears at import time).
+pub const SHADOWED_NAME_NOTE: &str = "An imported workspace's id is another workspace's name";
+
+/// Notes for stored workspaces whose name equals (case ignored) the id of a
+/// workspace the import adds: a lookup tries the exact id first, so after
+/// the import that id selects the new workspace. Merge and Replace keep the
+/// bundle's ids; Duplicate gives new ones, so it shadows nothing. `incoming`
+/// carries the names the import gives: a stored workspace that Replace
+/// overwrites takes its incoming name, and the note says so when that
+/// differs. One pass over each side.
+fn shadowed_names(
+    incoming: &[Workspace],
+    existing: &HashMap<Id, String>,
+    policy: ConflictPolicy,
+    skip: &dyn Fn(&Id) -> bool,
+) -> Vec<String> {
+    if policy == ConflictPolicy::Duplicate {
+        return vec![];
+    }
+    // Only a workspace the import writes is added: Merge skips one whose id
+    // any stored object has.
+    let added: HashMap<String, &Workspace> = incoming
+        .iter()
+        .filter(|w| !existing.contains_key(&w.meta.id) && !skip(&w.meta.id))
+        .map(|w| (w.meta.id.to_string().to_lowercase(), w))
+        .collect();
+    if added.is_empty() {
+        return vec![];
+    }
+    let replaced: HashMap<Id, &str> = if policy == ConflictPolicy::Replace {
+        incoming.iter().filter(|w| existing.contains_key(&w.meta.id)).map(|w| (w.meta.id, w.name.as_str())).collect()
+    } else {
+        HashMap::new()
+    };
+    let mut notes: Vec<String> = existing
+        .iter()
+        .filter_map(|(local, name)| {
+            let w = added.get(&name.to_lowercase())?;
+            let after = replaced.get(local).copied().unwrap_or(name);
+            Some(if after == name {
+                format!(
+                    "{SHADOWED_NAME_NOTE}: '{}' now selects the imported workspace '{}', not the workspace named '{name}' ({local}), since ids are matched first. Select that one by its id {local} or rename it, or import with Duplicate, which gives the imported workspaces new ids.",
+                    w.meta.id, w.name
+                )
+            } else {
+                format!(
+                    "{SHADOWED_NAME_NOTE}: '{}' now selects the imported workspace '{}', not the workspace {local}, named '{name}' before this import, which names it '{after}'. Select that one by its id {local} or that name, or import with Duplicate, which gives the imported workspaces new ids.",
+                    w.meta.id, w.name
+                )
+            })
+        })
+        .collect();
+    notes.sort();
+    notes
+}
+
+/// Why the import cannot add a bundle workspace: Merge keeps every stored
+/// object, so one whose id another kind of stored object has (a folder, a
+/// request) is skipped, and what the bundle puts in it would have no
+/// workspace. `None` when every workspace is written or already stored.
+fn uncreatable_workspaces(incoming: &[Workspace], existing: &HashMap<Id, String>, skip: &dyn Fn(&Id) -> bool) -> Option<String> {
+    let clashing: Vec<String> = incoming
+        .iter()
+        .filter(|w| skip(&w.meta.id) && !existing.contains_key(&w.meta.id))
+        .map(|w| format!("'{}' ({})", w.name, w.meta.id))
+        .collect();
+    (!clashing.is_empty()).then(|| {
+        format!(
+            "Merge cannot add the bundle's workspace {}: another kind of object stored here has its id, and Merge keeps what is stored",
+            clashing.join(", ")
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -848,5 +1028,31 @@ mod tests {
         assert!(matches!(error, AppError::Bundle(bundle::BundleError::Limits(_))));
         let message = error.to_string();
         assert!(message.contains("the file 'huge.bin' of request 'Upload' is 11 bytes"), "{message}");
+    }
+
+    /// A Replace of many stored workspaces, each named with its own id in
+    /// another case, keeps every name, and the names a workspace keeps are
+    /// looked up once each, not compared row by row (this stays linear).
+    #[test]
+    fn many_workspaces_named_with_their_own_ids_keep_them_in_linear_time() {
+        let workspace = |name: Option<&str>| {
+            let meta = anvil_domain::workspace::Meta::new();
+            let name = name.map_or_else(|| meta.id.to_string().to_uppercase(), str::to_string);
+            Workspace {
+                meta,
+                name,
+                description: String::new(),
+                settings: Default::default(),
+                variables: vec![],
+                auth: anvil_domain::auth::AuthConfig::None,
+                active_environment_id: None,
+            }
+        };
+        let incoming: Vec<Workspace> = (0..20_000).map(|_| workspace(None)).collect();
+        let existing: HashMap<Id, String> = incoming.iter().map(|w| (w.meta.id, w.name.clone())).collect();
+        let started = std::time::Instant::now();
+        let names = workspace_names(&incoming, &existing, ConflictPolicy::Replace, &|_| false);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(names.iter().zip(&incoming).all(|(name, w)| *name == w.name));
     }
 }

@@ -279,7 +279,7 @@ supported release; pre-1.0 (`0.9.x`) catalogs have been retired.
 
 | Compatibility id | Release | Outcomes | Audit |
 |---|---|---|---|
-| `ferrum-edge-1.0.1` (default) | v1.0.1, `a2974b9` | **629** (verified across `v0.9.21` → `v1.0.1` delta) | [audit/gateway-1.0.1-delta.md](audit/gateway-1.0.1-delta.md) (source delta; [qualification status](audit/gateway-1.0.1-delta.md#qualification-status)) |
+| `ferrum-edge-1.0.1` (default) | v1.0.1, `a2974b9` | **630** (verified across `v0.9.21` → `v1.0.1` delta) | [audit/gateway-1.0.1-delta.md](audit/gateway-1.0.1-delta.md) (source delta; [qualification status](audit/gateway-1.0.1-delta.md#qualification-status)) |
 
 Each catalog inventories the release's client-observable outcomes, the **9** public
 `X-Gateway-Error` tokens, the **19**
@@ -349,6 +349,52 @@ catalog whose id equals the profile's `compatibility_id`:
   no user name or password is saved or opened; anything else is refused
   (an imported profile's link is checked again when it is opened, and
   `anvil gateway list` names it as refused instead of printing it).
+
+### Outcomes that share a status and body
+
+Several catalog outcomes answer with the same status and body and differ
+only in their `WWW-Authenticate` challenge (`basic_auth` and `hmac_auth`
+both answer 401 `{"error":"Invalid credentials"}`, with `Basic realm=…` and
+`hmac realm=…`). When the response offers a challenge, an outcome whose
+catalog challenge scheme it does not offer is ruled out, and the
+`header.www-authenticate.schemes` evidence names the offered schemes the
+release knows, which decided it (scheme names only, never text cut out of
+the field). Outcomes whose challenges differ have records of their own
+(jwks_auth's `Bearer` and hmac_auth's `hmac` for a malformed `Authorization`
+field), so the outcome ID, the explanation and the alternatives all follow
+the challenge. A challenge only points to a catalog outcome: a gateway response-header
+policy (`security_headers`) can set or replace `WWW-Authenticate` on the
+gateway's own response, so an outcome the challenge singled out says that
+its attribution holds only if the challenge Edge generated for the response
+(a rejecting plugin's, or the route's when the authentication phase answers
+a request without a credential) reached Anvil unchanged, and the finding
+lists that as something it does not prove; a bound diagnostic record (its
+rejection source and phase) or the correlated gateway log can help identify
+the outcome. An outcome whose catalog describes its
+challenge rather than giving one (a route's merged challenge list) is never
+ruled out this way. The schemes the release names are those of its catalog
+challenges and of the complete quoted challenges in its descriptions. Nothing
+is ruled out when the response has no challenge (a hop may remove it), when
+the field does not follow the challenge grammar of RFC 9110 (whitespace other
+than spaces and tabs, no space between a scheme and its auth-params, an
+auth-param named twice in one challenge, a control octet other than HTAB in
+a quoted string,
+or any other malformed challenge), when it
+offers only schemes no outcome of the audited release names (such as
+`Negotiate`), or when the challenge would rule out every candidate. A route with several authentication plugins, whose
+challenges are merged, can stay ambiguous. The catalog's look-alikes of a
+match (`shared_signal_with`) are ruled out the same way, and when one outcome
+is left it is reported as `ferrum.outcome`.
+
+When several outcomes remain, `ferrum.outcome_ambiguous` lists them as
+alternatives and states only what holds for all of them: their diagnosis
+when they all state the same one, and otherwise that one of the listed
+outcomes produced the response, never one of them by name, even for
+look-alikes the catalog groups (`shared_signal_with`). When the challenge
+narrowed the list, that conclusion is itself conditional on the response
+carrying the challenge Edge generated for it: under a response-header policy
+that replaced it, an outcome the challenge ruled out may have produced the
+response.
 
 ### JSON-RPC outcomes (MCP and A2A gateways)
 

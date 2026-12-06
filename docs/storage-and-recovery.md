@@ -388,12 +388,56 @@ object, secret and history record that shares an id with one already stored.
   other working. Load plans and history records get new ids too and follow
   the copied requests, dataset, environment and workspace. A copy whose
   bundle left a secret out does not use the source's secret either.
-- **Merge** keeps objects, revisions and secrets that already exist.
+- **Merge** keeps objects, revisions and secrets that already exist. A
+  bundle workspace whose id another kind of stored object has (a folder or
+  a request) cannot be added that way: the preview says the import will be
+  refused, and the import is refused and changes nothing (import as copies
+  instead).
 - **Replace** overwrites them, but never a secret that a workspace outside
   the bundle (or no workspace) owns, an object stored in a different
   workspace from the one the bundle gives it, or a history record stored
   under another workspace (or none). The preview lists them, and a Replace
   import that would overwrite one is refused and changes nothing.
+
+An imported workspace whose name another workspace already has (case
+ignored, as names are looked up) is stored as `Name (imported)`, or
+`Name (imported 2)`, `Name (imported 3)` and so on when that is taken too, so
+every import stays reachable by name. A name equal to another workspace's id
+is taken too, since a lookup tries ids first; a name that spells the
+workspace's own id (kept by Merge or Replace) is kept unless another
+workspace keeps that name (it stays, or Replace overwrites it under that
+name), since it selects that workspace either way. Names are given in this order,
+among the bundle's workspaces, after the names of the workspaces the import
+leaves as they are: a stored workspace that Merge keeps keeps its stored
+name, and one that Replace overwrites under the name it already has here
+keeps that name, even when a new workspace in the bundle has it too, if it is
+still free after the ids, the names of the workspaces that stay and the
+names kept by earlier such rows (a name equal to the id of another workspace
+in the bundle is renamed); then every other workspace whose own name is free
+keeps it; the rest are renamed. Duplicate gives the bundle's workspaces new
+ids, so only the ids already stored here are taken then. An import thus never gives a
+workspace's name to another workspace, unless the bundle renames that
+workspace (Replace then takes the incoming name, renamed the same way if
+another workspace has it). A full-backup restore keeps the names as they
+are. `anvil import --dry-run` lists the names the import
+will use (`workspaces` in its JSON). An import the preview can tell will be
+refused (a Merge that cannot add a workspace, a Replace that would
+overwrite an object or secret of another workspace, or API standards past the
+profile's limits) says why, and announces no selector change and no
+workspace sealed from this device's workload identity (its other notes, the
+names and the counts are still listed). A Merge or Replace import that adds a
+workspace (one it writes, not one Merge skips) whose id another workspace
+here has as its name (case ignored)
+warns in the dry run and the import, quoting that id: from then on the id,
+spelled exactly, selects the imported workspace (ids are matched first; while
+the other workspace keeps that name and no other workspace has it, the name
+in another spelling still selects it), so select the other one by its id or
+rename it, or import with Duplicate. When the same Replace overwrites and
+renames that other workspace, the warning gives the name it had and the one
+it gets. The desktop shows
+the warning after the import too when it first appears there. `anvil import-spec --new-workspace` names
+its new workspace by the same rule; its dry run shows the spec's title, not
+the name the workspace will get.
 
 ### Writing into a stored workspace
 
@@ -1090,8 +1134,8 @@ transaction, whenever a profile opens.
 A workspace is deleted in the desktop app from the workspace picker
 (**Delete this workspace…**, confirmed by typing its name; open sessions and
 requests in flight in it are stopped first), or with
-`anvil workspace delete <workspace> --confirm-delete` (its id, or an exact
-name no other workspace has). Deleting a workspace deletes its items and, in the same write transaction,
+`anvil workspace delete <workspace> --confirm-delete` (its id, or its exact
+name when no other workspace has that name, case ignored). Deleting a workspace deletes its items and, in the same write transaction,
 releases every stored file they referenced that no item of another
 workspace still references, except a file a user attached within the grace
 period (below; a mark without a time counts as recent until the cleanup at

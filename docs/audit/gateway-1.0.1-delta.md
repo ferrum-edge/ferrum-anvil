@@ -37,7 +37,21 @@ release binaries and multi-arch container images.
 
 ## Catalog delta (`catalog/ferrum/ferrum-edge-1.0.1/outcomes.json`)
 
-- **Outcome count:** 629 outcomes (0 removed, 0 added relative to `v0.9.21`).
+- **Outcome count:** 630 outcomes (0 removed relative to `v0.9.21`). The
+  audit found 629; the merged jwks_auth/hmac_auth record for a malformed
+  `Authorization` field was later split into
+  `plugin.jwks_auth.invalid_authorization_header` (`Bearer`) and
+  `plugin.hmac_auth.invalid_authorization_header` (`hmac`), since their
+  challenges differ (#651). Each keeps its share of the merged record's
+  failure-matrix seed associations (`fixture_ids`), which tie it to a lab
+  family, not to a case that sends a malformed header; `AUTH-021`, the
+  path-parameter refusal, is dropped from the HMAC record. The evidence for
+  the malformed-header outcomes is not these fixtures: for the HMAC record,
+  the live capture against Edge v1.0.1 summarized in #657 (a malformed
+  `Authorization` on HMAC routes, one with its challenge replaced by
+  `Bearer`); for the JWKS record, its reject handler in Edge v1.0.1
+  (`src/plugins/jwks_auth.rs`), which answers `Bearer
+  error="invalid_request"`.
 - **Source citations:** All 1,827 structured citations were verified against
   the immutable `v0.9.21..v1.0.1` tree diff (142 commits):
   759 structured lines unchanged, 1,057 remapped mechanically with identical

@@ -31,7 +31,7 @@ const LIST_LIMIT: usize = 200;
 
 #[derive(Args)]
 pub struct ReimportSpecArgs {
-    /// The workspace the import is in (id or name).
+    /// The workspace the import is in (id, or a name no other workspace has).
     workspace: String,
     /// The new version of the source; `-` reads stdin.
     #[arg(long)]

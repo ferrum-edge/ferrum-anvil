@@ -6,7 +6,7 @@
 
 use crate::identity::{self, IdentityPolicyError, UnlockRequirements};
 use crate::{AppError, Result};
-use anvil_domain::workspace::{LinkedIdentity, ProtectionMode};
+use anvil_domain::workspace::{LinkedIdentity, ProtectionMode, names_match};
 use anvil_identity::VerifiedIdentity;
 use anvil_storage::vault::{self, KeychainConversion, ProfileHeader};
 use anvil_storage::{KdfParams, Key};
@@ -124,11 +124,24 @@ impl ProfileManager {
         out
     }
 
+    /// The profile `id_or_name` names: its id, or its display name with case
+    /// ignored ([`names_match`]) when no other profile has it. An id wins over
+    /// another profile's name. A name several profiles share is refused with
+    /// their ids, rather than unlocking whichever was created first.
     pub fn find(&self, id_or_name: &str) -> Result<ProfileSummary> {
-        self.list()
-            .into_iter()
-            .find(|p| p.profile_id == id_or_name || p.display_name.eq_ignore_ascii_case(id_or_name))
-            .ok_or_else(|| AppError::NotFound(format!("profile '{id_or_name}'")))
+        let mut all = self.list();
+        if let Some(i) = all.iter().position(|p| p.profile_id == id_or_name) {
+            return Ok(all.swap_remove(i));
+        }
+        let mut named: Vec<ProfileSummary> = all.into_iter().filter(|p| names_match(&p.display_name, id_or_name)).collect();
+        match named.len() {
+            0 => Err(AppError::NotFound(format!("profile '{id_or_name}'"))),
+            1 => Ok(named.remove(0)),
+            n => Err(AppError::Invalid(format!(
+                "{n} profiles are named '{id_or_name}'; name the one you mean by its id: {}",
+                named.iter().map(|p| p.profile_id.as_str()).collect::<Vec<_>>().join(", ")
+            ))),
+        }
     }
 
     /// Create a passphrase-protected profile. Returns (summary, dek, recovery key shown once).
