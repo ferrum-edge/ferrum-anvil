@@ -2007,6 +2007,7 @@ async fn run_prepared(
         last,
         trust,
         credentials_stripped: false,
+        redirect_not_followed: None,
         protocol_fallback_from: fallback_from,
         redactor: &redactor,
         extra_findings: extra,

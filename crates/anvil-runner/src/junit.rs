@@ -92,7 +92,15 @@ fn verdict(s: &RunStep, f: &FailOn) -> Verdict {
             } else {
                 let mut parts = Vec::new();
                 if dims.contains(&OutcomeDimension::Application) {
-                    parts.push(format!("application failure: {}", s.summary));
+                    match &s.message {
+                        // Only a redirect Anvil refused to follow fails a
+                        // step whose application outcome is not evaluated;
+                        // the message says why.
+                        Some(m) if s.application == Some(anvil_domain::outcome::ApplicationState::NotEvaluated) => {
+                            parts.push(format!("application failure: {} — {m}", s.summary))
+                        }
+                        _ => parts.push(format!("application failure: {}", s.summary)),
+                    }
                 }
                 if dims.contains(&OutcomeDimension::Assertions) {
                     let failed: Vec<String> =

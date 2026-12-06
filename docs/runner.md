@@ -116,8 +116,19 @@ Each executed step keeps the engine's three independent dimensions:
 | Dimension | Failed when |
 |---|---|
 | transport | `outcome.transport` is not `completed` (failed before a response, incomplete body, local preparation failure, unknown) |
-| application | `outcome.application` is `failure` (HTTP ≥ 400, gRPC non-OK, SOAP fault, GraphQL errors, WebSocket error close) |
+| application | `outcome.application` is `failure` (HTTP ≥ 400, gRPC non-OK, SOAP fault, GraphQL errors, WebSocket error close), or the response is a redirect Anvil refused to follow (`redirect_not_followed` warning, application `not_evaluated`: the API the redirect points to was never called) |
 | assertions | `outcome.assertions` is `fail` (an enabled assertion failed or could not be evaluated) |
+
+A step's `message` is the reason a redirect was not followed and its last
+attempt's failure (either one, or both joined by `; `, the refusal first, each
+kept within its share of the message); failing both, the first extraction
+misses. The refusal is in fixed words (a body holding a secret, the proxy
+route, or the TLS settings, and the redirect's status), never the target or a
+preparation error, so no redaction of the run's secrets can mask or extend
+it. A JUnit failure for a refused redirect carries the reason in its
+`message` attribute too. When an oversized sensitive extraction discards a
+refused redirect's response data, the refusal keeps its cause, followed by
+the extraction-limit reason.
 
 `failed_dimensions` lists every dimension that failed. `FailOn { transport,
 application, assertions }` decides which of them make the step **failed**;

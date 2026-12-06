@@ -242,6 +242,18 @@ against it).
     applies to 301/302 redirects that keep the body, such as for PUT, PATCH
     and DELETE.
 
+  A redirect that is not followed for this reason, or because its hop's
+  proxy route or TLS settings cannot be prepared, stays the final response,
+  and the outcome says so: a `redirect_not_followed` warning gives the reason
+  in fixed words (a body holding a secret, the proxy route or the TLS
+  settings) and the redirect's status, never its target or a preparation
+  error, which can hold a value no redaction knows; those stay in the
+  prepared request's notes (`anvil send` prints the warning, the desktop
+  shows it with the response), the application outcome is `not_evaluated` rather than a
+  success, and a collection-runner step records a failed application
+  dimension with that reason as its message (so it fails the step under the
+  default `FailOn`, which counts application failures).
+
   The workspace cookie jar is separate: on each hop it sends the stored
   cookies that match that hop's target under cookie rules, which do not
   separate ports (nor schemes, for cookies without `Secure`). A `Set-Cookie`
