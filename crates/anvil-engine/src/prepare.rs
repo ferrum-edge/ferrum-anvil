@@ -98,7 +98,8 @@ pub fn preflight_host_header_as_sent(
 /// first fixed Host); otherwise each field, the first included, `None`
 /// where its value, or a later header name that may be Host, is not known
 /// before sending, so a first Host whose value changes per send leaves the
-/// later fields known. Which of them go on
+/// later fields known. An API key that writes Host replaces them all with
+/// its one field, `None` when its value is not known before sending. Which of them go on
 /// the wire is up to the transport: HTTP/2 and HTTP/3 send the authority
 /// alone, and an HTTP/1.1 transport may write a single Host from it
 /// (gRPC-Web does). For wording.
@@ -136,11 +137,16 @@ fn host_fields(
                     return (as_sent && !may_name_host_as_resolved(name.trim(), |t| resolve(t, "auth.name"))).then_some(());
                 };
                 if name.eq_ignore_ascii_case("host") {
-                    let (raw, _) = crate::context::resolve_sensitive(value, ctx.secrets.as_ref()).ok()?;
-                    let value = resolve(&raw, "auth.value")?;
-                    // It replaces every configured Host.
+                    let value = crate::context::resolve_sensitive(value, ctx.secrets.as_ref())
+                        .ok()
+                        .and_then(|(raw, _)| resolve(&raw, "auth.value"));
+                    // As sent, a value not known before sending is still the
+                    // one Host field: the key replaces every configured Host.
+                    if value.is_none() && !as_sent {
+                        return None;
+                    }
                     headers.clear();
-                    headers.push(Some(value));
+                    headers.push(value);
                     *wrote = true;
                 }
             }
@@ -1069,8 +1075,16 @@ mod tests {
         assert_eq!(preflight_host_header_as_sent(&ctx, resolve), Some(Some("api.shop.example".into())));
         let value = SensitiveValue::Template { value: "key.shop.example".into() };
         fields.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: KeyLocation::Header };
-        let ctx = crate::ExecutionContext::standalone(fields);
+        let ctx = crate::ExecutionContext::standalone(fields.clone());
         assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![Some("key.shop.example".into())]));
+        // So does one whose value is not known before sending: one Host
+        // field, its value unknown; the conservative lookup knows none.
+        let value = SensitiveValue::Template { value: "{{$randomFrom a.example|b.example}}".into() };
+        fields.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: KeyLocation::Header };
+        let ctx = crate::ExecutionContext::standalone(fields);
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![None]));
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
+        assert_eq!(preflight_host_header(&ctx, resolve), None);
 
         // An API key that writes a known Host replaces a configured Host
         // header (or a header whose name may be Host) not known before

@@ -1743,6 +1743,19 @@ mod tests {
             let unknown = if fixed_first { "saved request's is one Anvil cannot work out" } else { UNKNOWN_AUTHORITY };
             assert!(asked.contains(unknown), "{what}: {asked}");
         }
+        // An API key that writes Host with a value chosen per send replaces
+        // every configured Host: the draft has one Host field, its value not
+        // known, and no later one, where the saved request has a second.
+        let rid = f.app.create_request(&f.ws, None, "two fixed hosts", saved.clone()).unwrap().meta.id;
+        let no = Answer::no();
+        let draft = edit(&saved, &|d| {
+            let value = SensitiveValue::Template { value: "{{$randomFrom a.example|b.example}}".into() };
+            d.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: Default::default() };
+        });
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains(UNKNOWN_AUTHORITY), "{asked}");
+        assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{asked}");
         // Only the draft forced: the saved request can send its later field.
         let rid = f.app.create_request(&f.ws, None, "draft forced", saved.clone()).unwrap().meta.id;
         let no = Answer::no();
