@@ -475,8 +475,8 @@ impl PartialEq for AuthoritySource {
 
 impl Eq for AuthoritySource {}
 
-/// A context's secrets as the dialog's wording reads them for a request
-/// without a URL: no vault value is read (each lookup fails, so what depends
+/// A context's secrets as the dialog's wording reads them where the
+/// binding's own lookup has read none: no vault value is read (each lookup fails, so what depends
 /// on one is not known); everything else is the context's own.
 struct VaultUnread(Arc<dyn anvil_engine::context::SecretResolver>);
 
@@ -509,19 +509,21 @@ impl Binding {
         });
         // Raw TCP and UDP send no headers: whatever Host the request
         // configures, the dialog names none. The binding still compares
-        // `authority` as before. Without a URL that parses, fixed or with
-        // per-send stand-ins, the binding looks up no authority, so the
-        // wording reads nothing from the vault either: an API key that
-        // writes the Host may share a vault reference with an OAuth
-        // credential whose endpoint must pass its policy check before any
-        // alias of it is read. A Host such a key writes from the vault is
-        // then not known; configured Host headers still are.
+        // `authority` as before. The wording reads a vault value only where
+        // the binding's own lookup already has (it settled `authority`,
+        // which takes the auth's Host with it): otherwise, with no URL that
+        // parses or a header that stopped that lookup first, the wording
+        // would be the first to read it, and an API key that writes the Host
+        // may share a vault reference with an OAuth credential whose
+        // endpoint must pass its policy check before any alias of it is
+        // read. A Host such a key writes from the vault is then not known;
+        // configured Host headers still are.
         let fields = if matches!(ctx.spec.protocol, Protocol::Tcp | Protocol::Udp) {
             Some(vec![])
         } else {
             let words = fixed_resolver(ctx);
             let lookup = |ctx: &ExecutionContext| preflight_host_fields_as_sent(ctx, |template, field| fixed(&words, template, field));
-            if target.is_none() && masked_url_target(ctx, &r).is_none() {
+            if authority.is_none() {
                 let mut unread = ctx.clone();
                 unread.secrets = Arc::new(VaultUnread(ctx.secrets.clone()));
                 lookup(&unread)
@@ -893,10 +895,13 @@ fn oauth_change(draft: &Binding, saved: &Binding) -> Vec<String> {
     let slots =
         |b: &Binding| -> Vec<Option<RedactedSecret>> { b.oauth_endpoints.iter().flat_map(|(t, a)| [t.clone(), a.clone()]).collect() };
     let (now, was) = (slots(draft), slots(saved));
-    let known_change = now.len() != was.len()
-        || now.iter().zip(&was).any(|(n, w)| matches!((n, w), (Some(n), Some(w)) if n != w))
-        || (draft.oauth_endpoints_known() && saved.oauth_endpoints_known() && draft.masked_oauth != saved.masked_oauth);
-    if known_change {
+    if now.len() != was.len() {
+        // A profile added or taken out: no endpoint is compared with
+        // another, so none is said to resolve differently.
+        out.push(OAUTH_PROFILES_CHANGED.into());
+    } else if now.iter().zip(&was).any(|(n, w)| matches!((n, w), (Some(n), Some(w)) if n != w))
+        || (draft.oauth_endpoints_known() && saved.oauth_endpoints_known() && draft.masked_oauth != saved.masked_oauth)
+    {
         out.push("OAuth endpoint: resolves differently than before".into());
     }
     if !draft.oauth_endpoints_known() {
@@ -907,6 +912,10 @@ fn oauth_change(draft: &Binding, saved: &Binding) -> Vec<String> {
     }
     out
 }
+
+/// The OAuth line when the draft has more or fewer OAuth profiles than the
+/// saved request.
+const OAUTH_PROFILES_CHANGED: &str = "OAuth endpoint: these changes add or remove an OAuth profile and its endpoints";
 
 /// The line when no difference can be shown, though the confirmation
 /// cannot tell the draft's connection from the saved request's.
@@ -950,7 +959,8 @@ fn authority_change(draft: &Binding, saved: &Binding, saved_has_url: bool) -> Ve
         // is the URL's, which the destination line shows.
         _ => None,
     };
-    // A later Host field (HTTP/1.1 sends it too) is not compared.
+    // A configured later Host field (whether one is sent is up to the
+    // transport) is not compared.
     first.into_iter().chain(later_host_change(draft, saved)).collect()
 }
 
@@ -1372,13 +1382,13 @@ mod tests {
         }
     }
 
-    /// A request whose URL does not parse, fixed or with per-send stand-ins,
-    /// has no authority to look up, so preparing its prompt reads no Host
-    /// either: an API key that writes the Host and shares its vault
+    /// Where the binding's conservative lookup reads no vault value (no URL
+    /// parses, or a header name not known before sending stops it first),
+    /// preparing the prompt reads none for the Host wording either: an API key that writes the Host and shares its vault
     /// reference with an OAuth client secret stays unread until the OAuth
     /// endpoint passes its policy check, as the send defers it.
     #[test]
-    fn no_host_is_read_for_a_request_without_a_url() {
+    fn the_wording_reads_no_vault_value_the_binding_has_not() {
         use anvil_domain::auth::{KeyLocation, OAuth2Config, OAuthClientAuth, OAuthGrant};
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Counted(AtomicUsize);
@@ -1410,8 +1420,15 @@ mod tests {
             },
         };
         let key = AuthConfig::ApiKey { name: "Host".into(), value: SensitiveValue::Secret { secret }, location: KeyLocation::Header };
-        for url in ["", "https://", "{{base}}/v1"] {
+        // No URL that parses, or one whose conservative lookups (fixed and
+        // with per-send stand-ins) both stop at a configured header name
+        // that does not resolve (an undefined variable; its fixed text rules
+        // Host out, so the wording would go on to the key).
+        for (url, traced) in [("", false), ("https://", false), ("{{base}}/v1", false), ("https://shop.example/v1", true)] {
             let mut spec = RequestSpec::http("GET", url);
+            if traced {
+                spec.headers.push(KeyValue::new("X-Trace-{{undefined}}", "1"));
+            }
             spec.auth = AuthConfig::Multi { profiles: vec![oauth.clone(), key.clone()] };
             let mut ctx = ExecutionContext::standalone(spec);
             let counted = Arc::new(Counted(AtomicUsize::new(0)));
@@ -1419,7 +1436,7 @@ mod tests {
             let binding = Binding::of(&ctx);
             let _ = Facts::of(&ctx);
             assert_eq!(counted.0.load(Ordering::SeqCst), 0, "{url:?}");
-            assert!(binding.source.host.is_none(), "{url:?}");
+            assert!(binding.source.host.is_none() && binding.authority.is_none(), "{url:?}");
         }
         // With a URL that parses, the Host the key writes is read, as the
         // binding reads it.
@@ -2167,6 +2184,43 @@ mod tests {
         let lines = changes(&Binding::of(&a), &fa, &Binding::of(&b), &fb).lines;
         let (shown_a, shown_b) = (fa.tls.as_deref().unwrap(), fb.tls.as_deref().unwrap());
         assert!(lines.iter().any(|l| l.contains(shown_a) && l.contains(shown_b)), "{lines:?}");
+    }
+
+    /// An OAuth profile added (or taken out) with an endpoint that cannot be
+    /// worked out is named as an added or removed profile, not as an
+    /// endpoint that resolves differently, since no two resolved endpoints
+    /// were compared; the unknown endpoint is still named.
+    #[test]
+    fn an_added_oauth_profile_is_not_said_to_resolve_differently() {
+        use anvil_domain::auth::{OAuth2Config, OAuthClientAuth, OAuthGrant};
+        let oauth = |token_url: &str| AuthConfig::OAuth2 {
+            config: OAuth2Config {
+                grant: OAuthGrant::ClientCredentials,
+                token_url: token_url.into(),
+                authorization_url: String::new(),
+                client_id: "client".into(),
+                client_secret: SensitiveValue::Template { value: "s".into() },
+                scope: String::new(),
+                audience: String::new(),
+                client_auth: OAuthClientAuth::RequestBody,
+                token_cache_id: None,
+                refresh_skew_secs: 30,
+            },
+        };
+        let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
+        saved.auth = AuthConfig::Multi { profiles: vec![oauth("https://issuer.example/token")] };
+        let mut draft = saved.clone();
+        draft.auth = AuthConfig::Multi {
+            profiles: vec![oauth("https://issuer.example/token"), oauth("{{$randomFrom https://a.example|https://b.example}}/token")],
+        };
+        let (cs, cd) = (ExecutionContext::standalone(saved), ExecutionContext::standalone(draft));
+        for (d, s) in [(&cd, &cs), (&cs, &cd)] {
+            let lines = changes(&Binding::of(d), &Facts::of(d), &Binding::of(s), &Facts::of(s)).lines;
+            assert!(lines.iter().any(|l| l == OAUTH_PROFILES_CHANGED), "{lines:?}");
+            assert!(!lines.iter().any(|l| l.contains("resolves differently")), "{lines:?}");
+        }
+        let lines = changes(&Binding::of(&cd), &Facts::of(&cd), &Binding::of(&cs), &Facts::of(&cs)).lines;
+        assert!(lines.iter().any(|l| l == UNKNOWN_OAUTH), "{lines:?}");
     }
 
     #[test]

@@ -708,7 +708,8 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   request authority, a later Host field, or an OAuth endpoint on either
   side; each token and authorization endpoint is compared in its place
   where both sides know it, so an unknown one never hides a known change to
-  another), the dialog's opening sentence says it cannot confirm the
+  another, and an OAuth profile added or taken out is named as such, not as
+  an endpoint that resolves differently), the dialog's opening sentence says it cannot confirm the
   credentials are used as before, and claims no difference; so do the
   request and scope save dialogs), then the secret variables in scope, by name (the first
   five, with a count of the rest), since one in scope is enough to ask even

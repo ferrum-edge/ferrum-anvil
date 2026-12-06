@@ -1006,7 +1006,8 @@ mod tests {
         assert_eq!(preflight_host_header_as_sent(&ctx, resolve), Some(Some("api.shop.example".into())));
         assert_eq!(preflight_host_header(&ctx, resolve), None);
         assert_eq!(preflight_authority(&ctx, &target, resolve), None);
-        // Every Host field as sent, in order (HTTP/1.1 sends each): a later
+        // Every configured Host field, in order (which go on the wire is up
+        // to the transport): a later
         // one, or a later name that may be Host, not known before sending is
         // `None`; a known API key Host replaces them all.
         let mut fields = spec.clone();

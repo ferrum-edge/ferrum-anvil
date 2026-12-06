@@ -30,7 +30,8 @@ and the [security and support policy](SECURITY.md#supported-versions).
   names the authority, and is the one compared; a configured later one,
   which not every transport sends, is named only as one that may differ), compares each OAuth token
   and authorization endpoint in its place so one it cannot work out never
-  hides a known change to another, never shows a Host value, and names the secret variables in scope that made it ask (up to
+  hides a known change to another (an OAuth profile added or removed is
+  named as such), never shows a Host value, and names the secret variables in scope that made it ask (up to
   five, with a count of the rest) (#652).
 
 ## [1.0.0] - 2026-12-04
