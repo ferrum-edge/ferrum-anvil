@@ -362,7 +362,7 @@ release knows, which decided it (scheme names only, never text cut out of
 the field). Outcomes whose challenges differ have records of their own
 (jwks_auth's `Bearer` and hmac_auth's `hmac` for a malformed `Authorization`
 field), so the outcome ID, the explanation and the alternatives all follow
-the challenge. A challenge only points to a plugin: a gateway response-header
+the challenge. A challenge only points to a catalog outcome: a gateway response-header
 policy (`security_headers`) can set or replace `WWW-Authenticate` on the
 gateway's own response, so an outcome the challenge singled out says that
 its attribution holds only if the challenge Edge generated for the response
