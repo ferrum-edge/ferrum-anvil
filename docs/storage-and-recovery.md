@@ -421,7 +421,7 @@ workspace (Replace then takes the incoming name, renamed the same way if
 another workspace has it). A full-backup restore keeps the names as they
 are. `anvil import --dry-run` lists the names the import
 will use (`workspaces` in its JSON). An import the preview can tell will be
-refused (a Merge that cannot add a workspace, below, a Replace that would
+refused (a Merge that cannot add a workspace, a Replace that would
 overwrite an object or secret of another workspace, or API standards past the
 profile's limits) says why, and announces no selector change and no
 workspace sealed from this device's workload identity (its other notes, the
