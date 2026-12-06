@@ -144,3 +144,46 @@ fn delete_and_device_identity_take_the_exact_spelling() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(open(&data).workspaces().unwrap().is_empty());
 }
+
+/// A name that is another workspace's or profile's exact id selects that one
+/// (an id is matched first), so creating one says so and names the new one
+/// by its id, which selects it.
+#[test]
+fn a_name_that_is_another_ones_id_is_noted_on_create() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    ProfileManager::new(&data).create_passphrase("me", PASS, KdfParams::testing()).unwrap();
+    let original = anvil(&data, &["workspace", "create", "Original"]);
+    let original = stdout(&original).trim().to_string();
+    let out = anvil(&data, &["workspace", "create", &original]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let shadowed = stdout(&out).trim().to_string();
+    let note = stderr(&out);
+    assert!(note.contains(&format!("note: '{original}' is another workspace's id")), "{note}");
+    assert!(note.contains(&format!("name this one by its id ({shadowed})")), "{note}");
+    // The name selects the original; the new id selects the new one.
+    let out = anvil(&data, &["add", &shadowed, "Ping", "--url", "http://127.0.0.1:9/new-one"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = anvil(&data, &["workspace", "tree", &shadowed]);
+    assert!(stdout(&out).contains("new-one"), "{}", stdout(&out));
+    let out = anvil(&data, &["workspace", "tree", &original]);
+    assert!(out.status.success() && !stdout(&out).contains("new-one"), "{}", stdout(&out));
+    // A plain new name gets no such note.
+    let out = anvil(&data, &["workspace", "create", "Other"]);
+    assert!(stderr(&out).is_empty(), "{}", stderr(&out));
+
+    let first = ProfileManager::new(&data).list().into_iter().next().unwrap().profile_id;
+    let out = anvil(&data, &["profile", "create", &first]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains(&format!("note: '{first}' is another profile's id")), "{}", stderr(&out));
+    let profiles = ProfileManager::new(&data).list();
+    let new = profiles.iter().find(|p| p.profile_id != first).unwrap();
+    assert_eq!(new.display_name, first);
+    assert!(stdout(&out).contains(&new.profile_id), "{}", stdout(&out));
+    // `--profile` with the name opens the first profile (it has the
+    // workspaces); with the new id, the new one (it has none).
+    let out = anvil(&data, &["--profile", &first, "workspace", "list"]);
+    assert!(stdout(&out).contains("Original"), "{}", stdout(&out));
+    let out = anvil(&data, &["--profile", &new.profile_id, "workspace", "list"]);
+    assert!(out.status.success() && stdout(&out).trim().is_empty(), "{}{}", stdout(&out), stderr(&out));
+}

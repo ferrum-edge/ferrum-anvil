@@ -1012,6 +1012,14 @@ async fn run(cli: Cli) -> Result<i32> {
                             terminal_safe(name)
                         );
                     }
+                    // An id is matched before a name, so a name that is
+                    // another profile's id selects that profile.
+                    if pm.list().iter().any(|p| p.profile_id != created && p.profile_id == name.trim()) {
+                        eprintln!(
+                            "note: '{}' is another profile's id, which --profile selects by it; name this one by its id, printed above, with --profile",
+                            terminal_safe(name)
+                        );
+                    }
                 }
             }
             Ok(0)
@@ -1184,16 +1192,26 @@ async fn run_with_app(cli: &Cli) -> Result<i32> {
                 println!("{}", w.meta.id);
                 // Counted after the workspace exists, so one created
                 // meanwhile with the same name is counted too.
-                let same_name = match app.workspaces() {
-                    Ok(all) => all.iter().filter(|o| o.meta.id != w.meta.id && names_match(&o.name, &w.name)).count(),
+                let others = match app.workspaces() {
+                    Ok(all) => all.into_iter().filter(|o| o.meta.id != w.meta.id).collect(),
                     Err(e) => {
                         eprintln!("note: the other workspaces could not be listed ({})", terminal_safe(&format!("{e:#}")));
-                        0
+                        Vec::new()
                     }
                 };
+                let same_name = others.iter().filter(|o| names_match(&o.name, &w.name)).count();
                 if same_name > 0 {
                     eprintln!(
                         "note: {same_name} other workspace(s) are also named '{}'; commands that take a workspace need this one's id ({})",
+                        terminal_safe(&w.name),
+                        w.meta.id
+                    );
+                }
+                // An id is matched before a name, so a name that is another
+                // workspace's id selects that workspace.
+                if others.iter().any(|o| o.meta.id.to_string() == w.name.trim()) {
+                    eprintln!(
+                        "note: '{}' is another workspace's id, which commands that take a workspace select by it; name this one by its id ({})",
                         terminal_safe(&w.name),
                         w.meta.id
                     );

@@ -11,6 +11,10 @@ use anvil_portability::ExportMode;
 use anvil_portability::plan::ConflictPolicy;
 use anvil_storage::KdfParams;
 
+/// The words of the note that an import seals workspaces from this device's
+/// workload identity.
+const SEALED_NOTE: &str = "do not use this device's workload identity";
+
 const PASS: &str = "workspace-names-passphrase-1";
 
 fn new_app(root: &std::path::Path) -> App {
@@ -373,6 +377,7 @@ fn merge_refuses_a_workspace_whose_id_another_stored_object_has() {
         preview.warnings
     );
     assert!(!preview.warnings.iter().any(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE)), "{:?}", preview.warnings);
+    assert!(!preview.warnings.iter().any(|w| w.contains(SEALED_NOTE)), "no seal is announced: {:?}", preview.warnings);
     let error = app.import_approved(&bundle, None, ConflictPolicy::Merge, &ImportApproval::default()).unwrap_err();
     assert!(matches!(&error, AppError::Invalid(m) if m.starts_with(&refusal) && m.contains("nothing was imported")), "{error}");
     assert_eq!(app.find_workspace(&folder.to_string()).unwrap().meta.id, named_like_id, "the name still selects the stored one");
@@ -426,6 +431,7 @@ fn a_refused_merge_announces_no_selector_change_for_another_workspace() {
         preview.warnings
     );
     assert!(!preview.warnings.iter().any(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE)), "{:?}", preview.warnings);
+    assert!(!preview.warnings.iter().any(|w| w.contains(SEALED_NOTE)), "no seal is announced: {:?}", preview.warnings);
     let error = app.import_approved(&bundle, None, ConflictPolicy::Merge, &ImportApproval::default()).unwrap_err();
     assert!(matches!(&error, AppError::Invalid(m) if m.starts_with(&refusal)), "{error}");
     assert_eq!(app.find_workspace(&second.to_string()).unwrap().meta.id, local, "the name still selects the stored one");
@@ -500,10 +506,12 @@ fn a_refused_replace_announces_no_selector_change() {
     // the selector change is announced.
     let merge = app.import_preview(&bundle, None, ConflictPolicy::Merge).unwrap();
     assert!(merge.warnings.iter().any(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE)), "{:?}", merge.warnings);
+    assert!(merge.warnings.iter().any(|w| w.contains(SEALED_NOTE)), "and so is the seal: {:?}", merge.warnings);
 
     let preview = app.import_preview(&bundle, None, ConflictPolicy::Replace).unwrap();
     assert_eq!(preview.plan.foreign_objects.len(), 1, "{:?}", preview.plan);
     assert!(!preview.warnings.iter().any(|w| w.starts_with(anvil_app::port::SHADOWED_NAME_NOTE)), "{:?}", preview.warnings);
+    assert!(!preview.warnings.iter().any(|w| w.contains(SEALED_NOTE)), "no seal is announced: {:?}", preview.warnings);
     let error = app.import_approved(&bundle, None, ConflictPolicy::Replace, &ImportApproval::for_file(&bundle, vec![])).unwrap_err();
     assert!(
         matches!(&error, AppError::Invalid(m) if m.starts_with("Replace cannot overwrite objects that belong to another workspace")),

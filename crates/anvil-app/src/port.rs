@@ -313,9 +313,10 @@ impl App {
         let workspaces = workspace_names(&graph.workspaces, &existing.workspaces, policy, &skip);
         let named: Vec<Workspace> =
             graph.workspaces.iter().zip(&workspaces).map(|(w, name)| Workspace { name: name.clone(), ..w.clone() }).collect();
-        // An import that will be refused changes no selector and seals no
-        // workspace: it says only why it is refused (these notes are added
-        // below, once every refusal the preview can tell is known).
+        // An import the preview can tell will be refused changes no
+        // selector and seals no workspace, so it announces neither (these
+        // notes are added below, once every refusal the preview can tell is
+        // known); its other notes, names and counts are still listed.
         let mut refused = false;
         if let Some(e) = uncreatable_workspaces(&named, &existing.workspaces, &skip) {
             warnings.push(format!("{e}; the import will be refused"));

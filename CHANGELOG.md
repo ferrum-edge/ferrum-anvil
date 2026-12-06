@@ -16,7 +16,7 @@ and the [security and support policy](SECURITY.md#supported-versions).
   and `--profile` now refuse a name (case ignored) that more than one
   workspace or profile has, listing their ids, instead of silently using
   whichever came first. `workspace create` and `profile create` say when the
-  name is already taken, and a bundle import (not a full-backup restore) or
+  name is already taken, or is another one's id (which selects that one), and a bundle import (not a full-backup restore) or
   `import-spec --new-workspace` that adds a workspace whose name the profile
   already has stores it as `Name (imported)`, then
   `Name (imported 2)` and so on (`anvil import --dry-run` lists the names),
@@ -26,9 +26,11 @@ and the [security and support policy](SECURITY.md#supported-versions).
   workspace. A Merge import whose bundle workspace has the id of another
   kind of stored object, which Merge cannot add, now says in its preview
   that it will be refused and is refused cleanly, instead of failing with
-  "not found"; no preview of an import that will be refused (also a Replace
-  that would overwrite an object of another workspace) announces a selector
-  change or a workspace sealed from this device's workload identity. A workspace named with its own id
+  "not found"; a preview that can already tell the import will be refused
+  (that Merge, imported API standards past the profile limits, or a Replace
+  that would overwrite an object of another workspace) announces no selector
+  change and no workspace sealed from this device's workload identity (its
+  other notes, names and counts are still listed). A workspace named with its own id
   keeps that name through a Replace, unless another workspace keeps it
   (#647).
 

@@ -548,7 +548,10 @@ is refused with their ids, and nothing is written, sent or exported.
 `anvil workspace delete` and `anvil workspace allow-device-identity` follow
 the same rule and also require the name's exact spelling.
 `anvil workspace create` accepts a name another workspace already has, and
-says so with the new workspace's id. `--env` on `send`, `run`, `mcp-discover`, `env set` and
+says so with the new workspace's id; it says so too for a name that is
+another workspace's exact id, which selects that workspace (an id wins), and
+`anvil profile create` does the same for a name that is another profile's
+id, which `--profile` selects. `--env` on `send`, `run`, `mcp-discover`, `env set` and
 `env unset`, and the environment argument of `env show` and `env use`, take an
 environment's id or its name, case ignored; a name two environments of the
 workspace share is refused with their ids, and a name that matches none lists
