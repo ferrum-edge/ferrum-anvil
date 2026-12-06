@@ -735,7 +735,8 @@ export type WarningCode =
   | "protocol_fallback"
   | "reused_connection"
   | "clock_skew_suspected"
-  | "response_is_untrusted_content";
+  | "response_is_untrusted_content"
+  | "redirect_not_followed";
 /**
  * This interface was referenced by `AnvilContracts`'s JSON-Schema
  * via the `definition` "JwtAlgorithm".

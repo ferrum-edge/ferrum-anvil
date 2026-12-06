@@ -135,6 +135,18 @@ pub struct Outcome {
     /// gateway outcomes). Such a body carries the request's id, which no
     /// fixed body pattern matches.
     pub jsonrpc: Option<JsonRpcShape>,
+    /// The auth-schemes (lowercase) of the `WWW-Authenticate` challenge the
+    /// outcome answers with (`public_signal.other_headers`), one per
+    /// ` | `-separated alternative: the response carries a challenge with one
+    /// of them. `None` when the catalog names no challenge, or describes it
+    /// in prose rather than as a challenge (a route's merged challenge list).
+    pub challenge_schemes: Option<Vec<String>>,
+    /// Every auth-scheme (lowercase) the catalog's `WWW-Authenticate` value
+    /// for the outcome names: its [`Self::challenge_schemes`], or the quoted
+    /// challenges of a description (`'ApiKey realm="ferrum-edge"'`, the
+    /// literal `'ferrum-edge'`). A response's scheme no outcome of the release
+    /// names is unknown to the audit and rules nothing out.
+    pub challenge_mentions: Vec<String>,
 }
 
 /// A JSON-RPC error as an outcome's catalog body shows it.
@@ -397,6 +409,8 @@ pub fn load(raw: &str) -> Result<FerrumCatalog, serde_json::Error> {
                 owner: o.owner.clone(),
                 fixture_ids: o.fixture_ids.clone(),
                 jsonrpc: parse_jsonrpc(&o.id, sig.get("body_shape").unwrap_or(&serde_json::Value::Null)),
+                challenge_schemes: parse_challenge_schemes(sig),
+                challenge_mentions: challenge_mentions(sig),
             }
         })
         .collect();
@@ -415,6 +429,216 @@ pub fn load(raw: &str) -> Result<FerrumCatalog, serde_json::Error> {
         absent_notes: rc.marker_semantics.absent,
         relays_websocket_refusals: rc.websocket_backend_refusals_relayed,
     })
+}
+
+/// The auth-schemes of an outcome's catalog `WWW-Authenticate` value (see
+/// [`Outcome::challenge_schemes`]). Each ` | ` alternative, without a trailing
+/// `(note)` or `[...]` continuation, must be exactly one well-formed
+/// challenge ([`wire_challenges`]). Anything else is a description, and the
+/// outcome is not constrained by its challenge.
+fn parse_challenge_schemes(sig: &serde_json::Value) -> Option<Vec<String>> {
+    let value = catalog_challenge(sig)?;
+    let mut schemes = Vec::new();
+    for alt in value.split(" | ") {
+        let alt = alt.split(" (").next().unwrap_or(alt);
+        let alt = alt.split('[').next().unwrap_or(alt).trim();
+        let scheme = one_challenge_scheme(alt)?;
+        if !schemes.contains(&scheme) {
+            schemes.push(scheme);
+        }
+    }
+    (!schemes.is_empty()).then_some(schemes)
+}
+
+fn catalog_challenge(sig: &serde_json::Value) -> Option<&str> {
+    let headers = sig.get("other_headers")?.as_object()?;
+    headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))?.1.as_str()
+}
+
+/// The scheme of `text` when it is exactly one well-formed challenge.
+fn one_challenge_scheme(text: &str) -> Option<String> {
+    match wire_challenges(text)?.as_slice() {
+        [one] => Some(one.scheme.clone()),
+        _ => None,
+    }
+}
+
+/// See [`Outcome::challenge_mentions`]: the parsed schemes, or else the
+/// schemes of the description's complete single-quoted literals, each exactly
+/// one well-formed challenge (`'Bearer'`, `'hmac realm="ferrum-edge"'`, the
+/// literal `'ferrum-edge'`). An apostrophe inside a word (`mechanism's`)
+/// opens and closes no literal.
+fn challenge_mentions(sig: &serde_json::Value) -> Vec<String> {
+    if let Some(s) = parse_challenge_schemes(sig) {
+        return s;
+    }
+    let Some(value) = catalog_challenge(sig) else {
+        return vec![];
+    };
+    let mut out: Vec<String> = Vec::new();
+    for literal in quoted_literals(value) {
+        if let Some(scheme) = one_challenge_scheme(literal)
+            && !out.contains(&scheme)
+        {
+            out.push(scheme);
+        }
+    }
+    out
+}
+
+/// The complete single-quoted literals of `text`: an opening `'` not preceded
+/// by a letter or digit, up to the first `'` not followed by one.
+fn quoted_literals(text: &str) -> Vec<&str> {
+    let b = text.as_bytes();
+    let word = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_alphanumeric());
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\'' && (i == 0 || !word(i - 1)) {
+            let open = i + 1;
+            let close = (open..b.len()).find(|&j| b[j] == b'\'' && !word(j + 1));
+            if let Some(close) = close {
+                out.push(&text[open..close]);
+                i = close + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn is_tchar(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
+}
+
+/// One challenge of a `WWW-Authenticate` field value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WireChallenge<'a> {
+    /// The auth-scheme, lowercase.
+    pub scheme: String,
+    /// The challenge as the field carries it: its scheme and its token68 or
+    /// auth-params.
+    pub text: &'a str,
+}
+
+/// The challenges of a `WWW-Authenticate` field value (all of a response's
+/// fields joined with `, `), parsed by the grammar of RFC 9110 §11.2-11.3 and
+/// §5.6: `auth-scheme [ 1*SP ( token68 / #auth-param ) ]`, with only SP and
+/// HTAB as whitespace, `BWS "=" BWS` in an auth-param, no auth-param name
+/// twice in one challenge (case-insensitively), no control character other
+/// than HTAB in a quoted-string (RFC 9110 §5.6.4 allows HTAB in quoted text
+/// and quoted pairs), and empty list elements allowed. `None` when the value does
+/// not parse or holds no challenge.
+pub fn wire_challenges(value: &str) -> Option<Vec<WireChallenge<'_>>> {
+    let b = value.as_bytes();
+    let ows = |mut i: usize| {
+        while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+            i += 1;
+        }
+        i
+    };
+    let token = |i: usize| {
+        let end = (i..b.len()).find(|&j| !is_tchar(b[j] as char)).unwrap_or(b.len());
+        (end > i).then_some(end)
+    };
+    // A token68 at `i` ending where a list element may end.
+    let token68 = |i: usize| {
+        let mut end = (i..b.len()).find(|&j| !(b[j].is_ascii_alphanumeric() || b"-._~+/".contains(&b[j]))).unwrap_or(b.len());
+        if end == i {
+            return None;
+        }
+        while end < b.len() && b[end] == b'=' {
+            end += 1;
+        }
+        let next = ows(end);
+        (next == b.len() || b[next] == b',').then_some(end)
+    };
+    // The end of the auth-param value at `i`: a token or a quoted-string.
+    let param_value = |i: usize| -> Option<usize> {
+        if b.get(i) != Some(&b'"') {
+            return token(i);
+        }
+        // qdtext and quoted-pair are octets: HTAB, SP, VCHAR or obs-text
+        // (0x80-0xFF, so any UTF-8 sequence); no other control octet.
+        let mut escaped = false;
+        for (j, &c) in b.iter().enumerate().skip(i + 1) {
+            if (c < 0x20 && c != b'\t') || c == 0x7f {
+                return None;
+            }
+            match c {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => return Some(j + 1),
+                _ => {}
+            }
+        }
+        None
+    };
+    let mut found: Vec<(String, usize, usize)> = Vec::new();
+    // The auth-param names of the last challenge; `None` when no auth-param
+    // can follow: after a token68, or a scheme with no space after it.
+    let mut names: Option<std::collections::HashSet<String>> = None;
+    let mut i = 0;
+    loop {
+        i = ows(i);
+        if i == b.len() {
+            break;
+        }
+        if b[i] == b',' {
+            i += 1;
+            continue;
+        }
+        let t = token(i)?;
+        let eq = ows(t);
+        if b.get(eq) == Some(&b'=') {
+            // An auth-param of the last challenge: a scheme is followed by a
+            // space, a comma or the end, never by "=".
+            if !names.as_mut()?.insert(value[i..t].to_ascii_lowercase()) {
+                return None;
+            }
+            i = param_value(ows(eq + 1))?;
+            found.last_mut()?.2 = i;
+        } else {
+            // A new challenge.
+            found.push((value[i..t].to_ascii_lowercase(), i, t));
+            names = None;
+            i = t;
+            if b.get(i) == Some(&b' ') {
+                // `1*SP`, then a token68 or the auth-param list, which may
+                // start with empty elements; OWS may precede a comma.
+                let s = (i..b.len()).find(|&j| b[j] != b' ').unwrap_or(b.len());
+                names = Some(std::collections::HashSet::new());
+                if ows(s) == b.len() || b[ows(s)] == b',' {
+                    // No token68 and no auth-param yet.
+                } else if let Some(end) = token68(s) {
+                    // No auth-param follows a token68.
+                    names = None;
+                    i = end;
+                    found.last_mut()?.2 = i;
+                } else {
+                    let n = token(s)?;
+                    let eq = ows(n);
+                    if b.get(eq) != Some(&b'=') {
+                        return None;
+                    }
+                    names = Some(std::collections::HashSet::from([value[s..n].to_ascii_lowercase()]));
+                    i = param_value(ows(eq + 1))?;
+                    found.last_mut()?.2 = i;
+                }
+            }
+        }
+        i = ows(i);
+        if i < b.len() {
+            if b[i] != b',' {
+                return None;
+            }
+            i += 1;
+        }
+    }
+    let out: Vec<WireChallenge<'_>> =
+        found.into_iter().map(|(scheme, start, end)| WireChallenge { scheme, text: &value[start..end] }).collect();
+    (!out.is_empty()).then_some(out)
 }
 
 /// Observable signals of an HTTP-family response.
@@ -521,7 +745,41 @@ impl FerrumCatalog {
     }
 }
 
+/// `candidates` without those whose catalog challenge the response
+/// contradicts: an outcome that answers with a `WWW-Authenticate` challenge
+/// of known schemes ([`Outcome::challenge_schemes`]) is dropped when the
+/// response's challenges (`offered`, lowercase schemes) include none of
+/// them. Nothing is dropped when the response offers no challenge (a hop may
+/// remove the header), for an outcome whose challenge is not known, or when
+/// every candidate would be dropped. A route with several authentication
+/// plugins merges their challenges, so each candidate whose scheme is
+/// offered stays.
+///
+/// Also returns whether the challenge applies: it offers a scheme and some
+/// candidate is consistent with it. Only then does it rule out anything,
+/// such as an authored sibling of a match.
+pub fn narrow_by_challenge<'c>(candidates: Vec<&'c Outcome>, offered: &[String]) -> (Vec<&'c Outcome>, bool) {
+    if offered.is_empty() {
+        return (candidates, false);
+    }
+    let kept: Vec<&Outcome> = candidates.iter().copied().filter(|o| challenge_consistent(o, offered)).collect();
+    if kept.is_empty() { (candidates, false) } else { (kept, true) }
+}
+
+/// Whether `o` can have produced a response offering the challenges
+/// `offered` (lowercase schemes): its catalog challenge is unknown, or one
+/// of its schemes is offered.
+pub fn challenge_consistent(o: &Outcome, offered: &[String]) -> bool {
+    o.challenge_schemes.as_ref().is_none_or(|s| s.iter().any(|x| offered.contains(x)))
+}
+
 impl FerrumCatalog {
+    /// Whether some outcome of the release answers with a challenge of
+    /// `scheme` (lowercase): a scheme the audit recognizes.
+    pub fn knows_challenge_scheme(&self, scheme: &str) -> bool {
+        self.outcomes.iter().any(|o| o.challenge_mentions.iter().any(|x| x == scheme))
+    }
+
     /// The outcomes whose body is a JSON-RPC error consistent with `s`.
     /// These bodies echo the request's id, so they are matched on status,
     /// error code, message and the `data.gateway` marker instead of the body

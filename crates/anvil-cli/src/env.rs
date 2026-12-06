@@ -4,7 +4,7 @@
 //! and are never printed. Names and values from storage (an import may have
 //! written them) are printed through `terminal_safe`.
 
-use anvil_app::App;
+use anvil_app::{App, AppError};
 use anvil_contract::terminal_safe as t;
 use anvil_domain::Id;
 use anvil_domain::secret::SensitiveValue;
@@ -141,23 +141,13 @@ pub fn environment_id(app: &App, ws: &Workspace, name: Option<&str>) -> Result<O
     name.map(|n| find_environment(app, ws, n).map(|e| e.meta.id)).transpose()
 }
 
-/// The workspace `id_or_name` names: its id, or its name with case ignored
-/// ([`names_match`]) when no other workspace has it. An id wins, as for
-/// environments. A secret is never written on a guess.
+/// The workspace `id_or_name` names ([`App::find_workspace`]): its id, or
+/// its name with case ignored when no other workspace has it. An id wins, as
+/// for environments. A secret is never written on a guess.
 pub(crate) fn find_workspace(app: &App, id_or_name: &str) -> Result<Workspace> {
-    let mut all = app.workspaces()?;
-    if let Some(i) = all.iter().position(|w| w.meta.id.to_string() == id_or_name) {
-        return Ok(all.swap_remove(i));
-    }
-    let mut named: Vec<Workspace> = all.into_iter().filter(|w| names_match(&w.name, id_or_name)).collect();
-    match named.len() {
-        1 => Ok(named.remove(0)),
-        0 => bail!("workspace '{}' not found (`anvil workspace list` shows them)", t(id_or_name)),
-        n => bail!(
-            "{n} workspaces are named '{}'; name the one you mean by its id: {}",
-            t(id_or_name),
-            named.iter().map(|w| w.meta.id.to_string()).collect::<Vec<_>>().join(", ")
-        ),
+    match app.find_workspace(id_or_name) {
+        Err(AppError::NotFound(_)) => bail!("workspace '{}' not found (`anvil workspace list` shows them)", t(id_or_name)),
+        other => Ok(other?),
     }
 }
 

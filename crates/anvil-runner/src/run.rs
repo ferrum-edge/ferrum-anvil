@@ -8,7 +8,7 @@ use crate::{MAX_ASSERTIONS_PER_STEP, MAX_EXTRA_FAILED_STEPS, MAX_FINDINGS_PER_ST
 use anvil_domain::Id;
 use anvil_domain::Timestamp;
 use anvil_domain::execution::{DispatchState, ExecutionRecord, exchange_duration_us};
-use anvil_domain::outcome::{ApplicationState, AssertionState, ProtocolStatus, TransportState};
+use anvil_domain::outcome::{ApplicationState, AssertionState, ProtocolStatus, REDIRECT_NOT_FOLLOWED, RedirectRefusal, TransportState};
 use anvil_domain::runner::*;
 use anvil_engine::Engine;
 use anvil_engine::context::DATASET_SKIPPED_UNDER_IMPORT_ROOT;
@@ -306,7 +306,19 @@ impl Run {
                     out.record.outcome.application = ApplicationState::NotEvaluated;
                     out.record.outcome.assertions = AssertionState::NotRun;
                     out.record.outcome.protocol_status = ProtocolStatus::None;
+                    // The response data goes, but a refused redirect stays a
+                    // fact of the step, in fixed words.
+                    // The cause comes from the outcome's type, which a
+                    // redaction or an earlier discard does not change.
+                    let o = &out.record.outcome;
+                    let refused = refused_redirect(o).map(|w| o.redirect_refusal.or_else(|| RedirectRefusal::named_in(&w.message)));
                     out.record.outcome.warnings.clear();
+                    if let Some(cause) = refused {
+                        out.record.outcome.warnings.push(anvil_domain::outcome::OutcomeWarning {
+                            code: anvil_domain::outcome::WarningCode::RedirectNotFollowed,
+                            message: refused_redirect_discarded(cause),
+                        });
+                    }
                     out.record.outcome.summary =
                         format!("Sensitive extraction '{var}' exceeded the 64 KiB limit; response data was discarded.");
                     self.notes.push(
@@ -483,7 +495,10 @@ impl Run {
             if o.transport != TransportState::Completed {
                 dims.push(OutcomeDimension::Transport);
             }
-            if o.application == ApplicationState::Failure {
+            // A redirect Anvil refused to follow never reached the API the
+            // step calls: its application outcome is not evaluated, and the
+            // step does not pass as if the call had succeeded.
+            if o.application == ApplicationState::Failure || refused_redirect(o).is_some() {
                 dims.push(OutcomeDimension::Application);
             }
             if o.assertions == AssertionState::Fail {
@@ -525,7 +540,27 @@ impl Run {
         // Keep the diagnostics engine's order (severity, then hop-specific
         // before generic status explanations) so every surface agrees.
         let findings: Vec<&anvil_domain::diagnostics::DiagnosticFinding> = rec.findings.iter().collect();
-        let message = rec.attempts.last().and_then(|a| a.failure.as_ref()).map(|f| clip(&sec.text(&f.message), MAX_TEXT)).or_else(|| {
+        let failure = rec.attempts.last().and_then(|a| a.failure.as_ref()).map(|f| f.message.as_str());
+        // A refused redirect is named even when reading the redirect
+        // response itself failed too: both explain the step.
+        // With its cause known as a type, the refusal is stated in fixed
+        // words, which no redaction of the run's secrets can mask;
+        // otherwise (an outcome built without it) the warning is redacted.
+        let refused = refused_redirect(o).map(|w| match (o.redirect_refusal, &rec.response) {
+            (Some(c), Some(r)) => c.warning(Some(r.status)),
+            (Some(c), None) => refused_redirect_discarded(Some(c)),
+            (None, _) => clip(&sec.text(&w.message), MAX_TEXT),
+        });
+        let message = match (failure, refused) {
+            (Some(f), Some(w)) => Some(refusal_and(sec, &w, f)),
+            // A failed exchange without a failure message (its response data
+            // was discarded) says why in its summary.
+            (None, Some(w)) if o.transport == TransportState::Failed => Some(refusal_and(sec, &w, &o.summary)),
+            (None, Some(w)) => Some(clip(&w, MAX_TEXT)),
+            (Some(m), None) => Some(clip(&sec.text(m), MAX_TEXT)),
+            (None, None) => None,
+        }
+        .or_else(|| {
             // Extraction misses are warnings on an otherwise complete step;
             // surface them because the next step will depend on them.
             let misses: Vec<&str> =
@@ -644,4 +679,32 @@ fn splitmix64(mut x: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
+}
+
+/// The refused-redirect warning of a step whose response data was
+/// discarded, in fixed words: the engine's message names the response's
+/// target and may quote a preparation error.
+fn refused_redirect_discarded(cause: Option<RedirectRefusal>) -> String {
+    let tail = "Nothing was sent to the redirect target, so the API it points to was not called; the response is the redirect itself (its details were discarded with the response data).";
+    match cause {
+        Some(c) => format!("{REDIRECT_NOT_FOLLOWED}{}. {tail}", c.cause()),
+        None => format!("The redirect was not followed. {tail}"),
+    }
+}
+
+/// A refused redirect (already safe to show) and a second reason in one
+/// message. The refusal comes first; each keeps a share of the room, so a
+/// long refusal (an outcome stored by an older version quoted the target)
+/// cannot push the second reason out.
+fn refusal_and(sec: &RunSecrets, refusal: &str, then: &str) -> String {
+    const ELLIPSIS: usize = '…'.len_utf8();
+    let then = clip(&sec.text(then), MAX_TEXT / 2 - ELLIPSIS);
+    let refusal = clip(refusal, MAX_TEXT - then.len() - "; ".len() - ELLIPSIS);
+    format!("{refusal}; {then}")
+}
+
+/// The warning that the step's final response is a redirect Anvil refused to
+/// follow, if it is.
+fn refused_redirect(o: &anvil_domain::outcome::ExecutionOutcome) -> Option<&anvil_domain::outcome::OutcomeWarning> {
+    o.warnings.iter().find(|w| w.code == anvil_domain::outcome::WarningCode::RedirectNotFollowed)
 }

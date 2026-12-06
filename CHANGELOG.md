@@ -33,6 +33,37 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **CLI errors print each sentence once:** When an error's message is
+  exactly its cause's message (a wrong profile passphrase, a modified bundle,
+  a wrong export passphrase, a bundle that does not match its schema), the
+  CLI no longer prints that cause again after a colon. Every other cause is
+  still printed (#650).
+
+- **A workspace or profile name several share is refused, not guessed:**
+  Every CLI command that takes a workspace (`add`, `send`, `run`, `scenario`,
+  `export`, `history`, `workspace tree`, `import-spec`, `reimport-spec`,
+  `load`, `mcp-discover --workspace`, as `env` and `gateway` already did; `workspace delete` and
+  `workspace allow-device-identity` also still require the exact spelling)
+  and `--profile` now refuse a name (case ignored) that more than one
+  workspace or profile has, listing their ids, instead of silently using
+  whichever came first. `workspace create` and `profile create` say when the
+  name is already taken, or is another one's id (which selects that one), and a bundle import (not a full-backup restore) or
+  `import-spec --new-workspace` that adds a workspace whose name the profile
+  already has stores it as `Name (imported)`, then
+  `Name (imported 2)` and so on (`anvil import --dry-run` lists the names),
+  so every copy stays reachable by name; a Merge or Replace import that adds
+  a workspace whose id is another workspace's name (case ignored) says so in
+  its preview and result, quoting the id, which then selects the imported
+  workspace. A Merge import whose bundle workspace has the id of another
+  kind of stored object, which Merge cannot add, now says in its preview
+  that it will be refused and is refused cleanly, instead of failing with
+  "not found"; a preview that can already tell the import will be refused
+  (that Merge, imported API standards past the profile limits, or a Replace
+  that would overwrite an object of another workspace) announces no selector
+  change and no workspace sealed from this device's workload identity (its
+  other notes, names and counts are still listed). A workspace named with its own id
+  keeps that name through a Replace, unless another workspace keeps it
+  (#647).
 - **The desktop's "Use workspace credentials?" dialog describes the request
   as it is:** For a new request (saved with no URL) in a workspace with a
   secret variable, it claimed the saved destination was one Anvil "cannot
@@ -64,6 +95,50 @@ and the [security and support policy](SECURITY.md#supported-versions).
   hides a known change to another (an OAuth profile added or removed is
   named as such), never shows a Host value, and names the secret variables in scope that made it ask (up to
   five, with a count of the rest) (#652).
+
+- **A redirect Anvil refuses to follow no longer reads as a successful call:**
+  When a redirect is not followed (it would resend a body holding a secret to
+  another origin, or its hop's proxy route or TLS settings cannot be
+  prepared), the outcome now carries a `redirect_not_followed` warning giving
+  the reason in fixed words (never the redirect's target), shown by
+  `anvil send` and the desktop; the
+  application outcome is `not_evaluated` instead of `success`; and a
+  collection-runner step (`anvil run`, JUnit, HTML) records a failed
+  application dimension with the reason as its message, which fails the step
+  under the default `FailOn` (#649). A hop that is refused this way is no
+  longer reported as having been sent without credentials.
+
+- **Ferrum Edge outcomes that differ only in their challenge are told apart:**
+  A trusted gateway's 401 `Invalid credentials` from `hmac_auth` was reported
+  as "Several known causes" with a "common, safe conclusion" that named
+  `basic_auth`. Catalog matching now uses the response's `WWW-Authenticate`
+  challenge (when the field follows the RFC 9110 challenge grammar and
+  offers a scheme the audited release's catalog names) to rule out
+  outcomes, and their look-alikes, that answer with another scheme; the
+  finding cites the deciding scheme names. The `ferrum-edge-1.0.1` catalog's
+  merged jwks_auth/hmac_auth record for a malformed `Authorization` field is
+  split into `plugin.jwks_auth.invalid_authorization_header` and the new
+  `plugin.hmac_auth.invalid_authorization_header`, whose challenges differ,
+  so the outcome ID and the alternatives follow the challenge as the
+  explanation does. Because a gateway response-header policy can replace the
+  challenge, an attribution or a list of alternatives the challenge decided
+  is stated as holding only if the response carries the challenge Edge
+  generated for it; the catalog's authentication-phase outcomes (such as a
+  missing credential) are attributed to the authentication phase, not to a
+  plugin, and a gRPC deadline that expires while an authenticate or
+  authorize plugin runs to the gateway's deadline handler in either phase. An ambiguous finding's common conclusion is a diagnosis only
+  when every candidate states it; otherwise it says one of the listed
+  outcomes produced the response, instead of repeating the first one's
+  diagnosis (#651).
+
+- **The contributor test command passes on hosts that reset a full loopback
+  backlog:** `cargo test --workspace --exclude anvil-desktop` failed on
+  macOS 27.2 because the connect-deadline test could not stall a loopback dial
+  there (the host resets the connection instead of dropping it). Outside CI
+  the test now skips when the host resets or refuses either probe (the note
+  shows with `-- --show-output`; the harness reports the skip as `ok`); with
+  `CI` set it still fails, so a hosted runner that changes the behavior is
+  noticed (#648).
 
 ## [1.0.0] - 2026-12-04
 

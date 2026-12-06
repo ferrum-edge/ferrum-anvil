@@ -40,7 +40,7 @@ use anvil_domain::outcome::{
 };
 use anvil_domain::request::{Body, KeyValue, RequestSpec};
 use anvil_domain::tls::HostBinding;
-use anvil_domain::workspace::Workspace;
+use anvil_domain::workspace::{Workspace, names_match};
 use anvil_portability::plan::ConflictPolicy;
 use anvil_portability::{BundleError, ExportMode};
 use anvil_storage::KdfParams;
@@ -58,7 +58,7 @@ struct Cli {
     /// Data directory (defaults to the platform application-data directory).
     #[arg(long, env = "ANVIL_DATA_DIR", global = true)]
     data_dir: Option<PathBuf>,
-    /// Profile name or id (defaults to the only/first profile).
+    /// Profile id, or a name no other profile has (defaults to the only/first profile).
     #[arg(long, env = "ANVIL_PROFILE", global = true)]
     profile: Option<String>,
     /// Read the profile passphrase from stdin (first line).
@@ -254,14 +254,18 @@ enum WorkspaceCmd {
     },
     /// Let requests in a workspace that a bundle import or backup restore
     /// wrote into use this device's workload identity (JWT-SVID or
-    /// X.509-SVID) again. Name the workspace by its id or its exact,
-    /// unshared name. Only for workspaces you trust.
+    /// X.509-SVID) again. Name the workspace by its id, or by its name spelled
+    /// exactly as stored when no other workspace has that name, case ignored
+    /// (a name two workspaces share is refused with their ids). Only for
+    /// workspaces you trust.
     AllowDeviceIdentity {
         workspace: String,
     },
     /// Delete a workspace and everything in it: requests, folders,
     /// environments, profiles, secrets, load plans and history. Name the
-    /// workspace by its id or its exact, unshared name. It cannot be undone.
+    /// workspace by its id, or by its name spelled exactly as stored when no
+    /// other workspace has that name, case ignored (a name two workspaces
+    /// share is refused with their ids). It cannot be undone.
     Delete {
         workspace: String,
         /// Confirm deleting the workspace and everything in it.
@@ -447,7 +451,7 @@ fn send_override(s: &SendArgs) -> Option<anvil_domain::settings::SettingsOverrid
 
 #[derive(clap::Args)]
 struct RunArgs {
-    /// Workspace (id or name).
+    /// Workspace (id, or a name no other workspace has).
     workspace: String,
     /// Scenario to run (id or name).
     #[arg(long, conflicts_with = "folder", required_unless_present = "folder")]
@@ -632,20 +636,25 @@ fn kv(h: &str) -> Result<KeyValue> {
     Ok(KeyValue::new(n.trim(), v.trim_start()))
 }
 
-/// The workspace `id_or_name` names exactly: its id, or a name (case
-/// included) that no other workspace has. A seal is never lifted, nor a
+/// The workspace `id_or_name` names exactly: its id, or its name spelled
+/// exactly (case included) when no other workspace has that name, case
+/// ignored ([`App::find_workspace`]). A seal is never lifted, nor a
 /// workspace deleted, on a guess.
 fn exact_workspace(app: &App, id_or_name: &str) -> Result<Workspace> {
-    let all = app.workspaces()?;
-    if let Some(w) = all.iter().find(|w| w.meta.id.to_string() == id_or_name) {
-        return Ok(w.clone());
+    let w = match app.find_workspace(id_or_name) {
+        Err(AppError::NotFound(_)) => {
+            bail!("no workspace has the id or the exact name '{id_or_name}' (`anvil workspace list` shows them)")
+        }
+        other => other?,
+    };
+    if w.meta.id.to_string() != id_or_name && w.name != id_or_name {
+        bail!(
+            "no workspace has the id or the exact name '{id_or_name}'; name '{}' exactly, or by its id {}",
+            terminal_safe(&w.name),
+            w.meta.id
+        );
     }
-    let mut named: Vec<Workspace> = all.into_iter().filter(|w| w.name == id_or_name).collect();
-    match named.len() {
-        1 => Ok(named.remove(0)),
-        0 => bail!("no workspace has the id or the exact name '{id_or_name}' (`anvil workspace list` shows them)"),
-        n => bail!("{n} workspaces are named '{id_or_name}'; name the one you mean by its id (`anvil workspace list`)"),
-    }
+    Ok(w)
 }
 
 /// WebSocket extension negotiation and compression evidence, one fact per line.
@@ -908,10 +917,34 @@ async fn cli_main() -> i32 {
         Ok(c) => c,
         Err(e) => {
             // An error can quote a spec, a bundle or a server's answer.
-            eprintln!("error: {}", terminal_safe(&format!("{e:#}")));
+            eprintln!("error: {}", terminal_safe(&error_text(&e)));
             3
         }
     }
+}
+
+/// An error and its causes as one line, `outer: cause: ...`, the way
+/// `{e:#}` prints them, except that a cause whose message is exactly the
+/// message of the error before it is left out. Many errors display their
+/// source as their whole message (`#[error("{0}")]` over a `#[from]` field),
+/// and printing that source again would show the same sentence twice. Only
+/// an identical message is left out: a cause whose text merely appears
+/// inside the outer message (a file name can contain anything, including
+/// `: <cause>` at its end) is still printed, so a reason is never lost.
+fn error_text(e: &anyhow::Error) -> String {
+    let mut out = String::new();
+    let mut previous = String::new();
+    for cause in e.chain() {
+        let msg = cause.to_string();
+        if out.is_empty() {
+            out.push_str(&msg);
+        } else if !msg.is_empty() && msg != previous {
+            out.push_str(": ");
+            out.push_str(&msg);
+        }
+        previous = msg;
+    }
+    out
 }
 
 async fn run(cli: Cli) -> Result<i32> {
@@ -924,7 +957,10 @@ async fn run(cli: Cli) -> Result<i32> {
                     let keychain = !new_passphrase_stdin
                         && !recovery_key_stdin
                         && match &cli.profile {
-                            Some(p) => pm.find(p).ok(),
+                            // A name several profiles share is refused here,
+                            // with their ids, not taken for "not a keychain
+                            // profile".
+                            Some(p) => Some(pm.find(p)?),
                             None => pm.list().into_iter().next(),
                         }
                         .is_some_and(|s| s.protection == anvil_domain::workspace::ProtectionMode::OsKeychain);
@@ -979,15 +1015,35 @@ async fn run(cli: Cli) -> Result<i32> {
                     }
                 }
                 ProfileCmd::Create { name, keychain } => {
-                    if *keychain {
+                    let created = if *keychain {
                         let (s, _) = pm.create_keychain(name)?;
                         println!("created keychain-protected profile {} ({})", s.display_name, s.profile_id);
+                        s.profile_id
                     } else {
                         let p = passphrase(cli.passphrase_stdin, "ANVIL_PASSPHRASE")?
                             .ok_or_else(|| anyhow!("provide the new passphrase with --passphrase-stdin or ANVIL_PASSPHRASE"))?;
                         let (s, _, recovery) = pm.create_passphrase(name, &p, KdfParams::interactive())?;
                         println!("created passphrase-protected profile {} ({})", s.display_name, s.profile_id);
                         println!("RECOVERY KEY (shown once; store it offline): {}", recovery.as_str());
+                        s.profile_id
+                    };
+                    // Counted after the profile exists, so one created
+                    // meanwhile with the same name is counted too.
+                    let same_name = pm.list().iter().filter(|p| p.profile_id != created && names_match(&p.display_name, name)).count();
+                    if same_name > 0 {
+                        eprintln!(
+                            "note: {same_name} other profile(s) are also named '{}'; name this one by its id, printed above, with --profile",
+                            terminal_safe(name)
+                        );
+                    }
+                    // An id is matched before a name, exactly, so a name
+                    // (kept as typed) that is another profile's id selects
+                    // that profile.
+                    if pm.list().iter().any(|p| p.profile_id != created && p.profile_id == *name) {
+                        eprintln!(
+                            "note: '{}' is another profile's id, which --profile selects by it; name this one by its id, printed above, with --profile",
+                            terminal_safe(name)
+                        );
                     }
                 }
             }
@@ -1159,6 +1215,33 @@ async fn run_with_app(cli: &Cli) -> Result<i32> {
             WorkspaceCmd::Create { name } => {
                 let w = app.create_workspace(name)?;
                 println!("{}", w.meta.id);
+                // Counted after the workspace exists, so one created
+                // meanwhile with the same name is counted too.
+                let others = match app.workspaces() {
+                    Ok(all) => all.into_iter().filter(|o| o.meta.id != w.meta.id).collect(),
+                    Err(e) => {
+                        eprintln!("note: the other workspaces could not be listed ({})", terminal_safe(&format!("{e:#}")));
+                        Vec::new()
+                    }
+                };
+                let same_name = others.iter().filter(|o| names_match(&o.name, &w.name)).count();
+                if same_name > 0 {
+                    eprintln!(
+                        "note: {same_name} other workspace(s) are also named '{}'; commands that take a workspace need this one's id ({})",
+                        terminal_safe(&w.name),
+                        w.meta.id
+                    );
+                }
+                // An id is matched before a name, exactly, so a name (kept
+                // trimmed) that is another workspace's id selects that
+                // workspace.
+                if others.iter().any(|o| o.meta.id.to_string() == w.name) {
+                    eprintln!(
+                        "note: '{}' is another workspace's id, which commands that take a workspace select by it; name this one by its id ({})",
+                        terminal_safe(&w.name),
+                        w.meta.id
+                    );
+                }
                 Ok(0)
             }
             WorkspaceCmd::Tree { workspace } => {
@@ -1538,6 +1621,49 @@ mod tests {
             checks: vec![],
             sent_despite_failed_checks: false,
         }
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    enum Inner {
+        #[error("the passphrase or recovery key is not correct")]
+        Wrong,
+        #[error("read failed")]
+        Io(#[source] std::io::Error),
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    enum Outer {
+        #[error("{0}")]
+        Quoted(#[from] Inner),
+        #[error("open bundle")]
+        Wrapped(#[source] Inner),
+    }
+
+    #[test]
+    fn an_error_that_quotes_its_source_prints_the_sentence_once() {
+        let e = anyhow::Error::from(Outer::Quoted(Inner::Wrong));
+        assert_eq!(format!("{e:#}"), "the passphrase or recovery key is not correct: the passphrase or recovery key is not correct");
+        assert_eq!(error_text(&e), "the passphrase or recovery key is not correct");
+        // Context and causes the message does not already contain still print.
+        let e = anyhow::Error::from(Outer::Quoted(Inner::Wrong)).context("unlock profile 'me'");
+        assert_eq!(error_text(&e), "unlock profile 'me': the passphrase or recovery key is not correct");
+        let io = || std::io::Error::new(std::io::ErrorKind::NotFound, "no such file");
+        let e = anyhow::Error::from(Outer::Wrapped(Inner::Io(io())));
+        assert_eq!(error_text(&e), "open bundle: read failed: no such file");
+        // A quoted source's own cause is still shown, once.
+        let e = anyhow::Error::from(Outer::Quoted(Inner::Io(io())));
+        assert_eq!(error_text(&e), "read failed: no such file");
+        assert_eq!(error_text(&anyhow!("plain")), "plain");
+        // A file name that ends in the cause's text after a colon is still
+        // followed by the real cause.
+        let e = anyhow::Error::from(std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory (os error 2)"))
+            .context("reading openapi.yaml: No such file or directory (os error 2)");
+        assert_eq!(error_text(&e), "reading openapi.yaml: No such file or directory (os error 2): No such file or directory (os error 2)");
+        // A cause that only appears inside the outer text (here in a file
+        // name) is still the reason, and is still printed.
+        let e = anyhow::Error::from(std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory (os error 2)"))
+            .context("reading openapi-No such file or directory (os error 2).yaml");
+        assert_eq!(error_text(&e), "reading openapi-No such file or directory (os error 2).yaml: No such file or directory (os error 2)");
     }
 
     #[test]
