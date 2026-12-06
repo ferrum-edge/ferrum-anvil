@@ -22,11 +22,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   authority it cannot work out (nor call one unknown for a saved request with
   no URL), does not claim a difference when it asks although none can be
   shown, or when all it can say is what cannot be worked out before sending,
-  such as a destination, MASQUE proxy or authority (it says it cannot
-  confirm the credentials are used as before; so do the save dialogs), names
-  a Host added beside a per-send header or API key name that cannot be Host
-  (`X-Trace-{{$uuid}}`) or after a fixed Host (the first Host names the
-  authority), never shows a Host value, and names the secret variables in scope that made it ask (up to
+  such as a destination, MASQUE proxy, authority or OAuth endpoint (it says
+  it cannot confirm the credentials are used as before; so do the save
+  dialogs), names a fixed Host added beside a configured header or API key
+  whose per-send name cannot be Host (`X-Trace-{{$uuid}}`), or before a
+  configured header whose per-send name may be Host (the first Host header
+  names the authority), never shows a Host value, and names the secret variables in scope that made it ask (up to
   five, with a count of the rest) (#652).
 
 ## [1.0.0] - 2026-12-04

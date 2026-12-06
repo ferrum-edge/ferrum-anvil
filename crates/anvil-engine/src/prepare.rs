@@ -164,23 +164,26 @@ fn host_header(ctx: &crate::ExecutionContext, resolve: impl Fn(&str, &str) -> Op
 
 /// Whether a header name written with templates (`{{…}}`, each of which
 /// may resolve to any text) can resolve to `Host`, case ignored: its fixed
-/// text must fit around the templates. Any other `{` or `%` counts as a
-/// template too.
+/// text must fit around the templates. Read as the resolver reads it: only
+/// `{{…}}` is a template, and an unclosed `{{` and everything after it, like
+/// any other `{` or `%`, is literal text.
 fn may_name_host(raw: &str) -> bool {
     // The fixed pieces, `None` for a template.
     let mut pieces: Vec<Option<String>> = Vec::new();
     let mut rest = raw;
     while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix("{{") {
-            let Some(end) = after.find("}}") else { return true };
+        if let Some(end) = rest.strip_prefix("{{").and_then(|after| after.find("}}")) {
             pieces.push(None);
-            rest = &after[end + 2..];
+            rest = &rest[2 + end + 2..];
             continue;
         }
-        let next = rest.find("{{").unwrap_or(rest.len());
-        if rest[..next].contains(['{', '%']) {
-            return true;
-        }
+        // Literal up to the next template that closes (an unclosed `{{`
+        // is literal to the end).
+        let first = rest.chars().next().map_or(1, char::len_utf8);
+        let next = match rest[first..].find("{{") {
+            Some(at) if rest[first + at + 2..].contains("}}") => first + at,
+            _ => rest.len(),
+        };
         pieces.push(Some(rest[..next].to_ascii_lowercase()));
         rest = &rest[next..];
     }
@@ -777,10 +780,14 @@ pub(crate) fn prepare_http_with_redaction_names(
 mod tests {
     #[test]
     fn a_templated_header_name_may_name_host_only_if_its_fixed_text_fits() {
-        for raw in ["{{h}}", "{{a}}st", "H{{x}}t", "{{a}}{{b}}", "HOST", "ho{{x}}", "{{x}}ost{{y}}", "{{unclosed", "h{%x%}"] {
+        for raw in ["{{h}}", "{{a}}st", "H{{x}}t", "{{a}}{{b}}", "HOST", "ho{{x}}", "{{x}}ost{{y}}", "{{a}}s{{b}}"] {
             assert!(super::may_name_host(raw), "{raw}");
         }
+        // Only a closed `{{…}}` is a template, as the resolver reads it.
         for raw in ["X-Trace-{{$uuid}}", "{{x}}-id", "Hostname{{x}}", "{{x}}hosts", "X-{{a}}", "{{a}}x{{b}}"] {
+            assert!(!super::may_name_host(raw), "{raw}");
+        }
+        for raw in ["X%Trace-{{$uuid}}", "{{unclosed", "h{%x%}", "{{a}}{{b", "h{x}t", "%{{a}}", "é{{a}}", "ü"] {
             assert!(!super::may_name_host(raw), "{raw}");
         }
         // A long name takes one pass with a bounded state, whatever its

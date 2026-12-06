@@ -1495,6 +1495,50 @@ mod tests {
         assert_eq!(host.value, SensitiveValue::Template { value: "shop.example".into() }, "nothing saved");
     }
 
+    /// A workspace save that fixes a variable an OAuth token URL uses, from
+    /// a per-send choice to one of its values, cannot be said to change the
+    /// endpoint: the saved one is not known. The dialog says so and claims
+    /// no difference.
+    #[tokio::test]
+    async fn a_save_fixing_an_unknown_oauth_endpoint_claims_no_difference() {
+        use anvil_domain::auth::{OAuth2Config, OAuthClientAuth, OAuthGrant};
+        let f = fixture();
+        let variable = |value: &str| Variable {
+            name: "issuer".into(),
+            value: SensitiveValue::Template { value: value.into() },
+            secret: false,
+            enabled: true,
+            description: String::new(),
+        };
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        ws.variables.push(variable("{{$randomFrom https://a.example|https://b.example}}"));
+        let ws = f.app.save_workspace(ws).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://shop.example/v1");
+        spec.auth = AuthConfig::OAuth2 {
+            config: OAuth2Config {
+                grant: OAuthGrant::ClientCredentials,
+                token_url: "{{issuer}}/token".into(),
+                authorization_url: String::new(),
+                client_id: "client".into(),
+                client_secret: SensitiveValue::Secret { secret: f.secret.clone() },
+                scope: String::new(),
+                audience: String::new(),
+                client_auth: OAuthClientAuth::RequestBody,
+                token_cache_id: None,
+                refresh_skew_secs: 30,
+            },
+        };
+        f.app.create_request(&f.ws, None, "oauth", spec).unwrap();
+        let mut fixed = ws.clone();
+        fixed.variables.iter_mut().filter(|v| v.name == "issuer").for_each(|v| *v = variable("https://a.example"));
+        let no = Answer::no();
+        assert_eq!(save_workspace(&f.st, &no, fixed).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("from the workspace “Payments”, and Anvil cannot confirm that they use them as before:"), "{asked}");
+        assert!(asked.contains("\n• OAuth endpoint: the saved request's is one Anvil cannot work out before sending"), "{asked}");
+        assert!(!asked.contains("differently") && !asked.contains("resolves differently"), "{asked}");
+    }
+
     /// The Host of a saved request whose URL does not resolve is read for
     /// the dialog's wording only: the variable it names adds nothing to what
     /// the request depends on, so a workspace save that edits it is not

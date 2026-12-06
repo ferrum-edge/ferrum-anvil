@@ -76,6 +76,10 @@ const SAVED_UNKNOWN_AUTHORITY: &str = "Request authority: the saved request's is
 /// The line for an OAuth endpoint not known before sending.
 const UNKNOWN_OAUTH: &str = "OAuth endpoint: one Anvil cannot work out before sending";
 
+/// The OAuth line when the draft's endpoints are known and the saved
+/// request's are not: they cannot be compared.
+const SAVED_UNKNOWN_OAUTH: &str = "OAuth endpoint: the saved request's is one Anvil cannot work out before sending";
+
 /// Whether `ctx` carries anything from the workspace's vault or its secret
 /// settings: auth in effect (the request's own or inherited), a secret
 /// variable in any scope it resolves, a vault reference in the spec or in
@@ -787,8 +791,8 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
             format!("MASQUE proxy: {now} (saved: {was})")
         });
     }
-    // Every line from here on but the OAuth one that cannot resolve names
-    // a difference.
+    // Every line from here on but an OAuth one that cannot be compared
+    // names a difference.
     let certain = out.len();
     if facts.dns != saved_facts.dns {
         out.push(format!("DNS overrides: {} (saved: {})", said(&facts.dns), said(&saved_facts.dns)));
@@ -822,7 +826,11 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
     if !draft.oauth_endpoints_known() {
         out.push(UNKNOWN_OAUTH.into());
     } else if draft.oauth_endpoints != saved.oauth_endpoints || draft.masked_oauth != saved.masked_oauth {
-        out.push("OAuth endpoint: resolves differently than before".into());
+        out.push(if saved.oauth_endpoints_known() {
+            "OAuth endpoint: resolves differently than before".into()
+        } else {
+            SAVED_UNKNOWN_OAUTH.into()
+        });
     }
     if draft.datagram_auth != saved.datagram_auth {
         out.push("PROXY protocol authentication differs".into());
@@ -833,7 +841,7 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
     if others(&draft.settings) != others(&saved.settings) {
         out.push("Other connection settings (redirects, timeouts, retries and the like) differ".into());
     }
-    differs |= out[certain..].iter().any(|line| line != UNKNOWN_OAUTH);
+    differs |= out[certain..].iter().any(|line| line != UNKNOWN_OAUTH && line != SAVED_UNKNOWN_OAUTH);
     if out.is_empty() {
         // The comparison is conservative (a value set per send, or a header
         // the protocol does not send, is taken as possibly different), so
@@ -1272,15 +1280,19 @@ mod tests {
     async fn a_per_send_name_that_cannot_be_host_leaves_the_host_known() {
         let f = fixture();
         let (rid, plain) = f.saved("https://shop.example/v1", bearer(&f.secret));
-        let mut draft = plain.clone();
-        draft.headers.push(KeyValue::new("Host", "api.shop.example"));
-        draft.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "1"));
-        let no = Answer::no();
-        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
-        let asked = no.asked.lock()[0].clone();
-        assert!(asked.contains("\n• Host header: set by these changes"), "{asked}");
-        assert!(!asked.contains(UNKNOWN) && !asked.contains("api.shop.example"), "{asked}");
-        assert!(asked.contains("differently from the saved request:"), "{asked}");
+        // A literal `%` is fixed text, as the resolver reads it; here the
+        // per-send header also comes before the fixed Host.
+        for (name, first) in [("X-Trace-{{$uuid}}", false), ("X%Trace-{{$uuid}}", true)] {
+            let mut draft = plain.clone();
+            draft.headers.push(KeyValue::new("Host", "api.shop.example"));
+            draft.headers.insert(if first { 0 } else { draft.headers.len() }, KeyValue::new(name, "1"));
+            let no = Answer::no();
+            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+            let asked = no.asked.lock()[0].clone();
+            assert!(asked.contains("\n• Host header: set by these changes"), "{name}: {asked}");
+            assert!(!asked.contains(UNKNOWN) && !asked.contains("api.shop.example"), "{name}: {asked}");
+            assert!(asked.contains("differently from the saved request:"), "{name}: {asked}");
+        }
     }
 
     /// A saved request whose authority is not known before sending (a header
@@ -1362,17 +1374,19 @@ mod tests {
     #[tokio::test]
     async fn a_per_send_api_key_name_that_cannot_be_host_leaves_the_host_known() {
         let f = fixture();
-        let value = SensitiveValue::Secret { secret: f.secret.clone() };
-        let keyed = AuthConfig::ApiKey { name: "X-Trace-{{$uuid}}".into(), value, location: Default::default() };
-        let (rid, plain) = f.saved("https://shop.example/v1", keyed);
-        let mut draft = plain.clone();
-        draft.headers.push(KeyValue::new("Host", "api.shop.example"));
-        let no = Answer::no();
-        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
-        let asked = no.asked.lock()[0].clone();
-        assert!(asked.contains("\n• Host header: set by these changes"), "{asked}");
-        assert!(!asked.contains(UNKNOWN) && !asked.contains("api.shop.example"), "{asked}");
-        assert!(asked.contains("differently from the saved request:"), "{asked}");
+        for name in ["X-Trace-{{$uuid}}", "X%Trace-{{$uuid}}"] {
+            let value = SensitiveValue::Secret { secret: f.secret.clone() };
+            let keyed = AuthConfig::ApiKey { name: name.into(), value, location: Default::default() };
+            let (rid, plain) = f.saved("https://shop.example/v1", keyed);
+            let mut draft = plain.clone();
+            draft.headers.push(KeyValue::new("Host", "api.shop.example"));
+            let no = Answer::no();
+            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+            let asked = no.asked.lock()[0].clone();
+            assert!(asked.contains("\n• Host header: set by these changes"), "{name}: {asked}");
+            assert!(!asked.contains(UNKNOWN) && !asked.contains("api.shop.example"), "{name}: {asked}");
+            assert!(asked.contains("differently from the saved request:"), "{name}: {asked}");
+        }
     }
 
     /// A Host line appears only when the Host headers are known to differ:
