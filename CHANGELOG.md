@@ -31,6 +31,40 @@ and the [security and support policy](SECURITY.md#supported-versions).
   entries, and tokio-tungstenite 0.30.0 is vendored unchanged on top of the
   tungstenite fork.
 
+### Fixed
+
+- **The desktop's "Use workspace credentials?" dialog describes the request
+  as it is:** For a new request (saved with no URL) in a workspace with a
+  secret variable, it claimed the saved destination was one Anvil "cannot
+  work out before sending" and that a Host header named another server,
+  though no Host header was set. It now says the saved request has no URL
+  (also when it holds only the `https://` placeholder), names a Host header
+  difference only when the Host headers (or API keys that write one) are
+  known to differ (also when the authority they give is unchanged; raw TCP and UDP
+  send no Host, so even a per-send Host leaves their authority known), saying that they differ rather than that they name another server,
+  calls an authority it cannot work out before sending (for a known URL) the
+  request authority rather than a Host header, does not compare with a saved
+  authority it cannot work out (nor call one unknown for a saved request with
+  no URL), does not claim a difference when it asks although none can be
+  shown, or when all it can say is what cannot be worked out before sending,
+  such as a destination, MASQUE proxy, authority or OAuth endpoint (it says
+  it cannot confirm the credentials are used as before; so do the save
+  dialogs), names a fixed Host added beside a configured header or API key
+  whose per-send name cannot be Host (`X-Trace-{{$uuid}}`, or a variable
+  known before sending in place of `X-Trace-`), or before a
+  configured header whose per-send name may be Host (the first Host header
+  names the authority, and is the one compared; a configured later one,
+  which not every transport sends, is named only as one that may differ; a
+  request that cannot send one counts as having none, whatever its first
+  Host: any gRPC request, an HTTP, MCP or event-stream request forced to
+  HTTP/2 or HTTP/3, a WebSocket over extended CONNECT, or raw TCP or UDP;
+  and a first Host whose value changes per send, or an API key, JWT or
+  JWT-SVID that writes Host, leaves the later ones known), compares each OAuth token
+  and authorization endpoint in its place so one it cannot work out never
+  hides a known change to another (an OAuth profile added or removed is
+  named as such), never shows a Host value, and names the secret variables in scope that made it ask (up to
+  five, with a count of the rest) (#652).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Anvil (`anvil-v1.0.0`), the local-first desktop
