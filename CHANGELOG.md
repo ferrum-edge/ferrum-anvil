@@ -65,6 +65,29 @@ and the [security and support policy](SECURITY.md#supported-versions).
   named as such), never shows a Host value, and names the secret variables in scope that made it ask (up to
   five, with a count of the rest) (#652).
 
+- **Ferrum Edge outcomes that differ only in their challenge are told apart:**
+  A trusted gateway's 401 `Invalid credentials` from `hmac_auth` was reported
+  as "Several known causes" with a "common, safe conclusion" that named
+  `basic_auth`. Catalog matching now uses the response's `WWW-Authenticate`
+  challenge (when the field follows the RFC 9110 challenge grammar and
+  offers a scheme the audited release's catalog names) to rule out
+  outcomes, and their look-alikes, that answer with another scheme; the
+  finding cites the deciding scheme names. The `ferrum-edge-1.0.1` catalog's
+  merged jwks_auth/hmac_auth record for a malformed `Authorization` field is
+  split into `plugin.jwks_auth.invalid_authorization_header` and the new
+  `plugin.hmac_auth.invalid_authorization_header`, whose challenges differ,
+  so the outcome ID and the alternatives follow the challenge as the
+  explanation does. Because a gateway response-header policy can replace the
+  challenge, an attribution or a list of alternatives the challenge decided
+  is stated as holding only if the response carries the challenge Edge
+  generated for it; the catalog's authentication-phase outcomes (such as a
+  missing credential) are attributed to the authentication phase, not to a
+  plugin, and a gRPC deadline that expires while an authenticate or
+  authorize plugin runs to the gateway's deadline handler in either phase. An ambiguous finding's common conclusion is a diagnosis only
+  when every candidate states it; otherwise it says one of the listed
+  outcomes produced the response, instead of repeating the first one's
+  diagnosis (#651).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Anvil (`anvil-v1.0.0`), the local-first desktop
