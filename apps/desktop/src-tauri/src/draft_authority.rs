@@ -463,8 +463,10 @@ struct AuthoritySource {
     host: Option<Option<RedactedSecret>>,
     /// The configured Host fields after the first, in order (whether the
     /// transport sends any is not known here): `None` where one is not
-    /// known before sending. Never printed.
-    later_hosts: Vec<Option<RedactedSecret>>,
+    /// known before sending; `None` in all when which field is first is not
+    /// known before sending (a first Host whose value is not known still
+    /// leaves them known). Never printed.
+    later_hosts: Option<Vec<Option<RedactedSecret>>>,
     /// Whether the transport is known to send no configured later Host field
     /// (gRPC, which writes its one Host or `:authority` from the first; an
     /// HTTP, MCP or event-stream request forced to HTTP/2 or HTTP/3, and a
@@ -574,9 +576,19 @@ impl Binding {
             lookups.secrets = Arc::new(ReadAlready(recorded));
             preflight_host_fields_as_sent(&lookups, |template, field| fixed(&words, template, field))
         };
-        let mut fields = fields.map(|f| f.into_iter().map(|v| v.map(RedactedSecret)));
-        let host = fields.as_mut().map(|f| f.next().flatten());
-        let later_hosts: Vec<Option<RedactedSecret>> = fields.map(|f| f.collect()).unwrap_or_default();
+        // The first field is the Host (`None` when its value is not known
+        // before sending); the rest are known in order whatever the first's
+        // value, unless which field is first is not known.
+        let (host, later_hosts) = match fields {
+            None => (None, None),
+            Some(fields) => {
+                let mut fields = fields.into_iter().map(|v| v.map(RedactedSecret));
+                match fields.next() {
+                    None => (Some(None), Some(Vec::new())),
+                    Some(first) => (first.map(Some), Some(fields.collect())),
+                }
+            }
+        };
         let masked_masque = masque.clone().or_else(|| masked_masque_route(ctx, &r));
 
         let oauth_known = oauth_endpoints.iter().all(|(t, a)| t.is_some() && a.is_some());
@@ -1032,14 +1044,10 @@ fn first_host_change(draft: &Binding, saved: &Binding, saved_has_url: bool) -> O
 /// only that one may differ, and never establishes a difference.
 fn later_host_change(draft: &Binding, saved: &Binding) -> Option<String> {
     // A side whose transport cannot send one has none, whatever its first
-    // Host; a side whose first Host is not known before sending has later
-    // fields that are not known either, and the authority line already says
-    // what is not known.
-    let sent = |b: &Binding| match (b.source.later_hosts_dropped, &b.source.host) {
-        (true, _) => Some(Vec::new()),
-        (false, Some(_)) => Some(b.source.later_hosts.clone()),
-        (false, None) => None,
-    };
+    // Host; a side where which field is first is not known before sending
+    // has later fields that are not known either, and the authority line
+    // already says what is not known.
+    let sent = |b: &Binding| if b.source.later_hosts_dropped { Some(Vec::new()) } else { b.source.later_hosts.clone() };
     let (d, k) = (sent(draft)?, sent(saved)?);
     (d != k || d.iter().chain(&k).any(Option::is_none)).then(|| UNKNOWN_LATER_HOST.into())
 }
@@ -1711,11 +1719,20 @@ mod tests {
         unknown_first.headers.truncate(2);
         unknown_first.headers[1] = KeyValue::new("Host", "{{$randomFrom a.example|b.example}}");
         let rid = f.app.create_request(&f.ws, None, "forced, per-send first", unknown_first.clone()).unwrap().meta.id;
-        for (what, second, line) in [("second Host added", true, true), ("no second Host", false, false)] {
+        // So is one that keeps the per-send first Host: its second field is
+        // known to be second, whatever the first's value.
+        for (what, fixed_first, second, line) in [
+            ("second Host added", true, true, true),
+            ("no second Host", true, false, false),
+            ("per-send first kept, second Host added", false, true, true),
+            ("per-send first kept, no second Host", false, false, false),
+        ] {
             let no = Answer::no();
             let draft = edit(&unknown_first, &|d| {
                 d.settings.http_version = Some(HttpVersionPolicy::Http1Only);
-                d.headers[1] = KeyValue::new("Host", "api.shop.example");
+                if fixed_first {
+                    d.headers[1] = KeyValue::new("Host", "api.shop.example");
+                }
                 if second {
                     d.headers.push(KeyValue::new("Host", "second-a.example"));
                 }
@@ -1723,7 +1740,8 @@ mod tests {
             assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()), "{what}");
             let asked = no.asked.lock()[0].clone();
             assert_eq!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), line, "{what}: {asked}");
-            assert!(asked.contains("saved request's is one Anvil cannot work out"), "{what}: {asked}");
+            let unknown = if fixed_first { "saved request's is one Anvil cannot work out" } else { UNKNOWN_AUTHORITY };
+            assert!(asked.contains(unknown), "{what}: {asked}");
         }
         // Only the draft forced: the saved request can send its later field.
         let rid = f.app.create_request(&f.ws, None, "draft forced", saved.clone()).unwrap().meta.id;

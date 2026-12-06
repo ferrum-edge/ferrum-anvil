@@ -82,15 +82,23 @@ pub fn preflight_host_header_as_sent(
     ctx: &crate::ExecutionContext,
     resolve: impl Fn(&str, &str) -> Option<String>,
 ) -> Option<Option<String>> {
-    host_fields(ctx, resolve, true).map(|fields| fields.into_iter().next().flatten())
+    // The first field is the Host (a value not known before sending leaves
+    // it unknown); no field, none.
+    host_fields(ctx, resolve, true).and_then(|fields| match fields.into_iter().next() {
+        None => Some(None),
+        Some(first) => first.map(Some),
+    })
 }
 
 /// Every Host field the request configures (its headers, gRPC metadata and
 /// an API key that writes one), in order, as
-/// [`preflight_host_header_as_sent`] settles them: `None` when the first,
-/// which names the authority, is not known before sending; otherwise the
-/// first (known) and each later one, `None` where its value, or a header
-/// name that may be Host, is not known before sending. Which of them go on
+/// [`preflight_host_header_as_sent`] settles them: `None` when which field
+/// is the first, which names the authority, is not known before sending (a
+/// header name not known before sending that may be Host comes before the
+/// first fixed Host); otherwise each field, the first included, `None`
+/// where its value, or a later header name that may be Host, is not known
+/// before sending, so a first Host whose value changes per send leaves the
+/// later fields known. Which of them go on
 /// the wire is up to the transport: HTTP/2 and HTTP/3 send the authority
 /// alone, and an HTTP/1.1 transport may write a single Host from it
 /// (gRPC-Web does). For wording.
@@ -155,8 +163,9 @@ fn host_fields(
     let mut headers = Vec::new();
     let metadata = ctx.spec.grpc.as_ref().filter(|_| ctx.spec.protocol == anvil_domain::request::Protocol::Grpc);
     let inputs = ctx.spec.headers.iter().chain(metadata.into_iter().flat_map(|g| &g.metadata));
-    // A configured header whose name or Host value is not known before the
-    // first fixed Host; as sent, an API key's Host can still replace it.
+    // A configured header whose name is not known before sending and may be
+    // Host, before any Host field: which field is first is not known. As
+    // sent, an API key's Host can still replace them all.
     let mut unknown = false;
     for header in inputs.filter(|header| header.enabled) {
         let Some(name) = resolve(header.name.trim(), "headers.name") else {
@@ -178,7 +187,7 @@ fn host_fields(
         if name.eq_ignore_ascii_case("host") {
             match resolve(&header.value, "headers.value") {
                 Some(value) => headers.push(Some(value)),
-                None if as_sent && headers.is_empty() => unknown = true,
+                // As sent, a field whose value is not known keeps its place.
                 None if as_sent => headers.push(None),
                 None => return None,
             }
@@ -208,30 +217,13 @@ fn may_name_host(raw: &str) -> bool {
 /// reads it: only `{{…}}` is a template, and an unclosed `{{` and everything
 /// after it, like any other `{` or `%`, is literal text.
 fn may_name_host_as_resolved(raw: &str, resolve: impl Fn(&str) -> Option<String>) -> bool {
-    // The fixed pieces, `None` for a template not known before sending.
-    let mut pieces: Vec<Option<String>> = Vec::new();
-    let mut rest = raw;
-    while !rest.is_empty() {
-        if let Some(end) = rest.strip_prefix("{{").and_then(|after| after.find("}}")) {
-            pieces.push(resolve(&rest[..2 + end + 2]).map(|fixed| fixed.to_ascii_lowercase()));
-            rest = &rest[2 + end + 2..];
-            continue;
-        }
-        // Literal up to the next template that closes (an unclosed `{{`
-        // is literal to the end).
-        let first = rest.chars().next().map_or(1, char::len_utf8);
-        let next = match rest[first..].find("{{") {
-            Some(at) if rest[first + at + 2..].contains("}}") => first + at,
-            _ => rest.len(),
-        };
-        pieces.push(Some(rest[..next].to_ascii_lowercase()));
-        rest = &rest[next..];
-    }
-    // The offsets into `host` the pieces so far can end at: one pass over
-    // the pieces, at most five states each.
     const TARGET: &str = "host";
+    // The offsets into `host` the pieces read so far can end at: each piece
+    // is matched as it is read, in one pass with at most five states, and
+    // reading stops (no template after it is resolved) once none is left. A
+    // resolved piece is only compared, never kept.
     let mut ends = [true, false, false, false, false];
-    for piece in &pieces {
+    let mut step = |piece: Option<&str>| {
         let mut next = [false; 5];
         match piece {
             None => {
@@ -241,14 +233,35 @@ fn may_name_host_as_resolved(raw: &str, resolve: impl Fn(&str) -> Option<String>
             }
             Some(fixed) => {
                 for at in (0..ends.len()).filter(|at| ends[*at]) {
-                    if TARGET[at..].starts_with(fixed.as_str()) {
+                    let fits = TARGET.len() - at >= fixed.len() && TARGET[at..at + fixed.len()].eq_ignore_ascii_case(fixed);
+                    if fits {
                         next[at + fixed.len()] = true;
                     }
                 }
             }
         }
         ends = next;
-        if !ends.contains(&true) {
+        ends.contains(&true)
+    };
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let more = if let Some(end) = rest.strip_prefix("{{").and_then(|after| after.find("}}")) {
+            let template = &rest[..2 + end + 2];
+            rest = &rest[template.len()..];
+            step(resolve(template).as_deref())
+        } else {
+            // Literal up to the next template that closes (an unclosed `{{`
+            // is literal to the end).
+            let first = rest.chars().next().map_or(1, char::len_utf8);
+            let next = match rest[first..].find("{{") {
+                Some(at) if rest[first + at + 2..].contains("}}") => first + at,
+                _ => rest.len(),
+            };
+            let literal = &rest[..next];
+            rest = &rest[next..];
+            step(Some(literal))
+        };
+        if !more {
             return false;
         }
     }
@@ -842,6 +855,19 @@ mod tests {
         for raw in ["{{ho}}{{$uuid}}", "{{ho}}st", "{{tracePrefix}}"] {
             assert_eq!(super::may_name_host_as_resolved(raw, fixed), raw != "{{tracePrefix}}", "{raw}");
         }
+        // Pieces are matched as they are read: once Host is ruled out, no
+        // template after it is resolved.
+        let calls = std::cell::Cell::new(0);
+        let counted = |t: &str| {
+            calls.set(calls.get() + 1);
+            fixed(t)
+        };
+        let tail = "{{v}}".repeat(32);
+        for (raw, resolved) in [(format!("X-{tail}"), 0), (format!("{{{{tracePrefix}}}}{tail}"), 1), (format!("h{{{{ho}}}}{tail}"), 1)] {
+            calls.set(0);
+            assert!(!super::may_name_host_as_resolved(&raw, counted), "{raw}");
+            assert_eq!(calls.get(), resolved, "{raw}");
+        }
         // A long name takes one pass with a bounded state, whatever its
         // pieces: no recursion, no revisited suffix.
         let started = std::time::Instant::now();
@@ -1053,6 +1079,17 @@ mod tests {
         per_send.headers.push(KeyValue::new("Host", "{{$randomFrom a.example|b.example}}"));
         let ctx = crate::ExecutionContext::standalone(per_send.clone());
         assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
+        // A first Host whose value changes per send keeps its place: the
+        // later fields stay known. A name that may be Host before every Host
+        // field leaves which is first unknown.
+        let mut second = per_send.clone();
+        second.headers.push(KeyValue::new("Host", "second.example"));
+        let ctx = crate::ExecutionContext::standalone(second.clone());
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), Some(vec![None, Some("second.example".into())]));
+        assert_eq!(preflight_host_header_as_sent(&ctx, resolve), None);
+        second.headers.insert(0, KeyValue::new("{{$randomFrom Host|X-Other}}", "v"));
+        let ctx = crate::ExecutionContext::standalone(second);
+        assert_eq!(preflight_host_fields_as_sent(&ctx, resolve), None);
         let value = SensitiveValue::Template { value: "api.shop.example".into() };
         for mut keyed in [per_send, dynamic] {
             keyed.auth = AuthConfig::ApiKey { name: "Host".into(), value: value.clone(), location: KeyLocation::Header };

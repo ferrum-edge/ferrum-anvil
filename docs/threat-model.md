@@ -711,8 +711,10 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   alone; raw TCP or UDP, which send no headers), while a WebSocket
   bootstrapped with an HTTP/1.1 Upgrade sends every configured Host, so
   nothing is said when neither side can send one, and a side that can is
-  compared with none, even when the other side's first Host is not known
-  before sending; an API key header whose name changes per send and
+  compared with none, even when either side's first Host value is not known
+  before sending (the later fields keep their places; only a header name
+  that may be Host, before every Host field, leaves which field is first,
+  and so the later ones, unknown); an API key header whose name changes per send and
   may be Host leaves the authority unknown whatever the header order, since
   a key that writes Host replaces every configured Host, and one whose fixed
   text rules Host out changes nothing; when the
