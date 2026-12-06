@@ -20,7 +20,8 @@ and the [security and support policy](SECURITY.md#supported-versions).
   calls an authority it cannot work out before sending (for a known URL) the
   request authority rather than a Host header, does not compare with a saved
   authority it cannot work out (nor call one unknown for a saved request with
-  no URL), never shows a Host value, and names the secret variables in scope that made it ask (up to
+  no URL), does not claim a settings change when it asks although no
+  difference can be shown, never shows a Host value, and names the secret variables in scope that made it ask (up to
   five, with a count of the rest) (#652).
 
 ## [1.0.0] - 2026-12-04

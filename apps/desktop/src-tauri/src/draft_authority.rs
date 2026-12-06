@@ -808,10 +808,17 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
         out.push("Other connection settings (redirects, timeouts, retries and the like) differ".into());
     }
     if out.is_empty() {
-        out.push("Connection settings differ from the saved request's".into());
+        // The comparison is conservative (a value set per send, or a header
+        // the protocol does not send, is taken as possibly different), so
+        // no difference may be shown: say only what is known.
+        out.push(NOTHING_SHOWN.into());
     }
     out
 }
+
+/// The line when no difference can be shown, though the confirmation
+/// cannot tell the draft's connection from the saved request's.
+const NOTHING_SHOWN: &str = "Connection: no difference Anvil can show, but it cannot confirm before sending that it is the saved request's";
 
 /// The line for how `draft` sets the request authority differently from
 /// `saved`. A Host header (or an API key that writes one) is compared
@@ -1370,6 +1377,40 @@ mod tests {
         // The binding's authority stays unknown: it never matches.
         let ctx = f.app.build_context(Some(rid), &f.ws, Some(draft), &SendOptions::default()).unwrap();
         assert!(!Binding::of(&ctx).matches(&Binding::of(&ctx)));
+    }
+
+    /// A confirmation the conservative comparison asks for although no
+    /// difference can be shown (a per-send Host an API key replaces with a
+    /// fixed one on both sides, with only the path edited; a Host added to
+    /// a raw TCP request, which sends no headers) claims no settings
+    /// change, and Cancel still refuses the send.
+    #[tokio::test]
+    async fn a_confirmation_with_no_difference_to_show_claims_none() {
+        let f = fixture();
+        let mut w = f.app.workspace(&f.ws).unwrap();
+        let value = SensitiveValue::Secret { secret: f.secret.clone() };
+        w.variables.push(Variable { name: "apitoken".into(), value, secret: true, enabled: true, description: String::new() });
+        f.app.save_workspace(w).unwrap();
+        let mut keyed = RequestSpec::http("GET", "https://shop.example/v1");
+        keyed.headers.push(KeyValue::new("Host", "{{$randomFrom a.example|b.example}}"));
+        let value = SensitiveValue::Template { value: "keyed-host.example".into() };
+        keyed.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: Default::default() };
+        let keyed_id = f.app.create_request(&f.ws, None, "keyed host", keyed.clone()).unwrap().meta.id;
+        let path_only = RequestSpec { url: "https://shop.example/v2".into(), ..keyed };
+        let mut tcp = RequestSpec::http("GET", "tcp://service.example:62408");
+        tcp.protocol = Protocol::Tcp;
+        tcp.tcp = Some(serde_json::from_value(serde_json::json!({"payloads": []})).unwrap());
+        let tcp_id = f.app.create_request(&f.ws, None, "raw tcp", tcp.clone()).unwrap().meta.id;
+        let mut ignored_host = tcp;
+        ignored_host.headers.push(KeyValue::new("Host", "attacker.example"));
+        for (rid, draft) in [(keyed_id, path_only), (tcp_id, ignored_host)] {
+            let no = Answer::no();
+            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+            let asked = no.asked.lock()[0].clone();
+            assert!(asked.contains(&format!("\n• {NOTHING_SHOWN}\n")), "{asked}");
+            assert!(!asked.contains("differ from") && !asked.contains("differs") && !asked.contains("Host header"), "{asked}");
+            assert!(!asked.contains("keyed-host.example") && !asked.contains("attacker.example"), "{asked}");
+        }
     }
 
     /// A saved HTTP request whose Host changes per send has an authority not
