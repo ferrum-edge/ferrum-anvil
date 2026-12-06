@@ -25,10 +25,10 @@ and the [security and support policy](SECURITY.md#supported-versions).
   its preview and result, quoting the id, which then selects the imported
   workspace. A Merge import whose bundle workspace has the id of another
   kind of stored object, which Merge cannot add, now says in its preview
-  that it will be refused (and announces no other change) and is refused
-  cleanly, instead of failing with "not found"; no preview of an import that
-  will be refused (also a Replace that would overwrite an object of another
-  workspace) announces a selector change. A workspace named with its own id
+  that it will be refused and is refused cleanly, instead of failing with
+  "not found"; no preview of an import that will be refused (also a Replace
+  that would overwrite an object of another workspace) announces a selector
+  change or a workspace sealed from this device's workload identity. A workspace named with its own id
   keeps that name through a Replace, unless another workspace keeps it
   (#647).
 

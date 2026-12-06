@@ -874,12 +874,18 @@ fn workspace_names(
     let mut names = crate::workspace::ImportedNames::new(
         existing.iter().filter(|(id, _)| !overwritten.contains(*id)).map(|(_, n)| n.as_str()).chain(ids.iter().map(String::as_str)),
     );
-    // Whether the stored workspace `id` named `name` has that name after the
-    // import as far as the bundle goes: it stays, or Replace overwrites it
-    // under that name.
-    let keeps_name = |id: &Id, name: &str| {
-        !overwritten.contains(id) || incoming.iter().any(|w| w.meta.id == *id && anvil_domain::workspace::names_match(&w.name, name))
-    };
+    // The stored workspaces that keep their name as far as the bundle goes
+    // (they stay, or Replace overwrites them under that name), by that name
+    // as a lookup compares it ([`names_match`]: case ignored), built once.
+    let incoming_names: HashMap<Id, &str> = incoming.iter().map(|w| (w.meta.id, w.name.as_str())).collect();
+    let mut kept_names: HashMap<String, Vec<Id>> = HashMap::new();
+    for (id, name) in existing {
+        let keeps = !overwritten.contains(id)
+            || incoming_names.get(id).is_some_and(|incoming| anvil_domain::workspace::names_match(incoming, name));
+        if keeps {
+            kept_names.entry(name.to_lowercase()).or_default().push(*id);
+        }
+    }
     // A name that spells the workspace's own kept id selects that workspace
     // whichever way a lookup goes, so it keeps it unless another workspace
     // has that name and keeps it as far as the bundle goes (no other row can
@@ -888,7 +894,7 @@ fn workspace_names(
     let own_id_name = |w: &Workspace| {
         policy != ConflictPolicy::Duplicate
             && anvil_domain::workspace::names_match(&w.name, &w.meta.id.to_string())
-            && !existing.iter().any(|(id, n)| *id != w.meta.id && keeps_name(id, n) && anvil_domain::workspace::names_match(n, &w.name))
+            && !kept_names.get(&w.name.to_lowercase()).is_some_and(|ids| ids.iter().any(|id| *id != w.meta.id))
     };
     // A workspace keeps its current name first: one Merge skips keeps its
     // stored name, and one Replace overwrites with the name it already has
@@ -1021,5 +1027,31 @@ mod tests {
         assert!(matches!(error, AppError::Bundle(bundle::BundleError::Limits(_))));
         let message = error.to_string();
         assert!(message.contains("the file 'huge.bin' of request 'Upload' is 11 bytes"), "{message}");
+    }
+
+    /// A Replace of many stored workspaces, each named with its own id in
+    /// another case, keeps every name, and the names a workspace keeps are
+    /// looked up once each, not compared row by row (this stays linear).
+    #[test]
+    fn many_workspaces_named_with_their_own_ids_keep_them_in_linear_time() {
+        let workspace = |name: Option<&str>| {
+            let meta = anvil_domain::workspace::Meta::new();
+            let name = name.map_or_else(|| meta.id.to_string().to_uppercase(), str::to_string);
+            Workspace {
+                meta,
+                name,
+                description: String::new(),
+                settings: Default::default(),
+                variables: vec![],
+                auth: anvil_domain::auth::AuthConfig::None,
+                active_environment_id: None,
+            }
+        };
+        let incoming: Vec<Workspace> = (0..20_000).map(|_| workspace(None)).collect();
+        let existing: HashMap<Id, String> = incoming.iter().map(|w| (w.meta.id, w.name.clone())).collect();
+        let started = std::time::Instant::now();
+        let names = workspace_names(&incoming, &existing, ConflictPolicy::Replace, &|_| false);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(names.iter().zip(&incoming).all(|(name, w)| *name == w.name));
     }
 }

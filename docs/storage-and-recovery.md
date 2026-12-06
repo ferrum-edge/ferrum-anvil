@@ -423,8 +423,9 @@ are. `anvil import --dry-run` lists the names the import
 will use (`workspaces` in its JSON). An import the preview can tell will be
 refused (a Merge that cannot add a workspace, below, a Replace that would
 overwrite an object or secret of another workspace, or API standards past the
-profile's limits) says only why: no selector change or sealed workspace is
-announced for it. A Merge or Replace import that adds a
+profile's limits) says why, and announces no selector change and no
+workspace sealed from this device's workload identity (its other notes, the
+names and the counts are still listed). A Merge or Replace import that adds a
 workspace (one it writes, not one Merge skips) whose id another workspace
 here has as its name (case ignored)
 warns in the dry run and the import, quoting that id: from then on the id,
