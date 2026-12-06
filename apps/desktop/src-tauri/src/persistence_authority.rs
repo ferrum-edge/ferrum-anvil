@@ -20,7 +20,7 @@
 
 use crate::commands::{R, e};
 use crate::draft_authority::{
-    Binding, Facts, ProxyBinding, TlsBinding, alone, carries_vault_authority, changes, has_no_url, names_a_secret,
+    Binding, Facts, ProxyBinding, TlsBinding, alone, carries_vault_authority, changes, has_no_url, names_a_secret, no_difference_shown,
 };
 use crate::presence::{Presence, Prompt, confirm, fenced, shown};
 use crate::state::DesktopState;
@@ -436,14 +436,19 @@ fn build_request_create_plan(ws_name: &str, req_name: &str, affected: Vec<Affect
 fn build_request_save_plan(ws_name: &str, req_name: &str, affected: Vec<Affected>) -> Option<ConfirmPlan> {
     let first = affected.first()?;
     let (lead, mut lines) = match &first.before {
-        Some((before_b, before_f)) => (
-            format!(
-                "Saving changes to the request “{}” would use credentials or secret values from the workspace “{}” differently:",
-                shown(req_name),
-                shown(ws_name)
-            ),
-            changes(&first.after.0, &first.after.1, before_b, before_f),
-        ),
+        Some((before_b, before_f)) => {
+            let lines = changes(&first.after.0, &first.after.1, before_b, before_f);
+            // No difference to show: the lead does not claim one.
+            let how = if no_difference_shown(&lines) { ", and Anvil cannot confirm that it uses them as before" } else { " differently" };
+            (
+                format!(
+                    "Saving changes to the request “{}” would use credentials or secret values from the workspace “{}”{how}:",
+                    shown(req_name),
+                    shown(ws_name)
+                ),
+                lines,
+            )
+        }
         None => (
             format!(
                 "Saving changes to the request “{}” would use credentials or secret values from the workspace “{}”:",
@@ -492,8 +497,9 @@ fn build_scope_plan(title: &'static str, subject: String, affected: Vec<Affected
     if let Some(env_name) = &first.env_name {
         lines.push(format!("Environment: “{}”", shown(env_name)));
     }
+    let how = if no_difference_shown(&lines) { ", and Anvil cannot confirm that they use them as before" } else { " differently" };
     let message = format!(
-        "Destination: {}\n\n{subject} would use credentials or secret values from the workspace “{}” differently:\n• {}\n\nOnly continue if you made these changes yourself.",
+        "Destination: {}\n\n{subject} would use credentials or secret values from the workspace “{}”{how}:\n• {}\n\nOnly continue if you made these changes yourself.",
         first.after.1.destination,
         shown(&first.ws_name),
         lines.join("\n• "),
@@ -1428,6 +1434,54 @@ mod tests {
         assert_eq!(out.record.response.as_ref().map(|r| r.status), Some(200));
         assert_eq!(attacker.hits().len(), 1);
         assert!(attacker.hits()[0].contains(CANARY));
+    }
+
+    /// A save the conservative comparison asks about although no difference
+    /// can be shown (a per-send Host an API key replaces with a fixed one,
+    /// with only the path changed by the request, or only the letter case of
+    /// the URL's host by a workspace variable) does not claim the credentials are used differently, and
+    /// Cancel still refuses it.
+    #[tokio::test]
+    async fn a_save_with_no_difference_to_show_claims_none() {
+        let f = fixture();
+        let variable = |name: &str, value: SensitiveValue, secret: bool| Variable {
+            name: name.into(),
+            value,
+            secret,
+            enabled: true,
+            description: String::new(),
+        };
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        ws.variables.push(variable("apitoken", SensitiveValue::Secret { secret: f.secret.clone() }, true));
+        ws.variables.push(variable("hostname", SensitiveValue::Template { value: "shop.example".into() }, false));
+        f.app.save_workspace(ws).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://{{hostname}}/v1");
+        spec.headers.push(KeyValue::new("Host", "{{$randomFrom a.example|b.example}}"));
+        let value = SensitiveValue::Template { value: "keyed-host.example".into() };
+        spec.auth = AuthConfig::ApiKey { name: "Host".into(), value, location: Default::default() };
+        let saved = f.app.create_request(&f.ws, None, "keyed host", spec).unwrap();
+        let check = |asked: &str, lead: &str| {
+            assert!(asked.contains(lead), "{asked}");
+            assert!(asked.contains(&format!("\n• {}", crate::draft_authority::NOTHING_SHOWN)), "{asked}");
+            assert!(!asked.contains("differently") && !asked.contains("differs") && !asked.contains("Host header"), "{asked}");
+            assert!(!asked.contains("keyed-host.example") && !asked.contains("a.example"), "{asked}");
+        };
+
+        let mut moved = saved.clone();
+        moved.spec.url = "https://{{hostname}}/v2".into();
+        let no = Answer::no();
+        assert_eq!(save_request(&f.st, &no, moved).await, Err(NOT_CONFIRMED.to_string()));
+        check(&no.asked.lock()[0], "from the workspace “Payments”, and Anvil cannot confirm that it uses them as before:");
+        assert_eq!(f.app.request(&saved.meta.id).unwrap().spec.url, "https://{{hostname}}/v1", "nothing saved");
+
+        let mut ws = f.app.workspace(&f.ws).unwrap();
+        let upper = SensitiveValue::Template { value: "SHOP.EXAMPLE".into() };
+        ws.variables.iter_mut().filter(|v| v.name == "hostname").for_each(|v| v.value = upper.clone());
+        let no = Answer::no();
+        assert_eq!(save_workspace(&f.st, &no, ws).await, Err(NOT_CONFIRMED.to_string()));
+        check(&no.asked.lock()[0], "from the workspace “Payments”, and Anvil cannot confirm that they use them as before:");
+        let host = f.app.workspace(&f.ws).unwrap().variables.into_iter().find(|v| v.name == "hostname").unwrap();
+        assert_eq!(host.value, SensitiveValue::Template { value: "shop.example".into() }, "nothing saved");
     }
 
     /// The Host of a saved request whose URL does not resolve is read for

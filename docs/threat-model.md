@@ -686,8 +686,10 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   request authority, not as a Host header, and a saved request whose
   authority is not known is described only as that, unless it has no URL at
   all, which the destination line already says; when the comparison asks
-  although no difference can be shown, the dialog says only that, and claims
-  no settings change), then the secret variables in scope, by name (the first
+  although no difference can be shown, the dialog says only that it cannot
+  confirm the credentials are used as before, and claims no difference, in
+  its opening sentence or its lines; so do the request and scope save
+  dialogs), then the secret variables in scope, by name (the first
   five, with a count of the rest), since one in scope is enough to ask even
   when the request uses none. The desktop's send, preview and session
   commands take no per-send settings override (the CLI's `run_override` has no

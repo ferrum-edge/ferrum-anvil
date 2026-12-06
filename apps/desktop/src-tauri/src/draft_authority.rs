@@ -818,7 +818,8 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
 
 /// The line when no difference can be shown, though the confirmation
 /// cannot tell the draft's connection from the saved request's.
-const NOTHING_SHOWN: &str = "Connection: no difference Anvil can show, but it cannot confirm before sending that it is the saved request's";
+pub(crate) const NOTHING_SHOWN: &str =
+    "Connection: no difference Anvil can show, but it cannot confirm before sending that it is the saved request's";
 
 /// The line for how `draft` sets the request authority differently from
 /// `saved`. A Host header (or an API key that writes one) is compared
@@ -874,10 +875,21 @@ pub(crate) fn alone(draft: &Binding, facts: &Facts) -> Vec<String> {
     out
 }
 
+/// Whether `lines` ([`changes`]) show no difference: the comparison asks
+/// only because it cannot confirm there is none ([`NOTHING_SHOWN`]).
+pub(crate) fn no_difference_shown(lines: &[String]) -> bool {
+    lines.iter().any(|l| l == NOTHING_SHOWN)
+}
+
 /// The question for a draft: its destination first, then the workspace
-/// whose credentials it would use and each part of it in `lines`.
+/// whose credentials it would use and each part of it in `lines`. When no
+/// difference can be shown, the lead does not claim one.
 fn prompt(workspace: &str, destination: &str, saved: bool, lines: &[String], secret_vars: &[String]) -> Prompt {
-    let lead = if saved {
+    let lead = if saved && no_difference_shown(lines) {
+        format!(
+            "Unsaved changes to this request would use credentials or secret values from the workspace “{workspace}”, and Anvil cannot confirm before sending that they use them as the saved request does:"
+        )
+    } else if saved {
         format!(
             "Unsaved changes to this request would use credentials or secret values from the workspace “{workspace}” differently from the saved request:"
         )
@@ -1408,7 +1420,14 @@ mod tests {
             assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
             let asked = no.asked.lock()[0].clone();
             assert!(asked.contains(&format!("\n• {NOTHING_SHOWN}\n")), "{asked}");
-            assert!(!asked.contains("differ from") && !asked.contains("differs") && !asked.contains("Host header"), "{asked}");
+            assert!(asked.contains("and Anvil cannot confirm before sending that they use them as the saved request does:"), "{asked}");
+            assert!(
+                !asked.contains("differently")
+                    && !asked.contains("differs")
+                    && !asked.contains("differ from")
+                    && !asked.contains("Host header"),
+                "the lead claims no difference either: {asked}"
+            );
             assert!(!asked.contains("keyed-host.example") && !asked.contains("attacker.example"), "{asked}");
         }
     }
