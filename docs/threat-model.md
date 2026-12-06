@@ -688,8 +688,10 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   authority is not known is described only as that, unless it has no URL at
   all, which the destination line already says; a configured header whose
   name changes per send counts as one that may be Host only when its fixed
-  text allows it (only `{{…}}` is a template, as the resolver reads it), so
-  `X-Trace-{{$uuid}}` leaves a fixed Host known wherever it is, and one
+  text allows it (only `{{…}}` is a template, as the resolver reads it, and
+  a template whose value is known before sending is read as that text), so
+  `X-Trace-{{$uuid}}`, or `{{tracePrefix}}{{$uuid}}` with `tracePrefix`
+  set to `X-Trace-`, leaves a fixed Host known wherever it is, and one
   that may be Host obscures the authority only when it comes before the
   first fixed Host header, which names the authority (the transport takes
   it); the Host line compares only that first Host. Whether
@@ -709,7 +711,8 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   alone; raw TCP or UDP, which send no headers), while a WebSocket
   bootstrapped with an HTTP/1.1 Upgrade sends every configured Host, so
   nothing is said when neither side can send one, and a side that can is
-  compared with none; an API key header whose name changes per send and
+  compared with none, even when the other side's first Host is not known
+  before sending; an API key header whose name changes per send and
   may be Host leaves the authority unknown whatever the header order, since
   a key that writes Host replaces every configured Host, and one whose fixed
   text rules Host out changes nothing; when the

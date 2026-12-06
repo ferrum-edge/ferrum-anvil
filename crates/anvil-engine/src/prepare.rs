@@ -125,7 +125,7 @@ fn host_fields(
                 let Some(name) = resolve(name, "auth.name") else {
                     // As sent, a key header whose fixed text rules Host out
                     // replaces only the header it names.
-                    return (as_sent && !may_name_host(name.trim())).then_some(());
+                    return (as_sent && !may_name_host_as_resolved(name.trim(), |t| resolve(t, "auth.name"))).then_some(());
                 };
                 if name.eq_ignore_ascii_case("host") {
                     let (raw, _) = crate::context::resolve_sensitive(value, ctx.secrets.as_ref()).ok()?;
@@ -166,7 +166,7 @@ fn host_fields(
             // A name whose fixed text rules Host out (`X-Trace-{{$uuid}}`)
             // leaves the Host as it is; one that may be Host after a fixed
             // Host is a later field not known before sending.
-            if may_name_host(header.name.trim()) {
+            if may_name_host_as_resolved(header.name.trim(), |t| resolve(t, "headers.name")) {
                 if headers.is_empty() {
                     unknown = true;
                 } else {
@@ -193,18 +193,27 @@ fn host_fields(
     Some(headers)
 }
 
-/// Whether a header name written with templates (`{{…}}`, each of which
-/// may resolve to any text) can resolve to `Host`, case ignored: its fixed
-/// text must fit around the templates. Read as the resolver reads it: only
-/// `{{…}}` is a template, and an unclosed `{{` and everything after it, like
-/// any other `{` or `%`, is literal text.
+/// [`may_name_host_as_resolved`] with no template known before sending.
+#[cfg(test)]
 fn may_name_host(raw: &str) -> bool {
-    // The fixed pieces, `None` for a template.
+    may_name_host_as_resolved(raw, |_| None)
+}
+
+/// Whether a header name written with templates (`{{…}}`) can resolve to
+/// `Host`, case ignored: its fixed text must fit around the templates. A
+/// template that `resolve` (given the template alone) resolves before
+/// sending is read as the fixed text it resolves to
+/// (`{{tracePrefix}}{{$uuid}}` with `tracePrefix` fixed to `X-Trace-` cannot
+/// be Host); one it does not may resolve to any text. Read as the resolver
+/// reads it: only `{{…}}` is a template, and an unclosed `{{` and everything
+/// after it, like any other `{` or `%`, is literal text.
+fn may_name_host_as_resolved(raw: &str, resolve: impl Fn(&str) -> Option<String>) -> bool {
+    // The fixed pieces, `None` for a template not known before sending.
     let mut pieces: Vec<Option<String>> = Vec::new();
     let mut rest = raw;
     while !rest.is_empty() {
         if let Some(end) = rest.strip_prefix("{{").and_then(|after| after.find("}}")) {
-            pieces.push(None);
+            pieces.push(resolve(&rest[..2 + end + 2]).map(|fixed| fixed.to_ascii_lowercase()));
             rest = &rest[2 + end + 2..];
             continue;
         }
@@ -820,6 +829,18 @@ mod tests {
         }
         for raw in ["X%Trace-{{$uuid}}", "{{unclosed", "h{%x%}", "{{a}}{{b", "h{x}t", "%{{a}}", "é{{a}}", "ü"] {
             assert!(!super::may_name_host(raw), "{raw}");
+        }
+        // A template known before sending is its fixed text.
+        let fixed = |t: &str| match t {
+            "{{tracePrefix}}" => Some("X-Trace-".to_string()),
+            "{{ho}}" => Some("HO".to_string()),
+            _ => None,
+        };
+        for raw in ["{{tracePrefix}}{{$uuid}}", "{{$uuid}}{{tracePrefix}}", "{{ho}}"] {
+            assert!(!super::may_name_host_as_resolved(raw, fixed), "{raw}");
+        }
+        for raw in ["{{ho}}{{$uuid}}", "{{ho}}st", "{{tracePrefix}}"] {
+            assert_eq!(super::may_name_host_as_resolved(raw, fixed), raw != "{{tracePrefix}}", "{raw}");
         }
         // A long name takes one pass with a bounded state, whatever its
         // pieces: no recursion, no revisited suffix.

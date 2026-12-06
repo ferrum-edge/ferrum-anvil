@@ -25,11 +25,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   such as a destination, MASQUE proxy, authority or OAuth endpoint (it says
   it cannot confirm the credentials are used as before; so do the save
   dialogs), names a fixed Host added beside a configured header or API key
-  whose per-send name cannot be Host (`X-Trace-{{$uuid}}`), or before a
+  whose per-send name cannot be Host (`X-Trace-{{$uuid}}`, or a variable
+  known before sending in place of `X-Trace-`), or before a
   configured header whose per-send name may be Host (the first Host header
   names the authority, and is the one compared; a configured later one,
   which not every transport sends, is named only as one that may differ; a
-  request that cannot send one counts as having none: any gRPC request, an
+  request that cannot send one counts as having none, whatever its first
+  Host: any gRPC request, an
   HTTP, MCP or event-stream request forced to HTTP/2 or HTTP/3, a WebSocket
   over extended CONNECT, or raw TCP or UDP), compares each OAuth token
   and authorization endpoint in its place so one it cannot work out never
