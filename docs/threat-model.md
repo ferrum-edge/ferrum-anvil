@@ -700,12 +700,16 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   differ in any way, or either side has one not known before sending (which
   may differ from send to send however the two are written), the dialog
   says only that a configured Host field after the first may differ, which
-  claims no difference, never with a value (and says nothing of them when
-  neither request can send one: both are gRPC requests, whose every wire
-  writes one Host or `:authority` from the first Host field and drops the
-  configured ones, or both are HTTP, MCP or event-stream requests forced to
-  HTTP/2 or HTTP/3, which send the authority alone; a WebSocket bootstrap
-  may use HTTP/1.1 whatever the policy); an API key header whose name changes per send and
+  claims no difference, never with a value. The fields compared are only
+  those each side can send: a request that cannot send a later Host counts
+  as having none (a gRPC request, whose every wire writes one Host or
+  `:authority` from the first Host field and drops the configured ones; an
+  HTTP, MCP or event-stream request forced to HTTP/2 or HTTP/3, or a
+  WebSocket whose bootstrap is extended CONNECT, which send the authority
+  alone; raw TCP or UDP, which send no headers), while a WebSocket
+  bootstrapped with an HTTP/1.1 Upgrade sends every configured Host, so
+  nothing is said when neither side can send one, and a side that can is
+  compared with none; an API key header whose name changes per send and
   may be Host leaves the authority unknown whatever the header order, since
   a key that writes Host replaces every configured Host, and one whose fixed
   text rules Host out changes nothing; when the

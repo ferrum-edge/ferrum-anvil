@@ -37,7 +37,7 @@ use anvil_app::exec::SendOptions;
 use anvil_domain::Id;
 use anvil_domain::auth::{AuthConfig, KeyLocation};
 use anvil_domain::proxy_protocol::DatagramAuthSpec;
-use anvil_domain::request::{Protocol, RequestSpec};
+use anvil_domain::request::{Protocol, RequestSpec, WsBootstrap};
 use anvil_domain::secret::SensitiveValue;
 use anvil_domain::settings::{EffectiveSettings, HttpVersionPolicy};
 use anvil_domain::tls::{
@@ -467,8 +467,10 @@ struct AuthoritySource {
     later_hosts: Vec<Option<RedactedSecret>>,
     /// Whether the transport is known to send no configured later Host field
     /// (gRPC, which writes its one Host or `:authority` from the first; an
-    /// HTTP, MCP or event-stream request forced to HTTP/2 or HTTP/3, which
-    /// sends the authority alone), so no later one can go on the wire.
+    /// HTTP, MCP or event-stream request forced to HTTP/2 or HTTP/3, and a
+    /// WebSocket over extended CONNECT, which send the authority alone; raw
+    /// TCP and UDP, which send no headers), so no later one can go on the
+    /// wire.
     later_hosts_dropped: bool,
 }
 
@@ -614,9 +616,12 @@ impl Binding {
                         settings.http_version,
                         HttpVersionPolicy::Http2Only | HttpVersionPolicy::H2c | HttpVersionPolicy::Http3Only
                     ),
-                    // A WebSocket bootstrap may use HTTP/1.1 whatever the
-                    // policy; raw TCP and UDP send no headers.
-                    Protocol::WebSocket | Protocol::Tcp | Protocol::Udp => false,
+                    // A WebSocket's bootstrap is explicit: extended CONNECT
+                    // (HTTP/2 or HTTP/3) sends the authority alone, an
+                    // HTTP/1.1 Upgrade every configured Host.
+                    Protocol::WebSocket => spec.websocket.as_ref().is_some_and(|w| w.bootstrap != WsBootstrap::Http1Upgrade),
+                    // Raw TCP and UDP send no headers.
+                    Protocol::Tcp | Protocol::Udp => true,
                 },
             },
             masque,
@@ -1021,12 +1026,10 @@ fn authority_change(draft: &Binding, saved: &Binding, saved_has_url: bool) -> Ve
 /// or may not be one: so the line speaks of the configured fields, says
 /// only that one may differ, and never establishes a difference.
 fn later_host_change(draft: &Binding, saved: &Binding) -> Option<String> {
-    // Neither side can send one: nothing to say.
-    if draft.source.later_hosts_dropped && saved.source.later_hosts_dropped {
-        return None;
-    }
-    let (d, k) = (&draft.source.later_hosts, &saved.source.later_hosts);
-    (d != k || d.iter().chain(k).any(Option::is_none)).then(|| UNKNOWN_LATER_HOST.into())
+    // A side whose transport cannot send one has none.
+    let sent = |b: &Binding| if b.source.later_hosts_dropped { Vec::new() } else { b.source.later_hosts.clone() };
+    let (d, k) = (sent(draft), sent(saved));
+    (d != k || d.iter().chain(&k).any(Option::is_none)).then(|| UNKNOWN_LATER_HOST.into())
 }
 
 /// The line for configured later Host fields that may differ.
@@ -1587,6 +1590,12 @@ mod tests {
         let mut forced_sse = forced_varying.clone();
         forced_sse.protocol = Protocol::Sse;
         forced_sse.sse = Some(serde_json::from_value(serde_json::json!({})).unwrap());
+        let mut ws_h2 = varying_http1.clone();
+        ws_h2.url = "wss://shop.example/v1".into();
+        ws_h2.protocol = Protocol::WebSocket;
+        ws_h2.websocket = Some(serde_json::from_value(serde_json::json!({"bootstrap": "http2_extended_connect"})).unwrap());
+        let mut ws_h1 = ws_h2.clone();
+        ws_h1.websocket = Some(serde_json::from_value(serde_json::json!({"bootstrap": "http1_upgrade"})).unwrap());
         let mut forced_mcp = forced_varying.clone();
         forced_mcp.protocol = Protocol::Mcp;
         forced_mcp.mcp = Some(serde_json::from_value(serde_json::json!({"operation": {"kind": "tools_list"}})).unwrap());
@@ -1596,6 +1605,29 @@ mod tests {
             ("gRPC-Web, URL only", grpc_web.clone(), edit(&grpc_web, &|d| d.url = "https://other.example/v1".into())),
             ("forced SSE, URL only", forced_sse.clone(), edit(&forced_sse, &|d| d.url = "https://other.example/v1".into())),
             ("forced MCP, URL only", forced_mcp.clone(), edit(&forced_mcp, &|d| d.url = "https://other.example/v1".into())),
+            ("WebSocket over extended CONNECT, URL only", ws_h2.clone(), edit(&ws_h2, &|d| d.url = "wss://other.example/v1".into())),
+            (
+                "gRPC-Web to raw TCP",
+                grpc_web.clone(),
+                edit(&grpc_web, &|d| {
+                    d.url = "tcp://shop.example:443".into();
+                    d.protocol = Protocol::Tcp;
+                    d.grpc = None;
+                    d.tcp = Some(serde_json::from_value(serde_json::json!({"payloads": []})).unwrap());
+                }),
+            ),
+            // The draft, over HTTP/1.1, configures no later field and the
+            // saved gRPC-Web request sends none of its own: neither side
+            // sends one.
+            (
+                "gRPC-Web to HTTP/1.1 without a later field",
+                grpc_web.clone(),
+                edit(&grpc_web, &|d| {
+                    d.protocol = Protocol::Http;
+                    d.grpc = None;
+                    d.headers.remove(2);
+                }),
+            ),
         ] {
             let rid = f.app.create_request(&f.ws, None, what, saved).unwrap().meta.id;
             let no = Answer::no();
@@ -1603,14 +1635,32 @@ mod tests {
             let asked = no.asked.lock()[0].clone();
             assert!(!asked.contains("after the first"), "{what}: {asked}");
         }
+        // The same draft keeping its later field can send it where the saved
+        // gRPC-Web request sends none: the line stays.
+        let rid = f.app.create_request(&f.ws, None, "gRPC-Web to HTTP/1.1", grpc_web.clone()).unwrap().meta.id;
+        let no = Answer::no();
+        let draft = edit(&grpc_web, &|d| {
+            d.protocol = Protocol::Http;
+            d.grpc = None;
+        });
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{asked}");
         // The same requests over HTTP/1.1 (an event stream, MCP) can send
         // their later field: the line stays.
-        for (what, protocol) in [("SSE, URL only", Protocol::Sse), ("MCP, URL only", Protocol::Mcp)] {
-            let mut saved = if protocol == Protocol::Sse { forced_sse.clone() } else { forced_mcp.clone() };
+        for (what, protocol) in
+            [("SSE, URL only", Protocol::Sse), ("MCP, URL only", Protocol::Mcp), ("WebSocket Upgrade, URL only", Protocol::WebSocket)]
+        {
+            let mut saved = match protocol {
+                Protocol::Sse => forced_sse.clone(),
+                Protocol::Mcp => forced_mcp.clone(),
+                _ => ws_h1.clone(),
+            };
             saved.settings.http_version = Some(HttpVersionPolicy::Http1Only);
             let rid = f.app.create_request(&f.ws, None, what, saved.clone()).unwrap().meta.id;
             let no = Answer::no();
-            let draft = edit(&saved, &|d| d.url = "https://other.example/v1".into());
+            let url = if protocol == Protocol::WebSocket { "wss://other.example/v1" } else { "https://other.example/v1" };
+            let draft = edit(&saved, &|d| d.url = url.into());
             assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()), "{what}");
             let asked = no.asked.lock()[0].clone();
             assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{what}: {asked}");
