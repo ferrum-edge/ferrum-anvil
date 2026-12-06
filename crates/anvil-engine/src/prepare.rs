@@ -85,13 +85,15 @@ pub fn preflight_host_header_as_sent(
     host_fields(ctx, resolve, true).map(|fields| fields.into_iter().next().flatten())
 }
 
-/// Every Host field the request sends over HTTP/1.1, in order, as
+/// Every Host field the request configures (its headers, gRPC metadata and
+/// an API key that writes one), in order, as
 /// [`preflight_host_header_as_sent`] settles them: `None` when the first,
 /// which names the authority, is not known before sending; otherwise the
 /// first (known) and each later one, `None` where its value, or a header
-/// name that may be Host, is not known before sending. HTTP/1.1 sends each
-/// field; HTTP/2 and HTTP/3 send only the first, as the authority. For
-/// wording.
+/// name that may be Host, is not known before sending. Which of them go on
+/// the wire is up to the transport: HTTP/2 and HTTP/3 send the authority
+/// alone, and an HTTP/1.1 transport may write a single Host from it
+/// (gRPC-Web does). For wording.
 pub fn preflight_host_fields_as_sent(
     ctx: &crate::ExecutionContext,
     resolve: impl Fn(&str, &str) -> Option<String>,

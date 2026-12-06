@@ -673,8 +673,9 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   the user confirms natively, for that one send, session or sign-in of that
   context: the dialog names the destination first, then the workspace and what
   differs from the saved request (a saved request with no URL, or only the
-  `https://` a new one starts with, has none; a Host header line appears only
-  when the Host headers, or API keys that write one, are known to differ (set
+  `https://` a new one starts with, has none; a Host header line names a
+  difference only when the Host headers, or API keys that write one, are
+  known to differ (set
   by these changes, removed by them, or different, even when only in letter
   case or when one names the URL's own authority, and also when the authority
   they give is unchanged; raw TCP and UDP send no Host, so none is named and
@@ -690,12 +691,15 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   text allows it (only `{{…}}` is a template, as the resolver reads it), so
   `X-Trace-{{$uuid}}` leaves a fixed Host known, and only when it comes
   before the first fixed Host header, which names the authority (the
-  transport takes it); the Host line compares only that first Host. A Host
-  field after it goes on the wire only over HTTP/1.1, and which version a
-  request ends on (its policy, ALPN, a WebSocket bootstrap) is not known
-  before sending, so when the later fields differ in any way the dialog says
-  only that a Host field after the first may differ, which claims no
-  difference, never with a value; an API key header whose name changes per send and
+  transport takes it); the Host line compares only that first Host. Whether
+  a configured Host field after it is sent at all is up to the transport
+  (HTTP/2 and HTTP/3 send the authority alone, some HTTP/1.1 transports,
+  gRPC-Web among them, write one Host from it, and which version a request
+  ends on is not known before sending), so when the configured later fields
+  differ in any way, or either side has one not known before sending (which
+  may differ from send to send however the two are written), the dialog
+  says only that a configured Host field after the first may differ, which
+  claims no difference, never with a value; an API key header whose name changes per send and
   may be Host leaves the authority unknown whatever the header order, since
   a key that writes Host replaces every configured Host, and one whose fixed
   text rules Host out changes nothing; when the

@@ -461,8 +461,9 @@ struct AuthoritySource {
     /// writes one, known even when the URL is not: `Some(None)` for none,
     /// `None` when it is not known before sending. Never printed.
     host: Option<Option<RedactedSecret>>,
-    /// The Host fields after the first, which HTTP/1.1 sends too, in order:
-    /// `None` where one is not known before sending. Never printed.
+    /// The configured Host fields after the first, in order (whether the
+    /// transport sends any is not known here): `None` where one is not
+    /// known before sending. Never printed.
     later_hosts: Vec<Option<RedactedSecret>>,
 }
 
@@ -473,6 +474,23 @@ impl PartialEq for AuthoritySource {
 }
 
 impl Eq for AuthoritySource {}
+
+/// A context's secrets as the dialog's wording reads them for a request
+/// without a URL: no vault value is read (each lookup fails, so what depends
+/// on one is not known); everything else is the context's own.
+struct VaultUnread(Arc<dyn anvil_engine::context::SecretResolver>);
+
+impl anvil_engine::context::SecretResolver for VaultUnread {
+    fn resolve(&self, _: &anvil_domain::secret::SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
+        Err("not read for the dialog's wording".into())
+    }
+    fn validate_context(&self) -> Result<(), String> {
+        self.0.validate_context()
+    }
+    fn variable_secret(&self, layer: usize, variable: usize) -> Option<anvil_domain::secret::SecretRef> {
+        self.0.variable_secret(layer, variable)
+    }
+}
 
 impl Binding {
     pub(crate) fn of(ctx: &ExecutionContext) -> Binding {
@@ -491,12 +509,25 @@ impl Binding {
         });
         // Raw TCP and UDP send no headers: whatever Host the request
         // configures, the dialog names none. The binding still compares
-        // `authority` as before.
+        // `authority` as before. Without a URL that parses, fixed or with
+        // per-send stand-ins, the binding looks up no authority, so the
+        // wording reads nothing from the vault either: an API key that
+        // writes the Host may share a vault reference with an OAuth
+        // credential whose endpoint must pass its policy check before any
+        // alias of it is read. A Host such a key writes from the vault is
+        // then not known; configured Host headers still are.
         let fields = if matches!(ctx.spec.protocol, Protocol::Tcp | Protocol::Udp) {
             Some(vec![])
         } else {
             let words = fixed_resolver(ctx);
-            preflight_host_fields_as_sent(ctx, |template, field| fixed(&words, template, field))
+            let lookup = |ctx: &ExecutionContext| preflight_host_fields_as_sent(ctx, |template, field| fixed(&words, template, field));
+            if target.is_none() && masked_url_target(ctx, &r).is_none() {
+                let mut unread = ctx.clone();
+                unread.secrets = Arc::new(VaultUnread(ctx.secrets.clone()));
+                lookup(&unread)
+            } else {
+                lookup(ctx)
+            }
         };
         let mut fields = fields.map(|f| f.into_iter().map(|v| v.map(RedactedSecret)));
         let host = fields.as_mut().map(|f| f.next().flatten());
@@ -923,20 +954,23 @@ fn authority_change(draft: &Binding, saved: &Binding, saved_has_url: bool) -> Ve
     first.into_iter().chain(later_host_change(draft, saved)).collect()
 }
 
-/// The line for Host fields after the first that differ from the saved
-/// request's in any way (a value, a field added or taken out, or one not
-/// known before sending). Only the first Host names the authority and is
-/// compared; a later one goes on the wire only over HTTP/1.1, which version
-/// a request ends on (its policy, ALPN, a WebSocket bootstrap) is not known
-/// before sending, and a header whose name changes per send may or may not
-/// be one: so the line says only that a later field may differ, and never
-/// establishes a difference.
+/// The line for configured Host fields after the first that may differ from
+/// the saved request's: their values differ in any way (a value, a field
+/// added or taken out), or either side has one not known before sending,
+/// which may differ from send to send however the two are written. Only the
+/// first Host names the authority and is compared. Whether a later one is
+/// sent at all is up to the transport (HTTP/2 and HTTP/3 send the
+/// authority alone, and some HTTP/1.1 transports, gRPC-Web among them,
+/// write one Host from it), and a header whose name changes per send may
+/// or may not be one: so the line speaks of the configured fields, says
+/// only that one may differ, and never establishes a difference.
 fn later_host_change(draft: &Binding, saved: &Binding) -> Option<String> {
-    (draft.source.later_hosts != saved.source.later_hosts).then(|| UNKNOWN_LATER_HOST.into())
+    let (d, k) = (&draft.source.later_hosts, &saved.source.later_hosts);
+    (d != k || d.iter().chain(k).any(Option::is_none)).then(|| UNKNOWN_LATER_HOST.into())
 }
 
-/// The line for later Host fields that may differ.
-const UNKNOWN_LATER_HOST: &str = "Host header: a Host field after the first may differ (Anvil compares the first, which names the authority; only HTTP/1.1 sends later ones)";
+/// The line for configured later Host fields that may differ.
+const UNKNOWN_LATER_HOST: &str = "Host header: a configured Host field after the first may differ from the saved request's (Anvil compares only the first, which names the authority; whether a later one is sent depends on the transport)";
 
 /// What a draft without a saved request to compare with does with what it
 /// carries, one line for each part it sets.
@@ -1338,9 +1372,70 @@ mod tests {
         }
     }
 
+    /// A request whose URL does not parse, fixed or with per-send stand-ins,
+    /// has no authority to look up, so preparing its prompt reads no Host
+    /// either: an API key that writes the Host and shares its vault
+    /// reference with an OAuth client secret stays unread until the OAuth
+    /// endpoint passes its policy check, as the send defers it.
+    #[test]
+    fn no_host_is_read_for_a_request_without_a_url() {
+        use anvil_domain::auth::{KeyLocation, OAuth2Config, OAuthClientAuth, OAuthGrant};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Counted(AtomicUsize);
+        impl anvil_engine::context::SecretResolver for Counted {
+            fn resolve(&self, _: &SecretRef) -> Result<zeroize::Zeroizing<String>, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(zeroize::Zeroizing::new("keyed-host.example".into()))
+            }
+            fn validate_context(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn variable_secret(&self, _: usize, _: usize) -> Option<SecretRef> {
+                None
+            }
+        }
+        let secret = SecretRef { id: Id::new(), label: "shared".into() };
+        let oauth = AuthConfig::OAuth2 {
+            config: OAuth2Config {
+                grant: OAuthGrant::ClientCredentials,
+                token_url: "{{issuer}}/token".into(),
+                authorization_url: String::new(),
+                client_id: "client".into(),
+                client_secret: SensitiveValue::Secret { secret: secret.clone() },
+                scope: String::new(),
+                audience: String::new(),
+                client_auth: OAuthClientAuth::RequestBody,
+                token_cache_id: None,
+                refresh_skew_secs: 30,
+            },
+        };
+        let key = AuthConfig::ApiKey { name: "Host".into(), value: SensitiveValue::Secret { secret }, location: KeyLocation::Header };
+        for url in ["", "https://", "{{base}}/v1"] {
+            let mut spec = RequestSpec::http("GET", url);
+            spec.auth = AuthConfig::Multi { profiles: vec![oauth.clone(), key.clone()] };
+            let mut ctx = ExecutionContext::standalone(spec);
+            let counted = Arc::new(Counted(AtomicUsize::new(0)));
+            ctx.secrets = counted.clone();
+            let binding = Binding::of(&ctx);
+            let _ = Facts::of(&ctx);
+            assert_eq!(counted.0.load(Ordering::SeqCst), 0, "{url:?}");
+            assert!(binding.source.host.is_none(), "{url:?}");
+        }
+        // With a URL that parses, the Host the key writes is read, as the
+        // binding reads it.
+        let mut spec = RequestSpec::http("GET", "https://shop.example/v1");
+        spec.auth = key;
+        let mut ctx = ExecutionContext::standalone(spec);
+        let counted = Arc::new(Counted(AtomicUsize::new(0)));
+        ctx.secrets = counted.clone();
+        let _ = Binding::of(&ctx);
+        assert!(counted.0.load(Ordering::SeqCst) > 0);
+    }
+
     /// Only the first Host field, which names the authority, is compared: a
-    /// later one (which only HTTP/1.1 sends, and a header whose name changes
-    /// per send may or may not be) that differs in any way is named as one
+    /// configured later one (which not every transport sends, and a header
+    /// whose name changes per send may or may not be) that differs in any
+    /// way, or is not known before sending on either side, is named as one
     /// that may differ, never as a difference and without its value, so the
     /// sheet asks as before and claims no difference; the same fields add
     /// no line.
@@ -1382,6 +1477,13 @@ mod tests {
                 }),
             ),
             ("forced HTTP/2", forced.clone(), edit(&forced, &|d| d.headers[2] = KeyValue::new("Host", "second-b.example"))),
+            // Not known before sending on either side: the two compare as
+            // unknown, never as the same.
+            (
+                "per send to another per send",
+                varying.clone(),
+                edit(&varying, &|d| d.headers[2] = KeyValue::new("Host", "{{$randomFrom e.example|f.example}}")),
+            ),
         ];
         for (what, saved, draft) in cases {
             let rid = f.app.create_request(&f.ws, None, what, saved).unwrap().meta.id;
