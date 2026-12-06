@@ -524,10 +524,6 @@ impl Binding {
         };
 
         let mut settings = anvil_engine::settings::resolve(&ctx.settings_layers);
-        // Only HTTP/1.1 sends a Host field after the first (HTTP/2 and
-        // HTTP/3 send the authority alone, gRPC only its own): the later
-        // fields count only where the request may go over HTTP/1.1.
-        let later_hosts = if may_use_http1(ctx.spec.protocol, settings.http_version) { later_hosts } else { Vec::new() };
         // Where a setting comes from changes nothing it does.
         settings.sources.clear();
         let proxy_profile = settings.proxy_profile_id.and_then(|id| ctx.proxy_profiles.iter().find(|p| p.id == id));
@@ -923,51 +919,24 @@ fn authority_change(draft: &Binding, saved: &Binding, saved_has_url: bool) -> Ve
         // is the URL's, which the destination line shows.
         _ => None,
     };
-    // HTTP/1.1 also sends any later Host field.
+    // A later Host field (HTTP/1.1 sends it too) is not compared.
     first.into_iter().chain(later_host_change(draft, saved)).collect()
 }
 
-/// Whether a request of `protocol` under `version` may go over HTTP/1.1,
-/// the only version that sends a Host field after the first: an HTTP, SSE,
-/// WebSocket or MCP request whose policy forces no other version (`Auto`
-/// negotiates it over TLS and uses it in cleartext; HTTP/3 with fallback
-/// may fall back to it).
-fn may_use_http1(protocol: Protocol, version: anvil_domain::settings::HttpVersionPolicy) -> bool {
-    use anvil_domain::settings::HttpVersionPolicy as V;
-    matches!(protocol, Protocol::Http | Protocol::Sse | Protocol::WebSocket | Protocol::Mcp)
-        && matches!(version, V::Auto | V::Http1Only | V::Http3WithFallback)
+/// The line for Host fields after the first that differ from the saved
+/// request's in any way (a value, a field added or taken out, or one not
+/// known before sending). Only the first Host names the authority and is
+/// compared; a later one goes on the wire only over HTTP/1.1, which version
+/// a request ends on (its policy, ALPN, a WebSocket bootstrap) is not known
+/// before sending, and a header whose name changes per send may or may not
+/// be one: so the line says only that a later field may differ, and never
+/// establishes a difference.
+fn later_host_change(draft: &Binding, saved: &Binding) -> Option<String> {
+    (draft.source.later_hosts != saved.source.later_hosts).then(|| UNKNOWN_LATER_HOST.into())
 }
 
-/// The lines for Host fields after the first (which names the authority)
-/// that differ from the saved request's, when the request may go over
-/// HTTP/1.1 ([`may_use_http1`]). Fields in the same place are compared:
-/// one known on both sides that differs is named as a difference (as is a
-/// different number of fields, all known), and any field not known on
-/// either side as one that cannot be worked out.
-fn later_host_change(draft: &Binding, saved: &Binding) -> Vec<String> {
-    let (now, was) = (&draft.source.later_hosts, &saved.source.later_hosts);
-    if now == was {
-        return vec![];
-    }
-    let all_known = now.iter().chain(was).all(Option::is_some);
-    let known_change =
-        (now.len() != was.len() && all_known) || now.iter().zip(was).any(|(n, w)| matches!((n, w), (Some(n), Some(w)) if n != w));
-    let mut out = Vec::new();
-    if known_change {
-        out.push(LATER_HOST.into());
-    }
-    if !all_known {
-        out.push(UNKNOWN_LATER_HOST.into());
-    }
-    out
-}
-
-/// The line for a later Host field that differs.
-const LATER_HOST: &str =
-    "Host header: a later Host field differs from the saved request's (only HTTP/1.1 sends it; the first names the authority)";
-/// The line for a later Host field that cannot be compared.
-const UNKNOWN_LATER_HOST: &str =
-    "Host header: a later Host field is one Anvil cannot work out before sending (only HTTP/1.1 sends it; the first names the authority)";
+/// The line for later Host fields that may differ.
+const UNKNOWN_LATER_HOST: &str = "Host header: a Host field after the first may differ (Anvil compares the first, which names the authority; only HTTP/1.1 sends later ones)";
 
 /// What a draft without a saved request to compare with does with what it
 /// carries, one line for each part it sets.
@@ -1369,13 +1338,14 @@ mod tests {
         }
     }
 
-    /// HTTP/1.1 sends every configured Host field, so a change to a later
-    /// one is named (without its value) even when the first, which names
-    /// the authority, stays; and one not known before sending is named as
-    /// such. The confirmation is asked as before: the per-send header ahead
-    /// of them keeps the authority unknown to the send gate.
+    /// Only the first Host field, which names the authority, is compared: a
+    /// later one (which only HTTP/1.1 sends, and a header whose name changes
+    /// per send may or may not be) that differs in any way is named as one
+    /// that may differ, never as a difference and without its value, so the
+    /// sheet asks as before and claims no difference; the same fields add
+    /// no line.
     #[tokio::test]
-    async fn a_later_host_field_that_changes_is_named() {
+    async fn a_later_host_field_that_may_differ_is_named_without_a_claim() {
         use anvil_domain::settings::HttpVersionPolicy;
         let f = fixture();
         let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
@@ -1384,54 +1354,50 @@ mod tests {
         saved.headers.push(KeyValue::new("X-Trace-{{$uuid}}", "1"));
         saved.headers.push(KeyValue::new("Host", "api.shop.example"));
         saved.headers.push(KeyValue::new("Host", "second-a.example"));
-        let rid = f.app.create_request(&f.ws, None, "two hosts", saved.clone()).unwrap().meta.id;
-        for (second, line, differs) in
-            [("second-b.example", LATER_HOST, true), ("{{$randomFrom c.example|d.example}}", UNKNOWN_LATER_HOST, false)]
-        {
-            let mut draft = saved.clone();
-            draft.headers[2] = KeyValue::new("Host", second);
+        let mut optional = saved.clone();
+        optional.headers.insert(2, KeyValue::new(MAYBE_HOST, "x"));
+        optional.headers.push(KeyValue::new("Host", "third-a.example"));
+        let mut varying = saved.clone();
+        varying.headers.insert(2, KeyValue::new("Host", "{{$randomFrom c.example|d.example}}"));
+        let mut forced = saved.clone();
+        forced.settings.http_version = Some(HttpVersionPolicy::Http2Only);
+        let edit = |spec: &RequestSpec, f: &dyn Fn(&mut RequestSpec)| {
+            let mut d = spec.clone();
+            f(&mut d);
+            d
+        };
+        let cases: Vec<(&str, RequestSpec, RequestSpec)> = vec![
+            ("second changed", saved.clone(), edit(&saved, &|d| d.headers[2] = KeyValue::new("Host", "second-b.example"))),
+            (
+                "second per send",
+                saved.clone(),
+                edit(&saved, &|d| d.headers[2] = KeyValue::new("Host", "{{$randomFrom c.example|d.example}}")),
+            ),
+            ("optional name removed", optional.clone(), edit(&optional, &|d| d.headers.retain(|h| h.name != MAYBE_HOST))),
+            (
+                "trailing fixed removed after a varying one",
+                varying.clone(),
+                edit(&varying, &|d| {
+                    d.headers.pop();
+                }),
+            ),
+            ("forced HTTP/2", forced.clone(), edit(&forced, &|d| d.headers[2] = KeyValue::new("Host", "second-b.example"))),
+        ];
+        for (what, saved, draft) in cases {
+            let rid = f.app.create_request(&f.ws, None, what, saved).unwrap().meta.id;
             let no = Answer::no();
-            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()), "{what}");
             let asked = no.asked.lock()[0].clone();
-            assert!(asked.contains(&format!("\n• {line}")), "{asked}");
-            assert!(!asked.contains(NOTHING_SHOWN), "{asked}");
-            assert!(!asked.contains("second-") && !asked.contains("api.shop.example"), "{asked}");
-            assert_eq!(asked.contains("differently from the saved request:"), differs, "{asked}");
+            assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{what}: {asked}");
+            assert!(asked.contains("cannot confirm"), "{what}: {asked}");
+            assert!(!asked.contains("differently from the saved request:"), "{what}: {asked}");
+            assert!(["api.shop", "second-", "third-", "c.example"].iter().all(|v| !asked.contains(v)), "{what}: {asked}");
         }
-        // The same fields: nothing about Host.
+        // The same fields: no line about them.
+        let rid = f.app.create_request(&f.ws, None, "same", saved.clone()).unwrap().meta.id;
         let no = Answer::no();
         let _ = f.authorized(&no, Some(rid), saved.clone()).await;
-        assert!(no.asked.lock().iter().all(|a| !a.contains("later Host field")), "{:?}", no.asked.lock());
-
-        // A per-send third field does not hide a known change to the
-        // second: both are named, and the difference leads.
-        let mut three = saved.clone();
-        three.headers.push(KeyValue::new("Host", "{{$randomFrom e.example|f.example}}"));
-        let rid3 = f.app.create_request(&f.ws, None, "three hosts", three.clone()).unwrap().meta.id;
-        let mut draft = three.clone();
-        draft.headers[2] = KeyValue::new("Host", "second-b.example");
-        let no = Answer::no();
-        assert_eq!(f.authorized(&no, Some(rid3), draft).await, Err(NOT_CONFIRMED.to_string()));
-        let asked = no.asked.lock()[0].clone();
-        assert!(asked.contains(&format!("\n• {LATER_HOST}")) && asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{asked}");
-        assert!(asked.contains("differently from the saved request:"), "{asked}");
-        assert!(!asked.contains("second-") && !asked.contains(".example|"), "{asked}");
-
-        // Over HTTP/2 or HTTP/3 only the first is sent: a later one that
-        // changes is not named, and the sheet still asks, claiming no
-        // difference.
-        for version in [HttpVersionPolicy::Http2Only, HttpVersionPolicy::Http3Only, HttpVersionPolicy::H2c] {
-            let mut forced = saved.clone();
-            forced.settings.http_version = Some(version);
-            let rid = f.app.create_request(&f.ws, None, "two hosts h2", forced.clone()).unwrap().meta.id;
-            let mut draft = forced.clone();
-            draft.headers[2] = KeyValue::new("Host", "second-b.example");
-            let no = Answer::no();
-            assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
-            let asked = no.asked.lock()[0].clone();
-            assert!(!asked.contains("later Host field"), "{version:?}: {asked}");
-            assert!(asked.contains("cannot confirm"), "{version:?}: {asked}");
-        }
+        assert!(no.asked.lock().iter().all(|a| !a.contains("after the first")), "{:?}", no.asked.lock());
     }
 
     /// A saved request whose authority is not known before sending (a header
