@@ -106,6 +106,15 @@ and the [security and support policy](SECURITY.md#supported-versions).
   outcomes produced the response, instead of repeating the first one's
   diagnosis (#651).
 
+- **The contributor test command passes on hosts that reset a full loopback
+  backlog:** `cargo test --workspace --exclude anvil-desktop` failed on
+  macOS 27.2 because the connect-deadline test could not stall a loopback dial
+  there (the host resets the connection instead of dropping it). Outside CI
+  the test now skips when the host resets or refuses either probe (the note
+  shows with `-- --show-output`; the harness reports the skip as `ok`); with
+  `CI` set it still fails, so a hosted runner that changes the behavior is
+  noticed (#648).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Anvil (`anvil-v1.0.0`), the local-first desktop
