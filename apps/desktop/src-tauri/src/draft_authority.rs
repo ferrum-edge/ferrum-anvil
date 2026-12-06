@@ -1786,6 +1786,18 @@ mod tests {
         assert!(asked.contains("\n• Host header: differs from the saved request's"), "{asked}");
         assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{asked}");
         assert!(!asked.contains(UNKNOWN_AUTHORITY) && !asked.contains(canary), "{asked}");
+        // One held in the vault is not read for wording (no lookup reads it
+        // first): its Host is not known, the later line stays, and the
+        // token never appears.
+        let vaulted = serde_json::to_value(SensitiveValue::Secret { secret: f.secret.clone() }).unwrap();
+        let auth: AuthConfig = serde_json::from_value(svid(serde_json::json!({"kind": "value", "token": vaulted}))).unwrap();
+        let no = Answer::no();
+        let draft = edit(&saved, &|d| d.auth = auth.clone());
+        assert_eq!(f.authorized(&no, Some(rid), draft).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains(UNKNOWN_AUTHORITY), "{asked}");
+        assert!(asked.contains(&format!("\n• {UNKNOWN_LATER_HOST}")), "{asked}");
+        assert!(!asked.contains("vault-canary-token"), "{asked}");
         // Only the draft forced: the saved request can send its later field.
         let rid = f.app.create_request(&f.ws, None, "draft forced", saved.clone()).unwrap().meta.id;
         let no = Answer::no();

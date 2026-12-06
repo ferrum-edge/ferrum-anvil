@@ -681,7 +681,7 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   they give is unchanged; raw TCP and UDP send no Host, so none is named and
   their authority is the URL's even when a configured Host changes per send), and
   a Host value is never shown (an API key, or a JWT-SVID supplied as a
-  value, that writes a known Host settles a configured one not known before
+  value the wording can resolve, that writes a known Host settles a configured one not known before
   sending, as the send does, though the
   confirmation still treats that authority as unknown); when the draft's URL is known, an authority not known before sending,
   such as one a header whose name changes per send may set, is named as the
@@ -717,8 +717,10 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   writes Host, whatever its value, or a JWT or JWT-SVID sent as Host,
   leaves that one field and no later one: a JWT is signed when sent, and a
   JWT-SVID fetched from the Workload API or read from a file is not known
-  before sending, while one supplied as a value is compared as the Host it
-  writes, never shown;
+  before sending, while one supplied as a value the wording can resolve
+  without reading the vault (a literal token, for one) is compared as the
+  Host it writes, never shown; one held in the vault is not read for this,
+  so its Host counts as not known;
   only a header name that may be Host, before every Host field, leaves
   which field is first, and so the later ones, unknown); an API key header whose name changes per send and
   may be Host leaves the authority unknown whatever the header order, since
