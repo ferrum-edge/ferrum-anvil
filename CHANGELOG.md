@@ -11,7 +11,7 @@ and the [security and support policy](SECURITY.md#supported-versions).
 - **A workspace or profile name several share is refused, not guessed:**
   Every CLI command that takes a workspace (`add`, `send`, `run`, `scenario`,
   `export`, `history`, `workspace tree`, `import-spec`, `reimport-spec`,
-  `load`, as `env` and `gateway` already did; `workspace delete` and
+  `load`, `mcp-discover --workspace`, as `env` and `gateway` already did; `workspace delete` and
   `workspace allow-device-identity` also still require the exact spelling)
   and `--profile` now refuse a name (case ignored) that more than one
   workspace or profile has, listing their ids, instead of silently using

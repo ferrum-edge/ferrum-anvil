@@ -542,7 +542,7 @@ active environment; `anvil env create` adds an environment (`--use` also
 makes it active), refused when the workspace has one of that name. The `env`
 commands, like every CLI command that takes a workspace (`add`, `send`,
 `run`, `scenario`, `export`, `history`, `workspace tree`, `import-spec`,
-`reimport-spec`, `load`, `gateway`), name the workspace by its id or by a
+`reimport-spec`, `load`, `gateway`, `mcp-discover --workspace`), name the workspace by its id or by a
 name, case ignored, that no other workspace has; a name two workspaces share
 is refused with their ids, and nothing is written, sent or exported.
 `anvil workspace delete` and `anvil workspace allow-device-identity` follow
