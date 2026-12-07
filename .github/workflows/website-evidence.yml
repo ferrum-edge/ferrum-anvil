@@ -83,7 +83,7 @@ jobs:
         run: '[ "$(git rev-parse HEAD)" = "$FERRUMEDGE_SHA" ] || { echo "::error::HEAD $(git rev-parse HEAD) is not the pinned $FERRUMEDGE_SHA"; exit 1; }'
       # As the website's test.yml (node-version '22', no package cache), at the
       # exact Node 22 release the rest of this repository uses.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.3
           package-manager-cache: false
