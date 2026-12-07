@@ -28,10 +28,12 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-$results = [ordered]@{}
+# $checks, not $results: PowerShell names are case-insensitive, so $results
+# would overwrite the [string] parameter $Results.
+$checks = [ordered]@{}
 $failed = $false
 function Record([string] $Name, [bool] $Ok, [string] $Detail) {
-  $script:results[$Name] = [ordered]@{ status = if ($Ok) { 'pass' } else { 'fail' }; detail = $Detail }
+  $script:checks[$Name] = [ordered]@{ status = if ($Ok) { 'pass' } else { 'fail' }; detail = $Detail }
   if ($Ok) { Write-Host "ok: ${Name}: $Detail" } else { Write-Host "::error::${Name}: $Detail"; $script:failed = $true }
 }
 function Check([string] $Name, [scriptblock] $Body) {
@@ -133,7 +135,7 @@ try {
 
 }
 finally {
-  $results | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM -LiteralPath $Results
+  $checks | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM -LiteralPath $Results
   Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
 }
 if ($failed) { exit 1 }
