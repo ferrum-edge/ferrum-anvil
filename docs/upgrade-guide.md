@@ -27,6 +27,13 @@ behaviors change:
 - **Retry-After and Allow wording:** The 429, 503 and 405 explanations no
   longer quote the header value; it is in the finding's evidence (rule
   `http.status` version 3). Update anything that parses the explanation text.
+- **Stricter load-plan, extraction, and JSON Schema bounds:** `anvil load`
+  now refuses ambiguous duplicate load-plan names (listing their ids) and
+  rejects `--abort-failure-pct` values outside `0..=100`; sensitive response
+  extractions larger than 64 KiB now fail closed instead of proceeding
+  unredacted; and `jsonschema` assertions enforce draft-2020-12 schema-size,
+  linear-regex, and work-budget limits, refusing oversized or unsupported
+  schemas cleanly.
 
 ## 1.0.0
 

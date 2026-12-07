@@ -269,13 +269,16 @@ renames and behavior changes.
   closed across single sends, collection runs, and load tests, history body
   recording scrubs matched sensitive extraction values consistently, and
   sensitive extraction names and values are propagated before load failure
-  examples are assembled (#672).
+  examples are assembled (GHSA-g36h-q6vf-ph52, #672).
 
 - **JSON Schema assertions enforce draft-2020-12 work budgets and linear
   regex evaluation:** `AssertionKind::JsonSchema` now validates standalone
   schemas through `anvil-contract`'s schema-size measurement, linear regex
   matching, and validation work budgets, reporting refused schemas cleanly
-  (#672).
+  (GHSA-h566-7pr9-ghfc, #672).
+
+- **Updated `serde_json` to `1.0.157`:** Picks up upstream fixes for
+  `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650`.
 
 ## [1.0.0] - 2026-12-04
 
