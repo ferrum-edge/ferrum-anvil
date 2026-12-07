@@ -2063,6 +2063,7 @@ dependencies = [
  "bytes",
  "cookie_store",
  "ferrum-anvil-auth",
+ "ferrum-anvil-contract",
  "ferrum-anvil-diagnostics",
  "ferrum-anvil-domain",
  "ferrum-anvil-transport",

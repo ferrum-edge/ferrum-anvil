@@ -19,6 +19,7 @@ name = "anvil_engine"
 
 [dependencies]
 anvil-domain.workspace = true
+anvil-contract.workspace = true
 anvil-transport.workspace = true
 anvil-diagnostics.workspace = true
 anvil-auth.workspace = true

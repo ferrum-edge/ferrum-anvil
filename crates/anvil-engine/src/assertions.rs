@@ -443,11 +443,33 @@ pub fn evaluate(assertions: &[Assertion], o: &Observed<'_>, redactor: &Redactor)
                 AssertionKind::JsonSchema { schema } => {
                     let schema: serde_json::Value = serde_json::from_str(schema).map_err(|e| format!("schema is not JSON: {e}"))?;
                     let instance: serde_json::Value = serde_json::from_slice(o.body).map_err(|e| format!("body is not JSON: {e}"))?;
-                    let validator = jsonschema::validator_for(&schema).map_err(|e| format!("invalid schema: {e}"))?;
-                    let errors: Vec<String> =
-                        validator.iter_errors(&instance).take(5).map(|e| format!("{} at {}", e, e.instance_path())).collect();
-                    // Validator messages quote the offending instance values.
-                    (errors.is_empty(), if errors.is_empty() { None } else { Some(redactor.text_any_case(&errors.join("; "))) })
+                    let plan =
+                        anvil_contract::schema::measure_standalone_plan(&schema).map_err(|e| format!("schema cannot be used: {e}"))?;
+                    let mode = plan.mode(&instance);
+                    if mode == anvil_contract::schema::CheckMode::Skip {
+                        return Err("schema check exceeded the validation-work limit and was not checked".into());
+                    }
+                    let validator = jsonschema::options()
+                        .with_draft(jsonschema::Draft::Draft202012)
+                        .with_pattern_options(anvil_contract::schema::linear_patterns())
+                        .build(&schema)
+                        .map_err(|e| format!("invalid schema: {e}"))?;
+                    match mode {
+                        anvil_contract::schema::CheckMode::Skip => unreachable!("handled before compiling validator"),
+                        anvil_contract::schema::CheckMode::Generic => {
+                            if validator.is_valid(&instance) {
+                                (true, None)
+                            } else {
+                                (false, Some("does not match the schema (details omitted to bound error collection)".into()))
+                            }
+                        }
+                        anvil_contract::schema::CheckMode::Detailed => {
+                            let errors: Vec<String> =
+                                validator.iter_errors(&instance).take(5).map(|e| format!("{} at {}", e, e.instance_path())).collect();
+                            // Validator messages quote the offending instance values.
+                            (errors.is_empty(), if errors.is_empty() { None } else { Some(redactor.text_any_case(&errors.join("; "))) })
+                        }
+                    }
                 }
                 AssertionKind::Body { comparison, value } => {
                     let text = String::from_utf8_lossy(o.body);
@@ -723,5 +745,76 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(xpath(body.as_bytes(), "//e[100000]").unwrap().as_deref(), Some(""));
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn json_schema_assertion_handles_backtracking_and_unsupported_regex_safely() {
+        // Classic ReDoS pattern runs in linear time under `PatternOptions::regex()`
+        // instead of catastrophic backtracking.
+        let redos_schema = r#"{"type":"string","pattern":"^(a+)+$"}"#;
+        let evil_input = format!("\"{}!\"", "a".repeat(40));
+        let started = std::time::Instant::now();
+        let r = check(AssertionKind::JsonSchema { schema: redos_schema.into() }, &evil_input);
+        assert!(!r.passed, "{r:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "linear regex stalled: {:?}", started.elapsed());
+
+        // Backreferences require backtracking and are rejected by the linear regex engine.
+        let backref_schema = r#"{"type":"string","pattern":"^(a+)\\1$"}"#;
+        let r = check(AssertionKind::JsonSchema { schema: backref_schema.into() }, "\"aa\"");
+        assert!(!r.passed);
+        assert!(r.actual.is_none());
+        assert!(r.message.starts_with("could not evaluate: invalid schema:"), "{r:?}");
+
+        // Patterns whose compiled automaton/DFA exceeds the 128 KiB limit fail closed.
+        let huge_dfa = r#"{"type":"string","pattern":"a{100000}"}"#;
+        let r = check(AssertionKind::JsonSchema { schema: huge_dfa.into() }, "\"a\"");
+        assert!(!r.passed);
+        assert!(r.actual.is_none());
+        assert!(r.message.starts_with("could not evaluate: invalid schema:"), "{r:?}");
+    }
+
+    #[test]
+    fn json_schema_assertion_rejects_complex_and_recursive_ref_schemas() {
+        // Exponential `$ref` fan-out (25 levels, doubling each level = 2^25 nodes).
+        let mut defs = serde_json::Map::new();
+        for i in 0..25 {
+            let next = format!("#/$defs/d{}", i + 1);
+            defs.insert(format!("d{i}"), serde_json::json!({ "allOf": [{ "$ref": next }, { "$ref": next }] }));
+        }
+        defs.insert("d25".into(), serde_json::json!({ "type": "string" }));
+        let fanout = serde_json::json!({ "$defs": defs, "$ref": "#/$defs/d0" }).to_string();
+        let r = check(AssertionKind::JsonSchema { schema: fanout }, "\"ok\"");
+        assert!(!r.passed);
+        assert!(r.actual.is_none());
+        assert!(r.message.starts_with("could not evaluate: schema cannot be used:"), "{r:?}");
+
+        // Direct cyclic `$ref` without descending into a child value.
+        let cyclic = r##"{"$ref":"#"}"##;
+        let r = check(AssertionKind::JsonSchema { schema: cyclic.into() }, "{}");
+        assert!(!r.passed);
+        assert!(r.actual.is_none());
+        assert!(r.message.starts_with("could not evaluate: schema cannot be used:"), "{r:?}");
+
+        // External `$ref` is rejected without network access.
+        let external = r#"{"$ref":"https://example.invalid/schema.json"}"#;
+        let r = check(AssertionKind::JsonSchema { schema: external.into() }, "{}");
+        assert!(!r.passed);
+        assert!(r.actual.is_none());
+        assert!(r.message.starts_with("could not evaluate: schema cannot be used:"), "{r:?}");
+    }
+
+    #[test]
+    fn json_schema_assertion_refuses_oversized_instance_over_work_budget() {
+        // `uniqueItems` on a large array exceeds `MAX_UNIQUE_WORK`, returning
+        // `CheckMode::Skip` before validator compilation or quadratic comparison.
+        let schema = r#"{"type":"array","uniqueItems":true}"#;
+        let items: Vec<u32> = (0..3_000).collect();
+        let body = serde_json::to_string(&items).unwrap();
+        let started = std::time::Instant::now();
+        let r = check(AssertionKind::JsonSchema { schema: schema.into() }, &body);
+        assert!(!r.passed);
+        assert!(r.actual.is_none());
+        assert_eq!(r.message, "could not evaluate: schema check exceeded the validation-work limit and was not checked");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "budget check stalled: {:?}", started.elapsed());
     }
 }

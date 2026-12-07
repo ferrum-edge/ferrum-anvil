@@ -1472,7 +1472,23 @@ pub(crate) async fn execute_viewing(
         gateway_detail,
     };
     let mut output = record::assemble(assembly);
+    let mut learned_sensitive = false;
+    let mut new_secrets = Vec::new();
+    for (name, value, sensitive) in &output.extracted {
+        if *sensitive {
+            redactor.add_name(name);
+            new_secrets.push(value.clone());
+            learned_sensitive = true;
+        }
+    }
+    if learned_sensitive {
+        redactor.add_secrets(new_secrets);
+        if let Some(k) = keep {
+            *k.lock() = Some(redactor.clone());
+        }
+    }
     if store_cookies
+        && output.refused_sensitive_extractions.is_empty()
         && !output.extracted.iter().any(|(_, value, sensitive)| *sensitive && value.len() > crate::MAX_SENSITIVE_EXTRACTION_BYTES)
         && let Some(response) = &final_cookie_response
         && engine.store_cookies(epoch, &isolation, &last_hop.target, response, &redactor)

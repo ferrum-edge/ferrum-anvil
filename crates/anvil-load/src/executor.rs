@@ -29,13 +29,15 @@ use anvil_domain::Timestamp;
 use anvil_domain::load::*;
 use anvil_domain::settings::{Limits, SettingsOverrides};
 use anvil_engine::context::DATASET_SKIPPED_UNDER_IMPORT_ROOT;
+use anvil_engine::record::discard_for_oversized_sensitive_extraction;
+use anvil_engine::redact::{MIN_SECRET_LEN, Redactor};
 use anvil_engine::vars::{VarEntry, VarLayer};
-use anvil_engine::{Engine, ExecutionContext};
+use anvil_engine::{Engine, ExecutionContext, MAX_SENSITIVE_EXTRACTION_BYTES};
 use anvil_transport::recorder::EventCtx;
 use hdrhistogram::Histogram;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -754,6 +756,23 @@ async fn run_iteration(sh: &Arc<Shared>, slot: usize, measured: bool) {
     // Values extracted this iteration, each with the scope of the step that
     // extracted it (`ExecutionContext::scope`).
     let mut extracted: Vec<(Option<Id>, VarEntry)> = Vec::new();
+    let mut unavailable_extractions: HashSet<(Option<Id>, String)> = HashSet::new();
+    let mut sensitive_names: Vec<String> = sh.dataset.as_ref().map(|d| d.sensitive_columns.clone()).unwrap_or_default();
+    let mut sensitive_values: Vec<String> = Vec::new();
+    if let Some(d) = &sh.dataset {
+        let row_idx = d.row_index(iter);
+        for (col, cell) in d.columns.iter().zip(&d.rows[row_idx]) {
+            if let Some(val) = cell
+                && d.sensitive_columns.iter().any(|s| s == col)
+                && val.len() >= MIN_SECRET_LEN
+                && !sensitive_values.contains(val)
+            {
+                sensitive_values.push(val.clone());
+            }
+        }
+    }
+    let mut iter_redactor: Option<Redactor> = None;
+    let mut redactor_dirty = !sensitive_values.is_empty() || !sensitive_names.is_empty();
     let (mut terminal, mut app, mut assertion) = (Terminal::Completed, false, false);
     for (pos, &si) in steps.iter().enumerate() {
         // Checked before the first step too: an iteration admitted just
@@ -778,10 +797,56 @@ async fn run_iteration(sh: &Arc<Shared>, slot: usize, measured: bool) {
         if !visible.is_empty() {
             ctx.var_layers.push(VarLayer { label: "iteration (extracted)".into(), vars: visible });
         }
+        if !unavailable_extractions.is_empty() {
+            ctx.retain_variables(|entry| !unavailable_extractions.contains(&(scope, entry.name.clone())));
+        }
+        for name in &sensitive_names {
+            if !ctx.redaction_names.iter().any(|x| x.eq_ignore_ascii_case(name)) {
+                ctx.redaction_names.push(name.clone());
+            }
+        }
         ctx.seed = Some(derive_seed(sh.plan.seed, base.seed.unwrap_or(0), iter, pos as u64));
         sh.begin_send(slot, measured);
         let t = Instant::now();
-        let out = engine.execute(&ctx, EventCtx::none(), sh.hard.clone()).await;
+        let mut out = engine.execute(&ctx, EventCtx::none(), sh.hard.clone()).await;
+
+        // Enforce the sensitive-extraction size limit and register newly
+        // learned sensitive values/names BEFORE metrics::observe copies
+        // assertion messages or summaries into failure examples.
+        for var in std::mem::take(&mut out.refused_sensitive_extractions) {
+            extracted.retain(|(s, e)| *s != scope || e.name != var);
+            unavailable_extractions.insert((scope, var));
+        }
+        for (name, value, secret) in std::mem::take(&mut out.extracted) {
+            extracted.retain(|(s, e)| *s != scope || e.name != name);
+            if secret && value.len() > MAX_SENSITIVE_EXTRACTION_BYTES {
+                unavailable_extractions.insert((scope, name.clone()));
+                discard_for_oversized_sensitive_extraction(&mut out, &name);
+                continue;
+            }
+            unavailable_extractions.remove(&(scope, name.clone()));
+            if secret {
+                if !sensitive_names.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+                    sensitive_names.push(name.clone());
+                    redactor_dirty = true;
+                }
+                if value.len() >= MIN_SECRET_LEN && !sensitive_values.contains(&value) {
+                    sensitive_values.push(value.clone());
+                    redactor_dirty = true;
+                }
+            }
+            extracted.push((scope, VarEntry { name, value, secret, literal: true }));
+        }
+        if !sensitive_values.is_empty() || !sensitive_names.is_empty() {
+            if redactor_dirty {
+                iter_redactor = Some(Redactor::new(sensitive_values.clone(), sensitive_names.clone()));
+                redactor_dirty = false;
+            }
+            if let Some(red) = &iter_redactor {
+                red.record_metadata(&mut out.record);
+            }
+        }
+
         let obs = metrics::observe(&out, t.elapsed().as_micros() as u64, &sh.units[si]);
         sh.end_send(slot, measured, &obs);
         app |= obs.application_failure;
@@ -789,10 +854,6 @@ async fn run_iteration(sh: &Arc<Shared>, slot: usize, measured: bool) {
         if obs.terminal != Terminal::Completed {
             terminal = obs.terminal;
             break;
-        }
-        for (name, value, secret) in out.extracted {
-            extracted.retain(|(s, e)| *s != scope || e.name != name);
-            extracted.push((scope, VarEntry { name, value, secret, literal: true }));
         }
     }
     sh.end_iteration(measured, terminal, app, assertion);
