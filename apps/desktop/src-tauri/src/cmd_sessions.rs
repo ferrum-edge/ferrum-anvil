@@ -1228,6 +1228,7 @@ mod tests {
                     body: b"payload-canary".to_vec().into(),
                     decoded_body: None,
                     extracted: vec![],
+                    refused_sensitive_extractions: vec![],
                     session_facts: None,
                     session_attempts: vec![],
                     session_auxiliary_outcome: None,

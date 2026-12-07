@@ -197,15 +197,19 @@ pub async fn establish_with(
     if proxy.is_some() {
         obs.via_proxy = proxy.map(|p| p.label.clone());
     }
-    let dns_idx = rec.start(Phase::Dns);
+    let dns_idx = (!rec.has_phase(Phase::Dns)).then(|| rec.start(Phase::Dns));
     let resolution = match dns::resolve(dns_host, dns_port, dns_cfg, ms(timeouts.dns_ms)).await {
         Ok(r) => r,
         Err(mut f) => {
             let status = if f.kind == FailureKind::DnsTimeout { PhaseStatus::TimedOut } else { PhaseStatus::Failed };
             if f.phase == Phase::Prepare {
-                rec.finish(dns_idx, PhaseStatus::NotApplicable);
+                if let Some(dns_idx) = dns_idx {
+                    rec.finish(dns_idx, PhaseStatus::NotApplicable);
+                }
             } else {
-                rec.finish(dns_idx, status);
+                if let Some(dns_idx) = dns_idx {
+                    rec.finish(dns_idx, status);
+                }
                 if proxy.is_some() {
                     f.message = format!("resolving the proxy failed: {}", f.message);
                     f.kind = FailureKind::ProxyConnectFailed;
@@ -215,12 +219,14 @@ pub async fn establish_with(
             return Err((f, obs));
         }
     };
-    if resolution.source == "literal" || resolution.source == "override" {
-        rec.phases[dns_idx].status = PhaseStatus::NotApplicable;
-        rec.phases[dns_idx].start_us = None;
-        rec.phases[dns_idx].detail = Some(format!("address from {}", resolution.source));
-    } else {
-        rec.finish(dns_idx, PhaseStatus::Completed);
+    if let Some(dns_idx) = dns_idx {
+        if resolution.source == "literal" || resolution.source == "override" {
+            rec.phases[dns_idx].status = PhaseStatus::NotApplicable;
+            rec.phases[dns_idx].start_us = None;
+            rec.phases[dns_idx].detail = Some(format!("address from {}", resolution.source));
+        } else {
+            rec.finish(dns_idx, PhaseStatus::Completed);
+        }
     }
     obs.resolved_addresses = resolution.addrs.iter().map(|a| a.to_string()).collect();
     obs.resolution_source = Some(resolution.source.to_string());
@@ -375,21 +381,25 @@ pub async fn establish_resumable(
 ) -> (Result<Established, (TransportFailure, ConnectionObservation)>, Option<crate::early_tls::ResumableInfo>) {
     let mut obs = blank_observation(next_connection_id());
     let stats = ConnStats::new();
-    let dns_idx = rec.start(Phase::Dns);
+    let dns_idx = (!rec.has_phase(Phase::Dns)).then(|| rec.start(Phase::Dns));
     let resolution = match dns::resolve(target.host, target.port, dns_cfg, ms(timeouts.dns_ms)).await {
         Ok(res) => res,
         Err(f) => {
             let status = if f.kind == FailureKind::DnsTimeout { PhaseStatus::TimedOut } else { PhaseStatus::Failed };
-            rec.finish(dns_idx, if f.phase == Phase::Prepare { PhaseStatus::NotApplicable } else { status });
+            if let Some(dns_idx) = dns_idx {
+                rec.finish(dns_idx, if f.phase == Phase::Prepare { PhaseStatus::NotApplicable } else { status });
+            }
             return (Err((f, obs)), None);
         }
     };
-    if resolution.source == "literal" || resolution.source == "override" {
-        rec.phases[dns_idx].status = PhaseStatus::NotApplicable;
-        rec.phases[dns_idx].start_us = None;
-        rec.phases[dns_idx].detail = Some(format!("address from {}", resolution.source));
-    } else {
-        rec.finish(dns_idx, PhaseStatus::Completed);
+    if let Some(dns_idx) = dns_idx {
+        if resolution.source == "literal" || resolution.source == "override" {
+            rec.phases[dns_idx].status = PhaseStatus::NotApplicable;
+            rec.phases[dns_idx].start_us = None;
+            rec.phases[dns_idx].detail = Some(format!("address from {}", resolution.source));
+        } else {
+            rec.finish(dns_idx, PhaseStatus::Completed);
+        }
     }
     obs.resolved_addresses = resolution.addrs.iter().map(|a| a.to_string()).collect();
     obs.resolution_source = Some(resolution.source.to_string());

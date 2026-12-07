@@ -247,7 +247,7 @@ pub enum LoadCmd {
         #[arg(long, default_value_t = 0)]
         warmup: u64,
         /// Abort when failures exceed this percentage over a 10 s window.
-        #[arg(long)]
+        #[arg(long, value_parser = clap::value_parser!(u32).range(0..=100))]
         abort_failure_pct: Option<u32>,
         /// Open a new connection for every unit (default: reuse per virtual
         /// user where the protocol allows it — HTTP and gRPC).
@@ -323,11 +323,24 @@ pub enum LoadCmd {
     },
 }
 
+/// The load plan of `ws` that `key` names: its exact id, or its name with case
+/// ignored ([`names_match`]) when no other plan of `ws` has it. An id wins: a
+/// `key` that is one plan's id and another's name finds the id's owner.
 fn find_plan(app: &App, ws: &Id, key: &str) -> Result<LoadPlan> {
-    app.load_plans(ws)?
-        .into_iter()
-        .find(|p| p.name.eq_ignore_ascii_case(key) || p.id.to_string() == key)
-        .ok_or_else(|| anyhow!("load plan '{key}' not found"))
+    let mut all = app.load_plans(ws)?;
+    if let Some(i) = all.iter().position(|p| p.id.to_string() == key) {
+        return Ok(all.swap_remove(i));
+    }
+    let mut named: Vec<LoadPlan> = all.into_iter().filter(|p| names_match(&p.name, key)).collect();
+    match named.len() {
+        1 => Ok(named.remove(0)),
+        0 => bail!("load plan '{}' not found", t(key)),
+        n => bail!(
+            "{n} load plans are named '{}'; name the one you mean by its id: {}",
+            t(key),
+            named.iter().map(|p| p.id.to_string()).collect::<Vec<_>>().join(", ")
+        ),
+    }
 }
 
 pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
@@ -361,6 +374,11 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
                 (_, _, Some(n)) => Workload::Iterations { iterations: *n, concurrency: *concurrency },
                 _ => bail!("choose --vus, --rate or --iterations"),
             };
+            let abort = match abort_failure_pct {
+                Some(p) if *p > 100 => bail!("--abort-failure-pct must be between 0 and 100 (got {p})"),
+                Some(p) => Some(AbortRule { max_failure_permille: p * 10, window_secs: 10 }),
+                None => None,
+            };
             let now = anvil_domain::Timestamp::now();
             let p = LoadPlan {
                 id: Id::new(),
@@ -373,7 +391,7 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
                 environment_id: None,
                 connection_mode: if *fresh { ConnectionMode::Fresh } else { ConnectionMode::Persistent },
                 warmup_secs: *warmup,
-                abort: abort_failure_pct.map(|p| AbortRule { max_failure_permille: p * 10, window_secs: 10 }),
+                abort,
                 seed: 1,
                 trusted: true,
                 created_at: now,
