@@ -56,9 +56,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-26.04, macos-15]
-        # "" = the default pin (RELEASE.lock). It is the only supported release
-        # (lab/gateway/releases/), so nightly runs it alone; pre-1.0 releases
-        # (0.9.x) are retired (docs/lab/README.md).
+        # "" = the default pin (RELEASE.lock, v1.1.0). Nightly runs it alone;
+        # the other supported release (v1.0.1, lab/gateway/releases/) runs on
+        # demand with the release input. Pre-1.0 releases (0.9.x) are retired
+        # (docs/lab/README.md).
         release: ${{ fromJSON(format('["{0}"]', inputs.release || '')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
