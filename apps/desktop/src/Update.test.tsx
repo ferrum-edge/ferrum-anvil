@@ -1,8 +1,9 @@
 // Updates: the launch check is opt-in (a setting saved with the others), a
 // check on demand reports "up to date" or the release, a build that cannot
 // verify updates sends the user to the release page, and one that can
-// downloads, installs and restarts only when asked. "Later" puts the launch
-// prompt off for the rest of the launch.
+// downloads, installs and restarts only when asked. A build Homebrew installed
+// tells the user to upgrade with brew and never installs anything itself.
+// "Later" puts the launch prompt off for the rest of the launch.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { vi } from "vitest";
 
@@ -33,6 +34,10 @@ const settings = {
 
 const update = { version: "0.2.0", name: "Ferrum Anvil 0.2.0", notes: "Faster sends.\n<b>not html</b>", published_at: "2026-10-01T00:00:00Z", url: "https://github.com/x" };
 const available = (install: UpdateCheck["install"], install_quits = false): UpdateCheck => ({ current: "0.1.0", update, install, install_quits });
+const homebrew: UpdateCheck = {
+  ...available("package_manager"),
+  package_manager: { name: "Homebrew", upgrade_command: "brew upgrade ferrum-anvil-desktop" },
+};
 
 function backend(overrides: Record<string, (args: Record<string, unknown>) => unknown>) {
   invoke.mockImplementation(async (cmd: string, args: Record<string, unknown> = {}) => {
@@ -147,6 +152,31 @@ describe("upgrading", () => {
   it("warns that the Windows installer closes Anvil", () => {
     render(<UpdatePanel check={available("in_app", true)} />);
     expect(screen.getByText(/Anvil closes while the installer runs/)).toBeTruthy();
+  });
+
+  it("tells a Homebrew install to upgrade with brew and never installs", async () => {
+    const opened: unknown[] = [];
+    backend({ update_open_release_page: (a) => opened.push(a.version) });
+    const { container } = render(<UpdatePanel check={homebrew} />);
+    expect(container.textContent).toContain("Managed by Homebrew — run brew upgrade ferrum-anvil-desktop to install version 0.2.0.");
+    expect(container.querySelector("code")?.textContent).toBe("brew upgrade ferrum-anvil-desktop");
+    expect(screen.getByLabelText("Release notes").textContent).toContain("Faster sends.");
+    // No path to the in-app updater, and no claim that the build lacks a key.
+    expect(screen.queryByRole("button", { name: /Download and install|Try again|Restart now/ })).toBeNull();
+    expect(container.textContent).not.toContain("cannot install updates itself");
+    // The release page stays reachable for reading about the release.
+    fireEvent.click(screen.getByRole("button", { name: "Release page" }));
+    await waitFor(() => expect(opened).toEqual(["0.2.0"]));
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["update_open_release_page"]);
+  });
+
+  it("shows the brew message from Settings → Check now", async () => {
+    backend({ update_check: () => homebrew });
+    render(<SettingsDialog onClose={() => {}} onSaved={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Check now" }));
+    expect(await screen.findByText("Managed by Homebrew")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Download and install" })).toBeNull();
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain("update_install");
   });
 
   it("reports a failed install and offers the release page", async () => {
