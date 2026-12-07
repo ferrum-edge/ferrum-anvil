@@ -1,5 +1,5 @@
 tag contracts-edge-1.1.0
-commit __CONTRACTS_COMMIT__
+commit d773575ae688a5c66f5a0b36949c52700d8a871c
 ae768167c796e60919bf4a135018089db94c73885df3465384506b9ab775d2fe  fixtures/diagnostic-finding/invalid/alloy-only-evidence-source.json
 1e6bfba4742fcc33387c0d5108692c30b984e343d0278684cc4e52447b0ea8eb  fixtures/diagnostic-finding/invalid/missing-does-not-prove.json
 b6b9a8b172abbd5a5e74186faf231c36392260a4e73520050496cc80000fd5e5  fixtures/diagnostic-finding/invalid/probability-confidence.json

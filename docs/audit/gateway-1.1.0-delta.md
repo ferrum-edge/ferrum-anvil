@@ -1,8 +1,8 @@
 # Ferrum Edge v1.1.0 source delta audit
 
 Audited target:
-- **Ferrum Edge `v1.1.0`**: immutable commit `2835498fa6b0f270ea3e1110553fed55e2fc3c0c` (GitHub release `__EDGE_RELEASE_ID__`, published `__EDGE_RELEASE_DATE__`)
-- **Ferrum Contracts `contracts-edge-1.1.0`**: tag `contracts-edge-1.1.0`, commit `__CONTRACTS_COMMIT__` (content identical to `635e30ecf0dac25b8b9c6fffedbe9d7a3a1d0909`)
+- **Ferrum Edge `v1.1.0`**: immutable commit `2835498fa6b0f270ea3e1110553fed55e2fc3c0c` (GitHub release `471999475`, published `2026-12-07`)
+- **Ferrum Contracts `contracts-edge-1.1.0`**: tag `contracts-edge-1.1.0`, commit `d773575ae688a5c66f5a0b36949c52700d8a871c` (content identical to `635e30ecf0dac25b8b9c6fffedbe9d7a3a1d0909`)
 
 Baseline: Ferrum Edge `v1.0.1` (`a2974b9f1594de32fec3722612f899946486a8ab`) and `contracts-edge-1.0.1` (`fe3d0661d5262fb920fe44c481b73f1bd1c5df7d`).
 
@@ -98,7 +98,7 @@ reload PID lookup) have no failure-signal outcome and are not recorded.
 
 - **Catalog state:** `source_audited_pending_hosted_lab`. Source-audited against
   immutable Edge `v1.1.0` (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) and
-  `contracts-edge-1.1.0` (`__CONTRACTS_COMMIT__`). No live `v1.1.0` evidence is
+  `contracts-edge-1.1.0` (`d773575ae688a5c66f5a0b36949c52700d8a871c`). No live `v1.1.0` evidence is
   recorded yet.
 - **Hosted Lab:** Runs against the published Edge `v1.1.0` binary pin in
   `.github/workflows/lab.yml` on the `anvil-v1.1.0` release PR (all profiles on

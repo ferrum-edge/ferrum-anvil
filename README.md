@@ -140,7 +140,7 @@ publishes shared vocabularies, JSON schemas and fixtures.
 Anvil consumes gateway vocabularies and headers, the DiagnosticFinding schema
 and fixtures, the diagnostic-ref v1 schema and fixtures, and the diagnostic-report
 v1 schema and its shared import fixtures. These files are pinned to
-`contracts-edge-1.1.0` (`__CONTRACTS_COMMIT__`) in
+`contracts-edge-1.1.0` (`d773575ae688a5c66f5a0b36949c52700d8a871c`) in
 [`contracts/ferrum-contracts/PIN`](contracts/ferrum-contracts/PIN) and vendored
 under [`contracts/ferrum-contracts`](contracts/ferrum-contracts).
 The published pin records the accepted unchanged shared v1 freeze; diagnostic

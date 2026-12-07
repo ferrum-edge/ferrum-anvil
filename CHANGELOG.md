@@ -11,7 +11,7 @@ and the [security and support policy](SECURITY.md#supported-versions).
 Minor release: Anvil `1.1.0` adds the `ferrum-edge-1.1.0` gateway
 compatibility catalog and pins to Ferrum Edge `v1.1.0`
 (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) and `contracts-edge-1.1.0`
-(`__CONTRACTS_COMMIT__`); `ferrum-edge-1.0.1` stays embedded and supported.
+(`d773575ae688a5c66f5a0b36949c52700d8a871c`); `ferrum-edge-1.0.1` stays embedded and supported.
 It publishes the library crates and the CLI to crates.io as `ferrum-anvil-*`,
 fixes two security issues (a server could word part of a 429, 503 or 405
 explanation, and a credential-named query parameter in a URL was exported as
