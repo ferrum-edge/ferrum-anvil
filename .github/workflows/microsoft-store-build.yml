@@ -1,0 +1,218 @@
+# Microsoft Store lane, part 1: build, validate and test-install the MSIX
+# package of the Store build. It holds no credential of any kind and needs no
+# Partner Center account: without the Store identity variables it packages
+# with the development identity (a dry run). Publishing is the separate,
+# manually started microsoft-store-publish.yml, so Store certification never
+# blocks a GitHub release. See docs/microsoft-store.md.
+#
+#   push tag anvil-vX.Y.Z  -> Store package for that release (production
+#                             identity when the MSSTORE_* repository
+#                             variables are set, development identity otherwise)
+#   manual run             -> the same for the selected ref
+#   pull request           -> dry run when the packaging or channel code changes
+#
+# Jobs:
+#   identity  (Linux)   version consistency, tag rules, MSIX version, identity
+#   build     (Windows) compiles the Store channel (ANVIL_DISTRIBUTION=
+#                       microsoft-store), runs the release safety check and
+#                       packs the unsigned MSIX
+#   validate  (Windows) static package validation, then an ephemeral
+#                       development-signed install, launch, upgrade, uninstall
+#                       and reinstall, and the App Certification Kit when the
+#                       runner has it; writes msstore-evidence.json
+name: Microsoft Store package
+
+on:
+  push:
+    tags: ["anvil-v*"]
+  pull_request:
+    paths:
+      - "packaging/windows/msix/**"
+      - ".github/workflows/microsoft-store-build.yml"
+      - "apps/desktop/src-tauri/build.rs"
+      - "apps/desktop/src-tauri/src/distribution.rs"
+      - "apps/desktop/src-tauri/src/cmd_update.rs"
+      - "apps/desktop/src-tauri/tauri.conf.json"
+      - "apps/desktop/src-tauri/tauri.microsoft-store.conf.json"
+      - "scripts/tests/msix.test.mjs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: msstore-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  identity:
+    name: Version and package identity
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      epoch: ${{ steps.version.outputs.epoch }}
+      kind: ${{ steps.identity.outputs.kind }}
+      msix_version: ${{ steps.identity.outputs.msix_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.3
+      - name: Packaging rule tests
+        run: node --test scripts/tests/msix.test.mjs
+      - name: Version, tag and commit
+        id: version
+        run: |
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          app="$(node -p 'require("./apps/desktop/src-tauri/tauri.conf.json").version')"
+          ui="$(node -p 'require("./apps/desktop/package.json").version')"
+          [ "$version" = "$app" ] && [ "$version" = "$ui" ] || { echo "::error::version mismatch: Cargo $version, tauri.conf $app, package.json $ui"; exit 1; }
+          tag=""
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+            [ "$tag" = "anvil-v$version" ] || { echo "::error::tag $tag does not match workspace version $version (expected anvil-v$version)"; exit 1; }
+          fi
+          { echo "version=$version"; echo "tag=$tag"; echo "epoch=$(git log -1 --format=%ct)"; } >> "$GITHUB_OUTPUT"
+          echo "version $version, tag '${tag:-<none>}', commit $GITHUB_SHA"
+      - name: Package identity (production only for a release tag with every Store variable set)
+        id: identity
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          # Repository variables, not secrets: none of them is a credential.
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+          MSSTORE_PACKAGE_NAME: ${{ vars.MSSTORE_PACKAGE_NAME }}
+          MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
+          MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
+          MSSTORE_PACKAGE_FAMILY_NAME: ${{ vars.MSSTORE_PACKAGE_FAMILY_NAME }}
+        run: |
+          args=(resolve --version "$VERSION")
+          if [ -n "$TAG" ] && [ -n "$MSSTORE_PRODUCT_ID$MSSTORE_PACKAGE_NAME$MSSTORE_PUBLISHER$MSSTORE_PUBLISHER_DISPLAY_NAME" ]; then
+            args+=(--production)
+          else
+            # Not a release tag, or no Store values yet: package with the
+            # development identity so packaging and the test install still run.
+            unset MSSTORE_PRODUCT_ID MSSTORE_PACKAGE_NAME MSSTORE_PUBLISHER MSSTORE_PUBLISHER_DISPLAY_NAME MSSTORE_PACKAGE_FAMILY_NAME
+            echo "::notice::packaging with the development identity (not submittable): $([ -n "$TAG" ] && echo 'the MSSTORE_* repository variables are not set' || echo 'not a release tag')"
+          fi
+          mkdir -p msix
+          node packaging/windows/msix/msix.mjs "${args[@]}" > msix/msix-info.json
+          cat msix/msix-info.json
+          { echo "kind=$(node -p 'require("./msix/msix-info.json").kind')"; echo "msix_version=$(node -p 'require("./msix/msix-info.json").msixVersion')"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msstore-identity
+          path: msix/msix-info.json
+          if-no-files-found: error
+          retention-days: 35
+
+  build:
+    name: Build and package · Microsoft Store (x64)
+    needs: identity
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.identity.outputs.version }}
+      SOURCE_DATE_EPOCH: ${{ needs.identity.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          targets: ${{ env.TARGET }}
+          cache-key: msstore-${{ env.TARGET }}
+          cache-on-failure: "false"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: msstore-identity
+          path: msix/
+      - name: Build the Store channel (release profile, default features, no updater key)
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          # Compiles the in-app updater out of use (distribution.rs); the
+          # overlay gives the build its own identifier and no updater key.
+          ANVIL_DISTRIBUTION: microsoft-store
+        run: npx tauri build --ci --target "$TARGET" --no-bundle --config src-tauri/tauri.microsoft-store.conf.json
+      - name: Release check (no WebDriver server, no test hooks)
+        shell: bash
+        run: |
+          mkdir -p dist/msstore
+          scripts/release-check.sh --report "dist/msstore/release-check-$VERSION-msstore.json" "target/$TARGET/release/anvil-desktop.exe"
+      - name: Package the MSIX (unsigned; the Store signs it)
+        shell: pwsh
+        run: |
+          ./packaging/windows/msix/package.ps1 -Exe "target/$env:TARGET/release/anvil-desktop.exe" -Info msix/msix-info.json -OutDir dist/msstore
+          Copy-Item msix/msix-info.json dist/msstore/
+          Get-ChildItem dist/msstore | Format-Table Name, Length | Out-Host
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msstore-package
+          path: dist/msstore/
+          if-no-files-found: error
+          retention-days: 35
+
+  validate:
+    name: Validate and test-install · Microsoft Store (x64)
+    needs: [identity, build]
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: msstore-package
+          path: dist/msstore/
+      - name: Validate the package (no install)
+        id: validate
+        shell: pwsh
+        run: |
+          $pkg = Get-ChildItem dist/msstore -Filter '*.msix' | Select-Object -First 1
+          New-Item -ItemType Directory -Force out | Out-Null
+          ./packaging/windows/msix/validate.ps1 -Package $pkg.FullName -PackageInfo dist/msstore/package-info.json -Info dist/msstore/msix-info.json -Results out/validation.json
+      - name: Test install, launch, upgrade, uninstall (ephemeral development signature)
+        id: install
+        if: ${{ !cancelled() && steps.validate.outcome != 'skipped' }}
+        shell: pwsh
+        run: |
+          $pkg = Get-ChildItem dist/msstore -Filter '*.msix' | Select-Object -First 1
+          ./packaging/windows/msix/test-install.ps1 -Package $pkg.FullName -Info dist/msstore/msix-info.json -OutDir out
+      - name: Evidence
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          MSSTORE_TAG: ${{ needs.identity.outputs.tag }}
+        run: |
+          node packaging/windows/msix/evidence.mjs build --package-info dist/msstore/package-info.json \
+            --validation out/validation.json --test-install out/test-install.json --out out/msstore-evidence.json
+          cp dist/msstore/package-info.json dist/msstore/SHA256SUMS out/
+          node -e '
+            const e = require("./out/msstore-evidence.json");
+            const rows = (o) => Object.entries(o).map(([k, v]) => `| ${k} | ${v.status} | ${String(v.detail ?? "").replace(/\|/g, "\\|").slice(0, 400)} |`).join("\n");
+            console.log(`## Microsoft Store package ${e.package.msix_version} (${e.package.identity_kind} identity)\n\n\`${e.package.file}\` sha256 \`${e.package.sha256}\`, unsigned (the Store signs it).\n\n| Check | Status | Detail |\n|---|---|---|\n${rows(e.msix_validation.checks)}\n${rows(e.msix_test_install.checks)}`);
+          ' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: msstore-evidence
+          path: out/
+          if-no-files-found: error
+          retention-days: 90

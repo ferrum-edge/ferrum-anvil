@@ -1,9 +1,11 @@
 // Update check and upgrade. The backend decides whether the launch check runs
 // (the opt-in setting, once per launch) and whether this build can install an
 // update itself (it needs the updater key to verify one); otherwise Upgrade
-// opens the release page.
+// opens the release page. An installation the Microsoft Store or Homebrew
+// updates never checks GitHub and offers no in-app install: Settings says who
+// updates it instead.
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { api, onUpdateProgress, type UpdateCheck } from "./api";
+import { api, onUpdateProgress, type UpdateCheck, type UpdateManager } from "./api";
 import { Icon } from "./icons";
 import { Modal, fmtBytes } from "./ui";
 
@@ -52,7 +54,7 @@ export function useLaunchUpdate(): UpdateCheck | null {
 export function UpdatePrompt(props: { check: UpdateCheck | null; onUpgrade: () => void }) {
   const u = props.check?.update;
   const [, rerender] = useState(0);
-  if (!u || later.has(u.version)) return null;
+  if (!u || props.check?.install === "managed" || later.has(u.version)) return null;
   const putOff = () => {
     later.add(u.version);
     rerender((n) => n + 1);
@@ -95,7 +97,7 @@ export function UpdatePanel(props: { check: UpdateCheck }) {
   const u = check.update;
   const current = useSyncExternalStore(subscribe, () => installing);
   const [openErr, setOpenErr] = useState<string | null>(null);
-  if (!u) return null;
+  if (!u || check.install === "managed") return null;
   const phase: Phase = current?.version === u.version ? current.phase : { step: "idle" };
   const setPhase = (p: Phase) => setInstall({ version: u.version, phase: p });
   const openPage = () => {
@@ -205,8 +207,50 @@ export function UpdatePanel(props: { check: UpdateCheck }) {
   );
 }
 
-/** Settings → Updates: the opt-in launch check and a check on demand. */
-export function UpdateSettings(props: { enabled: boolean; onChange: (enabled: boolean) => void }) {
+/** Settings → Updates for an installation something else updates. */
+function ManagedUpdates(props: { managedBy: UpdateManager }) {
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <section className="settings-section">
+      <h3>Updates</h3>
+      {props.managedBy === "microsoft-store" ? (
+        <>
+          <p className="hint">
+            The Microsoft Store installs updates for this copy of Ferrum Anvil. Anvil does not check GitHub for releases or download updates itself.
+          </p>
+          <div className="row">
+            <button className="btn small" onClick={() => api.updateOpenStore().catch((e: unknown) => setErr((e as Error).message))}>
+              Open Microsoft Store updates
+            </button>
+          </div>
+        </>
+      ) : props.managedBy === "homebrew" ? (
+        <p className="hint">
+          Homebrew installs updates for this copy of Ferrum Anvil. Update it with Homebrew (<span className="mono">brew upgrade</span>). Anvil does not check GitHub for
+          releases or download updates itself.
+        </p>
+      ) : (
+        <p className="hint">
+          This copy of Ferrum Anvil was installed from a Windows package, so it is updated the way it was installed. Anvil does not check GitHub for releases or
+          download updates itself.
+        </p>
+      )}
+      {err && (
+        <div className="bad-box" role="alert">
+          {err}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Settings → Updates: the opt-in launch check and a check on demand, or who updates a managed installation. */
+export function UpdateSettings(props: { enabled: boolean; managedBy?: UpdateManager | null; onChange: (enabled: boolean) => void }) {
+  if (props.managedBy) return <ManagedUpdates managedBy={props.managedBy} />;
+  return <StandaloneUpdates enabled={props.enabled} onChange={props.onChange} />;
+}
+
+function StandaloneUpdates(props: { enabled: boolean; onChange: (enabled: boolean) => void }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<UpdateCheck | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -222,6 +266,8 @@ export function UpdateSettings(props: { enabled: boolean; onChange: (enabled: bo
       setBusy(false);
     }
   };
+  // The system information did not say who updates this copy, but the check did.
+  if (result?.install === "managed" && result.managed_by) return <ManagedUpdates managedBy={result.managed_by} />;
   return (
     <section className="settings-section">
       <h3>Updates</h3>

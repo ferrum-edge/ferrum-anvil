@@ -183,6 +183,18 @@ export interface SystemInfo {
   system_roots: number;
   data_dir: string;
   platform: string;
+  /** Optional: an older backend sends none (read as a standalone build). */
+  distribution?: Distribution;
+}
+/** Who installs updates for an installation that does not update itself. */
+export type UpdateManager = "microsoft-store" | "homebrew" | "windows-package";
+export interface Distribution {
+  /** The channel the build was compiled for. */
+  channel: "standalone" | "microsoft-store" | "homebrew";
+  /** `null`: the in-app updater installs updates. */
+  updates_managed_by: UpdateManager | null;
+  /** Runs with a Windows (MSIX) package identity. */
+  packaged: boolean;
 }
 export interface ExportPreview {
   manifest: {
@@ -747,10 +759,12 @@ export interface UpdateCheck {
   current: string;
   /** The latest published release when it is newer than this build. */
   update?: AvailableUpdate | null;
-  /** `release_page`: this build cannot verify an update, so the user downloads it. */
-  install: "in_app" | "release_page";
+  /** `release_page`: this build cannot verify an update, so the user downloads it. `managed`: see `managed_by`. */
+  install: "in_app" | "release_page" | "managed";
   /** Installing closes Anvil (the Windows installer replaces the running app). */
   install_quits: boolean;
+  /** Who updates this installation when it does not update itself. */
+  managed_by?: UpdateManager | null;
 }
 
 export const api = {
@@ -764,6 +778,8 @@ export const api = {
   updateInstall: (version: string) => call<void>("update_install", { version }),
   updateRestart: () => call<void>("update_restart"),
   updateOpenReleasePage: (version: string) => call<void>("update_open_release_page", { version }),
+  /** Microsoft Store build only: open the Store's downloads and updates page. */
+  updateOpenStore: () => call<void>("update_open_store"),
   profiles: () => call<ProfileSummary[]>("profiles_list"),
   createProfile: (name: string, passphrase: string | null, keychain: boolean) =>
     call<{ profile_id: string; recovery_key?: string | null }>("profile_create", { name, passphrase, keychain }),

@@ -263,6 +263,8 @@ pub struct SystemInfo {
     pub system_roots: usize,
     pub data_dir: String,
     pub platform: String,
+    /// How this installation is distributed and who updates it.
+    pub distribution: crate::distribution::Distribution,
 }
 
 #[tauri::command]
@@ -275,6 +277,7 @@ pub fn system_info(st: State<'_, DesktopState>) -> SystemInfo {
         system_roots: roots,
         data_dir: st.profiles.root.display().to_string(),
         platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+        distribution: crate::distribution::current(),
     }
 }
 
