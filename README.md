@@ -101,8 +101,8 @@ cargo test --workspace --exclude anvil-desktop
 The full CI command list is in [docs/ci.md](docs/ci.md#reproducing-locally).
 
 The failure lab runs real, pinned Ferrum Edge releases on loopback
-(v1.0.1, the only supported release, source-audited; hosted Anvil qualification status in the
-[source audit](docs/audit/gateway-1.0.1-delta.md#qualification-status); see `lab/gateway/RELEASE.lock`):
+(v1.1.0, the default pin, and v1.0.1, both source-audited; hosted Anvil qualification status in the
+[source audit](docs/audit/gateway-1.1.0-delta.md#qualification-status); see `lab/gateway/RELEASE.lock`):
 
 ```bash
 lab/scripts/fetch-gateway.sh                      # download + verify the pinned gateway
@@ -140,7 +140,7 @@ publishes shared vocabularies, JSON schemas and fixtures.
 Anvil consumes gateway vocabularies and headers, the DiagnosticFinding schema
 and fixtures, the diagnostic-ref v1 schema and fixtures, and the diagnostic-report
 v1 schema and its shared import fixtures. These files are pinned to
-`contracts-edge-1.0.1` (`fe3d0661d5262fb920fe44c481b73f1bd1c5df7d`) in
+`contracts-edge-1.1.0` (`d773575ae688a5c66f5a0b36949c52700d8a871c`) in
 [`contracts/ferrum-contracts/PIN`](contracts/ferrum-contracts/PIN) and vendored
 under [`contracts/ferrum-contracts`](contracts/ferrum-contracts).
 The published pin records the accepted unchanged shared v1 freeze; diagnostic

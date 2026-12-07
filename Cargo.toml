@@ -26,7 +26,7 @@ members = [
 exclude = ["vendor"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.90"
 license-file = "LICENSE"
@@ -41,21 +41,21 @@ publish = false
 # on crates.io). The keys keep the old names, so `anvil-x.workspace = true` and
 # `use anvil_x::` are unchanged. `version` is required to publish a path
 # dependency; keep it in step with [workspace.package] version on every release.
-anvil-domain = { package = "ferrum-anvil-domain", version = "1.0.0", path = "crates/anvil-domain" }
-anvil-transport = { package = "ferrum-anvil-transport", version = "1.0.0", path = "crates/anvil-transport" }
-anvil-diagnostics = { package = "ferrum-anvil-diagnostics", version = "1.0.0", path = "crates/anvil-diagnostics" }
-anvil-storage = { package = "ferrum-anvil-storage", version = "1.0.0", path = "crates/anvil-storage" }
-anvil-auth = { package = "ferrum-anvil-auth", version = "1.0.0", path = "crates/anvil-auth" }
-anvil-portability = { package = "ferrum-anvil-portability", version = "1.0.0", path = "crates/anvil-portability" }
-anvil-engine = { package = "ferrum-anvil-engine", version = "1.0.0", path = "crates/anvil-engine" }
-anvil-runner = { package = "ferrum-anvil-runner", version = "1.0.0", path = "crates/anvil-runner" }
-anvil-load = { package = "ferrum-anvil-load", version = "1.0.0", path = "crates/anvil-load" }
-anvil-app = { package = "ferrum-anvil-app", version = "1.0.0", path = "crates/anvil-app" }
-anvil-import = { package = "ferrum-anvil-import", version = "1.0.0", path = "crates/anvil-import" }
-anvil-identity = { package = "ferrum-anvil-identity", version = "1.0.0", path = "crates/anvil-identity" }
-anvil-contract = { package = "ferrum-anvil-contract", version = "1.0.0", path = "crates/anvil-contract" }
-anvil-xml-limits = { package = "ferrum-anvil-xml-limits", version = "1.0.0", path = "crates/anvil-xml-limits" }
-anvil-jmeter = { package = "ferrum-anvil-jmeter", version = "1.0.0", path = "crates/anvil-jmeter" }
+anvil-domain = { package = "ferrum-anvil-domain", version = "1.1.0", path = "crates/anvil-domain" }
+anvil-transport = { package = "ferrum-anvil-transport", version = "1.1.0", path = "crates/anvil-transport" }
+anvil-diagnostics = { package = "ferrum-anvil-diagnostics", version = "1.1.0", path = "crates/anvil-diagnostics" }
+anvil-storage = { package = "ferrum-anvil-storage", version = "1.1.0", path = "crates/anvil-storage" }
+anvil-auth = { package = "ferrum-anvil-auth", version = "1.1.0", path = "crates/anvil-auth" }
+anvil-portability = { package = "ferrum-anvil-portability", version = "1.1.0", path = "crates/anvil-portability" }
+anvil-engine = { package = "ferrum-anvil-engine", version = "1.1.0", path = "crates/anvil-engine" }
+anvil-runner = { package = "ferrum-anvil-runner", version = "1.1.0", path = "crates/anvil-runner" }
+anvil-load = { package = "ferrum-anvil-load", version = "1.1.0", path = "crates/anvil-load" }
+anvil-app = { package = "ferrum-anvil-app", version = "1.1.0", path = "crates/anvil-app" }
+anvil-import = { package = "ferrum-anvil-import", version = "1.1.0", path = "crates/anvil-import" }
+anvil-identity = { package = "ferrum-anvil-identity", version = "1.1.0", path = "crates/anvil-identity" }
+anvil-contract = { package = "ferrum-anvil-contract", version = "1.1.0", path = "crates/anvil-contract" }
+anvil-xml-limits = { package = "ferrum-anvil-xml-limits", version = "1.1.0", path = "crates/anvil-xml-limits" }
+anvil-jmeter = { package = "ferrum-anvil-jmeter", version = "1.1.0", path = "crates/anvil-jmeter" }
 
 anyhow = "1.0.104"
 thiserror = "2.0.21"
