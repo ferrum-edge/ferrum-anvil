@@ -116,6 +116,26 @@ pub fn default_data_dir(channel: Channel) -> std::path::PathBuf {
     }
 }
 
+/// The environment variable that overrides the data directory of a build of
+/// `channel`. The Store build has its own: a user who set `ANVIL_DATA_DIR` for
+/// the standalone app or the CLI would otherwise point the Store app at the
+/// standalone profiles, which AppData virtualization can then split.
+pub fn data_dir_variable(channel: Channel) -> &'static str {
+    match channel {
+        Channel::MicrosoftStore => "ANVIL_MSSTORE_DATA_DIR",
+        Channel::Standalone | Channel::Homebrew => "ANVIL_DATA_DIR",
+    }
+}
+
+/// The data directory of a build of `channel`, and whether it came from the
+/// override variable; `var` reads the environment.
+pub fn data_dir(channel: Channel, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> (std::path::PathBuf, bool) {
+    match var(data_dir_variable(channel)).filter(|v| !v.is_empty()) {
+        Some(dir) => (dir.into(), true),
+        None => (default_data_dir(channel), false),
+    }
+}
+
 /// Whether this process runs with an MSIX package identity.
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -206,5 +226,19 @@ mod tests {
         assert_ne!(store, standalone);
         assert_eq!(store.parent(), standalone.parent());
         assert_eq!(store.file_name().unwrap(), "Ferrum Anvil (Microsoft Store)");
+    }
+
+    #[test]
+    fn the_store_build_ignores_the_standalone_data_dir_override() {
+        let env = |want: &'static str, dir: &'static str| move |name: &str| (name == want).then(|| std::ffi::OsString::from(dir));
+        let shared = env("ANVIL_DATA_DIR", "/shared");
+        assert_eq!(data_dir(Channel::Standalone, shared), ("/shared".into(), true));
+        assert_eq!(data_dir(Channel::Homebrew, shared), ("/shared".into(), true));
+        assert_eq!(data_dir(Channel::MicrosoftStore, shared), (default_data_dir(Channel::MicrosoftStore), false));
+        let store = env("ANVIL_MSSTORE_DATA_DIR", "/store");
+        assert_eq!(data_dir(Channel::MicrosoftStore, store), ("/store".into(), true));
+        assert_eq!(data_dir(Channel::Standalone, store), (default_data_dir(Channel::Standalone), false));
+        let empty = env("ANVIL_MSSTORE_DATA_DIR", "");
+        assert_eq!(data_dir(Channel::MicrosoftStore, empty), (default_data_dir(Channel::MicrosoftStore), false));
     }
 }

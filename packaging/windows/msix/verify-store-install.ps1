@@ -17,12 +17,13 @@
   Attach the file to the release's evidence (docs/microsoft-store.md).
 
 .EXAMPLE
-  pwsh -File verify-store-install.ps1 -ExpectedFamilyName FerrumEdgeLLC.FerrumAnvil_xxxxxxxxxxxxx
+  pwsh -File verify-store-install.ps1 -ExpectedFamilyName <family name> -ExpectedExecutableSha256 <executable_sha256 from package-info.json>
 #>
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)] [string] $ExpectedFamilyName,
-  [string] $ExpectedExecutableSha256 = '',
+  # package-info.json's executable_sha256 for the release you installed.
+  [Parameter(Mandatory)] [string] $ExpectedExecutableSha256,
   [string] $Out = 'store-install.json'
 )
 $ErrorActionPreference = 'Stop'
@@ -45,9 +46,9 @@ $record = [ordered]@{
   is_development_mode  = [bool]$pkg.IsDevelopmentMode
   channel              = Get-ChannelMarker $exe
   executable_sha256    = $exeHash
-  sha256_matches       = if ($ExpectedExecutableSha256) { $exeHash -eq $ExpectedExecutableSha256.ToLowerInvariant() } else { $null }
+  sha256_matches       = $exeHash -eq $ExpectedExecutableSha256.Trim().ToLowerInvariant()
 }
 $record.detail = if ($record.signature_kind -eq 'Store') { 'Windows reports the installed package as Store-signed' } else { "Windows reports SignatureKind '$($record.signature_kind)', not 'Store': this is not a Store-delivered package" }
 $record | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath $Out
 $record | Format-List | Out-Host
-if ($record.signature_kind -ne 'Store' -or $record.channel -ne 'microsoft-store' -or $record.sha256_matches -eq $false) { exit 1 }
+if ($record.signature_kind -ne 'Store' -or $record.channel -ne 'microsoft-store' -or -not $record.sha256_matches) { exit 1 }

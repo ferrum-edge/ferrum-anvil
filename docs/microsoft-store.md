@@ -1,6 +1,8 @@
 # Microsoft Store distribution
 
-Ferrum Anvil is distributed in the Microsoft Store as an **MSIX package**.
+This guide prepares Ferrum Anvil for the Microsoft Store as an **MSIX
+package**. It is not in the Store yet: the first submission, certification
+and publication are still to come (see [Owner setup](#owner-setup)).
 The Store signs MSIX packages itself after certification, so this channel
 needs no code-signing certificate and costs nothing to run. The Store channel
 adds to the existing channels and replaces none of them:
@@ -90,7 +92,9 @@ hidden input) or the GitHub web UI.
 
 1. Sign in to <https://partner.microsoft.com/dashboard> → **Apps and games**
    → **New product** → **MSIX or PWA app**.
-2. Reserve **Ferrum Anvil** (or the closest available name).
+2. Reserve **Ferrum Anvil**. If that name is taken, reserve another and set
+   it as `MSSTORE_DISPLAY_NAME` (below): the manifest's display name must be
+   a name reserved for the product.
 3. Open the new product → **Product management** → **Product identity**.
    Copy these values exactly as shown (do not retype them):
 
@@ -101,6 +105,7 @@ hidden input) or the GitHub web UI.
 | Package/Identity/Publisher | `MSSTORE_PUBLISHER` | `CN=XXXXXXXX-XXXX-…` |
 | Package/Properties/PublisherDisplayName | `MSSTORE_PUBLISHER_DISPLAY_NAME` | `Ferrum Edge LLC` |
 | Package Family Name (PFN) | `MSSTORE_PACKAGE_FAMILY_NAME` (optional, cross-check) | `FerrumEdgeLLC.FerrumAnvil_…` |
+| The reserved app name, only if it is not `Ferrum Anvil` | `MSSTORE_DISPLAY_NAME` (optional) | `Ferrum Anvil` |
 
 4. Set them as **repository variables** (Settings → Secrets and variables →
    Actions → Variables), or from your own terminal:
@@ -289,6 +294,10 @@ the Store and Homebrew work share one implementation.
   would split a profile's database between the two places, so the Store build
   uses its own. Inside Anvil (About → Data directory) the path reads as
   `%APPDATA%\…`; in File Explorer the files are under the package folder.
+- **Overriding the data folder.** The Store app ignores `ANVIL_DATA_DIR`
+  (the standalone app's and the CLI's override), so a value set for them
+  never points it at the standalone profiles. To move the Store app's data,
+  set `ANVIL_MSSTORE_DATA_DIR` instead.
 - **Moving from the standalone app to the Store app.** Data is not shared or
   moved automatically. In the standalone app: **Export a workspace or a full
   backup** → *Full backup* (encrypted with an export passphrase). In the Store
@@ -338,7 +347,7 @@ runner has it, the App Certification Kit report):
 | Desktop tests (`cargo test -p anvil-desktop`, `vitest`) | channel resolution, refused install for managed channels, Store data folder, Store overlay; Store/Homebrew/standalone Settings UI |
 | Release safety check | no WebDriver server or E2E hooks in the Store executable |
 | `validate.ps1` | digest; MakeAppx unpack; unsigned; manifest identity/version/architecture/runtime/capabilities; exact file list and digests; Store channel marker; logo sizes; imported DLLs are Windows' |
-| `test-install.ps1` | dev-signed install; launch from the package identity (window + WebView2); `channel="microsoft-store" updates="microsoft-store" packaged=true` in the packaged app's log; no standalone data folder; in-place upgrade keeps data; uninstall removes package data; reinstall; App Certification Kit when present |
+| `test-install.ps1` | dev-signed install; launch from the package identity (window + WebView2); `channel="microsoft-store" updates="microsoft-store" packaged=true` and the Store data folder in the packaged app's log; a planted standalone data folder left unchanged, and no standalone folder in the package storage; in-place upgrade keeps the package's files (log and a data-folder marker; no profile is created, as the app is not driven through its UI); uninstall removes package data; reinstall; App Certification Kit when present |
 
 ### Development signing
 
@@ -390,8 +399,9 @@ channel separately from the GitHub release:
   `msix_test_install`: each `pass`, `fail` or `not_run`, with every check;
 - `package`: file, SHA-256, size, MSIX version, identity, `signed: false`;
 - `store`: product ID, `submission`, `certification`, `publication`,
-  `store_signature.verified` (true only from a `store-install.json` whose
-  `signature_kind` is `Store` for this package family);
+  `store_signature.verified` (true only from a `store-install.json` that
+  shows a Store-signed install of this package family and release, running
+  this package's executable: its SHA-256 equals `executable_sha256`);
 - `standalone_windows_authenticode`: a pointer to the GitHub release's
   `release-evidence.json`, never a copy.
 
@@ -492,6 +502,11 @@ Recurring cost of this channel: **$0**.
 - **Not yet run end to end on Windows before merge review**: the packaging,
   validation and install scripts run only on Windows runners; their first
   results are the PR's **Microsoft Store package** run.
+- **Profiles across an upgrade**: the CI install test does not create a
+  profile (it does not drive the UI), so it checks that the package's files
+  survive an upgrade, not that a profile reopens. Check this by hand before
+  the first submission: create a profile, install a newer build over it,
+  unlock it.
 - **Store-only states are not observable yet**: no submission, certification,
   publication or Store-signature evidence exists until the owner completes
   Phase A.
@@ -502,7 +517,7 @@ Recurring cost of this channel: **$0**.
   certification may ask for more detail. The justification is in the listing
   file.
 - **WebView2 absent** on an unusual Windows 10 image: Anvil cannot start
-  there and sends the user to Microsoft's download page.
+  there; it opens Microsoft's download page and exits.
 - **Standard user, multiple accounts, offline start, protocol regression,
   OAuth callback**: manual checks (above) until a non-admin Windows test
   environment exists.

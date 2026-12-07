@@ -63,6 +63,12 @@ test("a run without Store values gets the development identity", () => {
   assert.equal(info.familyName, familyName(DEVELOPMENT_IDENTITY.name, DEVELOPMENT_IDENTITY.publisher));
 });
 
+test("the display name is the name reserved in Partner Center", () => {
+  assert.equal(resolve("1.0.0", { production: true, env: STORE_ENV }).displayName, "Ferrum Anvil");
+  assert.equal(resolve("1.0.0", { production: true, env: { ...STORE_ENV, MSSTORE_DISPLAY_NAME: " Ferrum Anvil API Workbench " } }).displayName, "Ferrum Anvil API Workbench");
+  assert.throws(() => resolve("1.0.0", { production: true, env: { ...STORE_ENV, MSSTORE_DISPLAY_NAME: "<reserved name>" } }), /display name/);
+});
+
 test("a production build needs every Store value and never the development identity", () => {
   assert.throws(() => resolve("1.0.0", { production: true, env: {} }), /MSSTORE_PRODUCT_ID is not set/);
   // Setting some values means a Store build was meant: all are then required.
@@ -144,6 +150,7 @@ const packageInfo = {
   size: 123,
   signing: "unsigned: the Microsoft Store signs the package after certification",
   identity: { name: "FerrumEdgeLLC.FerrumAnvil", family_name: "FerrumEdgeLLC.FerrumAnvil_abc", product_id: "9N0ABCDEFGHJ" },
+  executable_sha256: "cd".repeat(32),
   staged_files: [{ path: "FerrumAnvil.exe" }],
 };
 
@@ -164,16 +171,30 @@ test("build evidence never claims a Store signature or a later Store state", () 
   assert.match(e.standalone_windows_authenticode, /release-evidence\.json/);
 });
 
-test("the Store signature is verified only from a Store install of this package family", () => {
+test("the Store signature is verified only from a Store install of this exact package", () => {
   const e = buildEvidence({ packageInfo, validation: {}, testInstall: {}, env: {} });
   const submitted = withSubmission(e, { submission: "submitted", certification: "in_progress" });
   assert.equal(submitted.store.submission, "submitted");
   assert.equal(submitted.store.publication, "unknown");
   assert.equal(submitted.store.store_signature.verified, false);
-  const devInstall = withSubmission(e, { store_install: { signature_kind: "Developer", family_name: "FerrumEdgeLLC.FerrumAnvil_abc" } });
-  assert.equal(devInstall.store.store_signature.verified, false);
-  const other = withSubmission(e, { store_install: { signature_kind: "Store", family_name: "Someone.Else_abc" } });
-  assert.equal(other.store.store_signature.verified, false);
-  const store = withSubmission(e, { store_install: { signature_kind: "Store", family_name: "FerrumEdgeLLC.FerrumAnvil_abc" } });
-  assert.equal(store.store.store_signature.verified, true);
+  const good = {
+    signature_kind: "Store",
+    family_name: packageInfo.identity.family_name,
+    version: packageInfo.msix_version.replace(/\.0$/, ".7"), // the Store may set the fourth part
+    channel: "microsoft-store",
+    executable_sha256: packageInfo.executable_sha256.toUpperCase(),
+  };
+  assert.equal(withSubmission(e, { store_install: good }).store.store_signature.verified, true);
+  for (const bad of [
+    { signature_kind: "Developer" },
+    { family_name: "Someone.Else_abc" },
+    { version: "0.9.9.0" }, // an older Store release installed
+    { channel: "standalone" },
+    { executable_sha256: "00".repeat(32) },
+    { executable_sha256: undefined },
+  ]) {
+    const r = withSubmission(e, { store_install: { ...good, ...bad } }).store.store_signature;
+    assert.equal(r.verified, false, JSON.stringify(bad));
+    assert.ok(r.problems.length > 0);
+  }
 });

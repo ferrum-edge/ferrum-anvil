@@ -84,9 +84,8 @@ pub fn run() {
         Ok(rt) => tauri::async_runtime::set(Box::leak(Box::new(rt)).handle().clone()),
         Err(err) => eprintln!("could not build the async runtime, using Tauri's default: {err}"),
     }
-    let data_dir = std::env::var_os("ANVIL_DATA_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| distribution::default_data_dir(distribution::CHANNEL));
+    let (data_dir, data_override) = distribution::data_dir(distribution::CHANNEL, |name| std::env::var_os(name));
+    let data_folder = data_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
     // Only a build that updates itself carries the updater: the Microsoft
     // Store package and Homebrew installs are updated by them (distribution.rs).
@@ -96,7 +95,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
     builder
         .manage(DesktopState::new(data_dir))
-        .setup(|app| {
+        .setup(move |app| {
             // Warnings and notices (a stored object that does not decode, a
             // cleanup that did not finish) go to a bounded log file in the
             // app's log directory; ANVIL_LOG sets another level.
@@ -114,7 +113,7 @@ pub fn run() {
                 distribution::UpdateManager::Homebrew => "homebrew",
                 distribution::UpdateManager::WindowsPackage => "windows-package",
             });
-            anvil_app::logging::distribution(dist.channel.as_str(), updates, dist.packaged);
+            anvil_app::logging::distribution(dist.channel.as_str(), updates, dist.packaged, &data_folder, data_override);
             // Build the configured main window here so Windows perf/test runs
             // can supply a benchmark-owned WebView2 user-data folder via
             // WEBVIEW2_USER_DATA_FOLDER without sharing the user's session.
@@ -126,7 +125,11 @@ pub fn run() {
                     None => win,
                 };
                 if let Err(err) = win.build() {
-                    webview_missing_hint();
+                    if webview_missing() {
+                        // Nothing is open yet; leave without the panic that a
+                        // setup error ends in, once the download page is up.
+                        std::process::exit(1);
+                    }
                     return Err(err.into());
                 }
             }
@@ -322,16 +325,19 @@ pub fn run() {
         .expect("error while running Ferrum Anvil");
 }
 
-/// When the main window cannot be created on Windows because the Microsoft
-/// Edge WebView2 Runtime is missing (the Store package cannot install it the
-/// way the standalone installers do), open Microsoft's download page so the
-/// user can install it. Elsewhere, or with WebView2 present, do nothing.
-fn webview_missing_hint() {
+/// After the main window could not be created: on Windows, whether the
+/// Microsoft Edge WebView2 Runtime is missing (the Store package cannot
+/// install it the way the standalone installers do). If it is, log it and
+/// open Microsoft's download page so the user can install it. Elsewhere, or
+/// with WebView2 present, false.
+fn webview_missing() -> bool {
     #[cfg(windows)]
     if let Err(err) = tauri::webview_version() {
         eprintln!("the Microsoft Edge WebView2 Runtime is not available: {err}");
         let _ = tauri_plugin_opener::open_url("https://developer.microsoft.com/microsoft-edge/webview2/", None::<&str>);
+        return true;
     }
+    false
 }
 
 /// Test-only: create/unlock a passphrase profile from the environment so

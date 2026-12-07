@@ -25,7 +25,7 @@
 # The Store CLI supports a client secret or a certificate, not GitHub OIDC
 # federation. Repository variables (not credentials): MSSTORE_PRODUCT_ID,
 # MSSTORE_PACKAGE_NAME, MSSTORE_PUBLISHER, MSSTORE_PUBLISHER_DISPLAY_NAME and
-# optionally MSSTORE_PACKAGE_FAMILY_NAME.
+# optionally MSSTORE_DISPLAY_NAME and MSSTORE_PACKAGE_FAMILY_NAME.
 name: Microsoft Store submission
 run-name: "Microsoft Store ${{ inputs.action }} · ${{ github.ref_name }}"
 
@@ -53,6 +53,10 @@ on:
         description: "submit: allow a version already submitted (after a failed certification); a lower version is never allowed"
         type: boolean
         default: false
+      replace_pending_submission:
+        description: "submit: the id of a pending Partner Center submission (draft) this upload may replace; empty: stop if one exists"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -119,6 +123,7 @@ jobs:
           MSSTORE_PACKAGE_NAME: ${{ vars.MSSTORE_PACKAGE_NAME }}
           MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
           MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
+          MSSTORE_DISPLAY_NAME: ${{ vars.MSSTORE_DISPLAY_NAME }}
           MSSTORE_PACKAGE_FAMILY_NAME: ${{ vars.MSSTORE_PACKAGE_FAMILY_NAME }}
         run: |
           shopt -s nullglob
@@ -137,7 +142,7 @@ jobs:
           node packaging/windows/msix/msix.mjs check-manifest --info pkg/msix-info.json --manifest manifest.xml
           # The identity the package was built with is still the one the repository names now.
           node packaging/windows/msix/msix.mjs resolve --version "$VERSION" --production > current.json
-          for k in name publisher publisherDisplayName productId familyName msixVersion; do
+          for k in name publisher publisherDisplayName displayName productId familyName msixVersion; do
             [ "$(jq -r ".$k" current.json)" = "$(jq -r ".$k" pkg/msix-info.json)" ] || { echo "::error::$k changed since the package was built ($(jq -r ".$k" pkg/msix-info.json) -> $(jq -r ".$k" current.json)); build the package again"; exit 1; }
           done
           echo "file=$(basename "$msix")" >> "$GITHUB_OUTPUT"
@@ -214,13 +219,30 @@ jobs:
           MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
           FILE: ${{ needs.verify.outputs.file }}
           COMMIT_SUBMISSION: ${{ inputs.commit_submission }}
+          REPLACE_PENDING: ${{ inputs.replace_pending_submission }}
         run: |
           foreach ($n in 'MSSTORE_TENANT_ID', 'MSSTORE_SELLER_ID', 'MSSTORE_CLIENT_ID', 'MSSTORE_CLIENT_SECRET', 'MSSTORE_PRODUCT_ID') {
             if (-not [Environment]::GetEnvironmentVariable($n)) { throw "$n is not set in the microsoft-store environment (docs/microsoft-store.md)" }
           }
           & $env:MSSTORE reconfigure --tenantId $env:MSSTORE_TENANT_ID --sellerId $env:MSSTORE_SELLER_ID --clientId $env:MSSTORE_CLIENT_ID --clientSecret $env:MSSTORE_CLIENT_SECRET
           if ($LASTEXITCODE) { throw "msstore reconfigure exited $LASTEXITCODE (check the Entra app's Partner Center role and secret)" }
-          $publish = @('publish', (Resolve-Path pkg).Path, '--inputFile', (Resolve-Path "pkg/$env:FILE").Path, '--appId', $env:MSSTORE_PRODUCT_ID)
+          # Once the app has a published submission, `msstore publish` deletes any
+          # pending submission (a draft, possibly edited in Partner Center) before
+          # it uploads (v0.4.4, IStorePackagedAPIExtensions.PublishAsync). Stop
+          # unless the dispatch named that exact submission.
+          $out = & $env:MSSTORE apps get $env:MSSTORE_PRODUCT_ID | Out-String
+          if ($LASTEXITCODE) { throw "msstore apps get exited $LASTEXITCODE" }
+          $start = $out.IndexOf('{')
+          if ($start -lt 0) { throw 'msstore apps get printed no application record' }
+          $app = $out.Substring($start) | ConvertFrom-Json
+          $pending = if ($app.PendingApplicationSubmission) { "$($app.PendingApplicationSubmission.Id)" } else { '' }
+          $published = if ($app.LastPublishedApplicationSubmission) { "$($app.LastPublishedApplicationSubmission.Id)" } else { '' }
+          if ($pending -and $published -and $pending -ne "$env:REPLACE_PENDING".Trim()) {
+            throw "Partner Center has a pending submission $pending, which the Store CLI would delete. Review it in Partner Center, then run again with replace_pending_submission=$pending to replace it."
+          }
+          # The positional argument is the .msix itself: the CLI picks its MSIX
+          # publisher by the file's extension and uploads that one file.
+          $publish = @('publish', (Resolve-Path "pkg/$env:FILE").Path, '--appId', $env:MSSTORE_PRODUCT_ID)
           if ($env:COMMIT_SUBMISSION -ne 'true') { $publish += '--noCommit' }
           & $env:MSSTORE @publish 2>&1 | Tee-Object -FilePath publish.log
           if ($LASTEXITCODE) { throw "msstore publish exited $LASTEXITCODE; publish.log has the CLI's output" }

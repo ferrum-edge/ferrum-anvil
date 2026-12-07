@@ -11,7 +11,8 @@
 //
 // `resolve` reads the Store identity from MSSTORE_PACKAGE_NAME,
 // MSSTORE_PUBLISHER, MSSTORE_PUBLISHER_DISPLAY_NAME and, optionally,
-// MSSTORE_PRODUCT_ID and MSSTORE_PACKAGE_FAMILY_NAME (GitHub variables; none
+// MSSTORE_PRODUCT_ID, MSSTORE_DISPLAY_NAME (the name reserved in Partner
+// Center, when it is not "Ferrum Anvil") and MSSTORE_PACKAGE_FAMILY_NAME (GitHub variables; none
 // of them is a credential). With --production all of them except the family
 // name must be set and valid; without it, a run that has none of them gets
 // the development identity below, which the publishing workflow refuses.
@@ -96,6 +97,7 @@ export function identityProblems(id, { production = false } = {}) {
   const publisher = id?.publisher ?? "";
   if (!/^[A-Za-z0-9.-]{3,50}$/.test(name)) problems.push(`package name '${name}' must be 3 to 50 letters, digits, periods or hyphens (Partner Center: Package/Identity/Name)`);
   if (!/^CN=[^,=]+(,\s*[A-Za-z]+=[^,=]+)*$/.test(publisher) || publisher.length > 8192) problems.push(`publisher '${publisher}' is not a distinguished name starting with CN= (Partner Center: Package/Identity/Publisher)`);
+  if (id?.displayName != null && (!id.displayName.trim() || id.displayName.length > 256)) problems.push("display name must be 1 to 256 characters (the app name reserved in Partner Center)");
   if (!id?.publisherDisplayName?.trim() || id.publisherDisplayName.length > 256) problems.push("publisher display name must be 1 to 256 characters (Partner Center: Package/Properties/PublisherDisplayName)");
   if (id?.productId != null && !/^9[0-9A-Z]{11}$/.test(id.productId)) problems.push(`Store product ID '${id.productId}' must be 12 characters starting with 9 (Partner Center: Product identity → Store ID)`);
   if (id?.expectedFamilyName && id.expectedFamilyName !== familyName(name, publisher)) {
@@ -104,7 +106,7 @@ export function identityProblems(id, { production = false } = {}) {
   if (production) {
     if (id?.kind !== "production") problems.push("the identity is not a production identity");
     if (name === DEVELOPMENT_IDENTITY.name || publisher === DEVELOPMENT_IDENTITY.publisher) problems.push("the development identity cannot be used for a Store submission");
-    for (const [field, value] of [["package name", name], ["publisher", publisher], ["publisher display name", id?.publisherDisplayName ?? ""]]) {
+    for (const [field, value] of [["package name", name], ["publisher", publisher], ["publisher display name", id?.publisherDisplayName ?? ""], ["display name", id?.displayName ?? ""]]) {
       if (PLACEHOLDER.test(value)) problems.push(`${field} '${value}' looks like a placeholder`);
     }
     if (!id?.productId) problems.push("MSSTORE_PRODUCT_ID is not set");
@@ -123,7 +125,8 @@ export function resolve(version, { production = false, env = process.env } = {})
       name: v("MSSTORE_PACKAGE_NAME") ?? "",
       publisher: v("MSSTORE_PUBLISHER") ?? "",
       publisherDisplayName: v("MSSTORE_PUBLISHER_DISPLAY_NAME") ?? "",
-      displayName: DISPLAY_NAME,
+      // The manifest's DisplayName must be a name reserved for the product.
+      displayName: v("MSSTORE_DISPLAY_NAME") ?? DISPLAY_NAME,
       productId: v("MSSTORE_PRODUCT_ID"),
       expectedFamilyName: v("MSSTORE_PACKAGE_FAMILY_NAME"),
     };

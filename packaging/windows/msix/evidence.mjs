@@ -42,6 +42,7 @@ export function buildEvidence({ packageInfo, validation, testInstall, env = proc
       sha256: packageInfo.sha256,
       size: packageInfo.size,
       msix_version: packageInfo.msix_version,
+      executable_sha256: packageInfo.executable_sha256 ?? null,
       architecture: packageInfo.architecture,
       identity_kind: packageInfo.kind,
       identity: packageInfo.identity,
@@ -67,6 +68,26 @@ export function buildEvidence({ packageInfo, validation, testInstall, env = proc
   };
 }
 
+/** The first three parts of an MSIX version (the Store owns the fourth). */
+const release = (v) => String(v ?? "").split(".").slice(0, 3).join(".");
+
+/**
+ * Why a Store install (store-install.json) does not show the Store signature
+ * of THIS package: it must be Store-signed, of this package family, of this
+ * release, and run this package's Store-channel executable.
+ */
+export function storeInstallProblems(pkg, s) {
+  const problems = [];
+  if (s.signature_kind !== "Store") problems.push(`Windows reports SignatureKind '${s.signature_kind}', not 'Store'`);
+  if (!pkg.identity?.family_name || s.family_name !== pkg.identity.family_name) problems.push(`package family ${s.family_name}, expected ${pkg.identity?.family_name}`);
+  if (!pkg.msix_version || release(s.version) !== release(pkg.msix_version)) problems.push(`installed version ${s.version}, expected ${pkg.msix_version}`);
+  if (s.channel !== "microsoft-store") problems.push(`installed executable's channel ${s.channel}, expected microsoft-store`);
+  if (!pkg.executable_sha256 || String(s.executable_sha256 ?? "").toLowerCase() !== pkg.executable_sha256.toLowerCase()) {
+    problems.push(`installed executable sha256 ${s.executable_sha256}, expected ${pkg.executable_sha256}`);
+  }
+  return problems;
+}
+
 /** The evidence with a Store submission recorded (from microsoft-store-publish.yml). */
 export function withSubmission(evidence, submission) {
   const e = structuredClone(evidence);
@@ -82,8 +103,8 @@ export function withSubmission(evidence, submission) {
   };
   if (submission.store_install) {
     const s = submission.store_install;
-    const verified = s.signature_kind === "Store" && s.sha256_matches !== false && s.family_name === e.package.identity?.family_name;
-    e.store.store_signature = { verified, detail: s.detail ?? null, observed: s };
+    const problems = storeInstallProblems(e.package, s);
+    e.store.store_signature = { verified: problems.length === 0, problems, detail: s.detail ?? null, observed: s };
   }
   return e;
 }

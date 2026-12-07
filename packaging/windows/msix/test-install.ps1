@@ -19,11 +19,17 @@
     launch            the app starts from its package identity (shell:AppsFolder),
                       stays up, shows the 'Ferrum Anvil' window and starts WebView2
     channel_log       the packaged app logs channel="microsoft-store",
-                      updates="microsoft-store" and packaged=true: the in-app
-                      updater is off in the packaged environment
-    no_standalone_data the Store app did not create the standalone data folder
+                      updates="microsoft-store", packaged=true and its data
+                      folder "Ferrum Anvil (Microsoft Store)" (no override):
+                      the in-app updater is off in the packaged environment
+    no_standalone_data with a standalone data folder planted beforehand, the
+                      Store app neither changed it nor created the standalone
+                      folder inside its package storage
     upgrade           a copy repacked one patch version higher installs over it
-                      and the data the first launch wrote is still there
+                      and files in the package's data (its log and a marker in
+                      its data folder) are still there
+  The app is not driven through its UI, so no profile is created or reopened:
+  profile storage after an upgrade is not covered here.
     uninstall         Remove-AppxPackage removes it and its package data
     reinstall         it installs and launches again after removal
     wack              Windows App Certification Kit, when the runner has it
@@ -44,7 +50,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-$info = Get-Content -Raw -LiteralPath $Info | ConvertFrom-Json
+# $identity, not $info: PowerShell names are case-insensitive, so $info would
+# overwrite the [string] parameter $Info with the parsed object.
+$identity = Get-Content -Raw -LiteralPath $Info | ConvertFrom-Json
 $sdk = Find-SdkTools
 New-Item -ItemType Directory -Force -Path $OutDir, (Join-Path $OutDir 'screenshots'), (Join-Path $OutDir 'logs') | Out-Null
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
@@ -65,14 +73,22 @@ function Check([string] $Name, [scriptblock] $Body) {
   try { $d = & $Body; Record $Name 'pass' "$d"; return $true } catch { Record $Name 'fail' $_.Exception.Message; return $false }
 }
 
-$pfn = $info.familyName
+$pfn = $identity.familyName
 $appId = 'FerrumAnvil'
 $packageData = Join-Path $env:LOCALAPPDATA "Packages\$pfn"
 $cert = $null
 $trusted = $null
+# A standalone install's data folder, planted before the Store app first runs.
+$standaloneData = Join-Path $env:APPDATA 'Ferrum Anvil'
+$fixture = Join-Path $standaloneData 'msix-test-standalone-fixture.txt'
+$fixtureText = "standalone fixture $([guid]::NewGuid().ToString('N'))"
+$planted = $false
+# Where AppData writes of the packaged app land (file-system virtualization).
+$virtualRoaming = Join-Path $packageData 'LocalCache\Roaming'
+$storeFolder = 'Ferrum Anvil (Microsoft Store)'
 
 function Remove-Installed {
-  Get-AppxPackage -Name $info.name -ErrorAction SilentlyContinue | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }
+  Get-AppxPackage -Name $identity.name -ErrorAction SilentlyContinue | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }
 }
 
 function Sign-Copy([string] $Source, [string] $Dest) {
@@ -112,16 +128,16 @@ function Save-Screenshot([string] $Name) {
 # Start the installed app the way the Start menu does (through its package
 # identity), check it stays up with its window and WebView2, then stop it.
 function Start-Packaged([string] $Name) {
-  $pkg = Get-AppxPackage -Name $info.name
+  $pkg = Get-AppxPackage -Name $identity.name
   if (-not $pkg) { throw 'the package is not installed' }
-  $exe = Join-Path $pkg.InstallLocation $info.executable
+  $exe = Join-Path $pkg.InstallLocation $identity.executable
   Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\$($pkg.PackageFamilyName)!$appId"
   $proc = $null
   for ($i = 0; $i -lt 30 -and -not $proc; $i++) {
     Start-Sleep -Seconds 1
-    $proc = Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($info.executable)) -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Select-Object -First 1
+    $proc = Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($identity.executable)) -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Select-Object -First 1
   }
-  if (-not $proc) { throw "no $($info.executable) process from $($pkg.InstallLocation) within 30s" }
+  if (-not $proc) { throw "no $($identity.executable) process from $($pkg.InstallLocation) within 30s" }
   $title = ''
   for ($i = 1; $i -le $AliveSeconds; $i++) {
     Start-Sleep -Seconds 1
@@ -150,25 +166,29 @@ function Find-AppLog {
 
 try {
   Remove-Installed
+  if (Test-Path -LiteralPath $standaloneData) { throw "$standaloneData already exists; run this on a disposable machine without Ferrum Anvil" }
+  New-Item -ItemType Directory -Path $standaloneData | Out-Null
+  $planted = $true
+  Set-Content -LiteralPath $fixture -Value $fixtureText -Encoding utf8NoBOM
 
   $ok = Check 'dev_sign' {
-    $script:cert = New-SelfSignedCertificate -Type Custom -Subject $info.publisher -KeyUsage DigitalSignature -KeyAlgorithm RSA -KeyLength 3072 `
+    $script:cert = New-SelfSignedCertificate -Type Custom -Subject $identity.publisher -KeyUsage DigitalSignature -KeyAlgorithm RSA -KeyLength 3072 `
       -FriendlyName 'Ferrum Anvil MSIX test (ephemeral, CI only)' -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddDays(1) `
       -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
     $cer = Join-Path $work 'ephemeral.cer'
     Export-Certificate -Cert $script:cert -FilePath $cer | Out-Null
     $script:trusted = Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople'
     Sign-Copy $Package (Join-Path $work 'dev-signed.msix')
-    "copy signed by ephemeral certificate $($script:cert.Thumbprint) (subject $($info.publisher)), trusted in LocalMachine\TrustedPeople for this run only"
+    "copy signed by ephemeral certificate $($script:cert.Thumbprint) (subject $($identity.publisher)), trusted in LocalMachine\TrustedPeople for this run only"
   }
   if (-not $ok) { throw 'cannot install without a signed copy' }
 
   $installed = Check 'install' {
     Add-AppxPackage -Path (Join-Path $work 'dev-signed.msix')
-    $pkg = Get-AppxPackage -Name $info.name
+    $pkg = Get-AppxPackage -Name $identity.name
     if (-not $pkg) { throw 'Get-AppxPackage does not list the package after Add-AppxPackage' }
     if ($pkg.PackageFamilyName -ne $pfn) { throw "family name $($pkg.PackageFamilyName), expected $pfn" }
-    if ("$($pkg.Version)" -ne $info.msixVersion) { throw "installed version $($pkg.Version), expected $($info.msixVersion)" }
+    if ("$($pkg.Version)" -ne $identity.msixVersion) { throw "installed version $($pkg.Version), expected $($identity.msixVersion)" }
     if ("$($pkg.Architecture)" -ne 'X64') { throw "architecture $($pkg.Architecture), expected X64" }
     "$($pkg.PackageFullName) installed per user at $($pkg.InstallLocation) (signature kind $($pkg.SignatureKind))"
   }
@@ -182,17 +202,19 @@ try {
       Copy-Item -LiteralPath $log.FullName -Destination (Join-Path $OutDir 'logs\anvil-first-run.log')
       $line = Select-String -LiteralPath $log.FullName -Pattern 'anvil_desktop: distribution ' | Select-Object -Last 1
       if (-not $line) { throw "anvil.log has no distribution line" }
-      foreach ($want in 'channel="microsoft-store"', 'updates="microsoft-store"', 'packaged=true') {
+      foreach ($want in 'channel="microsoft-store"', 'updates="microsoft-store"', 'packaged=true', "data_folder=`"$storeFolder`"", 'data_override=false') {
         if (-not $line.Line.Contains($want)) { throw "the distribution line '$($line.Line)' lacks $want" }
       }
       "$($line.Line.Trim()) (log at $($log.FullName))"
     } | Out-Null
 
     Check 'no_standalone_data' {
-      $standalone = Join-Path $env:APPDATA 'Ferrum Anvil'
-      if (Test-Path $standalone) { throw "$standalone exists after the Store app ran; the Store build must keep its data apart" }
-      $where = @(Get-ChildItem -LiteralPath $packageData -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'com.ferrumedge.anvil.msstore', 'Ferrum Anvil (Microsoft Store)' } | ForEach-Object { $_.FullName })
-      "no standalone data folder; the package's own data: $(if ($where) { $where -join ', ' } else { 'not created yet (no profile)' })"
+      $left = @(Get-ChildItem -LiteralPath $standaloneData -Recurse -Force | ForEach-Object { $_.FullName })
+      if ($left.Count -ne 1 -or $left[0] -ne $fixture) { throw "the standalone data folder changed while the Store app ran: $($left -join ', ')" }
+      if ((Get-Content -Raw -LiteralPath $fixture).Trim() -ne $fixtureText) { throw 'the standalone fixture file was modified' }
+      $virtualStandalone = Join-Path $virtualRoaming 'Ferrum Anvil'
+      if (Test-Path -LiteralPath $virtualStandalone) { throw "$virtualStandalone exists: the Store app wrote to the standalone data folder (redirected into its package storage)" }
+      "the planted standalone folder $standaloneData is unchanged and the package storage has no standalone folder; the app logged its data folder as '$storeFolder' (no profile was created: the app is not driven through its UI)"
     } | Out-Null
 
     Check 'upgrade' {
@@ -200,30 +222,35 @@ try {
       if (-not $before) { throw 'nothing from the first launch to check after the upgrade' }
       $marker = "msix-upgrade-marker-$([guid]::NewGuid().ToString('N'))"
       Add-Content -LiteralPath $before.FullName -Value $marker
+      # The data folder as the packaged app sees it (%APPDATA%\$storeFolder).
+      $dataMarker = Join-Path (Join-Path $virtualRoaming $storeFolder) 'msix-upgrade-marker.txt'
+      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dataMarker) | Out-Null
+      Set-Content -LiteralPath $dataMarker -Value $marker -Encoding utf8NoBOM
       $unpacked = Join-Path $work 'upgrade'
       & $sdk.MakeAppx unpack /p $Package /d $unpacked /o | Out-Null
       if ($LASTEXITCODE) { throw "makeappx unpack exited $LASTEXITCODE" }
-      $v = [version]$info.msixVersion
+      $v = [version]$identity.msixVersion
       $next = "$($v.Major).$($v.Minor).$($v.Build + 1).0"
       $manifest = Join-Path $unpacked 'AppxManifest.xml'
-      (Get-Content -Raw -LiteralPath $manifest).Replace("Version=`"$($info.msixVersion)`"", "Version=`"$next`"") | Set-Content -Encoding utf8NoBOM -LiteralPath $manifest
+      (Get-Content -Raw -LiteralPath $manifest).Replace("Version=`"$($identity.msixVersion)`"", "Version=`"$next`"") | Set-Content -Encoding utf8NoBOM -LiteralPath $manifest
       foreach ($f in 'AppxBlockMap.xml', '[Content_Types].xml', 'AppxSignature.p7x') { Remove-Item -LiteralPath (Join-Path $unpacked $f) -Force -ErrorAction SilentlyContinue }
       $nextPkg = Join-Path $work 'upgrade.msix'
       & $sdk.MakeAppx pack /h SHA256 /d $unpacked /p $nextPkg /o | Out-Null
       if ($LASTEXITCODE) { throw "makeappx pack exited $LASTEXITCODE" }
       Sign-Copy $nextPkg (Join-Path $work 'upgrade-signed.msix')
       Add-AppxPackage -Path (Join-Path $work 'upgrade-signed.msix')
-      $pkg = Get-AppxPackage -Name $info.name
+      $pkg = Get-AppxPackage -Name $identity.name
       if ("$($pkg.Version)" -ne $next) { throw "after the upgrade the installed version is $($pkg.Version), expected $next" }
       $after = Find-AppLog
       if (-not $after -or -not (Select-String -LiteralPath $after.FullName -SimpleMatch $marker -Quiet)) { throw 'the data the first launch wrote is gone after the upgrade' }
+      if (-not (Test-Path -LiteralPath $dataMarker) -or (Get-Content -Raw -LiteralPath $dataMarker).Trim() -ne $marker) { throw "the marker in the app's data folder ($dataMarker) is gone after the upgrade" }
       $launch = Start-Packaged 'launch_after_upgrade'
-      "upgraded in place $($info.msixVersion) -> $next (synthetic test version, never published); package data kept; $launch"
+      "upgraded in place $($identity.msixVersion) -> $next (synthetic test version, never published); the log and a marker in the data folder were kept (no profile database: the app is not driven through its UI); $launch"
     } | Out-Null
 
     Check 'uninstall' {
-      Remove-AppxPackage -Package (Get-AppxPackage -Name $info.name).PackageFullName
-      if (Get-AppxPackage -Name $info.name) { throw 'Get-AppxPackage still lists the package' }
+      Remove-AppxPackage -Package (Get-AppxPackage -Name $identity.name).PackageFullName
+      if (Get-AppxPackage -Name $identity.name) { throw 'Get-AppxPackage still lists the package' }
       for ($i = 0; $i -lt 30 -and (Test-Path $packageData); $i++) { Start-Sleep -Seconds 1 }
       if (Test-Path $packageData) { throw "$packageData (the package's data) is still there 30s after removal" }
       'removed; its package data folder is gone'
@@ -262,6 +289,7 @@ catch {
 }
 finally {
   Remove-Installed
+  if ($planted) { Remove-Item -Recurse -Force -LiteralPath $standaloneData -ErrorAction SilentlyContinue }
   if ($trusted) { Remove-Item -LiteralPath "Cert:\LocalMachine\TrustedPeople\$($trusted.Thumbprint)" -Force -ErrorAction SilentlyContinue }
   if ($cert) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue }
   Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue

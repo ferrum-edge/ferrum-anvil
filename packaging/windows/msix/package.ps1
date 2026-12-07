@@ -32,7 +32,9 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $here = $PSScriptRoot
-$info = Get-Content -Raw -LiteralPath $Info | ConvertFrom-Json
+# $identity, not $info: PowerShell names are case-insensitive, so $info would
+# overwrite the [string] parameter $Info with the parsed object.
+$identity = Get-Content -Raw -LiteralPath $Info | ConvertFrom-Json
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 
 # --- the executable is the Store channel's ------------------------------------
@@ -47,7 +49,7 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ("anvil-msix-" + [guid]::NewGuid().
 $stage = Join-Path $work 'stage'
 New-Item -ItemType Directory -Force -Path $stage, (Join-Path $stage 'Assets'), (Join-Path $stage 'licenses'), $OutDir | Out-Null
 try {
-  Copy-Item -LiteralPath $exePath -Destination (Join-Path $stage $info.executable)
+  Copy-Item -LiteralPath $exePath -Destination (Join-Path $stage $identity.executable)
   foreach ($f in 'LICENSE', 'LICENSE-COMMERCIAL.md', 'THIRD_PARTY_LICENSES.md') {
     Copy-Item -LiteralPath (Join-Path $RepoRoot $f) -Destination (Join-Path $stage "licenses\$f")
   }
@@ -73,8 +75,8 @@ try {
   $stamp = [DateTimeOffset]::FromUnixTimeSeconds($Epoch).UtcDateTime
   Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $stamp; $_.CreationTimeUtc = $stamp }
 
-  $suffix = if ($info.kind -eq 'production') { '' } else { '_development' }
-  $name = "FerrumAnvil_$($info.msixVersion)_$($info.architecture)$suffix.msix"
+  $suffix = if ($identity.kind -eq 'production') { '' } else { '_development' }
+  $name = "FerrumAnvil_$($identity.msixVersion)_$($identity.architecture)$suffix.msix"
   $msix = Join-Path (Resolve-Path -LiteralPath $OutDir).Path $name
   & $sdk.MakeAppx pack /v /h SHA256 /d $stage /p $msix /o | Out-Host
   if ($LASTEXITCODE) { throw "makeappx pack exited $LASTEXITCODE" }
@@ -90,16 +92,16 @@ try {
   $record = [ordered]@{
     product           = 'Ferrum Anvil'
     channel           = 'microsoft-store'
-    kind              = $info.kind
-    version           = $info.version
-    msix_version      = $info.msixVersion
-    architecture      = $info.architecture
+    kind              = $identity.kind
+    version           = $identity.version
+    msix_version      = $identity.msixVersion
+    architecture      = $identity.architecture
     identity          = [ordered]@{
-      name                   = $info.name
-      publisher              = $info.publisher
-      publisher_display_name = $info.publisherDisplayName
-      family_name            = $info.familyName
-      product_id             = $info.productId
+      name                   = $identity.name
+      publisher              = $identity.publisher
+      publisher_display_name = $identity.publisherDisplayName
+      family_name            = $identity.familyName
+      product_id             = $identity.productId
     }
     file              = $name
     size              = (Get-Item -LiteralPath $msix).Length
@@ -115,7 +117,7 @@ try {
   }
   $record | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $OutDir 'package-info.json')
   "$pkgHash  $name" | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $OutDir 'SHA256SUMS')
-  Write-Host "ok: $name ($($record.size) bytes) sha256 $pkgHash, $($files.Count) files, $($info.kind) identity $($info.familyName)"
+  Write-Host "ok: $name ($($record.size) bytes) sha256 $pkgHash, $($files.Count) files, $($identity.kind) identity $($identity.familyName)"
 }
 finally {
   Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue

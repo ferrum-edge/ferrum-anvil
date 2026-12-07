@@ -94,6 +94,7 @@ jobs:
           MSSTORE_PACKAGE_NAME: ${{ vars.MSSTORE_PACKAGE_NAME }}
           MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
           MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
+          MSSTORE_DISPLAY_NAME: ${{ vars.MSSTORE_DISPLAY_NAME }}
           MSSTORE_PACKAGE_FAMILY_NAME: ${{ vars.MSSTORE_PACKAGE_FAMILY_NAME }}
         run: |
           args=(resolve --version "$VERSION")
@@ -102,7 +103,7 @@ jobs:
           else
             # Not a release tag, or no Store values yet: package with the
             # development identity so packaging and the test install still run.
-            unset MSSTORE_PRODUCT_ID MSSTORE_PACKAGE_NAME MSSTORE_PUBLISHER MSSTORE_PUBLISHER_DISPLAY_NAME MSSTORE_PACKAGE_FAMILY_NAME
+            unset MSSTORE_PRODUCT_ID MSSTORE_PACKAGE_NAME MSSTORE_PUBLISHER MSSTORE_PUBLISHER_DISPLAY_NAME MSSTORE_DISPLAY_NAME MSSTORE_PACKAGE_FAMILY_NAME
             echo "::notice::packaging with the development identity (not submittable): $([ -n "$TAG" ] && echo 'the MSSTORE_* repository variables are not set' || echo 'not a release tag')"
           fi
           mkdir -p msix
