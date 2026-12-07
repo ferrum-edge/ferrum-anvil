@@ -52,6 +52,26 @@ happened on the wire. No account, works offline.
 - **Ferrum Edge aware** — deeper troubleshooting for Ferrum Edge gateways
   and mesh features such as HBONE tunnels.
 
+## Install with Homebrew
+
+The [Ferrum Edge Homebrew tap](https://github.com/ferrum-edge/homebrew-tap) installs the `anvil` CLI from the release
+archives on macOS (Apple Silicon and Intel) and Linux x86_64, and builds Anvil
+Desktop from the tagged source on Apple Silicon Macs:
+
+```bash
+brew install ferrum-edge/tap/ferrum-anvil-cli       # the anvil command
+brew install ferrum-edge/tap/ferrum-anvil-desktop   # Apple Silicon only
+```
+
+Use the fully qualified name the first time; it trusts just that formula. Linux
+ARM64 has no upstream CLI build, and on an Intel Mac the desktop app comes from the
+x86_64 DMG on [Releases](https://github.com/ferrum-edge/ferrum-anvil/releases).
+The tap verifies every artifact against a pinned SHA-256 digest; that is not Apple
+Developer ID signing or notarization. Homebrew owns upgrades of what it installs:
+the Homebrew build of Anvil Desktop tells you to run `brew upgrade`. Installing through Homebrew does not change the
+terms: PolyForm Noncommercial 1.0.0, with commercial use under a separate commercial
+license (see [License](#license)).
+
 ## Getting started
 
 You need [Rust](https://rustup.rs) (stable), Node.js 22.12 or later (CI uses
