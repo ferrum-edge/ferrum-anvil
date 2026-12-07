@@ -250,11 +250,30 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
         column: None,
     })?;
     let mut i = 1;
+    let mut end_of_options = false;
     while i < args.len() {
         let at = format!("/args/{}", args[i].1);
         let a = args[i].0.clone();
-        let opt = a.clone();
-        let value = |i: &mut usize| -> Option<String> {
+        if end_of_options {
+            urls.push((a, at));
+            i += 1;
+            continue;
+        }
+        if a == "--" {
+            end_of_options = true;
+            i += 1;
+            continue;
+        }
+        let (opt, mut inline_value) = match a.split_once('=') {
+            Some((flag, val)) if LONG_WITH_VALUE.contains(&flag) || IGNORED_LONG_WITH_VALUE.contains(&flag) => {
+                (flag.to_string(), Some(val.to_string()))
+            }
+            _ => (a.clone(), None),
+        };
+        let mut value = |i: &mut usize| -> Option<String> {
+            if let Some(v) = inline_value.take() {
+                return Some(v);
+            }
             *i += 1;
             args.get(*i).map(|x| x.0.clone())
         };
@@ -505,7 +524,8 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
                     .enumerate()
                     .skip(i + 2)
                     .any(|(k, (w, _))| w.contains("://") && !option_takes_value(&args[k - 1].0));
-                let bare_value = args.get(i + 1).is_some_and(|(w, _)| !w.starts_with('-') && !w.contains("://")) && later_url;
+                let bare_value =
+                    !s.contains('=') && args.get(i + 1).is_some_and(|(w, _)| !w.starts_with('-') && !w.contains("://")) && later_url;
                 if bare_value {
                     i += 1;
                     b.report.unsupported("curl_option", &at, "an unknown or unsupported curl option and its value are ignored");
@@ -716,6 +736,17 @@ fn expand_clusters(args: Vec<String>) -> Result<Vec<(String, usize)>, String> {
         let a = &args[i];
         if i == 0 || !a.starts_with('-') || a == "-" {
             out.push((a.clone(), i));
+        } else if a == "--" {
+            // POSIX end-of-options delimiter: every subsequent token is
+            // positional and must not be cluster-expanded.
+            out.push((a.clone(), i));
+            for (j, rest) in args.iter().enumerate().skip(i + 1) {
+                if out.len() > MAX_ARGS {
+                    return Err(too_many());
+                }
+                out.push((rest.clone(), j));
+            }
+            break;
         } else if a.starts_with("--") {
             out.push((a.clone(), i));
             if option_takes_value(a) && i + 1 < args.len() {

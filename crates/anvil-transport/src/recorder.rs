@@ -83,6 +83,11 @@ impl Recorder {
         }
     }
 
+    /// Whether `phase` has already been recorded on this attempt.
+    pub fn has_phase(&self, phase: Phase) -> bool {
+        self.phases.iter().any(|p| p.phase == phase)
+    }
+
     /// Record a phase that has no measurement on this attempt.
     pub fn mark(&mut self, phase: Phase, status: PhaseStatus, detail: Option<&str>) {
         self.phases.push(PhaseTiming { phase, status, start_us: None, end_us: None, detail: detail.map(|s| s.to_string()) });

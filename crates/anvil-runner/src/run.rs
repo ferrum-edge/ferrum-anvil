@@ -8,10 +8,11 @@ use crate::{MAX_ASSERTIONS_PER_STEP, MAX_EXTRA_FAILED_STEPS, MAX_FINDINGS_PER_ST
 use anvil_domain::Id;
 use anvil_domain::Timestamp;
 use anvil_domain::execution::{DispatchState, ExecutionRecord, exchange_duration_us};
-use anvil_domain::outcome::{ApplicationState, AssertionState, ProtocolStatus, REDIRECT_NOT_FOLLOWED, RedirectRefusal, TransportState};
+use anvil_domain::outcome::{ApplicationState, AssertionState, ProtocolStatus, TransportState};
 use anvil_domain::runner::*;
 use anvil_engine::Engine;
 use anvil_engine::context::DATASET_SKIPPED_UNDER_IMPORT_ROOT;
+use anvil_engine::record::{discard_for_oversized_sensitive_extraction, refused_redirect_discarded};
 use anvil_engine::vars::{VarEntry, VarLayer};
 use anvil_transport::recorder::EventCtx;
 use std::collections::HashSet;
@@ -278,49 +279,22 @@ impl Run {
             // Run-local extraction: values stay in memory for this iteration
             // only; sensitive ones become run secrets before anything is
             // recorded or reported.
+            for var in std::mem::take(&mut out.refused_sensitive_extractions) {
+                extracted.retain(|(s, e)| *s != scope || e.name != var);
+                unavailable_extractions.insert((scope, var.clone()));
+                self.notes.push(
+                    &self.secrets,
+                    format!(
+                        "Sensitive extraction '{var}' exceeded the 64 KiB limit; step failed, response discarded, value not forwarded."
+                    ),
+                );
+            }
             let mut new_secrets = Vec::new();
             for (var, value, sensitive) in std::mem::take(&mut out.extracted) {
                 extracted.retain(|(s, e)| *s != scope || e.name != var);
                 if sensitive && value.len() > anvil_engine::MAX_SENSITIVE_EXTRACTION_BYTES {
                     unavailable_extractions.insert((scope, var.clone()));
-                    out.body = bytes::Bytes::new();
-                    out.decoded_body = None;
-                    if let Some(response) = &mut out.record.response {
-                        response.body.captured_bytes = 0;
-                        response.body.blob_sha256 = None;
-                    }
-                    // Do not build a redaction matcher from an unbounded value. Remove
-                    // every response-derived record surface and do not forward this
-                    // variable, so the cleartext cannot reach history or later steps.
-                    out.record.prepared.url.clear();
-                    out.record.prepared.headers.clear();
-                    out.record.prepared.inferred.clear();
-                    out.record.attempts.clear();
-                    out.record.response = None;
-                    out.response_metadata = None;
-                    out.record.stream = None;
-                    out.record.assertion_results.clear();
-                    out.record.extracted.clear();
-                    out.record.findings.clear();
-                    out.record.outcome.transport = TransportState::Failed;
-                    out.record.outcome.application = ApplicationState::NotEvaluated;
-                    out.record.outcome.assertions = AssertionState::NotRun;
-                    out.record.outcome.protocol_status = ProtocolStatus::None;
-                    // The response data goes, but a refused redirect stays a
-                    // fact of the step, in fixed words.
-                    // The cause comes from the outcome's type, which a
-                    // redaction or an earlier discard does not change.
-                    let o = &out.record.outcome;
-                    let refused = refused_redirect(o).map(|w| o.redirect_refusal.or_else(|| RedirectRefusal::named_in(&w.message)));
-                    out.record.outcome.warnings.clear();
-                    if let Some(cause) = refused {
-                        out.record.outcome.warnings.push(anvil_domain::outcome::OutcomeWarning {
-                            code: anvil_domain::outcome::WarningCode::RedirectNotFollowed,
-                            message: refused_redirect_discarded(cause),
-                        });
-                    }
-                    out.record.outcome.summary =
-                        format!("Sensitive extraction '{var}' exceeded the 64 KiB limit; response data was discarded.");
+                    discard_for_oversized_sensitive_extraction(&mut out, &var);
                     self.notes.push(
                         &self.secrets,
                         format!(
@@ -679,17 +653,6 @@ fn splitmix64(mut x: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
-}
-
-/// The refused-redirect warning of a step whose response data was
-/// discarded, in fixed words: the engine's message names the response's
-/// target and may quote a preparation error.
-fn refused_redirect_discarded(cause: Option<RedirectRefusal>) -> String {
-    let tail = "Nothing was sent to the redirect target, so the API it points to was not called; the response is the redirect itself (its details were discarded with the response data).";
-    match cause {
-        Some(c) => format!("{REDIRECT_NOT_FOLLOWED}{}. {tail}", c.cause()),
-        None => format!("The redirect was not followed. {tail}"),
-    }
 }
 
 /// A refused redirect (already safe to show) and a second reason in one

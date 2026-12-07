@@ -603,3 +603,59 @@ fn expression_looking_names_are_references_outside_insomnia() {
     assert_eq!(header(s, "X-Auth-Token").unwrap().value, "{{ x-1 }}");
     assert!(r.report.redactions.is_empty());
 }
+
+#[test]
+fn long_options_with_equals_values_are_imported() {
+    let cmd = r#"curl --request=POST --header="Foo: Bar" --header="Authorization: Bearer tok-SENSITIVE-eq1" --header="Content-Type: application/json" --data='{"a":"b=c"}' --connect-timeout=3 --max-time=12 --url=https://api.example.com/v1?x=1"#;
+    let r = curl(cmd);
+    let s = &r.requests[0].spec;
+    assert_eq!(s.method, "POST");
+    assert_eq!(s.url, "https://api.example.com/v1");
+    assert_eq!(param(s, "x").unwrap().value, "1");
+    assert_eq!(header(s, "Foo").unwrap().value, "Bar");
+    assert!(header(s, "Authorization").unwrap().sensitive);
+    assert!(!serde_json::to_string(&r.requests).unwrap().contains("tok-SENSITIVE-eq1"));
+    assert_eq!(s.body, Body::Json { text: r#"{"a":"b=c"}"#.into() });
+    let timeouts = s.settings.timeouts.as_ref().expect("timeouts");
+    assert_eq!(timeouts.connect_ms, Some(Some(3_000)));
+    assert_eq!(timeouts.total_ms, Some(Some(12_000)));
+    assert!(!has(&r, "curl_option"), "recognized --opt=val flags must not warn as unknown: {:?}", r.report.unsupported);
+
+    // `--form-string=k=a=b` splits only at the first `=` for the option and keeps `a=b` intact.
+    let r = curl("curl --form-string=field=a=b https://api.example.com/upload");
+    match &r.requests[0].spec.body {
+        Body::Multipart { parts } => {
+            assert_eq!(parts.len(), 1);
+            assert_eq!(parts[0].name, "field");
+            assert_eq!(parts[0].content, anvil_domain::request::MultipartContent::Text { value: "a=b".into() });
+        }
+        other => panic!("expected multipart body, got {other:?}"),
+    }
+
+    // Connection options with `=value` are recognized and do not swallow the URL.
+    let r = curl("curl --proxy=http://proxy.invalid:8080 https://api.example.com/v1");
+    assert_eq!(r.requests[0].spec.url, "https://api.example.com/v1");
+    assert!(has(&r, "curl_connection_option"));
+}
+
+#[test]
+fn double_dash_ends_option_parsing_and_cluster_expansion() {
+    // Bare `--` ends option parsing without warning as an unknown option.
+    let r = curl("curl --request=POST -- https://api.example.com/v1");
+    assert_eq!(r.requests[0].spec.method, "POST");
+    assert_eq!(r.requests[0].spec.url, "https://api.example.com/v1");
+    assert!(!has(&r, "curl_option"), "bare `--` must not trigger unknown-option notice: {:?}", r.report.unsupported);
+
+    // A positional argument starting with `-` after `--` is neither cluster-expanded
+    // nor parsed as an option.
+    let r = curl("curl -- -leading-dash.example.com/path");
+    assert_eq!(r.requests[0].spec.url, "http://-leading-dash.example.com/path");
+    assert!(!has(&r, "curl_option"), "positional token after `--` must not be parsed as option: {:?}", r.report.unsupported);
+
+    // `--` passed as the value of a value-taking option is consumed as data,
+    // NOT treated as the end-of-options marker.
+    let r = curl("curl --data -- --header='X-After: yes' https://api.example.com/v1");
+    assert_eq!(r.requests[0].spec.method, "POST");
+    assert_eq!(header(&r.requests[0].spec, "X-After").unwrap().value, "yes");
+    assert_eq!(r.requests[0].spec.url, "https://api.example.com/v1");
+}
