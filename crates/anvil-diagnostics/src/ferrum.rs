@@ -861,9 +861,8 @@ mod tests {
         let bf = body_facts(Some("application/json"), text.as_bytes());
         let signal =
             Signal { status: 400, token: None, body_text: text, body: &bf, grpc_status: None, grpc_no_message: false, grpc_message: None };
-        let ids = |id: &str| -> Vec<String> {
-            catalog_for(id).unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect()
-        };
+        let ids =
+            |id: &str| -> Vec<String> { catalog_for(id).unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect() };
         assert_eq!(ids("ferrum-edge-1.1.0"), ["plugin.oidc_relying_party.callback_repeated_parameter"]);
         assert!(ids("ferrum-edge-1.0.1").is_empty());
     }

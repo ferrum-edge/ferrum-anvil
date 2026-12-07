@@ -13,10 +13,12 @@ compatibility catalog and pins to Ferrum Edge `v1.1.0`
 (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) and `contracts-edge-1.1.0`
 (`d773575ae688a5c66f5a0b36949c52700d8a871c`); `ferrum-edge-1.0.1` stays embedded and supported.
 It publishes the library crates and the CLI to crates.io as `ferrum-anvil-*`,
-fixes two security issues (a server could word part of a 429, 503 or 405
-explanation, and a credential-named query parameter in a URL was exported as
-written), and refuses ambiguous workspace and profile names instead of
-guessing. Read the [upgrade guide](docs/upgrade-guide.md#110) for the package
+fixes four security issues (a server could word part of a 429, 503 or 405
+explanation, a credential-named query parameter in a URL was exported as
+written, sensitive response extractions are now redacted and bounded across
+single send, runner, history and load runs, and JSON Schema assertions enforce
+draft-2020-12 work budgets and linear regexes), and refuses ambiguous
+workspace, profile and load-plan names instead of guessing. Read the [upgrade guide](docs/upgrade-guide.md#110) for the package
 renames and behavior changes.
 
 ### Added
@@ -181,6 +183,25 @@ renames and behavior changes.
   `CI` set it still fails, so a hosted runner that changes the behavior is
   noticed (#648).
 
+- **Load-plan lookup refuses ambiguous duplicate names:** `anvil load` now
+  resolves load plans by exact UUID first and then Unicode case-insensitive
+  name matching, refusing ambiguous duplicates and listing their IDs instead of
+  silently picking the first match (#666, #672).
+
+- **cURL import handles `--option=value` and POSIX `--`:** Recognized
+  value-taking long options written as `--option=value` are split cleanly and
+  the `--` end-of-options delimiter is honored during flag cluster expansion
+  and cURL option parsing (#667, #672).
+
+- **Load `--abort-failure-pct` is validated to `0..=100`:** Out-of-range
+  failure-rate percentages are rejected at CLI parsing and load-plan creation
+  before converting to permille (#668, #672).
+
+- **One canonical DNS timing phase per pinned HTTP/HTTP3 attempt:** Pinned
+  HTTP and HTTP/3 attempts record a single `Phase::Dns` entry, marking literal
+  IPs and overrides `NotApplicable` and preserving real lookup timing without
+  appending duplicate connector or reused DNS phases (#669, #672).
+
 ### Security
 
 - **Retry-After and Allow are no longer restated:** The 429, 503 and 405
@@ -241,6 +262,20 @@ renames and behavior changes.
   note, where its manifest lists that profile's link and the link is
   exactly the listed placeholder, so the profile can still be saved; any
   other link is imported as the bundle has it.
+
+- **Sensitive response extractions are redacted and capped at 64 KiB across
+  engine, history, runner, and load runs:** Response extractions now run before
+  diagnostics and assertions, the 64 KiB sensitive-extraction bound fails
+  closed across single sends, collection runs, and load tests, history body
+  recording scrubs matched sensitive extraction values consistently, and
+  sensitive extraction names and values are propagated before load failure
+  examples are assembled (#672).
+
+- **JSON Schema assertions enforce draft-2020-12 work budgets and linear
+  regex evaluation:** `AssertionKind::JsonSchema` now validates standalone
+  schemas through `anvil-contract`'s schema-size measurement, linear regex
+  matching, and validation work budgets, reporting refused schemas cleanly
+  (#672).
 
 ## [1.0.0] - 2026-12-04
 
