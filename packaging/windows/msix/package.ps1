@@ -69,8 +69,19 @@ try {
   $priConfig = Join-Path $work 'priconfig.xml'
   & $sdk.MakePri createconfig /cf $priConfig /dq en-US /pv 10.0.0 /o | Out-Host
   if ($LASTEXITCODE) { throw "makepri createconfig exited $LASTEXITCODE" }
+  # Drop createconfig's <packaging> section: its automatic splits (language,
+  # scale, DirectX level) write resources.scale-*.pri files that only an app
+  # bundle uses. This single package keeps every logo variant in one
+  # resources.pri.
+  [xml]$cfg = Get-Content -Raw -LiteralPath $priConfig
+  $splits = @($cfg.SelectNodes('//packaging'))
+  if ($splits.Count -eq 0) { throw "makepri createconfig wrote no <packaging> section to remove; check $priConfig" }
+  foreach ($node in $splits) { [void]$node.ParentNode.RemoveChild($node) }
+  $cfg.Save($priConfig)
   & $sdk.MakePri new /pr $stage /cf $priConfig /mn (Join-Path $stage 'AppxManifest.xml') /of (Join-Path $stage 'resources.pri') /o | Out-Host
   if ($LASTEXITCODE) { throw "makepri new exited $LASTEXITCODE" }
+  $pri = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Filter '*.pri' | ForEach-Object { $_.Name })
+  if ($pri.Count -ne 1 -or $pri[0] -ne 'resources.pri') { throw "makepri wrote $($pri -join ', '); expected resources.pri only" }
 
   $stamp = [DateTimeOffset]::FromUnixTimeSeconds($Epoch).UtcDateTime
   Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $stamp; $_.CreationTimeUtc = $stamp }
