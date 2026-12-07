@@ -87,3 +87,72 @@ fn rate_and_vus_hold_the_target_for_the_duration() {
         w => panic!("--vus makes a closed workload: {w:?}"),
     }
 }
+
+fn load_plans(root: &Path, ws: &Id) -> Vec<anvil_domain::load::LoadPlan> {
+    let s = ProfileManager::new(root).list().into_iter().next().unwrap();
+    let (h, key) = ProfileManager::unlock(&s.dir, Unlock::Passphrase(PASS)).unwrap();
+    let app = App::open(s.dir, h, key).unwrap();
+    app.load_plans(ws).unwrap()
+}
+
+#[test]
+fn find_plan_prefers_exact_uuid_matches_unicode_case_and_refuses_ambiguous_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let ws = setup(data);
+
+    // Two plans with the same name: lookup by name must refuse ambiguity and list both IDs.
+    let o = anvil(data, &["load", "create", "Audit", "DupPlan", "--request", "Ping", "--iterations", "1"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = anvil(data, &["load", "create", "Audit", "DupPlan", "--request", "Ping", "--iterations", "2"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let dups: Vec<_> = load_plans(data, &ws).into_iter().filter(|p| p.name == "DupPlan").collect();
+    assert_eq!(dups.len(), 2);
+
+    let o = anvil(data, &["load", "preflight", "Audit", "DupPlan"]);
+    assert!(!o.status.success(), "ambiguous duplicate name must be refused: {}", text(&o));
+    let err = text(&o);
+    assert!(err.contains(&dups[0].id.to_string()) && err.contains(&dups[1].id.to_string()), "must list both matching IDs: {err}");
+
+    // Selecting either duplicate by its exact UUID succeeds.
+    let target = &dups[1];
+    let o = anvil(data, &["load", "preflight", "Audit", &target.id.to_string()]);
+    assert!(o.status.success(), "exact UUID selection must succeed: {}", text(&o));
+
+    // A plan whose name equals another plan's UUID must never shadow that UUID.
+    let target_id = target.id.to_string();
+    let o = anvil(data, &["load", "create", "Audit", &target_id, "--request", "Ping", "--iterations", "99"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = anvil(data, &["load", "preflight", "Audit", &target_id]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("2 iterations"), "UUID must select the 2-iteration owner, not the 99-iteration impostor: {out}");
+
+    // Unicode case-insensitive matching via `names_match`.
+    let o = anvil(data, &["load", "create", "Audit", "Café", "--request", "Ping", "--iterations", "3"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = anvil(data, &["load", "preflight", "Audit", "CAFÉ"]);
+    assert!(o.status.success(), "Unicode case-insensitive plan lookup must succeed: {}", text(&o));
+}
+
+#[test]
+fn abort_failure_pct_rejects_out_of_range_and_overflow_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let ws = setup(data);
+
+    for (name, pct, expected_permille) in [("Zero", "0", 0u32), ("Half", "50", 500u32), ("Full", "100", 1000u32)] {
+        let o = anvil(data, &["load", "create", "Audit", name, "--request", "Ping", "--iterations", "5", "--abort-failure-pct", pct]);
+        assert!(o.status.success(), "{pct}: {}", text(&o));
+        let saved = load_plans(data, &ws).into_iter().find(|p| p.name == name).unwrap();
+        assert_eq!(saved.abort.as_ref().unwrap().max_failure_permille, expected_permille);
+    }
+
+    for invalid in ["101", "429496730", "-1", "NaN", "inf", "50.5"] {
+        let plan_name = format!("Bad_{invalid}");
+        let o =
+            anvil(data, &["load", "create", "Audit", &plan_name, "--request", "Ping", "--iterations", "5", "--abort-failure-pct", invalid]);
+        assert!(!o.status.success(), "invalid --abort-failure-pct {invalid} must be rejected: {}", text(&o));
+        assert!(!load_plans(data, &ws).iter().any(|p| p.name == plan_name), "rejected --abort-failure-pct {invalid} must not save a plan");
+    }
+}

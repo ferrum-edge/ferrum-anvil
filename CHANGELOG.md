@@ -25,6 +25,38 @@ and the [security and support policy](SECURITY.md#supported-versions).
   inside an MSIX package also leaves updating to the package. Settings →
   About shows the distribution.
 
+## [1.1.0] - 2026-12-07
+
+Minor release: Anvil `1.1.0` adds the `ferrum-edge-1.1.0` gateway
+compatibility catalog and pins to Ferrum Edge `v1.1.0`
+(`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) and `contracts-edge-1.1.0`
+(`d773575ae688a5c66f5a0b36949c52700d8a871c`); `ferrum-edge-1.0.1` stays embedded and supported.
+It publishes the library crates and the CLI to crates.io as `ferrum-anvil-*`,
+fixes four security issues (a server could word part of a 429, 503 or 405
+explanation, a credential-named query parameter in a URL was exported as
+written, sensitive response extractions are now redacted and bounded across
+single send, runner, history and load runs, and JSON Schema assertions enforce
+draft-2020-12 work budgets and linear regexes), and refuses ambiguous
+workspace, profile and load-plan names instead of guessing. Read the [upgrade guide](docs/upgrade-guide.md#110) for the package
+renames and behavior changes.
+
+### Added
+
+- **Ferrum Edge `v1.1.0` compatibility:** The `ferrum-edge-1.1.0` catalog
+  (632 outcomes, source-audited against Edge `v1.1.0`; see
+  [docs/audit/gateway-1.1.0-delta.md](docs/audit/gateway-1.1.0-delta.md)) is
+  embedded beside `ferrum-edge-1.0.1` and offered in the desktop's
+  compatibility list. It records what Edge `v1.1.0` changes on the wire:
+  `key_auth`, `jwt_auth`, `jwks_auth` and `oauth2_introspection` refuse a
+  query credential name repeated in more than one `&` pair with their
+  ambiguous-query 401; `oidc_relying_party` refuses a callback that repeats
+  `state`, `code` or `error` with 400 `Repeated callback parameter`
+  (`plugin.oidc_relying_party.callback_repeated_parameter`); and
+  `ai_rate_limiter` refuses a request whose own estimate exceeds the limit
+  with a 400 and no `Retry-After`
+  (`plugin.ai_rate_limiter.request_exceeds_token_limit`), while a budget 429
+  caused by the reservation names the estimate.
+
 - **crates.io packages:** The library crates and the CLI are published to
   crates.io as `ferrum-anvil-*` (`cargo install ferrum-anvil-cli` installs
   `anvil`), together with the patched forks they need
@@ -40,6 +72,14 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Changed
 
+- **Default gateway compatibility and pins:** New Ferrum integration profiles
+  default to `ferrum-edge-1.1.0`; existing profiles keep the compatibility id
+  they name. The vendored contracts are re-pinned to `contracts-edge-1.1.0`
+  (only the error and header vocabularies change, with the same tokens,
+  classes and headers), and the real-gateway Lab runs against the published
+  Edge `v1.1.0` binaries (`lab/gateway/RELEASE.lock`), keeping
+  `lab/gateway/releases/v1.0.1.lock`.
+
 - **Package names:** The workspace packages other than `anvil-desktop`,
   `anvil-lab` and `anvil-fixtures` are renamed `ferrum-anvil-*` (the `anvil-*`
   names are taken on crates.io); use the new names with `cargo -p`. Library and
@@ -48,22 +88,11 @@ and the [security and support policy](SECURITY.md#supported-versions).
   entries, and tokio-tungstenite 0.30.0 is vendored unchanged on top of the
   tungstenite fork.
 
-### Fixed
+- **Releases publish without a manual step:** Pushing an `anvil-v*` tag now
+  publishes a non-draft GitHub release once every installer is built and
+  verified, instead of leaving a draft to publish by hand (#646).
 
-- **Retry-After and Allow are no longer restated:** The 429, 503 and 405
-  explanations copied the header's text as it came, so a server could word
-  part of Anvil's explanation. They now say only that the header is there,
-  in fixed words ("the evidence has its value", or, for an empty `Allow`,
-  that the resource allows no method); the value stays in the finding's
-  evidence (rule `http.status` version 3), which `anvil send` now prints
-  beneath the finding, quoted as a JSON string that decodes to the value
-  (with terminal-unsafe characters as JSON escapes;
-  `evidence: Retry-After header as received: "31"`), or, for a field that
-  is empty or only spaces and tabs, as `evidence: Allow header (empty)`
-  (likewise for `Retry-After`). Header evidence is now
-  redacted as the response's headers are: a header name added to the
-  redaction names, or a hidden authentication parameter, masks it too, and
-  a value hiding a secret once percent-decoded is withheld whole.
+### Fixed
 
 - **CLI errors print each sentence once:** When an error's message is
   exactly its cause's message (a wrong profile passphrase, a modified bundle,
@@ -96,6 +125,7 @@ and the [security and support policy](SECURITY.md#supported-versions).
   other notes, names and counts are still listed). A workspace named with its own id
   keeps that name through a Replace, unless another workspace keeps it
   (#647).
+
 - **The desktop's "Use workspace credentials?" dialog describes the request
   as it is:** For a new request (saved with no URL) in a workspace with a
   secret variable, it claimed the saved destination was one Anvil "cannot
@@ -172,6 +202,42 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `CI` set it still fails, so a hosted runner that changes the behavior is
   noticed (#648).
 
+- **Load-plan lookup refuses ambiguous duplicate names:** `anvil load` now
+  resolves load plans by exact UUID first and then Unicode case-insensitive
+  name matching, refusing ambiguous duplicates and listing their IDs instead of
+  silently picking the first match (#666, #672).
+
+- **cURL import handles `--option=value` and POSIX `--`:** Recognized
+  value-taking long options written as `--option=value` are split cleanly and
+  the `--` end-of-options delimiter is honored during flag cluster expansion
+  and cURL option parsing (#667, #672).
+
+- **Load `--abort-failure-pct` is validated to `0..=100`:** Out-of-range
+  failure-rate percentages are rejected at CLI parsing and load-plan creation
+  before converting to permille (#668, #672).
+
+- **One canonical DNS timing phase per pinned HTTP/HTTP3 attempt:** Pinned
+  HTTP and HTTP/3 attempts record a single `Phase::Dns` entry, marking literal
+  IPs and overrides `NotApplicable` and preserving real lookup timing without
+  appending duplicate connector or reused DNS phases (#669, #672).
+
+### Security
+
+- **Retry-After and Allow are no longer restated:** The 429, 503 and 405
+  explanations copied the header's text as it came, so a server could word
+  part of Anvil's explanation. They now say only that the header is there,
+  in fixed words ("the evidence has its value", or, for an empty `Allow`,
+  that the resource allows no method); the value stays in the finding's
+  evidence (rule `http.status` version 3), which `anvil send` now prints
+  beneath the finding, quoted as a JSON string that decodes to the value
+  (with terminal-unsafe characters as JSON escapes;
+  `evidence: Retry-After header as received: "31"`), or, for a field that
+  is empty or only spaces and tabs, as `evidence: Allow header (empty)`
+  (likewise for `Retry-After`). Header evidence is now
+  redacted as the response's headers are: a header name added to the
+  redaction names, or a hidden authentication parameter, masks it too, and
+  a value hiding a secret once percent-decoded is withheld whole.
+
 - **Credential-named query parameters in a URL are extracted on export:** A
   request URL typed with its query (`anvil add --url '…?api_key=…'`) kept a
   literal value under a credential-named parameter (`api_key`,
@@ -215,6 +281,23 @@ and the [security and support policy](SECURITY.md#supported-versions).
   note, where its manifest lists that profile's link and the link is
   exactly the listed placeholder, so the profile can still be saved; any
   other link is imported as the bundle has it.
+
+- **Sensitive response extractions are redacted and capped at 64 KiB across
+  engine, history, runner, and load runs:** Response extractions now run before
+  diagnostics and assertions, the 64 KiB sensitive-extraction bound fails
+  closed across single sends, collection runs, and load tests, history body
+  recording scrubs matched sensitive extraction values consistently, and
+  sensitive extraction names and values are propagated before load failure
+  examples are assembled (GHSA-g36h-q6vf-ph52, #672).
+
+- **JSON Schema assertions enforce draft-2020-12 work budgets and linear
+  regex evaluation:** `AssertionKind::JsonSchema` now validates standalone
+  schemas through `anvil-contract`'s schema-size measurement, linear regex
+  matching, and validation work budgets, reporting refused schemas cleanly
+  (GHSA-h566-7pr9-ghfc, #672).
+
+- **Updated `serde_json` to `1.0.157`:** Picks up upstream fixes for
+  `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650`.
 
 ## [1.0.0] - 2026-12-04
 

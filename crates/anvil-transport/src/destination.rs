@@ -223,7 +223,7 @@ impl DestinationPolicy {
         }
         let idx = rec.start(Phase::Dns);
         let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()));
-        let resolution = tokio::select! {
+        let resolution = match tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(TransportFailure::new(
                 Phase::Dns,
@@ -247,13 +247,38 @@ impl DestinationPolicy {
                 &plan.dns,
                 plan.timeouts.dns_ms.map(Duration::from_millis),
             ) => r,
-        }?;
-        self.validate(&plan.host, &resolution.addrs, redirected)?;
-        rec.finish_with(
-            idx,
-            PhaseStatus::Completed,
-            format!("validated {} destination; addresses pinned for dial and pool", resolution.source),
-        );
+        } {
+            Ok(r) => r,
+            Err(f) => {
+                let status = if f.phase == Phase::Prepare {
+                    PhaseStatus::NotApplicable
+                } else if matches!(f.kind, FailureKind::DnsTimeout | FailureKind::TotalTimeout) {
+                    PhaseStatus::TimedOut
+                } else if f.kind == FailureKind::Canceled {
+                    PhaseStatus::Canceled
+                } else {
+                    PhaseStatus::Failed
+                };
+                rec.finish(idx, status);
+                return Err(f);
+            }
+        };
+        if let Err(f) = self.validate(&plan.host, &resolution.addrs, redirected) {
+            rec.finish(idx, PhaseStatus::Failed);
+            return Err(f);
+        }
+        if resolution.source == "literal" || resolution.source == "override" {
+            rec.phases[idx].status = PhaseStatus::NotApplicable;
+            rec.phases[idx].start_us = None;
+            rec.phases[idx].end_us = None;
+            rec.phases[idx].detail = Some(format!("address from {}", resolution.source));
+        } else {
+            rec.finish_with(
+                idx,
+                PhaseStatus::Completed,
+                format!("validated {} destination; addresses pinned for dial and pool", resolution.source),
+            );
+        }
         let mut pinned = plan.clone();
         // Literals already bind their address. DNS overrides bind the exact
         // answer for names, including CNAME/multi-record/Happy Eyeballs paths.
@@ -581,6 +606,67 @@ mod tests {
             assert_eq!(obs.connection.as_ref().unwrap().reused, i > 0);
         }
         assert_eq!(fixture.log.count_requests(), 2);
+        task.abort();
+        fixture.shutdown();
+    }
+
+    #[tokio::test]
+    async fn pinned_http_attempts_record_single_canonical_dns_phase() {
+        crate::init();
+        let fixture = anvil_fixtures::http::serve("127.0.0.1:0", None).await.unwrap();
+        let transport = HttpTransport::new();
+        let cancel = CancellationToken::new();
+
+        // 1. IP literal: one Phase::Dns with NotApplicable and no measured duration.
+        let literal_plan = plan("127.0.0.1", fixture.addr.port());
+        let policy = DestinationPolicy::default();
+        let r = transport
+            .execute_attempt_guarded(&literal_plan, 0, AttemptReason::Initial, &EventCtx::none(), &cancel, Some((&policy, false)))
+            .await;
+        let obs = &r.outputs[0].observation;
+        assert!(obs.failure.is_none(), "{:?}", obs.failure);
+        let dns_phases: Vec<_> = obs.phases.iter().filter(|p| p.phase == Phase::Dns).collect();
+        assert_eq!(dns_phases.len(), 1, "expected exactly one DNS phase for literal: {:?}", obs.phases);
+        assert_eq!(obs.phase(Phase::Dns).unwrap().status, PhaseStatus::NotApplicable);
+        assert_eq!(obs.phase(Phase::Dns).unwrap().duration_us(), None);
+
+        // 2. Fixed DNS override: one Phase::Dns with NotApplicable and no measured duration.
+        let mut override_plan = plan("fixed.test", fixture.addr.port());
+        override_plan.dns.overrides = vec![DnsOverride { host: "fixed.test".into(), addresses: vec!["127.0.0.1".into()] }];
+        let policy = DestinationPolicy::default();
+        let r = transport
+            .execute_attempt_guarded(&override_plan, 0, AttemptReason::Initial, &EventCtx::none(), &cancel, Some((&policy, false)))
+            .await;
+        let obs = &r.outputs[0].observation;
+        assert!(obs.failure.is_none(), "{:?}", obs.failure);
+        let dns_phases: Vec<_> = obs.phases.iter().filter(|p| p.phase == Phase::Dns).collect();
+        assert_eq!(dns_phases.len(), 1, "expected exactly one DNS phase for override: {:?}", obs.phases);
+        assert_eq!(obs.phase(Phase::Dns).unwrap().status, PhaseStatus::NotApplicable);
+        assert_eq!(obs.phase(Phase::Dns).unwrap().duration_us(), None);
+
+        // 3. Real DNS lookup (initial + pooled reuse): each attempt records one
+        // canonical Phase::Dns preserving the measured lookup timing.
+        let answers = Arc::new(Mutex::new(vec!["127.0.0.1".parse().unwrap()]));
+        let (dns_addr, task) = dns_server(answers).await;
+        let mut lookup_plan = plan("measured.test", fixture.addr.port());
+        lookup_plan.dns.resolver = ResolverMode::Custom { nameservers: vec![dns_addr.to_string()] };
+        let policy = DestinationPolicy::default();
+        for i in 0..2 {
+            let r = transport
+                .execute_attempt_guarded(&lookup_plan, i, AttemptReason::Initial, &EventCtx::none(), &cancel, Some((&policy, false)))
+                .await;
+            let obs = &r.outputs[0].observation;
+            assert!(obs.failure.is_none(), "{:?}", obs.failure);
+            assert_eq!(obs.connection.as_ref().unwrap().reused, i > 0);
+            let dns_phases: Vec<_> = obs.phases.iter().filter(|p| p.phase == Phase::Dns).collect();
+            assert_eq!(dns_phases.len(), 1, "attempt {i} recorded duplicate DNS phases: {:?}", obs.phases);
+            let dns = obs.phase(Phase::Dns).unwrap();
+            assert_eq!(dns.status, PhaseStatus::Completed, "attempt {i}: {dns:?}");
+            assert!(dns.duration_us().is_some(), "attempt {i} must preserve measured DNS timing: {dns:?}");
+            if i > 0 {
+                assert_eq!(obs.phase(Phase::Connect).unwrap().status, PhaseStatus::Reused);
+            }
+        }
         task.abort();
         fixture.shutdown();
     }

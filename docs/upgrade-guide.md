@@ -1,5 +1,40 @@
 # Upgrade guide
 
+## 1.1.0
+
+`1.1.0` reads every `1.0.0` profile, bundle and backup as it is. A few
+behaviors change:
+
+- **Gateway compatibility:** New Ferrum gateway profiles, and the profile
+  `anvil send --trust-ferrum` creates, use `ferrum-edge-1.1.0`. Existing
+  profiles keep the compatibility id they name, and `ferrum-edge-1.0.1` stays
+  embedded. Switch a profile to `ferrum-edge-1.1.0` once its gateway runs Edge
+  `v1.1.0`, so that a repeated query credential, a repeated OIDC callback
+  parameter and the `ai_rate_limiter` oversized-request 400 are explained.
+- **Package names for `cargo -p`:** Workspace packages other than
+  `anvil-desktop`, `anvil-lab` and `anvil-fixtures` are now named
+  `ferrum-anvil-*` (for example `cargo test -p ferrum-anvil-engine`). Library
+  and binary names are unchanged, and the CLI is still `anvil`
+  (`cargo install ferrum-anvil-cli`).
+- **Ambiguous workspace and profile names are refused:** A command given a
+  workspace or `--profile` name that more than one workspace or profile has
+  (case ignored) now fails and lists their ids instead of using the first.
+  Use the id, or rename one of them.
+- **A redirect Anvil does not follow fails a runner step:** The outcome carries
+  a `redirect_not_followed` warning and an application outcome of
+  `not_evaluated`, and an `anvil run` step records a failed application
+  dimension, which fails it under the default `FailOn`.
+- **Retry-After and Allow wording:** The 429, 503 and 405 explanations no
+  longer quote the header value; it is in the finding's evidence (rule
+  `http.status` version 3). Update anything that parses the explanation text.
+- **Stricter load-plan, extraction, and JSON Schema bounds:** `anvil load`
+  now refuses ambiguous duplicate load-plan names (listing their ids) and
+  rejects `--abort-failure-pct` values outside `0..=100`; sensitive response
+  extractions larger than 64 KiB now fail closed instead of proceeding
+  unredacted; and `jsonschema` assertions enforce draft-2020-12 schema-size,
+  linear-regex, and work-budget limits, refusing oversized or unsupported
+  schemas cleanly.
+
 ## 1.0.0
 
 Pre-1.0 backwards-compatibility shims and retired `0.9.x` gateway catalogs have

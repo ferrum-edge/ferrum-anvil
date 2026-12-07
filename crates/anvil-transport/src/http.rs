@@ -969,7 +969,9 @@ impl HttpTransport {
         let (mut conn, reused, _stream) = match pooled {
             Some((p, stream)) => {
                 rec.finish(q, PhaseStatus::Completed);
-                rec.mark(Phase::Dns, PhaseStatus::Reused, Some("pooled connection"));
+                if !rec.has_phase(Phase::Dns) {
+                    rec.mark(Phase::Dns, PhaseStatus::Reused, Some("pooled connection"));
+                }
                 rec.mark(Phase::Connect, PhaseStatus::Reused, Some("pooled connection"));
                 if p.template.proxy_header.is_some() {
                     let sent_on =

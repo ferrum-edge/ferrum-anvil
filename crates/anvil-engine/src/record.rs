@@ -306,18 +306,143 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
     let raw_body = last.body.clone();
     let answer_captured_len = last.answer_captured_len;
     // Decode for display/assertions; the raw captured bytes stay the evidence.
-    let BodyDecoding { bytes: decoded, status: decoding_status, detail: decoding_detail } = match &response {
+    let BodyDecoding { bytes: decoded, status: decoding_status, detail: raw_decoding_detail } = match &response {
         Some(r) if a.settings.decompress && !raw_body.is_empty() => {
             decode_body(r, &raw_body, a.settings.limits.max_decoded_bytes, a.stream.is_some(), answer_captured_len)
         }
         _ => BodyDecoding::default(),
     };
-    // The decoder quotes the response's content coding, lowercased: scrubbed
-    // in any case before assertions, warnings or the record can repeat it.
-    let decoding_detail = decoding_detail.map(|d| redactor.text_any_case(&d));
     let body_for_eval: &[u8] = decoded.as_deref().unwrap_or(&raw_body);
     let viewed: Option<Bytes> = a.body_view.and_then(|view| view(response.as_ref(), body_for_eval));
     let body_for_eval: &[u8] = viewed.as_deref().unwrap_or(body_for_eval);
+    let raw_decoding_gap: Option<String> = match decoding_status {
+        Some(status) if !status.is_complete() => Some(raw_decoding_detail.clone().unwrap_or_else(|| "decoding did not complete".into())),
+        _ => None,
+    };
+    let raw_body_unavailable: Option<String> = response
+        .as_ref()
+        .and_then(|r| capture_gap(&r.body, a.stream.is_some(), answer_captured_len.is_some() && viewed.is_some()))
+        .or_else(|| raw_decoding_gap.clone());
+
+    // Run extractions before diagnosis, assertions, or record formatting so
+    // newly extracted `sensitive: true` values and names enter the redactor
+    // before any evidence is formatted or clipped, and oversized (>64 KiB)
+    // sensitive extractions fail closed before any response data is retained.
+    let extraction_results = assertions::extract(&ctx.spec.extractions, response.as_ref(), body_for_eval, raw_body_unavailable.as_deref());
+    let mut oversized_sensitive: Vec<String> = Vec::new();
+    let mut new_sensitive_values: Vec<String> = Vec::new();
+    let mut new_sensitive_names: Vec<String> = Vec::new();
+    let mut extracted = Vec::new();
+    let mut extracted_values = Vec::new();
+    let mut extraction_errors = Vec::new();
+    for r in extraction_results {
+        match r {
+            Ok((name, value, sensitive)) => {
+                if sensitive && value.len() > crate::MAX_SENSITIVE_EXTRACTION_BYTES {
+                    oversized_sensitive.push(name);
+                    continue;
+                }
+                if sensitive {
+                    new_sensitive_names.push(name.clone());
+                    new_sensitive_values.push(value.clone());
+                }
+                extracted.push(name.clone());
+                extracted_values.push((name, value, sensitive));
+            }
+            Err(e) => extraction_errors.push(e),
+        }
+    }
+
+    if !oversized_sensitive.is_empty() {
+        let dispatch = DispatchState::summarize(attempts.iter().map(|x| x.dispatch));
+        let mut record = ExecutionRecord {
+            id: Id::new(),
+            schema_version: anvil_domain::SCHEMA_VERSION,
+            adapter_version: anvil_transport::ADAPTER_VERSION.to_string(),
+            catalog_version: anvil_diagnostics::catalog_version_for(&a.trust),
+            compatibility_id: match &a.trust {
+                FerrumTrust::Trusted { compatibility_id, .. } => Some(compatibility_id.clone()),
+                _ => None,
+            },
+            workspace_id: ctx.workspace_id,
+            request_id: ctx.request_id,
+            revision_id: ctx.revision_id,
+            environment_id: ctx.environment_id,
+            started_at,
+            finished_at: Timestamp::now(),
+            prepared: PreparedSummary {
+                protocol: ctx.spec.protocol,
+                method: a.prepared_method.clone(),
+                url: String::new(),
+                headers: vec![],
+                body_bytes: a.prepared_body.len() as u64,
+                body_sha256: if a.prepared_body.is_empty() { None } else { Some(anvil_transport::certs::sha256_hex(&a.prepared_body)) },
+                content_type: a.content_type.clone(),
+                auth_label: a.auth_label.clone(),
+                tls_profile: a.tls_profile.clone(),
+                proxy: a.proxy.clone(),
+                tls_verification_enabled: a.tls_verification_enabled,
+                settings: a.settings.clone(),
+                inferred: vec![],
+                omitted_secrets: vec![],
+                workload_api: a.workload_api.clone().map(|w| redact_workload(w, redactor)),
+            },
+            attempts: vec![],
+            response: None,
+            stream: None,
+            outcome: ExecutionOutcome {
+                transport: TransportState::Failed,
+                application: ApplicationState::NotEvaluated,
+                assertions: AssertionState::NotRun,
+                completeness: None,
+                protocol_status: ProtocolStatus::None,
+                dispatch,
+                warnings: vec![],
+                summary: String::new(),
+                redirect_refusal: a.redirect_not_followed,
+            },
+            assertion_results: vec![],
+            extracted: vec![],
+            findings: vec![],
+        };
+        if let Some(cause) = a.redirect_not_followed {
+            record
+                .outcome
+                .warnings
+                .push(OutcomeWarning { code: WarningCode::RedirectNotFollowed, message: refused_redirect_discarded(Some(cause)) });
+        }
+        let last_var = oversized_sensitive.last().expect("oversized_sensitive is non-empty");
+        record.outcome.summary = format!("Sensitive extraction '{last_var}' exceeded the 64 KiB limit; response data was discarded.");
+        redactor.record_metadata(&mut record);
+        return ExecutionOutput {
+            response_metadata: None,
+            record,
+            body: Bytes::new(),
+            decoded_body: None,
+            extracted: vec![],
+            refused_sensitive_extractions: oversized_sensitive,
+            session_facts: None,
+            session_attempts: vec![],
+            session_auxiliary_outcome: None,
+        };
+    }
+
+    let updated_redactor;
+    let redactor: &Redactor = if !new_sensitive_values.is_empty() || !new_sensitive_names.is_empty() {
+        let mut r = redactor.clone();
+        for name in &new_sensitive_names {
+            r.add_name(name);
+        }
+        r.add_secrets(new_sensitive_values);
+        updated_redactor = r;
+        &updated_redactor
+    } else {
+        redactor
+    };
+
+    // The decoder quotes the response's content coding, lowercased: scrubbed
+    // in any case before assertions, warnings or the record can repeat it.
+    let decoding_detail = raw_decoding_detail.map(|d| redactor.text_any_case(&d));
     let decoding_gap: Option<String> = match decoding_status {
         Some(status) if !status.is_complete() => Some(decoding_detail.clone().unwrap_or_else(|| "decoding did not complete".into())),
         _ => None,
@@ -463,16 +588,8 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
         AssertionState::Fail
     };
 
-    let mut extracted = Vec::new();
-    let mut extracted_values = Vec::new();
-    for r in assertions::extract(&ctx.spec.extractions, response.as_ref(), body_for_eval, body_unavailable.as_deref()) {
-        match r {
-            Ok((name, value, sensitive)) => {
-                extracted.push(name.clone());
-                extracted_values.push((name, value, sensitive));
-            }
-            Err(e) => warnings.push(OutcomeWarning { code: WarningCode::PartialVisibility, message: redactor.text_any_case(&e) }),
-        }
+    for e in extraction_errors {
+        warnings.push(OutcomeWarning { code: WarningCode::PartialVisibility, message: redactor.text_any_case(&e) });
     }
 
     let dispatch = DispatchState::summarize(attempts.iter().map(|x| x.dispatch));
@@ -544,10 +661,62 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
         body: raw_body,
         decoded_body: decoded,
         extracted: extracted_values,
+        refused_sensitive_extractions: vec![],
         session_facts: None,
         session_attempts: vec![],
         session_auxiliary_outcome: None,
     }
+}
+
+/// The refused-redirect warning of an execution whose response data was
+/// discarded, in fixed words: no traffic text or redirect target survives.
+pub fn refused_redirect_discarded(cause: Option<RedirectRefusal>) -> String {
+    let tail = "Nothing was sent to the redirect target, so the API it points to was not called; the response is the redirect itself (its details were discarded with the response data).";
+    match cause {
+        Some(c) => format!("{REDIRECT_NOT_FOLLOWED}{}. {tail}", c.cause()),
+        None => format!("The redirect was not followed. {tail}"),
+    }
+}
+
+/// Fail closed on an oversized sensitive extraction: discard every
+/// response-derived record surface and body while preserving any refused
+/// redirect in fixed words.
+pub fn discard_for_oversized_sensitive_extraction(out: &mut ExecutionOutput, var: &str) {
+    out.body = Bytes::new();
+    out.decoded_body = None;
+    if let Some(response) = &mut out.record.response {
+        response.body.captured_bytes = 0;
+        response.body.blob_sha256 = None;
+    }
+    out.record.prepared.url.clear();
+    out.record.prepared.headers.clear();
+    out.record.prepared.inferred.clear();
+    out.record.attempts.clear();
+    out.record.response = None;
+    out.response_metadata = None;
+    out.record.stream = None;
+    out.record.assertion_results.clear();
+    out.record.extracted.clear();
+    out.record.findings.clear();
+    out.record.outcome.transport = TransportState::Failed;
+    out.record.outcome.application = ApplicationState::NotEvaluated;
+    out.record.outcome.assertions = AssertionState::NotRun;
+    out.record.outcome.protocol_status = ProtocolStatus::None;
+    out.record.outcome.completeness = None;
+    let o = &out.record.outcome;
+    let refused = o
+        .warnings
+        .iter()
+        .find(|w| w.code == WarningCode::RedirectNotFollowed)
+        .map(|w| o.redirect_refusal.or_else(|| RedirectRefusal::named_in(&w.message)));
+    out.record.outcome.warnings.clear();
+    if let Some(cause) = refused {
+        out.record
+            .outcome
+            .warnings
+            .push(OutcomeWarning { code: WarningCode::RedirectNotFollowed, message: refused_redirect_discarded(cause) });
+    }
+    out.record.outcome.summary = format!("Sensitive extraction '{var}' exceeded the 64 KiB limit; response data was discarded.");
 }
 
 pub fn summary_line(
@@ -720,6 +889,7 @@ pub fn local_failure_with(
         body: Bytes::new(),
         decoded_body: None,
         extracted: vec![],
+        refused_sensitive_extractions: vec![],
         session_facts: None,
         session_attempts: vec![],
         session_auxiliary_outcome: None,
