@@ -36,7 +36,7 @@ const update = { version: "0.2.0", name: "Ferrum Anvil 0.2.0", notes: "Faster se
 const available = (install: UpdateCheck["install"], install_quits = false): UpdateCheck => ({ current: "0.1.0", update, install, install_quits });
 const homebrew: UpdateCheck = {
   ...available("package_manager"),
-  package_manager: { name: "Homebrew", upgrade_command: "brew upgrade ferrum-anvil-desktop" },
+  package_manager: { name: "Homebrew", upgrade_command: "brew upgrade ferrum-edge/tap/ferrum-anvil-desktop" },
 };
 
 function backend(overrides: Record<string, (args: Record<string, unknown>) => unknown>) {
@@ -158,8 +158,8 @@ describe("upgrading", () => {
     const opened: unknown[] = [];
     backend({ update_open_release_page: (a) => opened.push(a.version) });
     const { container } = render(<UpdatePanel check={homebrew} />);
-    expect(container.textContent).toContain("Managed by Homebrew — run brew upgrade ferrum-anvil-desktop to install version 0.2.0.");
-    expect(container.querySelector("code")?.textContent).toBe("brew upgrade ferrum-anvil-desktop");
+    expect(container.textContent).toContain("Managed by Homebrew — run brew upgrade ferrum-edge/tap/ferrum-anvil-desktop to update. Homebrew offers version 0.2.0 once its package of Anvil is updated, which can be after the GitHub release.");
+    expect(container.querySelector("code")?.textContent).toBe("brew upgrade ferrum-edge/tap/ferrum-anvil-desktop");
     expect(screen.getByLabelText("Release notes").textContent).toContain("Faster sends.");
     // No path to the in-app updater, and no claim that the build lacks a key.
     expect(screen.queryByRole("button", { name: /Download and install|Try again|Restart now/ })).toBeNull();

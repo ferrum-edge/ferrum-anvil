@@ -23,7 +23,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_updater::{Updater, UpdaterBuilder, UpdaterExt};
 
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/ferrum-edge/ferrum-anvil/releases/latest";
@@ -46,7 +46,9 @@ const PROGRESS_STEP: u64 = 256 * 1024;
 const INSTALL_CHANNEL: Option<&str> = option_env!("ANVIL_INSTALL_CHANNEL");
 
 /// The package manager that owns a Homebrew install.
-const HOMEBREW: PackageManager = PackageManager { name: "Homebrew", upgrade_command: "brew upgrade ferrum-anvil-desktop" };
+/// Fully qualified, so another tap with a formula of the same name cannot make
+/// the command ambiguous.
+const HOMEBREW: PackageManager = PackageManager { name: "Homebrew", upgrade_command: "brew upgrade ferrum-edge/tap/ferrum-anvil-desktop" };
 
 /// How this build installs an update.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +148,7 @@ async fn check(handle: &AppHandle) -> R<UpdateCheck> {
     let result = UpdateCheck {
         current: current.to_string(),
         update,
-        install: install_mode(handle),
+        install: install_mode_for(package_manager(INSTALL_CHANNEL).as_ref(), &updater_key(handle), signed_bundle()),
         package_manager: package_manager(INSTALL_CHANNEL),
         install_quits: cfg!(windows),
     };
@@ -159,9 +161,17 @@ async fn check(handle: &AppHandle) -> R<UpdateCheck> {
 /// on Windows the installer quits Anvil itself.
 #[tauri::command]
 pub async fn update_install(handle: AppHandle, version: String) -> R<()> {
+    install_on(&handle, version, INSTALL_CHANNEL, signed_bundle()).await
+}
+
+/// `update_install` for this build's install `channel` and bundle, generic
+/// over the runtime so tests drive it on Tauri's mock runtime.
+async fn install_on<Rt: Runtime>(handle: &AppHandle<Rt>, version: String, channel: Option<&str>, signed_bundle: bool) -> R<()> {
     // Before anything else: a build that may not install updates never
     // reaches the updater.
-    if let Some(refusal) = install_refusal(install_mode(&handle), package_manager(INSTALL_CHANNEL)) {
+    let package_manager = package_manager(channel);
+    if let Some(refusal) = install_refusal(install_mode_for(package_manager.as_ref(), &updater_key(handle), signed_bundle), package_manager)
+    {
         return Err(refusal);
     }
     let wanted = Version::parse(&version).map_err(|_| format!("invalid version '{version}'"))?;
@@ -229,12 +239,15 @@ fn release_page(version: &Version) -> String {
     format!("{RELEASES_PAGE}/tag/{TAG_PREFIX}{version}")
 }
 
-fn install_mode(handle: &AppHandle) -> InstallMode {
+/// The updater public key compiled into this build (`plugins.updater.pubkey`), empty without one.
+fn updater_key<Rt: Runtime>(handle: &AppHandle<Rt>) -> String {
+    handle.config().plugins.0.get("updater").and_then(|u| u.get("pubkey")).and_then(|k| k.as_str()).unwrap_or("").to_string()
+}
+
+/// Whether this build runs from a bundle the release signs an update for.
+fn signed_bundle() -> bool {
     use tauri::utils::config::BundleType;
-    let key = handle.config().plugins.0.get("updater").and_then(|u| u.get("pubkey")).and_then(|k| k.as_str()).unwrap_or("");
-    let signed_bundle =
-        matches!(tauri::utils::platform::bundle_type(), Some(BundleType::App | BundleType::AppImage | BundleType::Msi | BundleType::Nsis));
-    install_mode_for(package_manager(INSTALL_CHANNEL).as_ref(), key, signed_bundle)
+    matches!(tauri::utils::platform::bundle_type(), Some(BundleType::App | BundleType::AppImage | BundleType::Msi | BundleType::Nsis))
 }
 
 /// A package manager's install is upgraded by the package manager, key or
@@ -703,7 +716,7 @@ mod tests {
             assert_eq!(package_manager(channel), None, "{channel:?}");
         }
         assert_eq!(HOMEBREW.name, "Homebrew");
-        assert_eq!(HOMEBREW.upgrade_command, "brew upgrade ferrum-anvil-desktop");
+        assert_eq!(HOMEBREW.upgrade_command, "brew upgrade ferrum-edge/tap/ferrum-anvil-desktop");
     }
 
     #[test]
@@ -716,7 +729,7 @@ mod tests {
         }
         assert_eq!(
             install_refusal(InstallMode::PackageManager, brew).as_deref(),
-            Some("Managed by Homebrew — run `brew upgrade ferrum-anvil-desktop` to update Anvil.")
+            Some("Managed by Homebrew — run `brew upgrade ferrum-edge/tap/ferrum-anvil-desktop` to update Anvil.")
         );
         assert!(install_refusal(InstallMode::PackageManager, None).is_some());
     }
@@ -748,7 +761,7 @@ mod tests {
                 "current": "1.0.0",
                 "update": null,
                 "install": "package_manager",
-                "package_manager": { "name": "Homebrew", "upgrade_command": "brew upgrade ferrum-anvil-desktop" },
+                "package_manager": { "name": "Homebrew", "upgrade_command": "brew upgrade ferrum-edge/tap/ferrum-anvil-desktop" },
                 "install_quits": false,
             })
         );

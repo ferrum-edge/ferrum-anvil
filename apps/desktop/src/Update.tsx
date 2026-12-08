@@ -136,10 +136,10 @@ export function UpdatePanel(props: { check: UpdateCheck }) {
           <p className="hint">
             {check.package_manager ? (
               <>
-                <b>Managed by {check.package_manager.name}</b> — run <code>{check.package_manager.upgrade_command}</code> to install version {u.version}.
+                <b>Managed by {check.package_manager.name}</b> — run <code>{check.package_manager.upgrade_command}</code> to update. {check.package_manager.name} offers version {u.version} once its package of Anvil is updated, which can be after the GitHub release.
               </>
             ) : (
-              <>A package manager installed this build of Anvil: upgrade it with that package manager to install version {u.version}.</>
+              <>A package manager installed this build of Anvil: upgrade it with that package manager once it offers version {u.version}.</>
             )}{" "}
             Your profiles and their data are kept.
           </p>

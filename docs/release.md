@@ -778,7 +778,8 @@ compiled with `ANVIL_INSTALL_CHANNEL=homebrew` in its environment (the
 `ferrum-anvil-desktop` formula of `ferrum-edge/homebrew-tap` sets it) bakes
 the channel into the binary: the update check still reports a newer release,
 but the dialog says "Managed by Homebrew — run `brew upgrade
-ferrum-anvil-desktop`" and `update_install` refuses before the updater runs,
+ferrum-edge/tap/ferrum-anvil-desktop`" (Homebrew offers the release once the
+tap's formula is updated) and `update_install` refuses before the updater runs,
 whatever updater key the build carries. Release workflow builds leave the
 variable unset, and an empty or unknown value changes nothing.
 
