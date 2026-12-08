@@ -58,9 +58,16 @@ The [Ferrum Edge Homebrew tap](https://github.com/ferrum-edge/homebrew-tap) inst
 archives on macOS (Apple Silicon and Intel) and Linux x86_64, and builds Anvil
 Desktop from the tagged source on Apple Silicon Macs:
 
+CLI (Apple Silicon and Intel macOS, Linux x86_64):
+
 ```bash
 brew install ferrum-edge/tap/ferrum-anvil-cli       # the anvil command
-brew install ferrum-edge/tap/ferrum-anvil-desktop   # Apple Silicon only
+```
+
+Desktop (Apple Silicon macOS only):
+
+```bash
+brew install ferrum-edge/tap/ferrum-anvil-desktop
 ```
 
 Use the fully qualified name the first time; it trusts just that formula. Linux
