@@ -161,12 +161,19 @@ async fn check(handle: &AppHandle) -> R<UpdateCheck> {
 /// on Windows the installer quits Anvil itself.
 #[tauri::command]
 pub async fn update_install(handle: AppHandle, version: String) -> R<()> {
-    install_on(&handle, version, INSTALL_CHANNEL, signed_bundle()).await
+    install_on(&handle, version, INSTALL_CHANNEL, signed_bundle(), || handle.updater_builder()).await
 }
 
 /// `update_install` for this build's install `channel` and bundle, generic
-/// over the runtime so tests drive it on Tauri's mock runtime.
-async fn install_on<Rt: Runtime>(handle: &AppHandle<Rt>, version: String, channel: Option<&str>, signed_bundle: bool) -> R<()> {
+/// over the runtime so tests drive it on Tauri's mock runtime. `updater_builder`
+/// is called only once the build may install (tests pass one without a proxy).
+async fn install_on<Rt: Runtime>(
+    handle: &AppHandle<Rt>,
+    version: String,
+    channel: Option<&str>,
+    signed_bundle: bool,
+    updater_builder: impl FnOnce() -> UpdaterBuilder,
+) -> R<()> {
     // Before anything else: a build that may not install updates never
     // reaches the updater.
     let package_manager = package_manager(channel);
@@ -186,7 +193,7 @@ async fn install_on<Rt: Runtime>(handle: &AppHandle<Rt>, version: String, channe
     }
     let _done = Done;
     // `_done` clears INSTALLING on every return below, errors and timeouts included.
-    let updater = build_updater(handle.updater_builder())?;
+    let updater = build_updater(updater_builder())?;
     let (mut downloaded, mut reported) = (0u64, 0u64);
     let events = handle.clone();
     install_offered(&updater, &wanted, &handle.package_info().version, move |chunk, total| {

@@ -477,11 +477,13 @@ fn a_homebrew_build_refuses_before_the_updater_makes_a_request() {
     let app = app(&key.pubkey(), &server.url(MANIFEST));
     let offered = Version::new(app.package_info().version.major + 1, 0, 0).to_string();
 
-    let result = tauri::async_runtime::block_on(install_on(app.handle(), offered.clone(), Some("homebrew"), true));
+    // `no_proxy`: a proxy configured on the machine must not intercept the loopback endpoint.
+    let builder = || app.updater_builder().no_proxy();
+    let result = tauri::async_runtime::block_on(install_on(app.handle(), offered.clone(), Some("homebrew"), true, builder));
     assert_eq!(result, Err("Managed by Homebrew — run `brew upgrade ferrum-edge/tap/ferrum-anvil-desktop` to update Anvil.".to_string()));
     assert!(server.requests.lock().is_empty(), "the updater made a request: {:?}", server.requests.lock());
 
-    let release = tauri::async_runtime::block_on(install_on(app.handle(), offered, None, true));
+    let release = tauri::async_runtime::block_on(install_on(app.handle(), offered, None, true, builder));
     assert!(release.is_err(), "nothing is served, so the release build cannot install");
     assert_eq!(server.requests.lock().first().map(String::as_str), Some(MANIFEST), "the release build reads the manifest");
 }
