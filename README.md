@@ -68,7 +68,7 @@ ARM64 has no upstream CLI build, and on an Intel Mac the desktop app comes from 
 x86_64 DMG on [Releases](https://github.com/ferrum-edge/ferrum-anvil/releases).
 The tap verifies every artifact against a pinned SHA-256 digest; that is not Apple
 Developer ID signing or notarization. Homebrew owns upgrades of what it installs:
-the Homebrew build of Anvil Desktop tells you to run `brew upgrade`. Installing through Homebrew does not change the
+update the desktop app with `brew upgrade ferrum-edge/tap/ferrum-anvil-desktop`. Installing through Homebrew does not change the
 terms: PolyForm Noncommercial 1.0.0, with commercial use under a separate commercial
 license (see [License](#license)).
 
