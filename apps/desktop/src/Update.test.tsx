@@ -93,6 +93,64 @@ describe("Settings → Updates", () => {
   });
 });
 
+describe("an installation something else updates", () => {
+  const info = (updates_managed_by: string | null, channel = "microsoft-store") => ({
+    version: "1.0.0",
+    engine: "e",
+    catalog: "c",
+    system_roots: 1,
+    data_dir: "C:\\data",
+    platform: "windows-x86_64",
+    distribution: { channel, updates_managed_by, packaged: channel === "microsoft-store" },
+  });
+
+  it("leaves Microsoft Store installs to the Store: no GitHub check, no launch setting", async () => {
+    const calls: string[] = [];
+    backend({
+      system_info: () => info("microsoft-store"),
+      update_check: () => void calls.push("check"),
+      update_open_store: () => void calls.push("store"),
+    });
+    render(<SettingsDialog onClose={() => {}} onSaved={() => {}} />);
+    expect(await screen.findByText(/The Microsoft Store installs updates for this copy of Ferrum Anvil/)).toBeTruthy();
+    expect(screen.queryByLabelText("Check for updates when Anvil opens")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+    expect(screen.getByText("Microsoft Store (updated by the Microsoft Store)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open Microsoft Store updates" }));
+    await waitFor(() => expect(calls).toEqual(["store"]));
+  });
+
+  it("leaves Homebrew installs to Homebrew", async () => {
+    backend({ system_info: () => info("homebrew", "homebrew") });
+    render(<SettingsDialog onClose={() => {}} onSaved={() => {}} />);
+    expect(await screen.findByText(/Homebrew installs updates for this copy of Ferrum Anvil/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+  });
+
+  it("says who updates it when only the check knows", async () => {
+    backend({ update_check: () => ({ current: "1.0.0", update: null, install: "managed", install_quits: false, managed_by: "windows-package" }) });
+    render(<SettingsDialog onClose={() => {}} onSaved={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Check now" }));
+    expect(await screen.findByText(/installed from a Windows package/)).toBeTruthy();
+    expect(screen.queryByText(/is up to date/)).toBeNull();
+  });
+
+  it("never offers an in-app install for a managed check", () => {
+    const managed: UpdateCheck = { ...available("managed"), managed_by: "microsoft-store" };
+    const { container } = render(<UpdatePanel check={managed} />);
+    expect(container.textContent).toBe("");
+    render(<UpdatePrompt check={managed} onUpgrade={() => {}} />);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("keeps the standalone updater for a standalone build", async () => {
+    backend({ system_info: () => info(null, "standalone") });
+    render(<SettingsDialog onClose={() => {}} onSaved={() => {}} />);
+    expect(await screen.findByLabelText("Check for updates when Anvil opens")).toBeTruthy();
+    expect(screen.getByText("Standalone (updates in the app)")).toBeTruthy();
+  });
+});
+
 describe("upgrading", () => {
   it("sends a build that cannot verify updates to the release page", async () => {
     const opened: unknown[] = [];

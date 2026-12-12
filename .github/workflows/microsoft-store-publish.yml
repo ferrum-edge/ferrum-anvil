@@ -1,0 +1,313 @@
+# Microsoft Store lane, part 2: submit a validated MSIX to Partner Center, or
+# read the status of the current submission. Started by hand only, from a
+# release tag. See docs/microsoft-store.md.
+#
+# Microsoft requires the FIRST submission of the app to be made in Partner
+# Center by hand; this workflow is for the updates after it.
+#
+#   action=submit  verify (Linux, no credential): the tag is a stable release;
+#                  the build run is a successful microsoft-store-build.yml run
+#                  of this tag's commit; its package has the digest you typed,
+#                  is unsigned, carries the production identity, which still
+#                  matches the repository variables, and the tag's version; no
+#                  submission of this version or a later one succeeded before.
+#                  submit (Windows, `microsoft-store` environment): downloads
+#                  the same package again, checks its digest, and submits it
+#                  with Microsoft's Store Developer CLI (pinned, digest- and
+#                  signature-checked). It checks out no code and runs nothing
+#                  the build produced.
+#   action=status  reads the current submission's status (certification and
+#                  publication progress).
+#
+# Credentials (environment `microsoft-store`, which should require a reviewer):
+#   variables MSSTORE_TENANT_ID, MSSTORE_SELLER_ID, MSSTORE_CLIENT_ID
+#   secret    MSSTORE_CLIENT_SECRET
+# The Store CLI supports a client secret or a certificate, not GitHub OIDC
+# federation. Repository variables (not credentials): MSSTORE_PRODUCT_ID,
+# MSSTORE_PACKAGE_NAME, MSSTORE_PUBLISHER, MSSTORE_PUBLISHER_DISPLAY_NAME and
+# optionally MSSTORE_DISPLAY_NAME and MSSTORE_PACKAGE_FAMILY_NAME.
+name: Microsoft Store submission
+run-name: "Microsoft Store ${{ inputs.action }} · ${{ github.ref_name }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "submit: send a validated package to Partner Center; status: read the current submission's status"
+        type: choice
+        options: [status, submit]
+        default: status
+      build_run_id:
+        description: "submit: the run id of the successful 'Microsoft Store package' run for this tag"
+        required: false
+        default: ""
+      package_sha256:
+        description: "submit: the SHA-256 of that run's .msix (its step summary and SHA256SUMS show it)"
+        required: false
+        default: ""
+      commit_submission:
+        description: "submit: send the submission to certification (off: leave it as a draft in Partner Center to review and submit there)"
+        type: boolean
+        default: true
+      resubmit_same_version:
+        description: "submit: allow a version already submitted (after a failed certification); a lower version is never allowed"
+        type: boolean
+        default: false
+      replace_pending_submission:
+        description: "submit: the id of a pending Partner Center submission (draft) this upload may replace; empty: stop if one exists"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: msstore-publish
+  cancel-in-progress: false
+
+env:
+  # Microsoft Store Developer CLI (github.com/microsoft/msstore-cli), pinned.
+  MSSTORE_CLI_URL: https://github.com/microsoft/msstore-cli/releases/download/v0.4.4/MSStoreCLI-win-x64.zip
+  MSSTORE_CLI_SHA256: d288a324541dc68244a683eb5b6445e9239bb47d1e6acf5cca4d1476017f1447
+
+jobs:
+  verify:
+    name: Verify the package to submit
+    if: inputs.action == 'submit'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      file: ${{ steps.package.outputs.file }}
+      version: ${{ steps.ref.outputs.version }}
+    steps:
+      - name: A stable release tag
+        id: ref
+        run: |
+          [[ "$GITHUB_REF" =~ ^refs/tags/anvil-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]] || { echo "::error::run this workflow from a stable release tag (anvil-vX.Y.Z), not $GITHUB_REF"; exit 1; }
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.3
+      - name: The build run is a successful package run of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::build_run_id must be a workflow run id"; exit 1; }
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")"
+          path="$(jq -r .path <<<"$run")"; sha="$(jq -r .head_sha <<<"$run")"; status="$(jq -r .status <<<"$run")"; conclusion="$(jq -r .conclusion <<<"$run")"; repo="$(jq -r .head_repository.full_name <<<"$run")"
+          [ "$path" = ".github/workflows/microsoft-store-build.yml" ] || { echo "::error::run $RUN_ID is $path, not the Microsoft Store package workflow"; exit 1; }
+          [ "$repo" = "$GITHUB_REPOSITORY" ] || { echo "::error::run $RUN_ID built $repo"; exit 1; }
+          [ "$sha" = "$GITHUB_SHA" ] || { echo "::error::run $RUN_ID built $sha, not this tag's commit $GITHUB_SHA"; exit 1; }
+          [ "$status/$conclusion" = "completed/success" ] || { echo "::error::run $RUN_ID is $status/$conclusion; only a fully successful run (build, validation and test install) can be submitted"; exit 1; }
+          echo "run $RUN_ID: $path at $sha, $conclusion"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: msstore-package
+          path: pkg/
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ github.token }}
+      - name: The package is the validated, unsigned, production one for this version
+        id: package
+        env:
+          WANT_SHA256: ${{ inputs.package_sha256 }}
+          VERSION: ${{ steps.ref.outputs.version }}
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+          MSSTORE_PACKAGE_NAME: ${{ vars.MSSTORE_PACKAGE_NAME }}
+          MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
+          MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
+          MSSTORE_DISPLAY_NAME: ${{ vars.MSSTORE_DISPLAY_NAME }}
+          MSSTORE_PACKAGE_FAMILY_NAME: ${{ vars.MSSTORE_PACKAGE_FAMILY_NAME }}
+        run: |
+          shopt -s nullglob
+          files=(pkg/*.msix)
+          [ "${#files[@]}" -eq 1 ] || { echo "::error::expected one .msix in the build run's package, found ${#files[@]}"; exit 1; }
+          msix="${files[0]}"
+          want="$(tr 'A-F' 'a-f' <<<"$WANT_SHA256")"
+          [[ "$want" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::package_sha256 must be the package's 64-character SHA-256"; exit 1; }
+          got="$(sha256sum "$msix" | cut -d' ' -f1)"
+          [ "$got" = "$want" ] || { echo "::error::the package's sha256 is $got, not the $want you entered"; exit 1; }
+          [ "$(jq -r .sha256 pkg/package-info.json)" = "$got" ] || { echo "::error::package-info.json records another digest"; exit 1; }
+          [ "$(jq -r .kind pkg/package-info.json)" = "production" ] || { echo "::error::the package carries the development identity; it was built without the Store identity variables and cannot be submitted"; exit 1; }
+          [ "$(jq -r .version pkg/package-info.json)" = "$VERSION" ] || { echo "::error::the package is version $(jq -r .version pkg/package-info.json), the tag is $VERSION"; exit 1; }
+          if unzip -l "$msix" | grep -q 'AppxSignature.p7x'; then echo "::error::the package is signed; only the unsigned package is submitted (the Store signs it)"; exit 1; fi
+          unzip -p "$msix" AppxManifest.xml > manifest.xml
+          node packaging/windows/msix/msix.mjs check-manifest --info pkg/msix-info.json --manifest manifest.xml
+          # The identity the package was built with is still the one the repository names now.
+          node packaging/windows/msix/msix.mjs resolve --version "$VERSION" --production > current.json
+          for k in name publisher publisherDisplayName displayName productId familyName msixVersion; do
+            [ "$(jq -r ".$k" current.json)" = "$(jq -r ".$k" pkg/msix-info.json)" ] || { echo "::error::$k changed since the package was built ($(jq -r ".$k" pkg/msix-info.json) -> $(jq -r ".$k" current.json)); build the package again"; exit 1; }
+          done
+          echo "file=$(basename "$msix")" >> "$GITHUB_OUTPUT"
+          echo "ok: $(basename "$msix") sha256 $got, $(jq -r .msixVersion current.json), $(jq -r .familyName current.json)"
+      - name: No submission of this version or a later one succeeded before
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ref.outputs.version }}
+          RESUBMIT: ${{ inputs.resubmit_same_version }}
+        run: |
+          # Successful submit runs are named "Microsoft Store submit · anvil-vX.Y.Z" (run-name above).
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/microsoft-store-publish.yml/runs?status=success&per_page=100" \
+            --jq '.workflow_runs[] | select(.id != '"$GITHUB_RUN_ID"') | .display_title' > previous.txt
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { compareVersions } from "./packaging/windows/msix/msix.mjs";
+            const want = process.env.VERSION;
+            const done = readFileSync("previous.txt", "utf8").split("\n").map((t) => /^Microsoft Store submit · anvil-v(\d+\.\d+\.\d+)$/.exec(t.trim())?.[1]).filter(Boolean);
+            const later = done.filter((v) => compareVersions(v, want) > 0);
+            const same = done.filter((v) => compareVersions(v, want) === 0);
+            if (later.length) { console.log(`::error::${later.join(", ")} was already submitted; ${want} would be a regression`); process.exit(1); }
+            if (same.length && process.env.RESUBMIT !== "true") { console.log(`::error::${want} was already submitted; set resubmit_same_version to submit it again (for example after a failed certification)`); process.exit(1); }
+            console.log(`ok: earlier successful submissions: ${done.join(", ") || "none"}`);
+          '
+
+  submit:
+    name: Submit to Partner Center
+    needs: verify
+    runs-on: windows-2025
+    timeout-minutes: 60
+    environment: microsoft-store
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: msstore-package
+          path: pkg/
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ github.token }}
+      - name: The same package the verify job checked
+        shell: pwsh
+        env:
+          WANT_SHA256: ${{ inputs.package_sha256 }}
+          FILE: ${{ needs.verify.outputs.file }}
+        run: |
+          $got = (Get-FileHash -Algorithm SHA256 -LiteralPath "pkg/$env:FILE").Hash.ToLowerInvariant()
+          if ($got -ne $env:WANT_SHA256.ToLowerInvariant()) { throw "pkg/$env:FILE has sha256 $got, not $env:WANT_SHA256" }
+          "ok: $env:FILE $got"
+      - name: Microsoft Store Developer CLI (pinned digest, Microsoft signature)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'msstore-cli.zip'
+          Invoke-WebRequest -Uri $env:MSSTORE_CLI_URL -OutFile $zip
+          $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          if ($h -ne $env:MSSTORE_CLI_SHA256) { throw "msstore CLI sha256 $h, expected $env:MSSTORE_CLI_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'msstore-cli'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+          $exe = Join-Path $dir 'msstore.exe'
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "msstore.exe signature: $($sig.Status) $($sig.SignerCertificate.Subject)" }
+          "MSSTORE=$exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "ok: msstore.exe $h, signed by $($sig.SignerCertificate.Subject)"
+      - name: Submit
+        id: submit
+        shell: pwsh
+        env:
+          # Credentials reach this step only.
+          MSSTORE_TENANT_ID: ${{ vars.MSSTORE_TENANT_ID }}
+          MSSTORE_SELLER_ID: ${{ vars.MSSTORE_SELLER_ID }}
+          MSSTORE_CLIENT_ID: ${{ vars.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+          FILE: ${{ needs.verify.outputs.file }}
+          COMMIT_SUBMISSION: ${{ inputs.commit_submission }}
+          REPLACE_PENDING: ${{ inputs.replace_pending_submission }}
+        run: |
+          foreach ($n in 'MSSTORE_TENANT_ID', 'MSSTORE_SELLER_ID', 'MSSTORE_CLIENT_ID', 'MSSTORE_CLIENT_SECRET', 'MSSTORE_PRODUCT_ID') {
+            if (-not [Environment]::GetEnvironmentVariable($n)) { throw "$n is not set in the microsoft-store environment (docs/microsoft-store.md)" }
+          }
+          & $env:MSSTORE reconfigure --tenantId $env:MSSTORE_TENANT_ID --sellerId $env:MSSTORE_SELLER_ID --clientId $env:MSSTORE_CLIENT_ID --clientSecret $env:MSSTORE_CLIENT_SECRET
+          if ($LASTEXITCODE) { throw "msstore reconfigure exited $LASTEXITCODE (check the Entra app's Partner Center role and secret)" }
+          # Once the app has a published submission, `msstore publish` deletes any
+          # pending submission (a draft, possibly edited in Partner Center) before
+          # it uploads (v0.4.4, IStorePackagedAPIExtensions.PublishAsync). Stop
+          # unless the dispatch named that exact submission.
+          $out = & $env:MSSTORE apps get $env:MSSTORE_PRODUCT_ID | Out-String
+          if ($LASTEXITCODE) { throw "msstore apps get exited $LASTEXITCODE" }
+          $start = $out.IndexOf('{')
+          if ($start -lt 0) { throw 'msstore apps get printed no application record' }
+          $app = $out.Substring($start) | ConvertFrom-Json
+          $pending = if ($app.PendingApplicationSubmission) { "$($app.PendingApplicationSubmission.Id)" } else { '' }
+          $published = if ($app.LastPublishedApplicationSubmission) { "$($app.LastPublishedApplicationSubmission.Id)" } else { '' }
+          if ($pending -and $published -and $pending -ne "$env:REPLACE_PENDING".Trim()) {
+            throw "Partner Center has a pending submission $pending, which the Store CLI would delete. Review it in Partner Center, then run again with replace_pending_submission=$pending to replace it."
+          }
+          # The positional argument is the .msix itself: the CLI picks its MSIX
+          # publisher by the file's extension and uploads that one file.
+          $publish = @('publish', (Resolve-Path "pkg/$env:FILE").Path, '--appId', $env:MSSTORE_PRODUCT_ID)
+          if ($env:COMMIT_SUBMISSION -ne 'true') { $publish += '--noCommit' }
+          & $env:MSSTORE @publish 2>&1 | Tee-Object -FilePath publish.log
+          if ($LASTEXITCODE) { throw "msstore publish exited $LASTEXITCODE; publish.log has the CLI's output" }
+          & $env:MSSTORE submission status $env:MSSTORE_PRODUCT_ID 2>&1 | Tee-Object -FilePath status.log
+          $state = if ($env:COMMIT_SUBMISSION -eq 'true') { 'submitted' } else { 'draft' }
+          [ordered]@{
+            product_id   = $env:MSSTORE_PRODUCT_ID
+            submission   = $state
+            certification = if ($state -eq 'submitted') { 'in_progress' } else { 'not_started' }
+            publication  = 'unknown'
+            submitted_at = (Get-Date).ToUniversalTime().ToString('o')
+            run          = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            cli          = $env:MSSTORE_CLI_URL
+            package      = $env:FILE
+          } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM submission.json
+      - name: Forget the Store credentials
+        if: always()
+        shell: pwsh
+        run: if ($env:MSSTORE) { & $env:MSSTORE reconfigure --reset *> $null }; exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: msstore-submission
+          path: |
+            submission.json
+            publish.log
+            status.log
+          if-no-files-found: warn
+          retention-days: 90
+
+  status:
+    name: Submission status
+    if: inputs.action == 'status'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: microsoft-store
+    steps:
+      - name: Microsoft Store Developer CLI (pinned digest, Microsoft signature)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'msstore-cli.zip'
+          Invoke-WebRequest -Uri $env:MSSTORE_CLI_URL -OutFile $zip
+          $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          if ($h -ne $env:MSSTORE_CLI_SHA256) { throw "msstore CLI sha256 $h, expected $env:MSSTORE_CLI_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'msstore-cli'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+          $exe = Join-Path $dir 'msstore.exe'
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "msstore.exe signature: $($sig.Status) $($sig.SignerCertificate.Subject)" }
+          "MSSTORE=$exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Status
+        shell: pwsh
+        env:
+          MSSTORE_TENANT_ID: ${{ vars.MSSTORE_TENANT_ID }}
+          MSSTORE_SELLER_ID: ${{ vars.MSSTORE_SELLER_ID }}
+          MSSTORE_CLIENT_ID: ${{ vars.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+        run: |
+          & $env:MSSTORE reconfigure --tenantId $env:MSSTORE_TENANT_ID --sellerId $env:MSSTORE_SELLER_ID --clientId $env:MSSTORE_CLIENT_ID --clientSecret $env:MSSTORE_CLIENT_SECRET
+          if ($LASTEXITCODE) { throw "msstore reconfigure exited $LASTEXITCODE" }
+          & $env:MSSTORE submission status $env:MSSTORE_PRODUCT_ID 2>&1 | Tee-Object -FilePath status.log
+          if ($LASTEXITCODE) { throw "msstore submission status exited $LASTEXITCODE" }
+          "## Microsoft Store submission status`n`n``````text`n$(Get-Content -Raw status.log)`n``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - name: Forget the Store credentials
+        if: always()
+        shell: pwsh
+        run: if ($env:MSSTORE) { & $env:MSSTORE reconfigure --reset *> $null }; exit 0

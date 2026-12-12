@@ -1219,8 +1219,23 @@ published output immediately afterwards:
       `latest.json`, so installed apps are not offered a broken update. Ship
       the fix as a new patch release.
 
+## Microsoft Store
+
+The Microsoft Store channel is separate from this workflow: an MSIX built,
+validated and test-installed by `.github/workflows/microsoft-store-build.yml`
+(on every `anvil-v*` tag, without credentials) and submitted by hand-started
+`.github/workflows/microsoft-store-publish.yml`. The Store signs that package
+after certification; its signature does not cover the MSI and NSIS
+installers of this workflow, whose signing is unchanged
+(`release-evidence.json` `distribution_channels` says so). The Store build has
+no in-app updater. See [microsoft-store.md](microsoft-store.md).
+
 ## Open items
 
+- **Microsoft Store** (owner): reserve the name, set the package identity
+  variables and make the first submission in Partner Center
+  ([microsoft-store.md](microsoft-store.md#owner-setup)). This gives Windows
+  users a Store-signed install; it does not sign the GitHub installers.
 - **Signing credentials** (owner): an Apple Developer ID with notarization
   credentials and an Azure Artifact Signing account. The workflow supports
   every route already; buying or enrolling and storing the values is the only

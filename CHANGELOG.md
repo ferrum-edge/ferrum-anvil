@@ -6,6 +6,25 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Added
+
+- **Microsoft Store package (MSIX):** A Store build of the desktop app,
+  packaged as an unsigned x64 MSIX that the Microsoft Store signs after
+  certification, so this channel needs no code-signing certificate. The new
+  `Microsoft Store package` workflow builds, validates and test-installs it
+  (ephemeral development signature, launch, upgrade, uninstall) without any
+  credential; the separate, manually started `Microsoft Store submission`
+  workflow submits a validated package from a release tag. The GitHub
+  installers and their signing are unchanged, and the Store's signature is
+  recorded apart from them ([docs/microsoft-store.md](docs/microsoft-store.md)).
+- **Distribution channel:** Builds now know how they were distributed
+  (`ANVIL_DISTRIBUTION`: `standalone`, `microsoft-store` or `homebrew`, fixed
+  at compile time). Only the standalone build runs the in-app updater; a
+  Store build never checks GitHub or installs an update, and Settings →
+  Updates says the Microsoft Store updates it. A standalone build running
+  inside an MSIX package also leaves updating to the package. Settings →
+  About shows the distribution.
+
 ## [1.1.0] - 2026-12-07
 
 Minor release: Anvil `1.1.0` adds the `ferrum-edge-1.1.0` gateway
