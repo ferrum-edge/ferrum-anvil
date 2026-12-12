@@ -1,7 +1,8 @@
 // Update check and upgrade. The backend decides whether the launch check runs
 // (the opt-in setting, once per launch) and whether this build can install an
 // update itself (it needs the updater key to verify one); otherwise Upgrade
-// opens the release page.
+// opens the release page. A build a package manager installed (Homebrew) is
+// upgraded with that package manager and never installs anything itself.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, onUpdateProgress, type UpdateCheck } from "./api";
 import { Icon } from "./icons";
@@ -89,7 +90,7 @@ export function UpdateDialog(props: { check: UpdateCheck; onClose: () => void })
   );
 }
 
-/** What the update brings and how to get it: installed in the app, or downloaded from the release page. */
+/** What the update brings and how to get it: installed in the app, upgraded with the package manager, or downloaded from the release page. */
 export function UpdatePanel(props: { check: UpdateCheck }) {
   const { check } = props;
   const u = check.update;
@@ -130,7 +131,25 @@ export function UpdatePanel(props: { check: UpdateCheck }) {
           {u.notes}
         </pre>
       )}
-      {check.install === "in_app" ? (
+      {check.install === "package_manager" ? (
+        <>
+          <p className="hint">
+            {check.package_manager ? (
+              <>
+                <b>Managed by {check.package_manager.name}</b> — run <code>{check.package_manager.upgrade_command}</code> to update. {check.package_manager.name} offers version {u.version} once its package of Anvil is updated, which can be after the GitHub release.
+              </>
+            ) : (
+              <>A package manager installed this build of Anvil: upgrade it with that package manager once it offers version {u.version}.</>
+            )}{" "}
+            Your profiles and their data are kept.
+          </p>
+          <div className="row">
+            <button className="btn" onClick={openPage}>
+              Release page
+            </button>
+          </div>
+        </>
+      ) : check.install === "in_app" ? (
         <>
           {phase.step === "idle" && (
             <>
