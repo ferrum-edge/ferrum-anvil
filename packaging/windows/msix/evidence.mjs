@@ -108,7 +108,8 @@ export function submissionProblems(evidence, sub) {
   const sha = String(sub.package_sha256 ?? "").toLowerCase();
   if (!sha || sha !== String(evidence.package?.sha256 ?? "").toLowerCase()) problems.push(`submission is of package sha256 ${sub.package_sha256}, this evidence is of ${evidence.package?.sha256}`);
   if (sub.version !== evidence.release?.version) problems.push(`submission is of version ${sub.version}, this evidence is of ${evidence.release?.version}`);
-  if (!sub.product_id || (evidence.store?.product_id && sub.product_id !== evidence.store.product_id)) problems.push(`submission is for product ${sub.product_id}, this package for ${evidence.store?.product_id}`);
+  if (evidence.package?.identity_kind !== "production") problems.push(`this package has the ${evidence.package?.identity_kind} identity, which is never submitted`);
+  if (!evidence.store?.product_id || sub.product_id !== evidence.store.product_id) problems.push(`submission is for product ${sub.product_id}, this package for ${evidence.store?.product_id}`);
   return problems;
 }
 
@@ -132,7 +133,7 @@ export function withSubmission(evidence, submission) {
   }
   e.store = {
     ...e.store,
-    product_id: e.store.product_id ?? submission.product_id ?? null,
+    product_id: e.store.product_id,
     submission: submission.submission ?? e.store.submission,
     certification: submission.certification ?? e.store.certification,
     publication: submission.publication ?? e.store.publication,

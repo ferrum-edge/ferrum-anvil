@@ -201,6 +201,9 @@ test("the Store signature is verified only from a Store install of this exact pa
   // A bare state update of unknown provenance is refused too, as is an unknown shape.
   assert.throws(() => withSubmission(e, { certification: "passed", publication: "published" }), /not of this package/);
   assert.throws(() => withSubmission(e, { ...record, signed: true }), /unknown field/);
+  // A development package never gets Store submission state, whatever product a record names.
+  const dev = buildEvidence({ packageInfo: { ...packageInfo, kind: "development", identity: { ...packageInfo.identity, product_id: null } }, validation: {}, testInstall: {}, env: {} });
+  assert.throws(() => withSubmission(dev, { ...record, publication: "published" }), /development identity/);
   for (const bad of [
     { signature_kind: "Developer" },
     { family_name: "Someone.Else_abc" },

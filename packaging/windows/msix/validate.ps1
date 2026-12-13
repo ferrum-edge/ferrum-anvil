@@ -64,8 +64,14 @@ try {
   }
 
   Check 'unsigned' {
-    if (Test-Path (Join-Path $unpacked 'AppxSignature.p7x')) { throw 'the package is signed; the Store package must be the unsigned one (a development-signed copy is for test installs only)' }
-    'no AppxSignature.p7x: the Microsoft Store signs it after certification'
+    # Read the package itself (an MSIX is a ZIP), not the unpacked folder, so a
+    # failed unpack cannot make this pass.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Package).Path)
+    try { $names = @($zip.Entries | ForEach-Object FullName) } finally { $zip.Dispose() }
+    if (-not ($names -contains 'AppxManifest.xml')) { throw 'the package has no AppxManifest.xml at its root, so its signature cannot be judged' }
+    if ($names -contains 'AppxSignature.p7x') { throw 'the package is signed; the Store package must be the unsigned one (a development-signed copy is for test installs only)' }
+    'no AppxSignature.p7x in the package: the Microsoft Store signs it after certification'
   }
 
   Check 'manifest' {
