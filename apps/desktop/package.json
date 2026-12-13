@@ -53,6 +53,7 @@
     "archiver-utils": {
       "glob": "^14.0.3"
     },
+    "css-what": "^8.1.0",
     "mocha": {
       "glob": "^14.0.3",
       "minimatch": "^11.0.1"
