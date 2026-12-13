@@ -284,6 +284,21 @@ const evidence = {
   signing: signingStatus.signing,
   platform_signing: signingStatus.platform_signing,
   updater: updaterEvidence,
+  // Each channel's signing is its own: the Microsoft Store's signature on the
+  // MSIX never counts for these installers, and nothing here records it.
+  distribution_channels: {
+    "github-releases": {
+      in_this_release: true,
+      windows: "MSI and NSIS installers; their Authenticode status is platform_signing.windows",
+      updates: "signed in-app updater (see updater)",
+    },
+    "microsoft-store": {
+      in_this_release: false,
+      package: "MSIX, built and validated by .github/workflows/microsoft-store-build.yml and submitted by .github/workflows/microsoft-store-publish.yml; their msstore-evidence.json records it (docs/microsoft-store.md)",
+      signing: "not recorded here: the Microsoft Store signs the MSIX after certification; that signature does not cover the GitHub release installers",
+      updates: "the Microsoft Store (the Store build has no in-app updater)",
+    },
+  },
   targets,
   shared_artifacts: shared,
   checksums: { file: "SHA256SUMS", algorithm: "sha256" },

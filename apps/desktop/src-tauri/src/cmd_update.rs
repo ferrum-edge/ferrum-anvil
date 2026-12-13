@@ -16,8 +16,14 @@
 //! it is compiled) never installs an update itself, whatever key it carries:
 //! the package manager owns the installed files, so the app tells the user to
 //! upgrade with it.
+//!
+//! An installation Windows updates (the Microsoft Store package, or any build
+//! running inside an MSIX package: see `distribution`) never checks GitHub and
+//! never runs the updater: the check reports who updates it and installing is
+//! refused. The updater plugin is not even registered there.
 
 use crate::commands::{R, blocking, e};
+use crate::distribution::{self, UpdateManager};
 use parking_lot::Mutex;
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -29,6 +35,8 @@ use tauri_plugin_updater::{Updater, UpdaterBuilder, UpdaterExt};
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/ferrum-edge/ferrum-anvil/releases/latest";
 const RELEASES_PAGE: &str = "https://github.com/ferrum-edge/ferrum-anvil/releases";
 const TAG_PREFIX: &str = "anvil-v";
+/// The Microsoft Store app's "Downloads and updates" page.
+const STORE_UPDATES: &str = "ms-windows-store://downloadsandupdates";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// The whole download of an update, body included.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -61,6 +69,9 @@ pub enum InstallMode {
     /// A package manager installed this build and upgrades it: nothing is
     /// downloaded or installed in the app.
     PackageManager,
+    /// Windows updates this installation (`UpdateCheck::managed_by`): the
+    /// Microsoft Store, or the MSIX package it was installed from.
+    Managed,
 }
 
 /// The package manager that installed this build.
@@ -92,6 +103,10 @@ pub struct UpdateCheck {
     pub package_manager: Option<PackageManager>,
     /// Installing quits Anvil (the Windows installer replaces the running app).
     pub install_quits: bool,
+    /// Who updates this installation, with `InstallMode::Managed` (omitted
+    /// otherwise).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<UpdateManager>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +141,9 @@ static INSTALLING: AtomicBool = AtomicBool::new(false);
 /// when no check is wanted.
 #[tauri::command]
 pub async fn update_check_on_launch(handle: AppHandle) -> R<Option<UpdateCheck>> {
+    if distribution::current().windows_managed().is_some() {
+        return Ok(None);
+    }
     let enabled = blocking(&handle, |st| st.app()?.settings().map(|s| s.check_for_updates).map_err(e)).await?;
     if !enabled {
         return Ok(None);
@@ -144,6 +162,10 @@ pub async fn update_check(handle: AppHandle) -> R<UpdateCheck> {
 
 async fn check(handle: &AppHandle) -> R<UpdateCheck> {
     let current = handle.package_info().version.clone();
+    if let Some(manager) = distribution::current().windows_managed() {
+        // Nothing to ask GitHub: Windows updates this installation.
+        return Ok(managed_check(&current, manager));
+    }
     let update = evaluate(&current, latest_release().await?);
     let result = UpdateCheck {
         current: current.to_string(),
@@ -151,6 +173,7 @@ async fn check(handle: &AppHandle) -> R<UpdateCheck> {
         install: install_mode_for(package_manager(INSTALL_CHANNEL).as_ref(), &updater_key(handle), signed_bundle()),
         package_manager: package_manager(INSTALL_CHANNEL),
         install_quits: cfg!(windows),
+        managed_by: None,
     };
     *LAST.lock() = Some(result.clone());
     Ok(result)
@@ -161,6 +184,9 @@ async fn check(handle: &AppHandle) -> R<UpdateCheck> {
 /// on Windows the installer quits Anvil itself.
 #[tauri::command]
 pub async fn update_install(handle: AppHandle, version: String) -> R<()> {
+    if let Some(manager) = distribution::current().windows_managed() {
+        return Err(refused_install(manager));
+    }
     install_on(&handle, version, INSTALL_CHANNEL, signed_bundle(), || handle.updater_builder()).await
 }
 
@@ -229,6 +255,40 @@ async fn install_offered(updater: &Updater, wanted: &Version, current: &Version,
     update.download_and_install(on_chunk, || {}).await.map_err(|x| format!("The update was not installed: {x}"))
 }
 
+/// The check of an installation `manager` updates.
+fn managed_check(current: &Version, manager: UpdateManager) -> UpdateCheck {
+    UpdateCheck {
+        current: current.to_string(),
+        update: None,
+        install: InstallMode::Managed,
+        package_manager: None,
+        install_quits: false,
+        managed_by: Some(manager),
+    }
+}
+
+fn refused_install(manager: UpdateManager) -> String {
+    match manager {
+        UpdateManager::MicrosoftStore => {
+            "The Microsoft Store installs updates for this copy of Ferrum Anvil. Update it from the Microsoft Store.".into()
+        }
+        // A Homebrew build is refused through `install_refusal` instead.
+        UpdateManager::Homebrew => install_refusal(InstallMode::PackageManager, Some(HOMEBREW)).unwrap_or_default(),
+        UpdateManager::WindowsPackage => {
+            "This copy of Ferrum Anvil was installed from a Windows package; it is updated the way it was installed.".into()
+        }
+    }
+}
+
+/// Open the Microsoft Store's downloads and updates page (Store build only).
+#[tauri::command]
+pub fn update_open_store() -> R<()> {
+    if distribution::current().updates_managed_by != Some(UpdateManager::MicrosoftStore) {
+        return Err("This copy of Ferrum Anvil was not installed from the Microsoft Store.".into());
+    }
+    tauri_plugin_opener::open_url(STORE_UPDATES, None::<&str>).map_err(|x| x.to_string())
+}
+
 /// Restart into the installed update.
 #[tauri::command]
 pub fn update_restart(handle: AppHandle) {
@@ -287,6 +347,8 @@ fn install_refusal(mode: InstallMode, package_manager: Option<PackageManager>) -
             Some("A package manager manages this build of Anvil: update it with the package manager.".into())
         }
         (InstallMode::ReleasePage, _) => Some("This build cannot verify updates. Download the release from its page.".into()),
+        // Refused earlier, with who updates it (`refused_install`).
+        (InstallMode::Managed, _) => Some("Windows updates this copy of Ferrum Anvil: update it the way it was installed.".into()),
     }
 }
 
@@ -715,6 +777,23 @@ mod tests {
     }
 
     #[test]
+    fn a_managed_installation_offers_nothing_and_refuses_to_install() {
+        for manager in [UpdateManager::MicrosoftStore, UpdateManager::WindowsPackage] {
+            let c = managed_check(&v("1.2.3"), manager);
+            assert_eq!(c.current, "1.2.3");
+            assert_eq!(c.update, None);
+            assert_eq!(c.install, InstallMode::Managed);
+            assert!(!c.install_quits);
+            assert_eq!(c.managed_by, Some(manager));
+            assert!(!refused_install(manager).is_empty());
+        }
+        let json = serde_json::to_value(managed_check(&v("1.0.0"), UpdateManager::MicrosoftStore)).unwrap();
+        assert_eq!(json["install"], "managed");
+        assert_eq!(json["managed_by"], "microsoft-store");
+        assert!(refused_install(UpdateManager::MicrosoftStore).contains("Microsoft Store"));
+    }
+
+    #[test]
     fn only_the_homebrew_channel_names_a_package_manager() {
         for channel in [Some("homebrew"), Some("Homebrew"), Some(" homebrew\n")] {
             assert_eq!(package_manager(channel), Some(HOMEBREW), "{channel:?}");
@@ -761,6 +840,7 @@ mod tests {
             install: InstallMode::PackageManager,
             package_manager: package_manager(Some("homebrew")),
             install_quits: false,
+            managed_by: None,
         };
         assert_eq!(
             serde_json::to_value(&check).unwrap(),

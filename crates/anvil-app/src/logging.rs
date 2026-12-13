@@ -56,6 +56,16 @@ pub fn startup_milestone(milestone: &str, since_start: std::time::Duration) {
     tracing::info!(target: "anvil_desktop", milestone, pid, startup_ms, "startup milestone");
 }
 
+/// Log, at INFO under the `anvil_desktop` target, how this installation of
+/// the desktop app is distributed, who updates it and which data folder it
+/// uses, as `distribution channel="<channel>" updates="<in-app|manager>"
+/// packaged=<bool> data_folder="<last path component>" data_override=<bool>`.
+/// Only the folder's name is logged, never the full path (it holds the user
+/// name). The Microsoft Store package test reads it from the packaged app's log.
+pub fn distribution(channel: &str, updates: &str, packaged: bool, data_folder: &str, data_override: bool) {
+    tracing::info!(target: "anvil_desktop", channel, updates, packaged, data_folder, data_override, "distribution");
+}
+
 /// The level [`LOG_ENV`] sets, or `default` when it is unset or not a level.
 fn level_from_env(default: LevelFilter) -> LevelFilter {
     std::env::var(LOG_ENV).ok().filter(|v| !v.trim().is_empty()).and_then(|v| v.trim().parse().ok()).unwrap_or(default)
