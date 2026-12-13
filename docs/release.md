@@ -13,7 +13,9 @@ to [crates.io](#cratesio).
 
 ## Cutting a release
 
-1. Make sure `main` is green in CI, Desktop E2E and the nightly Lab.
+1. Make sure `main` is green in CI, Desktop E2E and the Lab. The Lab runs on a
+   schedule only on Tuesday and Friday, so dispatch it on `main`
+   (`gh workflow run lab.yml --ref main`) if `main` has moved since its last run.
 2. Bump the version in all three places — `Cargo.toml` (`[workspace.package] version`),
    `apps/desktop/src-tauri/tauri.conf.json` and `apps/desktop/package.json` — move
    the `[Unreleased]` entries of `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`
