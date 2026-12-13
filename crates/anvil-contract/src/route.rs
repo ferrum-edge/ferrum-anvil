@@ -399,11 +399,13 @@ impl<'a> Router<'a> {
             declared(spec.root.get("servers")).unwrap_or(empty_base)
         };
         let swagger = spec.is_swagger2();
-        let item_bases = |item: &PathItem| if swagger { root_bases } else { declared(item.value.get("servers")).unwrap_or(root_bases) };
+        // Each Path Item's servers are read once, however many paths share it.
+        let item_bases: Vec<u64> =
+            items.iter().map(|item| if swagger { root_bases } else { declared(item.value.get("servers")).unwrap_or(root_bases) }).collect();
         let op_bases: Vec<Vec<u64>> = items
             .iter()
-            .map(|item| {
-                let inherited = item_bases(item);
+            .zip(&item_bases)
+            .map(|(item, &inherited)| {
                 item.operations
                     .iter()
                     .map(|(_, _, op)| if swagger { inherited } else { declared(op.get("servers")).unwrap_or(inherited) })
@@ -414,7 +416,7 @@ impl<'a> Router<'a> {
             t.bases = match t.ops.as_slice() {
                 [] => root_bases,
                 // One path, one Path Item.
-                [o, ..] => item_bases(&items[entries[*o].item]),
+                [o, ..] => item_bases[entries[*o].item],
             };
         }
         let servers = urls
@@ -1020,6 +1022,22 @@ mod tests {
             ("/p42/{id}", "/components/pathItems/Shared/post", "/components/pathItems/Shared")
         );
         assert_eq!(r.methods_of("/p42/{id}"), ["GET", "POST"]);
+    }
+
+    /// A shared Path Item's servers are read once, not once per path that
+    /// `$ref`s it.
+    #[test]
+    fn a_shared_path_items_servers_are_read_once() {
+        let servers: Vec<Value> = (0..5_000).map(|i| json!({"url": format!("https://h{i}.example/v1")})).collect();
+        let paths: Map<String, Value> =
+            (0..20_000).map(|i| (format!("/p{i}/{{id}}"), json!({"$ref": "#/components/pathItems/Shared"}))).collect();
+        let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": paths,
+            "components": {"pathItems": {"Shared": {"servers": servers, "get": {"operationId": "shared"}}}}});
+        let s = spec(&doc.to_string());
+        let started = std::time::Instant::now();
+        let r = Router::new(&s);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(op_of(&r, r.route("GET", "https://h7.example/v1/p42/7", None)), "shared @/v1");
     }
 
     #[test]
