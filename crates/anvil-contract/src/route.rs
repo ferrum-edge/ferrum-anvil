@@ -147,9 +147,10 @@ struct Template {
     /// segments are dropped (`/items` and `/items/`), by [`empty_shape`]:
     /// an index into [`Router::siblings`] when it has any.
     siblings: Option<usize>,
-    /// The base paths (bits of indexes into [`Router::bases`]) that its
-    /// operations' servers declare; the description's when it lists no
-    /// operation (such a Path Item's servers are not read).
+    /// The base paths (bits of indexes into [`Router::bases`]) that a
+    /// method it does not declare would have: its Path Item's servers', else
+    /// the description's (also when it lists no operation: such a Path
+    /// Item's servers are not read). Operation-level servers do not count.
     bases: u64,
 }
 
@@ -412,7 +413,8 @@ impl<'a> Router<'a> {
         for t in &mut templates {
             t.bases = match t.ops.as_slice() {
                 [] => root_bases,
-                ops => ops.iter().fold(0, |bits, &o| bits | op_bases[entries[o].item][entries[o].op]),
+                // One path, one Path Item.
+                [o, ..] => item_bases(&items[entries[*o].item]),
             };
         }
         let servers = urls
@@ -508,7 +510,8 @@ impl<'a> Router<'a> {
         let method = method.to_ascii_lowercase();
         let hinted = |i: usize| hint.is_some_and(|h| self.templates[i].ops.iter().any(|o| self.key(*o) == strip_dup(h)));
         // Whether the servers of the operation the request would reach
-        // (else of any of the template's) declare base path `b`.
+        // declare base path `b` (for a method the template lacks, its Path
+        // Item's or the description's servers).
         let declares = |t: &Template, b: usize| {
             let op = t.ops.iter().copied().find(|o| self.method(*o) == method);
             let op = op.or_else(|| if method == "head" { t.ops.iter().copied().find(|o| self.method(*o) == "get") } else { None });
@@ -858,6 +861,23 @@ mod tests {
         let r = Router::new(&s);
         assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/orders", None)), "orders @/v1");
         assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/orders/", None)), "v1OrdersSlash @");
+        // Another method's own servers do not declare a base path for a
+        // method the path lacks: `GET /v1/orders` is `GET /orders`, not the
+        // POST-only `/v1/orders` served at `/`. Without operation servers,
+        // the path's base path still makes the method undeclared there.
+        let s = spec(
+            r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"servers":[{"url":"https://shop.example/v1"}],
+              "paths":{
+                "/orders":{"get":{"operationId":"orders"}},
+                "/v1/orders":{"post":{"operationId":"postV1Orders","servers":[{"url":"https://shop.example/"}]}},
+                "/carts":{"post":{"operationId":"postCarts"}},
+                "/v1/carts":{"get":{"operationId":"v1Carts"}}
+              }}"#,
+        );
+        let r = Router::new(&s);
+        assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/orders", None)), "orders @/v1");
+        assert_eq!(op_of(&r, r.route("POST", "https://shop.example/v1/orders", None)), "postV1Orders @");
+        assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/carts", None)), "method /carts @/v1");
         // A server past the base path limit declares nothing it could be
         // confused with: the kept `/v1` still comes first.
         let servers: Vec<Value> = (1..=70).map(|i| json!({"url": format!("https://shop.example/v{i}")})).collect();
