@@ -6,6 +6,14 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Added
+
+- **Homebrew install channel:** a desktop build compiled with
+  `ANVIL_INSTALL_CHANNEL=homebrew` (the `ferrum-anvil-desktop` Homebrew
+  formula) never installs updates in the app; its update dialog says
+  "Managed by Homebrew — run `brew upgrade ferrum-edge/tap/ferrum-anvil-desktop`". Builds
+  without the variable (the DMG and other release downloads) behave as before.
+
 ## [1.1.0] - 2026-12-07
 
 Minor release: Anvil `1.1.0` adds the `ferrum-edge-1.1.0` gateway

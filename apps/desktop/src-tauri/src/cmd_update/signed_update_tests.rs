@@ -27,7 +27,7 @@
 //! Windows is not covered: its install step starts the installer and exits
 //! the process, and CI does not run this crate's tests there.
 
-use super::{build_updater, install_offered};
+use super::{build_updater, install_offered, install_on};
 use crate::state::DesktopState;
 use crate::state::tests::{TempRoot, create};
 use aws_lc_rs::digest::{SHA256, digest};
@@ -463,4 +463,27 @@ fn rel_003_an_update_altered_after_signing_is_refused_without_changes() {
         let o = offer_update(|key, offered| Offer { signature: key.sign(&signed, offered).manifest_value(), artifact: served });
         assert_refused(case, &o, len, "The signature verification failed");
     }
+}
+
+/// A Homebrew build refuses in `update_install`'s own path (the command
+/// delegates to `install_on`) before the updater makes any request, even with
+/// an updater key and a bundle the release signs. The control, the same app
+/// as a release build, does reach the manifest, so the test sees a missing guard.
+#[test]
+fn a_homebrew_build_refuses_before_the_updater_makes_a_request() {
+    let _serial = SERIAL.lock();
+    let key = Key::generate();
+    let server = Server::start();
+    let app = app(&key.pubkey(), &server.url(MANIFEST));
+    let offered = Version::new(app.package_info().version.major + 1, 0, 0).to_string();
+
+    // `no_proxy`: a proxy configured on the machine must not intercept the loopback endpoint.
+    let builder = || app.updater_builder().no_proxy();
+    let result = tauri::async_runtime::block_on(install_on(app.handle(), offered.clone(), Some("homebrew"), true, builder));
+    assert_eq!(result, Err("Managed by Homebrew — run `brew upgrade ferrum-edge/tap/ferrum-anvil-desktop` to update Anvil.".to_string()));
+    assert!(server.requests.lock().is_empty(), "the updater made a request: {:?}", server.requests.lock());
+
+    let release = tauri::async_runtime::block_on(install_on(app.handle(), offered, None, true, builder));
+    assert!(release.is_err(), "nothing is served, so the release build cannot install");
+    assert_eq!(server.requests.lock().first().map(String::as_str), Some(MANIFEST), "the release build reads the manifest");
 }

@@ -743,12 +743,23 @@ export interface AvailableUpdate {
   published_at?: string | null;
   url: string;
 }
+export interface PackageManager {
+  /** As shown: "Homebrew". */
+  name: string;
+  /** The command that upgrades Anvil. */
+  upgrade_command: string;
+}
 export interface UpdateCheck {
   current: string;
   /** The latest published release when it is newer than this build. */
   update?: AvailableUpdate | null;
-  /** `release_page`: this build cannot verify an update, so the user downloads it. */
-  install: "in_app" | "release_page";
+  /**
+   * `release_page`: this build cannot verify an update, so the user downloads it.
+   * `package_manager`: a package manager (`package_manager`) installed this build and upgrades it; nothing installs in the app.
+   */
+  install: "in_app" | "release_page" | "package_manager";
+  /** The package manager that upgrades this build, with `install: "package_manager"`. */
+  package_manager?: PackageManager | null;
   /** Installing closes Anvil (the Windows installer replaces the running app). */
   install_quits: boolean;
 }
