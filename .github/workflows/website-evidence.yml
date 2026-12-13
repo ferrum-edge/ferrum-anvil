@@ -59,6 +59,11 @@ env:
 jobs:
   website-tests:
     name: Website tests (pinned ferrumedge)
+    # Dependabot PRs receive Dependabot secrets rather than repository Actions
+    # secrets, so FERRUMEDGE_READ_TOKEN is unavailable there. Skip on Dependabot
+    # PRs while keeping the fail-loud check on maintainer PRs, pushes to main,
+    # workflow_dispatch, and release.yml workflow_call runs.
+    if: github.event_name != 'pull_request' || (github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions: {}
