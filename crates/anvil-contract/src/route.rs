@@ -860,7 +860,7 @@ mod tests {
         assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/orders/", None)), "v1OrdersSlash @");
         // A server past the base path limit declares nothing it could be
         // confused with: the kept `/v1` still comes first.
-        let mut servers: Vec<Value> = (1..=70).map(|i| json!({"url": format!("https://shop.example/v{i}")})).collect();
+        let servers: Vec<Value> = (1..=70).map(|i| json!({"url": format!("https://shop.example/v{i}")})).collect();
         let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "servers": servers,
             "paths": {"/orders": {"get": {"operationId": "orders"}}, "/v1/orders": {"get": {"operationId": "v1Orders"}}}});
         let s = spec(&doc.to_string());
