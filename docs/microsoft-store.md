@@ -168,7 +168,10 @@ Checklist (owner):
       in-app purchases, subscriptions or ads.
 - [ ] **Properties**: category **Developer tools**. Privacy policy URL (see
       [Privacy](#privacy-and-licensing-review)); website
-      `https://ferrumedge.com`; support contact.
+      `https://ferrumedge.com`; support contact (email or support URL for
+      customers). A company account also fills in the separate **contact
+      details** (business phone number and postal address); some markets,
+      France for example, require them.
 - [ ] **Age ratings**: complete the questionnaire (Anvil has no user-generated
       content sharing, no purchases, no location use; it does make network
       requests the user chooses).
@@ -209,15 +212,24 @@ been tried here.
 These are Partner Center publishing permissions; they are unrelated to the
 Azure Artifact Signing identity `release.yml` uses.
 
+Do these signed in as a Partner Center account owner (or manager) who is
+also a **global administrator** of the Microsoft Entra tenant: associating
+the tenant and creating an application in it need that directory role.
+
 1. Partner Center → **Account settings** → **Tenants**: associate your
    Microsoft Entra tenant (the one your Partner Center account already uses;
    no paid Azure subscription is needed).
 2. **Account settings** → **User management** → **Microsoft Entra
-   applications** → **Add Microsoft Entra application** (create a new one).
-   Give it the **Manager** role: the Store submission API, which the CLI
-   uses, requires it (Partner Center offers no narrower role that can submit).
-   Use this application for nothing else. Create a **key** (client secret);
-   note its expiry and set a reminder to rotate it before then.
+   applications** → **Add Microsoft Entra application** → **Create
+   Microsoft Entra application**. Give it a display name (for example
+   `Ferrum Anvil Store publishing`) and a **Reply URL**: any unique HTTPS URL
+   you control, such as `https://ferrumedge.com/anvil-store-publishing`; the
+   client-secret sign-in never uses it. Give it the **Manager** role: the
+   Store submission API, which the CLI uses, requires it (Partner Center
+   offers no narrower role that can submit). Use this application for
+   nothing else. Create a **key** (client secret) and copy it at once,
+   because Partner Center shows it only then; note its expiry and set a
+   reminder to rotate it before then.
 3. Note the **Tenant ID** and **Client ID** shown there, and your **Seller
    ID** (**Account settings** → **Legal info** → **Developer**).
 4. In GitHub: Settings → Environments → **New environment**
@@ -238,7 +250,13 @@ Azure Artifact Signing identity `release.yml` uses.
 2. Actions → **Microsoft Store submission** → Run workflow → Use workflow
    from: the tag → action `submit`, the package run's id and the SHA-256.
    Leave **commit_submission** on to send it to certification, or off to
-   leave a draft in Partner Center for review.
+   upload a draft to look at in Partner Center. Do not edit or submit that
+   draft there: Microsoft warns that a submission the API created and Partner
+   Center then changed may no longer be changeable or committable through the
+   API. To send it, run **submit** again with **commit_submission** on,
+   **replace_pending_submission** set to the draft's id and
+   **resubmit_same_version** on; it replaces the draft with the same package
+   and commits it.
 3. Approve the `microsoft-store` environment when asked.
 4. Later, run it with action `status` to read certification progress, or
    watch Partner Center.
@@ -459,7 +477,9 @@ what confirms the Microsoft signature.
 channel separately from the GitHub release:
 
 - `msix_build`, `msix_validation`, `msix_development_signing`,
-  `msix_test_install`: each `pass`, `fail` or `not_run`, with every check;
+  `msix_test_install`: each `pass` (every required check passed; the App
+  Certification Kit is reported but optional), `fail`, `incomplete` (a
+  required check missing or not run) or `not_run`, with every check;
 - `package`: file, SHA-256, size, MSIX version, identity, `signed: false`;
 - `store`: product ID, `submission`, `certification`, `publication`,
   `store_signature.verified` (true only from a `store-install.json` that

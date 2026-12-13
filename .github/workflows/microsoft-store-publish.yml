@@ -48,7 +48,7 @@ on:
         required: false
         default: ""
       commit_submission:
-        description: "submit: send the submission to certification (off: leave it as a draft in Partner Center to review and submit there)"
+        description: "submit: send the submission to certification (off: upload a draft to look at, not edit, in Partner Center; to send it, run submit again with this on, replace_pending_submission set to the draft's id and resubmit_same_version on)"
         type: boolean
         default: true
       resubmit_same_version:
@@ -270,8 +270,10 @@ jobs:
           # Partner Center's own record decides the version order, not only this
           # workflow's history (the first submission is manual, and a run can
           # fail after its upload). `submission get` returns the pending
-          # submission, or else the last published one; both list the packages
-          # the app currently ships.
+          # submission, or else the last published one. A pending submission
+          # that replaced the published package still lists that package, as
+          # PendingDelete with its version, so every listed version counts; a
+          # new upload in it may have none yet. With no version at all, stop.
           if ($pending -or $published) {
             $sout = & $env:MSSTORE submission get $env:MSSTORE_PRODUCT_ID | Out-String
             if ($LASTEXITCODE) { throw "msstore submission get exited $LASTEXITCODE" }
@@ -279,7 +281,8 @@ jobs:
             if ($sstart -lt 0) { throw 'msstore submission get printed no submission' }
             $sub = $sout.Substring($sstart) | ConvertFrom-Json
             $mine = [version]"$env:VERSION.0"
-            $shipped = @($sub.ApplicationPackages | Where-Object { $_ -and "$($_.FileStatus)" -ne 'PendingDelete' -and $_.Version } | ForEach-Object { [version]$_.Version })
+            $shipped = @($sub.ApplicationPackages | Where-Object { $_ -and $_.Version } | ForEach-Object { [version]$_.Version })
+            if (-not $shipped) { throw "Partner Center's $(if ($pending) { "pending submission $pending" } else { 'published submission' }) lists no package version, so the version order cannot be checked; review it in Partner Center" }
             $later = @($shipped | Where-Object { $_ -gt $mine })
             if ($later) { throw "Partner Center already has package version(s) $($later -join ', '); $mine would be a regression" }
             if (($shipped -contains $mine) -and $env:RESUBMIT -ne 'true') { throw "Partner Center already has package version $mine; set resubmit_same_version to submit it again" }

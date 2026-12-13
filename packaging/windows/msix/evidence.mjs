@@ -17,12 +17,22 @@ import { pathToFileURL } from "node:url";
 
 const read = (p) => (p && existsSync(p) ? JSON.parse(readFileSync(p, "utf8").replace(/^﻿/, "")) : null);
 
-/** "pass" when every recorded check passed, "fail" when one failed, "not_run" when none ran. */
-export function overall(results) {
-  const statuses = Object.values(results ?? {}).map((r) => r?.status);
-  if (!statuses.length) return "not_run";
+/** The checks validate.ps1 and test-install.ps1 must pass; the App Certification Kit (wack) is reported but optional. */
+export const REQUIRED_VALIDATION = ["digest", "unpack", "unsigned", "manifest", "contents", "channel", "logos", "imports"];
+export const REQUIRED_TEST_INSTALL = ["dev_sign", "install", "launch", "channel_log", "no_standalone_data", "upgrade", "uninstall", "reinstall"];
+
+/**
+ * "fail" when a recorded check failed; "not_run" when none ran;
+ * "incomplete" when a required check is missing or did not run;
+ * "pass" only when every required check passed.
+ */
+export function overall(results, required = []) {
+  const entries = Object.entries(results ?? {});
+  const statuses = entries.map(([, r]) => r?.status);
   if (statuses.some((s) => s !== "pass" && s !== "not_run")) return "fail";
-  return statuses.every((s) => s === "not_run") ? "not_run" : "pass";
+  if (!statuses.length || statuses.every((s) => s === "not_run")) return "not_run";
+  if (required.some((k) => results[k]?.status !== "pass")) return "incomplete";
+  return "pass";
 }
 
 export function buildEvidence({ packageInfo, validation, testInstall, env = process.env }) {
@@ -50,12 +60,12 @@ export function buildEvidence({ packageInfo, validation, testInstall, env = proc
       signing: packageInfo.signing,
     },
     msix_build: { status: "pass", detail: `${packageInfo.file}, ${packageInfo.staged_files?.length ?? 0} staged files` },
-    msix_validation: { status: overall(validation), checks: validation ?? {} },
+    msix_validation: { status: overall(validation, REQUIRED_VALIDATION), checks: validation ?? {} },
     msix_development_signing: {
       status: testInstall?.dev_sign?.status ?? "not_run",
       detail: "an ephemeral self-signed certificate signed a copy for the CI test install only; that copy is never uploaded or distributed",
     },
-    msix_test_install: { status: overall(testInstall), checks: testInstall ?? {} },
+    msix_test_install: { status: overall(testInstall, REQUIRED_TEST_INSTALL), checks: testInstall ?? {} },
     // Owned by the Store; filled in by microsoft-store-publish.yml and verify-store-install.ps1.
     store: {
       product_id: packageInfo.identity?.product_id ?? null,
@@ -108,9 +118,15 @@ export function submissionProblems(evidence, sub) {
  * verify-store-install.ps1). A submission record of another package is
  * refused, not merged.
  */
+const SUBMISSION_FIELDS = ["submission", "certification", "publication", "run", "submitted_at", "cli", "product_id", "package_sha256", "version"];
+
 export function withSubmission(evidence, submission) {
   const e = structuredClone(evidence);
-  if (submission.submission !== undefined) {
+  const unknown = Object.keys(submission).filter((k) => !SUBMISSION_FIELDS.includes(k) && !["store_install", "package", "family_name", "commit", "build_run"].includes(k));
+  if (unknown.length) throw new Error(`unknown field(s) in the submission record: ${unknown.join(", ")}`);
+  // Any Store state or metadata must come with this package's identity; only
+  // a bare store_install record (checked on its own below) may omit it.
+  if (SUBMISSION_FIELDS.some((k) => submission[k] !== undefined)) {
     const problems = submissionProblems(e, submission);
     if (problems.length) throw new Error(`the submission record is not of this package: ${problems.join("; ")}`);
   }

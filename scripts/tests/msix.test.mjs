@@ -138,7 +138,7 @@ test("an unknown or empty template key fails the render", () => {
 });
 
 // ------------------------------------------------------------ evidence.mjs
-import { buildEvidence, overall, withSubmission } from "../../packaging/windows/msix/evidence.mjs";
+import { buildEvidence, overall, REQUIRED_TEST_INSTALL, REQUIRED_VALIDATION, withSubmission } from "../../packaging/windows/msix/evidence.mjs";
 
 const packageInfo = {
   version: "1.0.0",
@@ -157,6 +157,9 @@ const packageInfo = {
 test("overall status: a failure wins, not_run is never a pass", () => {
   assert.equal(overall(null), "not_run");
   assert.equal(overall({ a: { status: "pass" }, b: { status: "not_run" } }), "pass");
+  assert.equal(overall({ a: { status: "pass" } }, ["a", "b"]), "incomplete");
+  assert.equal(overall({ a: { status: "pass" }, b: { status: "not_run" } }, ["a", "b"]), "incomplete");
+  assert.equal(overall({ a: { status: "pass" }, b: { status: "pass" }, wack: { status: "not_run" } }, ["a", "b"]), "pass");
   assert.equal(overall({ a: { status: "not_run" } }), "not_run");
   assert.equal(overall({ a: { status: "pass" }, b: { status: "fail" } }), "fail");
 });
@@ -165,7 +168,12 @@ test("build evidence never claims a Store signature or a later Store state", () 
   const e = buildEvidence({ packageInfo, validation: { digest: { status: "pass" } }, testInstall: { dev_sign: { status: "pass" }, wack: { status: "not_run" } }, env: {} });
   assert.equal(e.package.signed, false);
   assert.equal(e.msix_development_signing.status, "pass");
-  assert.equal(e.msix_test_install.status, "pass");
+  // Only signing ran: not a passed test install, and one digest is not a validation.
+  assert.equal(e.msix_test_install.status, "incomplete");
+  assert.equal(e.msix_validation.status, "incomplete");
+  const pass = (keys) => Object.fromEntries(keys.map((k) => [k, { status: "pass" }]));
+  const full = buildEvidence({ packageInfo, validation: pass(REQUIRED_VALIDATION), testInstall: { ...pass(REQUIRED_TEST_INSTALL), wack: { status: "not_run" } }, env: {} });
+  assert.deepEqual([full.msix_validation.status, full.msix_test_install.status], ["pass", "pass"]);
   assert.deepEqual([e.store.submission, e.store.certification, e.store.publication], ["not_submitted", "unknown", "unknown"]);
   assert.equal(e.store.store_signature.verified, false);
   assert.match(e.standalone_windows_authenticode, /release-evidence\.json/);
@@ -190,6 +198,9 @@ test("the Store signature is verified only from a Store install of this exact pa
   for (const bad of [{ package_sha256: "11".repeat(32) }, { package_sha256: undefined }, { version: "9.9.9" }, { product_id: "9NOTTHISAPP0" }]) {
     assert.throws(() => withSubmission(e, { ...record, ...bad }), /not of this package/, JSON.stringify(bad));
   }
+  // A bare state update of unknown provenance is refused too, as is an unknown shape.
+  assert.throws(() => withSubmission(e, { certification: "passed", publication: "published" }), /not of this package/);
+  assert.throws(() => withSubmission(e, { ...record, signed: true }), /unknown field/);
   for (const bad of [
     { signature_kind: "Developer" },
     { family_name: "Someone.Else_abc" },
