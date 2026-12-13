@@ -88,18 +88,41 @@ export function storeInstallProblems(pkg, s) {
   return problems;
 }
 
-/** The evidence with a Store submission recorded (from microsoft-store-publish.yml). */
+/**
+ * Why a submission record (submission.json from microsoft-store-publish.yml)
+ * is not a record of THIS package: it must name this package's digest,
+ * release version and Store product.
+ */
+export function submissionProblems(evidence, sub) {
+  const problems = [];
+  const sha = String(sub.package_sha256 ?? "").toLowerCase();
+  if (!sha || sha !== String(evidence.package?.sha256 ?? "").toLowerCase()) problems.push(`submission is of package sha256 ${sub.package_sha256}, this evidence is of ${evidence.package?.sha256}`);
+  if (sub.version !== evidence.release?.version) problems.push(`submission is of version ${sub.version}, this evidence is of ${evidence.release?.version}`);
+  if (!sub.product_id || (evidence.store?.product_id && sub.product_id !== evidence.store.product_id)) problems.push(`submission is for product ${sub.product_id}, this package for ${evidence.store?.product_id}`);
+  return problems;
+}
+
+/**
+ * The evidence with a Store submission recorded (submission.json from
+ * microsoft-store-publish.yml) and/or a Store install (store_install, from
+ * verify-store-install.ps1). A submission record of another package is
+ * refused, not merged.
+ */
 export function withSubmission(evidence, submission) {
   const e = structuredClone(evidence);
+  if (submission.submission !== undefined) {
+    const problems = submissionProblems(e, submission);
+    if (problems.length) throw new Error(`the submission record is not of this package: ${problems.join("; ")}`);
+  }
   e.store = {
     ...e.store,
-    product_id: submission.product_id ?? e.store.product_id,
+    product_id: e.store.product_id ?? submission.product_id ?? null,
     submission: submission.submission ?? e.store.submission,
     certification: submission.certification ?? e.store.certification,
     publication: submission.publication ?? e.store.publication,
-    submission_run: submission.run ?? null,
-    submitted_at: submission.submitted_at ?? null,
-    cli: submission.cli ?? null,
+    submission_run: submission.run ?? e.store.submission_run ?? null,
+    submitted_at: submission.submitted_at ?? e.store.submitted_at ?? null,
+    cli: submission.cli ?? e.store.cli ?? null,
   };
   if (submission.store_install) {
     const s = submission.store_install;

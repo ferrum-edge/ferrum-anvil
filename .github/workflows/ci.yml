@@ -98,6 +98,19 @@ jobs:
       - name: cargo test anvil-desktop (unit tests)
         if: runner.os != 'Windows'
         run: cargo test --locked -p anvil-desktop --lib
+      # The same tests in the other distribution channels (build.rs bakes the
+      # channel in, so only the desktop crate rebuilds): the Store build's
+      # managed updates and data folder, and the Homebrew build's refusal.
+      - name: cargo test anvil-desktop (Microsoft Store channel)
+        if: runner.os != 'Windows'
+        env:
+          ANVIL_DISTRIBUTION: microsoft-store
+        run: cargo test --locked -p anvil-desktop --lib
+      - name: cargo test anvil-desktop (Homebrew channel)
+        if: runner.os != 'Windows'
+        env:
+          ANVIL_INSTALL_CHANNEL: homebrew
+        run: cargo test --locked -p anvil-desktop --lib
       # Keychain profiles ("Start now — no password") against the real OS
       # credential store on every platform. Linux needs a Secret Service: run
       # gnome-keyring, unlocked, inside a private D-Bus session.

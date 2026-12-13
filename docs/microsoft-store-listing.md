@@ -107,15 +107,22 @@ evidence, not listing material.
 
 ## Store logos
 
-`packaging/windows/msix/assets/StoreLogo.scale-400.png` (200×200) and
-`Square150x150Logo.scale-400.png` (600×600) are generated from the official
-app icon. Partner Center's optional promotional art (for example a
+The package carries its own logos (generated from the official app icon), and
+the Store shows those when no listing logo is uploaded. Partner Center's
+optional 1:1 app tile icon is 300×300: upload
+`packaging/windows/msix/assets/Square150x150Logo.scale-200.png`, which is
+that size, or leave it empty. The other assets are other sizes (for example
+`StoreLogo.scale-400.png` is 200×200 and `Square150x150Logo.scale-400.png`
+600×600) and are not listing images. Optional promotional art (for example a
 1920×1080 hero image) is not prepared; add it only from official Ferrum Edge
 artwork.
 
 ## Certification notes
 
-Paste into Submission options → Notes for certification.
+Paste into Submission options → Notes for certification. The
+`runFullTrust` paragraph below is also the text for the separate
+Submission options → **Restricted capabilities** box, which Partner Center
+shows because the package declares `runFullTrust`; fill in both.
 
 > Ferrum Anvil is a desktop API development and testing tool (similar in
 > purpose to API clients such as cURL or Postman). It makes network requests

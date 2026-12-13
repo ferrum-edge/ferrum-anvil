@@ -173,7 +173,8 @@ test("build evidence never claims a Store signature or a later Store state", () 
 
 test("the Store signature is verified only from a Store install of this exact package", () => {
   const e = buildEvidence({ packageInfo, validation: {}, testInstall: {}, env: {} });
-  const submitted = withSubmission(e, { submission: "submitted", certification: "in_progress" });
+  const record = { submission: "submitted", certification: "unknown", package_sha256: packageInfo.sha256.toUpperCase(), version: packageInfo.version, product_id: packageInfo.identity.product_id };
+  const submitted = withSubmission(e, record);
   assert.equal(submitted.store.submission, "submitted");
   assert.equal(submitted.store.publication, "unknown");
   assert.equal(submitted.store.store_signature.verified, false);
@@ -185,6 +186,10 @@ test("the Store signature is verified only from a Store install of this exact pa
     executable_sha256: packageInfo.executable_sha256.toUpperCase(),
   };
   assert.equal(withSubmission(e, { store_install: good }).store.store_signature.verified, true);
+  // A submission record of another package is refused, not merged.
+  for (const bad of [{ package_sha256: "11".repeat(32) }, { package_sha256: undefined }, { version: "9.9.9" }, { product_id: "9NOTTHISAPP0" }]) {
+    assert.throws(() => withSubmission(e, { ...record, ...bad }), /not of this package/, JSON.stringify(bad));
+  }
   for (const bad of [
     { signature_kind: "Developer" },
     { family_name: "Someone.Else_abc" },

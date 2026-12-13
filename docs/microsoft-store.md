@@ -21,7 +21,31 @@ did (see [Evidence](#evidence)). Unsigned Win32 installers are never submitted
 to the Store: that submission path requires the publisher's own Authenticode
 signature.
 
+## Status and what is left to configure
+
+The code, packaging and workflows are in the repository and run on every
+release tag, but nothing reaches the Store until the owner does the steps
+below. Until the identity variables exist, each tag's **Microsoft Store
+package** run builds and tests a package with a development identity, which
+cannot be submitted. Nothing here costs money, and none of it needs a
+code-signing certificate.
+
+| # | Step | Where | Needed for |
+| --- | --- | --- | --- |
+| 1 | Reserve the app name; copy the package identity | Partner Center ([Owner setup](#1-reserve-the-name-and-read-the-package-identity-partner-center)) | everything |
+| 2 | Set repository variables `MSSTORE_PRODUCT_ID`, `MSSTORE_PACKAGE_NAME`, `MSSTORE_PUBLISHER`, `MSSTORE_PUBLISHER_DISPLAY_NAME` (and optionally `MSSTORE_PACKAGE_FAMILY_NAME`, `MSSTORE_DISPLAY_NAME`) | GitHub → Settings → Secrets and variables → Actions → Variables | a submittable (production) package |
+| 3 | Build a production package from a release tag | Actions → Microsoft Store package ([step 2](#2-build-the-first-production-package)) | the first submission |
+| 4 | Publish a privacy policy and approve the listing, price (free), licensing wording, age rating and `runFullTrust` justification | ferrumedge.com, [listing](microsoft-store-listing.md), [review](#privacy-and-licensing-review) | certification |
+| 5 | Check by hand on Windows: standard-user launch, and a profile that reopens after an upgrade | a Windows test machine ([manual checks](#not-automated-manual-before-the-first-submission)) | confidence before submitting |
+| 6 | First submission by hand | Partner Center ([Phase A](#first-submission-phase-a)) | publication |
+| 7 | After publication, run `verify-store-install.ps1` on a Store install | a clean Windows machine ([verification](#store-install-verification)) | evidence that the Store signed it |
+| 8 | Optional, for automated later submissions: an Entra app with the Manager role, and the protected `microsoft-store` environment with `MSSTORE_TENANT_ID`, `MSSTORE_SELLER_ID`, `MSSTORE_CLIENT_ID` and the secret `MSSTORE_CLIENT_SECRET` | Partner Center, GitHub ([Phase B](#automated-updates-phase-b)) | the **Microsoft Store submission** workflow |
+
+Until step 6 is done and certification passes, do not describe Anvil as
+available in the Microsoft Store.
+
 Contents:
+[Status and what is left to configure](#status-and-what-is-left-to-configure) ·
 [How it works](#how-it-works) ·
 [Owner setup](#owner-setup) ·
 [First submission (Phase A)](#first-submission-phase-a) ·
@@ -154,10 +178,13 @@ Checklist (owner):
 - [ ] **Store listings** (English): paste from
       [microsoft-store-listing.md](microsoft-store-listing.md). Upload the
       screenshots described there (real screenshots of the Store build on
-      Windows) and the Store logo from `packaging/windows/msix/assets/`.
+      Windows). The 1:1 app tile icon is optional; if you add one, it must be
+      300×300: `packaging/windows/msix/assets/Square150x150Logo.scale-200.png`.
 - [ ] **Submission options → Notes for certification**: paste the
-      certification notes and reviewer instructions from the listing file,
-      and the **restricted capability justification** for `runFullTrust`.
+      certification notes and reviewer instructions from the listing file.
+- [ ] **Submission options → Restricted capabilities**: a separate box,
+      shown because the package declares `runFullTrust`. Paste the
+      `runFullTrust` justification from the listing file.
 - [ ] Approve the listing, pricing and licensing statements (see
       [Licensing](#licensing)).
 - [ ] **Submit to the Store.** Certification usually takes up to three
@@ -175,8 +202,10 @@ GitHub Actions.
 ### Credentials
 
 The Microsoft Store Developer CLI authenticates with a Microsoft Entra
-application and **a client secret or a certificate**. It does not support
-GitHub OIDC federation, so the secret lives in a protected GitHub environment.
+application and a client secret, a certificate or a client assertion. This
+workflow uses a client secret, kept in a protected GitHub environment; the
+CLI's client-assertion mode (which GitHub OIDC federation would need) has not
+been tried here.
 These are Partner Center publishing permissions; they are unrelated to the
 Azure Artifact Signing identity `release.yml` uses.
 
@@ -218,7 +247,30 @@ The workflow refuses: a non-tag ref, a prerelease tag, a build run that is not
 a fully successful package run of the tag's commit, a digest that differs, a
 signed package, the development identity, an identity that changed since the
 build, and a version already submitted (unless **resubmit_same_version**) or
-lower than one already submitted.
+lower than one already submitted (by this workflow's history, and before
+uploading by the package versions Partner Center itself lists, so a manual
+submission counts too). It refuses a product whose Partner Center package
+identity is not the package's, and it also stops before uploading when Partner
+Center holds a pending submission (a draft) that the Store CLI would delete:
+review that draft, then run again with **replace_pending_submission** set to
+its id. The CLI reads Partner Center again when it publishes, so do not create
+or edit submissions in Partner Center while the job runs.
+
+The job's **msstore-submission** artifact holds `submission.json` (product,
+package file and SHA-256, version, family, commit, build run, submission
+state; certification and publication `unknown`), the CLI's output and its
+status report. To record it in the package's evidence:
+
+```bash
+node packaging/windows/msix/evidence.mjs submission --evidence msstore-evidence.json --submission submission.json --out msstore-evidence.json
+```
+
+It refuses a `submission.json` whose SHA-256, version or product is not the
+evidence's package. After publication, run the same command with a file
+`{"store_install": <store-install.json>}` from
+[Store install verification](#store-install-verification) to record the Store
+signature. The job forgets the Store credentials at the end by deleting the
+CLI's Windows Credential Manager entries, and fails if one is left.
 
 ## The package
 
@@ -346,10 +398,19 @@ runner has it, the App Certification Kit report):
 | Check | What it proves |
 | --- | --- |
 | Packaging rule tests (`scripts/tests/msix.test.mjs`) | version mapping, identity rules, family-name derivation (checked against Microsoft's own `8wekyb3d8bbwe`), manifest render/check, evidence rules |
-| Desktop tests (`cargo test -p anvil-desktop`, `vitest`) | channel resolution, refused install for managed channels, Store data folder, Store overlay; Store/Homebrew/standalone Settings UI and Homebrew refusal (`ANVIL_INSTALL_CHANNEL=homebrew`) |
 | Release safety check | no WebDriver server or E2E hooks in the Store executable |
 | `validate.ps1` | digest; MakeAppx unpack; unsigned; manifest identity/version/architecture/runtime/capabilities; exact file list and digests; Store channel marker; logo sizes; imported DLLs are Windows' |
 | `test-install.ps1` | dev-signed install; launch from the package identity (window + WebView2); `channel="microsoft-store" updates="microsoft-store" packaged=true` and the Store data folder in the packaged app's log; a planted standalone data folder left unchanged, and no standalone folder in the package storage; in-place upgrade keeps the package's files (log and a data-folder marker; no profile is created, as the app is not driven through its UI); uninstall removes package data; reinstall; App Certification Kit when present |
+
+The desktop code's channel behaviour is tested by the **CI** workflow on every
+pull request and push to `main`, not by the package run: `cargo test -p
+anvil-desktop` runs three times on Linux and macOS, as the standalone, Microsoft Store
+(`ANVIL_DISTRIBUTION=microsoft-store`) and Homebrew
+(`ANVIL_INSTALL_CHANNEL=homebrew`) builds (channel resolution, managed
+updates that never reach GitHub, the refused install, the Store data folder
+and overlay), and `vitest` covers the Store, Homebrew and standalone Settings
+and About views. Those results are in that commit's CI run, not in
+`msstore-evidence.json`.
 
 ### Development signing
 
@@ -513,8 +574,8 @@ Recurring cost of this channel: **$0**.
   publication or Store-signature evidence exists until the owner completes
   Phase A.
 - **Store CLI**: preview tool; updates through it are supported for free
-  products only; no OIDC federation (client secret or certificate). Pinned to
-  v0.4.4 by digest and checked for Microsoft's signature.
+  products only; this workflow uses a client secret (the CLI's client-assertion
+  mode, which OIDC federation would need, is untried). Pinned to v0.4.4 by digest and checked for Microsoft's signature.
 - **`runFullTrust` review**: restricted capabilities are reviewed by hand;
   certification may ask for more detail. The justification is in the listing
   file.

@@ -230,7 +230,11 @@ try {
       & $sdk.MakeAppx unpack /p $Package /d $unpacked /o | Out-Null
       if ($LASTEXITCODE) { throw "makeappx unpack exited $LASTEXITCODE" }
       $v = [version]$identity.msixVersion
-      $next = "$($v.Major).$($v.Minor).$($v.Build + 1).0"
+      # Raise the fourth part, which production packages leave at 0 (the
+      # Store owns it): X.Y.Z.1 is newer than X.Y.Z.0 for every valid release,
+      # including a patch of 65535, where X.Y.(Z+1) is not a valid version.
+      if ($v.Revision -ne 0) { throw "the package's fourth version part is $($v.Revision), expected 0" }
+      $next = "$($v.Major).$($v.Minor).$($v.Build).1"
       $manifest = Join-Path $unpacked 'AppxManifest.xml'
       (Get-Content -Raw -LiteralPath $manifest).Replace("Version=`"$($identity.msixVersion)`"", "Version=`"$next`"") | Set-Content -Encoding utf8NoBOM -LiteralPath $manifest
       foreach ($f in 'AppxBlockMap.xml', '[Content_Types].xml', 'AppxSignature.p7x') { Remove-Item -LiteralPath (Join-Path $unpacked $f) -Force -ErrorAction SilentlyContinue }

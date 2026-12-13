@@ -27,7 +27,9 @@
 # MSSTORE_PACKAGE_NAME, MSSTORE_PUBLISHER, MSSTORE_PUBLISHER_DISPLAY_NAME and
 # optionally MSSTORE_DISPLAY_NAME and MSSTORE_PACKAGE_FAMILY_NAME.
 name: Microsoft Store submission
-run-name: "Microsoft Store ${{ inputs.action }} · ${{ github.ref_name }}"
+# A draft upload is titled "... submit (draft) · tag", so the history check
+# below counts only submissions sent to certification.
+run-name: "Microsoft Store ${{ inputs.action }}${{ inputs.action == 'submit' && !inputs.commit_submission && ' (draft)' || '' }} · ${{ github.ref_name }}"
 
 on:
   workflow_dispatch:
@@ -82,6 +84,11 @@ jobs:
     outputs:
       file: ${{ steps.package.outputs.file }}
       version: ${{ steps.ref.outputs.version }}
+      # The verified identity: the submit job checks Partner Center's app
+      # record against these, not against variables it reads again.
+      product_id: ${{ steps.package.outputs.product_id }}
+      package_name: ${{ steps.package.outputs.package_name }}
+      family_name: ${{ steps.package.outputs.family_name }}
     steps:
       - name: A stable release tag
         id: ref
@@ -145,7 +152,12 @@ jobs:
           for k in name publisher publisherDisplayName displayName productId familyName msixVersion; do
             [ "$(jq -r ".$k" current.json)" = "$(jq -r ".$k" pkg/msix-info.json)" ] || { echo "::error::$k changed since the package was built ($(jq -r ".$k" pkg/msix-info.json) -> $(jq -r ".$k" current.json)); build the package again"; exit 1; }
           done
-          echo "file=$(basename "$msix")" >> "$GITHUB_OUTPUT"
+          {
+            echo "file=$(basename "$msix")"
+            echo "product_id=$(jq -r .productId current.json)"
+            echo "package_name=$(jq -r .name current.json)"
+            echo "family_name=$(jq -r .familyName current.json)"
+          } >> "$GITHUB_OUTPUT"
           echo "ok: $(basename "$msix") sha256 $got, $(jq -r .msixVersion current.json), $(jq -r .familyName current.json)"
       - name: No submission of this version or a later one succeeded before
         env:
@@ -216,10 +228,17 @@ jobs:
           MSSTORE_SELLER_ID: ${{ vars.MSSTORE_SELLER_ID }}
           MSSTORE_CLIENT_ID: ${{ vars.MSSTORE_CLIENT_ID }}
           MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
-          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+          # The product and identity the verify job checked, not the variables again.
+          MSSTORE_PRODUCT_ID: ${{ needs.verify.outputs.product_id }}
+          WANT_PACKAGE_NAME: ${{ needs.verify.outputs.package_name }}
+          WANT_FAMILY_NAME: ${{ needs.verify.outputs.family_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PACKAGE_SHA256: ${{ inputs.package_sha256 }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
           FILE: ${{ needs.verify.outputs.file }}
           COMMIT_SUBMISSION: ${{ inputs.commit_submission }}
           REPLACE_PENDING: ${{ inputs.replace_pending_submission }}
+          RESUBMIT: ${{ inputs.resubmit_same_version }}
         run: |
           foreach ($n in 'MSSTORE_TENANT_ID', 'MSSTORE_SELLER_ID', 'MSSTORE_CLIENT_ID', 'MSSTORE_CLIENT_SECRET', 'MSSTORE_PRODUCT_ID') {
             if (-not [Environment]::GetEnvironmentVariable($n)) { throw "$n is not set in the microsoft-store environment (docs/microsoft-store.md)" }
@@ -229,16 +248,42 @@ jobs:
           # Once the app has a published submission, `msstore publish` deletes any
           # pending submission (a draft, possibly edited in Partner Center) before
           # it uploads (v0.4.4, IStorePackagedAPIExtensions.PublishAsync). Stop
-          # unless the dispatch named that exact submission.
+          # unless the dispatch named that exact submission. The CLI reads the app
+          # again itself, so a draft created in Partner Center in the seconds
+          # between the two reads is not caught: do not edit submissions there
+          # while this job runs (docs/microsoft-store.md).
           $out = & $env:MSSTORE apps get $env:MSSTORE_PRODUCT_ID | Out-String
           if ($LASTEXITCODE) { throw "msstore apps get exited $LASTEXITCODE" }
           $start = $out.IndexOf('{')
           if ($start -lt 0) { throw 'msstore apps get printed no application record' }
           $app = $out.Substring($start) | ConvertFrom-Json
+          # The product must be the one this package belongs to: a Store ID
+          # copied from another app would otherwise get this package's submission.
+          if ("$($app.Id)" -ne $env:MSSTORE_PRODUCT_ID -or "$($app.PackageIdentityName)" -ne $env:WANT_PACKAGE_NAME -or "$($app.PackageFamilyName)" -ne $env:WANT_FAMILY_NAME) {
+            throw "Partner Center product $($app.Id) has package identity $($app.PackageIdentityName) ($($app.PackageFamilyName)); the package is $env:WANT_PACKAGE_NAME ($env:WANT_FAMILY_NAME). Check MSSTORE_PRODUCT_ID."
+          }
           $pending = if ($app.PendingApplicationSubmission) { "$($app.PendingApplicationSubmission.Id)" } else { '' }
           $published = if ($app.LastPublishedApplicationSubmission) { "$($app.LastPublishedApplicationSubmission.Id)" } else { '' }
           if ($pending -and $published -and $pending -ne "$env:REPLACE_PENDING".Trim()) {
             throw "Partner Center has a pending submission $pending, which the Store CLI would delete. Review it in Partner Center, then run again with replace_pending_submission=$pending to replace it."
+          }
+          # Partner Center's own record decides the version order, not only this
+          # workflow's history (the first submission is manual, and a run can
+          # fail after its upload). `submission get` returns the pending
+          # submission, or else the last published one; both list the packages
+          # the app currently ships.
+          if ($pending -or $published) {
+            $sout = & $env:MSSTORE submission get $env:MSSTORE_PRODUCT_ID | Out-String
+            if ($LASTEXITCODE) { throw "msstore submission get exited $LASTEXITCODE" }
+            $sstart = $sout.IndexOf('{')
+            if ($sstart -lt 0) { throw 'msstore submission get printed no submission' }
+            $sub = $sout.Substring($sstart) | ConvertFrom-Json
+            $mine = [version]"$env:VERSION.0"
+            $shipped = @($sub.ApplicationPackages | Where-Object { $_ -and "$($_.FileStatus)" -ne 'PendingDelete' -and $_.Version } | ForEach-Object { [version]$_.Version })
+            $later = @($shipped | Where-Object { $_ -gt $mine })
+            if ($later) { throw "Partner Center already has package version(s) $($later -join ', '); $mine would be a regression" }
+            if (($shipped -contains $mine) -and $env:RESUBMIT -ne 'true') { throw "Partner Center already has package version $mine; set resubmit_same_version to submit it again" }
+            "Partner Center packages: $(($shipped | ForEach-Object { "$_" }) -join ', ')"
           }
           # The positional argument is the .msix itself: the CLI picks its MSIX
           # publisher by the file's extension and uploads that one file.
@@ -248,20 +293,42 @@ jobs:
           if ($LASTEXITCODE) { throw "msstore publish exited $LASTEXITCODE; publish.log has the CLI's output" }
           & $env:MSSTORE submission status $env:MSSTORE_PRODUCT_ID 2>&1 | Tee-Object -FilePath status.log
           $state = if ($env:COMMIT_SUBMISSION -eq 'true') { 'submitted' } else { 'draft' }
+          # Bound to the exact package: evidence.mjs merges it only into the
+          # evidence of the package with this digest. Certification and
+          # publication are not observed here (status.log has the CLI's view).
           [ordered]@{
-            product_id   = $env:MSSTORE_PRODUCT_ID
-            submission   = $state
-            certification = if ($state -eq 'submitted') { 'in_progress' } else { 'not_started' }
-            publication  = 'unknown'
-            submitted_at = (Get-Date).ToUniversalTime().ToString('o')
-            run          = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
-            cli          = $env:MSSTORE_CLI_URL
-            package      = $env:FILE
+            product_id     = $env:MSSTORE_PRODUCT_ID
+            package        = $env:FILE
+            package_sha256 = $env:PACKAGE_SHA256.ToLowerInvariant()
+            version        = $env:VERSION
+            family_name    = $env:WANT_FAMILY_NAME
+            commit         = $env:GITHUB_SHA
+            build_run      = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_RUN_ID"
+            submission     = $state
+            certification  = 'unknown'
+            publication    = 'unknown'
+            submitted_at   = (Get-Date).ToUniversalTime().ToString('o')
+            run            = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            cli            = $env:MSSTORE_CLI_URL
           } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM submission.json
       - name: Forget the Store credentials
         if: always()
         shell: pwsh
-        run: if ($env:MSSTORE) { & $env:MSSTORE reconfigure --reset *> $null }; exit 0
+        run: |
+          # `msstore reconfigure --reset` asks for confirmation (default no), so
+          # it cannot run here. Delete the CLI's entries from Windows Credential
+          # Manager ("MicrosoftStoreCli:user=<client id>") directly, and fail if
+          # any is left.
+          # cmdkey lists a generic credential as "LegacyGeneric:target=<name>";
+          # try the bare name first, then the listed form.
+          $found = @(cmdkey /list | Select-String 'Target:\s*(\S*?(MicrosoftStoreCli:\S+))' | ForEach-Object { , @($_.Matches[0].Groups[2].Value, $_.Matches[0].Groups[1].Value) })
+          foreach ($t in $found) {
+            cmdkey "/delete:$($t[0])" | Out-Null
+            if ($LASTEXITCODE) { cmdkey "/delete:$($t[1])" | Out-Null }
+          }
+          $global:LASTEXITCODE = 0
+          if (cmdkey /list | Select-String 'MicrosoftStoreCli:') { throw 'a Microsoft Store CLI credential is still in Credential Manager' }
+          "removed $($found.Count) Microsoft Store CLI credential(s)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -310,4 +377,18 @@ jobs:
       - name: Forget the Store credentials
         if: always()
         shell: pwsh
-        run: if ($env:MSSTORE) { & $env:MSSTORE reconfigure --reset *> $null }; exit 0
+        run: |
+          # `msstore reconfigure --reset` asks for confirmation (default no), so
+          # it cannot run here. Delete the CLI's entries from Windows Credential
+          # Manager ("MicrosoftStoreCli:user=<client id>") directly, and fail if
+          # any is left.
+          # cmdkey lists a generic credential as "LegacyGeneric:target=<name>";
+          # try the bare name first, then the listed form.
+          $found = @(cmdkey /list | Select-String 'Target:\s*(\S*?(MicrosoftStoreCli:\S+))' | ForEach-Object { , @($_.Matches[0].Groups[2].Value, $_.Matches[0].Groups[1].Value) })
+          foreach ($t in $found) {
+            cmdkey "/delete:$($t[0])" | Out-Null
+            if ($LASTEXITCODE) { cmdkey "/delete:$($t[1])" | Out-Null }
+          }
+          $global:LASTEXITCODE = 0
+          if (cmdkey /list | Select-String 'MicrosoftStoreCli:') { throw 'a Microsoft Store CLI credential is still in Credential Manager' }
+          "removed $($found.Count) Microsoft Store CLI credential(s)"
