@@ -1,9 +1,10 @@
 // Update check and upgrade. The backend decides whether the launch check runs
 // (the opt-in setting, once per launch) and whether this build can install an
 // update itself (it needs the updater key to verify one); otherwise Upgrade
-// opens the release page. An installation the Microsoft Store or Homebrew
-// updates never checks GitHub and offers no in-app install: Settings says who
-// updates it instead.
+// opens the release page. A build a package manager installed (Homebrew) is
+// upgraded with that package manager and never installs anything itself. An
+// installation Windows updates (the Microsoft Store package) never checks
+// GitHub and offers no in-app install: Settings says who updates it instead.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, onUpdateProgress, type UpdateCheck, type UpdateManager } from "./api";
 import { Icon } from "./icons";
@@ -91,7 +92,7 @@ export function UpdateDialog(props: { check: UpdateCheck; onClose: () => void })
   );
 }
 
-/** What the update brings and how to get it: installed in the app, or downloaded from the release page. */
+/** What the update brings and how to get it: installed in the app, upgraded with the package manager, or downloaded from the release page. */
 export function UpdatePanel(props: { check: UpdateCheck }) {
   const { check } = props;
   const u = check.update;
@@ -132,7 +133,25 @@ export function UpdatePanel(props: { check: UpdateCheck }) {
           {u.notes}
         </pre>
       )}
-      {check.install === "in_app" ? (
+      {check.install === "package_manager" ? (
+        <>
+          <p className="hint">
+            {check.package_manager ? (
+              <>
+                <b>Managed by {check.package_manager.name}</b> — run <code>{check.package_manager.upgrade_command}</code> to update. {check.package_manager.name} offers version {u.version} once its package of Anvil is updated, which can be after the GitHub release.
+              </>
+            ) : (
+              <>A package manager installed this build of Anvil: upgrade it with that package manager once it offers version {u.version}.</>
+            )}{" "}
+            Your profiles and their data are kept.
+          </p>
+          <div className="row">
+            <button className="btn" onClick={openPage}>
+              Release page
+            </button>
+          </div>
+        </>
+      ) : check.install === "in_app" ? (
         <>
           {phase.step === "idle" && (
             <>
@@ -208,7 +227,7 @@ export function UpdatePanel(props: { check: UpdateCheck }) {
 }
 
 /** Settings → Updates for an installation something else updates. */
-function ManagedUpdates(props: { managedBy: UpdateManager }) {
+function ManagedUpdates(props: { managedBy: WindowsManager }) {
   const [err, setErr] = useState<string | null>(null);
   return (
     <section className="settings-section">
@@ -224,11 +243,6 @@ function ManagedUpdates(props: { managedBy: UpdateManager }) {
             </button>
           </div>
         </>
-      ) : props.managedBy === "homebrew" ? (
-        <p className="hint">
-          Homebrew installs updates for this copy of Ferrum Anvil. Update it with Homebrew (<span className="mono">brew upgrade</span>). Anvil does not check GitHub for
-          releases or download updates itself.
-        </p>
       ) : (
         <p className="hint">
           This copy of Ferrum Anvil was installed from a Windows package, so it is updated the way it was installed. Anvil does not check GitHub for releases or
@@ -244,9 +258,13 @@ function ManagedUpdates(props: { managedBy: UpdateManager }) {
   );
 }
 
-/** Settings → Updates: the opt-in launch check and a check on demand, or who updates a managed installation. */
+/** Who updates an installation that never checks GitHub (Homebrew builds do check, and name their brew command). */
+type WindowsManager = Exclude<UpdateManager, "homebrew">;
+const windowsManaged = (m: UpdateManager | null | undefined): m is WindowsManager => m === "microsoft-store" || m === "windows-package";
+
+/** Settings → Updates: the opt-in launch check and a check on demand, or who updates a Windows-managed installation. */
 export function UpdateSettings(props: { enabled: boolean; managedBy?: UpdateManager | null; onChange: (enabled: boolean) => void }) {
-  if (props.managedBy) return <ManagedUpdates managedBy={props.managedBy} />;
+  if (windowsManaged(props.managedBy)) return <ManagedUpdates managedBy={props.managedBy} />;
   return <StandaloneUpdates enabled={props.enabled} onChange={props.onChange} />;
 }
 
@@ -267,7 +285,7 @@ function StandaloneUpdates(props: { enabled: boolean; onChange: (enabled: boolea
     }
   };
   // The system information did not say who updates this copy, but the check did.
-  if (result?.install === "managed" && result.managed_by) return <ManagedUpdates managedBy={result.managed_by} />;
+  if (result?.install === "managed" && windowsManaged(result.managed_by)) return <ManagedUpdates managedBy={result.managed_by} />;
   return (
     <section className="settings-section">
       <h3>Updates</h3>

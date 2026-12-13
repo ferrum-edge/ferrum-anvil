@@ -8,6 +8,11 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Added
 
+- **Homebrew install channel:** a desktop build compiled with
+  `ANVIL_INSTALL_CHANNEL=homebrew` (the `ferrum-anvil-desktop` Homebrew
+  formula) never installs updates in the app; its update dialog says
+  "Managed by Homebrew — run `brew upgrade ferrum-edge/tap/ferrum-anvil-desktop`". Builds
+  without the variable (the DMG and other release downloads) behave as before.
 - **Microsoft Store package (MSIX):** A Store build of the desktop app,
   packaged as an unsigned x64 MSIX that the Microsoft Store signs after
   certification, so this channel needs no code-signing certificate. The new
@@ -18,12 +23,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   installers and their signing are unchanged, and the Store's signature is
   recorded apart from them ([docs/microsoft-store.md](docs/microsoft-store.md)).
 - **Distribution channel:** Builds now know how they were distributed
-  (`ANVIL_DISTRIBUTION`: `standalone`, `microsoft-store` or `homebrew`, fixed
-  at compile time). Only the standalone build runs the in-app updater; a
-  Store build never checks GitHub or installs an update, and Settings →
-  Updates says the Microsoft Store updates it. A standalone build running
-  inside an MSIX package also leaves updating to the package. Settings →
-  About shows the distribution.
+  (`ANVIL_DISTRIBUTION`: `standalone` or `microsoft-store`, fixed at compile
+  time; a build with `ANVIL_INSTALL_CHANNEL=homebrew` is the Homebrew
+  channel). Only the standalone build runs the in-app updater; a Store build
+  never checks GitHub or installs an update, and Settings → Updates says the
+  Microsoft Store updates it. A standalone build running inside an MSIX
+  package also leaves updating to the package. Settings → About shows the
+  distribution.
 
 ## [1.1.0] - 2026-12-07
 

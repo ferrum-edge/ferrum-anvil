@@ -13,7 +13,7 @@ adds to the existing channels and replaces none of them:
 | GitHub Releases, Windows | MSI and NSIS | the owner's Authenticode route, if configured ([release.md](release.md#signing-and-what-unsigned-means)) | Anvil's signed in-app updater |
 | GitHub Releases, macOS | DMG | Developer ID, if configured | Anvil's signed in-app updater |
 | GitHub Releases, Linux | .deb, .rpm, AppImage | none (checksums) | AppImage: in-app updater; .deb/.rpm: download the release |
-| Homebrew | (not set up yet) | — | Homebrew |
+| Homebrew (`ferrum-edge/tap/ferrum-anvil-desktop`) | formula, built from source | none | Homebrew (`brew upgrade`) |
 
 The Store's signature covers the MSIX only. **It does not sign the MSI or NSIS
 installers on GitHub**, and nothing in the release evidence treats it as if it
@@ -257,18 +257,20 @@ lower than one already submitted.
 ## Updates and the distribution channel
 
 The channel is fixed when the app is compiled. `build.rs` reads
-`ANVIL_DISTRIBUTION` (`standalone`, the default, `microsoft-store` or
-`homebrew`; anything else fails the build) and `distribution.rs` exposes it.
+`ANVIL_DISTRIBUTION` (`standalone`, the default, or `microsoft-store`;
+anything else fails the build) and `ANVIL_INSTALL_CHANNEL`, which the
+Homebrew tap's formula sets to `homebrew`; `distribution.rs` exposes the
+result. Setting both to different channels fails the build.
 A marker string in the executable (`anvil-distribution-channel=…;`) lets
 packaging and validation confirm the channel without running it.
 
 | | Standalone (GitHub) | Microsoft Store | Homebrew |
 | --- | --- | --- | --- |
 | Updater plugin registered | yes | no | no |
-| Launch check of GitHub releases | opt-in setting | never | never |
-| "Check now" | asks GitHub | reports "the Microsoft Store installs updates" without a request | reports "Homebrew installs updates" |
+| Launch check of GitHub releases | opt-in setting | never | opt-in setting |
+| "Check now" | asks GitHub | reports "the Microsoft Store installs updates" without a request | asks GitHub, then says "Managed by Homebrew — run `brew upgrade ferrum-edge/tap/ferrum-anvil-desktop`" |
 | `update_install` | signed Tauri updater | refused | refused |
-| Settings → Updates | the existing controls | "Open Microsoft Store updates" (`ms-windows-store://downloadsandupdates`) | `brew upgrade` hint |
+| Settings → Updates | the existing controls | "Open Microsoft Store updates" (`ms-windows-store://downloadsandupdates`) | the existing controls |
 | About → Distribution | Standalone (updates in the app) | Microsoft Store (updated by the Microsoft Store) | Homebrew (updated by Homebrew) |
 
 A standalone build that finds itself running with an MSIX package identity
@@ -278,9 +280,9 @@ channel at startup (`distribution channel=… updates=… packaged=…` in
 `anvil.log`), and the package test asserts that line from the installed
 package.
 
-Homebrew: there is no Homebrew formula or cask in this repository yet. The
-`homebrew` channel is the single place a Homebrew build will plug into, so
-the Store and Homebrew work share one implementation.
+A Homebrew build still reads GitHub releases: the tap can trail a GitHub
+release, so it says which version exists and how to upgrade with Homebrew. A
+Store build never asks GitHub: the Store decides which version it offers.
 
 ## Data, migration and uninstall
 
@@ -344,7 +346,7 @@ runner has it, the App Certification Kit report):
 | Check | What it proves |
 | --- | --- |
 | Packaging rule tests (`scripts/tests/msix.test.mjs`) | version mapping, identity rules, family-name derivation (checked against Microsoft's own `8wekyb3d8bbwe`), manifest render/check, evidence rules |
-| Desktop tests (`cargo test -p anvil-desktop`, `vitest`) | channel resolution, refused install for managed channels, Store data folder, Store overlay; Store/Homebrew/standalone Settings UI |
+| Desktop tests (`cargo test -p anvil-desktop`, `vitest`) | channel resolution, refused install for managed channels, Store data folder, Store overlay; Store/Homebrew/standalone Settings UI and Homebrew refusal (`ANVIL_INSTALL_CHANNEL=homebrew`) |
 | Release safety check | no WebDriver server or E2E hooks in the Store executable |
 | `validate.ps1` | digest; MakeAppx unpack; unsigned; manifest identity/version/architecture/runtime/capabilities; exact file list and digests; Store channel marker; logo sizes; imported DLLs are Windows' |
 | `test-install.ps1` | dev-signed install; launch from the package identity (window + WebView2); `channel="microsoft-store" updates="microsoft-store" packaged=true` and the Store data folder in the packaged app's log; a planted standalone data folder left unchanged, and no standalone folder in the package storage; in-place upgrade keeps the package's files (log and a data-folder marker; no profile is created, as the app is not driven through its UI); uninstall removes package data; reinstall; App Certification Kit when present |

@@ -755,15 +755,27 @@ export interface AvailableUpdate {
   published_at?: string | null;
   url: string;
 }
+export interface PackageManager {
+  /** As shown: "Homebrew". */
+  name: string;
+  /** The command that upgrades Anvil. */
+  upgrade_command: string;
+}
 export interface UpdateCheck {
   current: string;
   /** The latest published release when it is newer than this build. */
   update?: AvailableUpdate | null;
-  /** `release_page`: this build cannot verify an update, so the user downloads it. `managed`: see `managed_by`. */
-  install: "in_app" | "release_page" | "managed";
+  /**
+   * `release_page`: this build cannot verify an update, so the user downloads it.
+   * `package_manager`: a package manager (`package_manager`) installed this build and upgrades it; nothing installs in the app.
+   * `managed`: Windows updates this installation (`managed_by`: the Microsoft Store or the package it was installed from); nothing is checked on GitHub.
+   */
+  install: "in_app" | "release_page" | "package_manager" | "managed";
+  /** The package manager that upgrades this build, with `install: "package_manager"`. */
+  package_manager?: PackageManager | null;
   /** Installing closes Anvil (the Windows installer replaces the running app). */
   install_quits: boolean;
-  /** Who updates this installation when it does not update itself. */
+  /** Who updates this installation, with `install: "managed"`. */
   managed_by?: UpdateManager | null;
 }
 

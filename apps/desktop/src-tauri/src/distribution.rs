@@ -1,11 +1,13 @@
 //! How this build of Anvil was distributed, and so who updates it.
 //!
-//! The channel is chosen when the app is compiled (`ANVIL_DISTRIBUTION`,
-//! read by `build.rs`): `standalone` (the GitHub release installers, which
-//! update themselves with the signed Tauri updater), `microsoft-store` (the
-//! MSIX package the Microsoft Store installs and updates) or `homebrew`
-//! (installed and upgraded by Homebrew). Only a standalone build runs the
-//! in-app updater.
+//! The channel is chosen when the app is compiled (`build.rs`):
+//! `ANVIL_DISTRIBUTION` is `standalone` (the GitHub release installers, which
+//! update themselves with the signed Tauri updater) or `microsoft-store` (the
+//! MSIX package the Microsoft Store installs and updates); a build with
+//! `ANVIL_INSTALL_CHANNEL=homebrew` (the Homebrew tap's formula) is `homebrew`.
+//! Only a standalone build runs the in-app updater. A Homebrew build still
+//! checks GitHub for a newer release and names the `brew upgrade` command
+//! (`cmd_update`); a Windows-managed one never contacts GitHub.
 //!
 //! On Windows a standalone build that finds itself running with an MSIX
 //! package identity (installed from a package, not from the Anvil
@@ -84,6 +86,14 @@ pub struct Distribution {
 impl Distribution {
     pub fn in_app_updates(&self) -> bool {
         self.updates_managed_by.is_none()
+    }
+
+    /// Who updates this installation when Windows does (the Microsoft Store,
+    /// or the MSIX package it runs from): such an installation never checks
+    /// GitHub. `None` for a standalone build and for a Homebrew build, whose
+    /// update check `cmd_update` handles.
+    pub fn windows_managed(&self) -> Option<UpdateManager> {
+        self.updates_managed_by.filter(|m| matches!(m, UpdateManager::MicrosoftStore | UpdateManager::WindowsPackage))
     }
 }
 
@@ -181,6 +191,16 @@ mod tests {
     }
 
     #[test]
+    fn only_windows_managed_installations_skip_github() {
+        // A Homebrew build is not updated in the app, but still checks GitHub
+        // and names its brew command (cmd_update).
+        assert_eq!(resolve(Channel::Homebrew, false).windows_managed(), None);
+        assert_eq!(resolve(Channel::Standalone, false).windows_managed(), None);
+        assert_eq!(resolve(Channel::Standalone, true).windows_managed(), Some(UpdateManager::WindowsPackage));
+        assert_eq!(resolve(Channel::MicrosoftStore, false).windows_managed(), Some(UpdateManager::MicrosoftStore));
+    }
+
+    #[test]
     fn channel_names_round_trip_and_serialize_as_kebab_case() {
         for c in [Channel::Standalone, Channel::MicrosoftStore, Channel::Homebrew] {
             assert_eq!(Channel::from_build(c.as_str()), c);
@@ -190,11 +210,15 @@ mod tests {
     }
 
     #[test]
-    fn this_test_build_is_the_standalone_channel() {
-        // `cargo test` without ANVIL_DISTRIBUTION: what every GitHub release
-        // build is compiled as.
-        if option_env!("ANVIL_DISTRIBUTION").is_none_or(|v| v.trim().is_empty()) {
-            assert_eq!(CHANNEL, Channel::Standalone);
+    fn this_test_build_is_the_channel_its_environment_names() {
+        // `cargo test` with neither variable: what every GitHub release build
+        // is compiled as.
+        let blank = |v: Option<&str>| v.is_none_or(|v| v.trim().is_empty());
+        let homebrew = option_env!("ANVIL_INSTALL_CHANNEL").is_some_and(|c| c.trim().eq_ignore_ascii_case("homebrew"));
+        match (blank(option_env!("ANVIL_DISTRIBUTION")), homebrew) {
+            (true, false) => assert_eq!(CHANNEL, Channel::Standalone),
+            (true, true) => assert_eq!(CHANNEL, Channel::Homebrew),
+            _ => {}
         }
         assert!(CHANNEL_MARKER.starts_with("anvil-distribution-channel="));
         assert!(CHANNEL_MARKER.ends_with(&format!("{};", CHANNEL.as_str())));
