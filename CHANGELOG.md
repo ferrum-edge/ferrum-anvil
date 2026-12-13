@@ -42,6 +42,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   operation's own servers count (operation, then Path Item, then the
   description). A path taken whole is still matched when nothing fits a
   declared base path, and gateway prefixes and root servers work as before (#681).
+- **spec-drift decodes the text beside a path parameter:** A path whose
+  segment mixes percent-encoded text and a parameter
+  (`/files/report%20{id}.json`) now matches the requests it describes, so
+  they are checked against that operation instead of a more generic one
+  (`/files/{name}`) that let a schema violation pass with exit 0. A `+`
+  stays a plus and an encoded brace is text (#680).
 
 ## [1.1.0] - 2026-12-07
 
