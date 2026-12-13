@@ -55,3 +55,75 @@ fn spec_drift_from_a_har_capture() {
     let out = anvil(data.path(), &["spec-drift", &spec, "--har", &har, "--fail-on", "never"]);
     assert_eq!(out.status.code(), Some(0));
 }
+
+/// A one-exchange HAR whose 200 response has `{"count":"wrong"}`, with the
+/// description beside it, in `dir`.
+fn write_case(dir: &Path, name: &str, url: &str, doc: serde_json::Value) -> (String, String) {
+    let body = r#"{"count":"wrong"}"#;
+    let har = serde_json::json!({"log": {"version": "1.2", "entries": [{
+        "startedDateTime": "2026-12-01T10:00:00Z", "time": 20,
+        "request": {"method": "GET", "url": url, "headers": [], "queryString": []},
+        "response": {"status": 200, "headers": [], "bodySize": body.len(),
+            "content": {"size": body.len(), "mimeType": "application/json", "text": body}}}]}});
+    let (spec, capture) = (dir.join(format!("{name}.json")), dir.join(format!("{name}.har")));
+    std::fs::write(&spec, doc.to_string()).unwrap();
+    std::fs::write(&capture, har.to_string()).unwrap();
+    (spec.to_string_lossy().into_owned(), capture.to_string_lossy().into_owned())
+}
+
+/// A GET operation answering 200 with an object, whose `count` must be an
+/// integer when `strict`.
+fn get_op(strict: bool, param: Option<&str>) -> serde_json::Value {
+    let mut schema = serde_json::json!({"type": "object"});
+    if strict {
+        schema["properties"] = serde_json::json!({"count": {"type": "integer"}});
+    }
+    let mut get = serde_json::json!({"responses": {"200": {"description": "OK", "content": {"application/json": {"schema": schema}}}}});
+    if let Some(p) = param {
+        get["parameters"] = serde_json::json!([{"name": p, "in": "path", "required": true, "schema": {"type": "string"}}]);
+    }
+    serde_json::json!({"get": get})
+}
+
+/// `anvil spec-drift --format json --fail-on error`: the exit code and each
+/// operation's calls.
+fn drift_calls(data: &Path, spec: &str, har: &str) -> (Option<i32>, Vec<(String, u64)>, Vec<String>) {
+    let out = anvil(data, &["spec-drift", spec, "--har", har, "--format", "json", "--fail-on", "error"]);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let calls = report["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| (o["path"].as_str().unwrap().to_string(), o["calls"].as_u64().unwrap()))
+        .collect();
+    let errors = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["severity"] == "error")
+        .map(|f| format!("{} {}", f["kind"].as_str().unwrap(), f["operation"].as_str().unwrap_or("")))
+        .collect();
+    (out.status.code(), calls, errors)
+}
+
+/// Under the one server `https://shop.example/v1`, `/v1/orders` is the
+/// operation `/orders` and `/v1/v1/orders` is `/v1/orders`: each is checked
+/// against its own schema and credited in coverage (#681).
+#[test]
+fn spec_drift_strips_the_declared_base_path_before_matching() {
+    let data = tempfile::tempdir().unwrap();
+    for (sent, strict, loose) in [("/v1/orders", "/orders", "/v1/orders"), ("/v1/v1/orders", "/v1/orders", "/orders")] {
+        let doc = serde_json::json!({"openapi": "3.1.0", "info": {"title": "Shop", "version": "1"},
+            "servers": [{"url": "https://shop.example/v1"}],
+            "paths": {strict: get_op(true, None), loose: get_op(false, None)}});
+        let (spec, har) = write_case(data.path(), "base", &format!("https://shop.example{sent}"), doc);
+        let (code, calls, errors) = drift_calls(data.path(), &spec, &har);
+        let mut want = vec![(strict.to_string(), 1), (loose.to_string(), 0)];
+        want.sort();
+        let mut calls = calls;
+        calls.sort();
+        assert_eq!(calls, want, "{sent}");
+        assert_eq!(errors, [format!("response_schema_mismatch GET {strict}")], "{sent}");
+        assert_eq!(code, Some(2), "{sent}");
+    }
+}

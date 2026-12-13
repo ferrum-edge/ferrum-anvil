@@ -5,7 +5,11 @@
 //! operation-level servers; server variables match any segment). When no
 //! declared base path fits, up to three leading segments are tried as an
 //! unknown prefix (a gateway mounting the API under `/api`, say), alone or
-//! in front of a declared base path. Among matching templates the one with
+//! in front of a declared base path. A template reached through a base path
+//! one of its operation's servers declares (the operation's, else its Path
+//! Item's, else the description's; none is `/`) is preferred over one
+//! reached through a base path it does not declare, such as the path taken
+//! whole when every server has a base path (#681). Then the one with
 //! the most literal segments wins (a segment mixing text and a parameter
 //! counts half), then the longest base path, then the operation the request
 //! was imported from. Empty segments are ignored while matching, so `/items/`
@@ -27,8 +31,10 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// Distinct server base paths kept (after the ones differing only in
-/// variable names are merged).
+/// variable names are merged). At most 64: which of them an operation's
+/// servers declare is a bit set ([`Template::bases`]).
 const MAX_BASES: usize = 64;
+const _: () = assert!(MAX_BASES <= u64::BITS as usize);
 /// Declared values kept per server variable segment of a base path.
 const MAX_CHOICES: usize = 64;
 /// What the operations a router lists may cost, in bytes. Each (path,
@@ -141,12 +147,16 @@ struct Template {
     /// segments are dropped (`/items` and `/items/`), by [`empty_shape`]:
     /// an index into [`Router::siblings`] when it has any.
     siblings: Option<usize>,
+    /// The base paths (bits of indexes into [`Router::bases`]) that its
+    /// operations' servers declare; the description's when it lists no
+    /// operation (such a Path Item's servers are not read).
+    bases: u64,
 }
 
 impl Template {
     fn new(path: &str, ops: Vec<usize>) -> Template {
         let segs = parse_segments(path);
-        Template { path: path.to_string(), score: segs.iter().map(Seg::score).sum(), segs, ops, siblings: None }
+        Template { path: path.to_string(), score: segs.iter().map(Seg::score).sum(), segs, ops, siblings: None, bases: 0 }
     }
 }
 
@@ -188,6 +198,9 @@ pub struct Router<'a> {
     /// template of each [`empty_shape`].
     siblings: Vec<HashMap<Vec<bool>, usize>>,
     bases: Vec<Base>,
+    /// For each Path Item, the base paths each of its operations' servers
+    /// declare (bits of indexes into `bases`).
+    op_bases: Vec<Vec<u64>>,
     pub servers: Vec<Server>,
     /// Server URLs whose base path was not kept ([`MAX_BASES`]).
     pub dropped_servers: usize,
@@ -327,6 +340,8 @@ impl<'a> Router<'a> {
         let mut seen_bases: HashMap<String, usize> = HashMap::from([(String::new(), 0)]);
         // Distinct server URLs whose base path was not kept.
         let mut dropped: HashSet<&str> = HashSet::new();
+        // Server URL → its base path (an index into `bases` before sorting).
+        let mut base_of_url: HashMap<&str, usize> = HashMap::new();
         let all = urls.iter().map(|(u, v)| (u.as_str(), *v)).chain(variants);
         for (u, vars) in all {
             let b = server_base(u);
@@ -335,6 +350,7 @@ impl<'a> Router<'a> {
             let key = loose.iter().map(Seg::canonical).collect::<Vec<_>>().join("/");
             match seen_bases.get(&key) {
                 Some(&i) => {
+                    base_of_url.insert(u, i);
                     for (have, add) in bases[i].strict.iter_mut().zip(strict) {
                         if let (Seg::Choice(values), Seg::Choice(more)) = (have, add) {
                             for v in more {
@@ -347,6 +363,7 @@ impl<'a> Router<'a> {
                 }
                 None if bases.len() < MAX_BASES => {
                     seen_bases.insert(key, bases.len());
+                    base_of_url.insert(u, bases.len());
                     bases.push(Base { loose, strict });
                 }
                 None => {
@@ -355,7 +372,47 @@ impl<'a> Router<'a> {
             }
         }
         // Longest base first.
-        bases.sort_by_key(|b| std::cmp::Reverse(b.loose.len()));
+        let mut order: Vec<usize> = (0..bases.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(bases[i].loose.len()));
+        let mut sorted_index = vec![0; bases.len()];
+        for (to, &from) in order.iter().enumerate() {
+            sorted_index[from] = to;
+        }
+        let mut slots: Vec<Option<Base>> = bases.into_iter().map(Some).collect();
+        let bases: Vec<Base> = order.iter().map(|&i| slots[i].take().expect("each base once")).collect();
+        // The base paths a list of servers declares; `None` when it lists
+        // none (the level above applies). A server whose base path was not
+        // kept could be any of them.
+        let declared = |list: Option<&Value>| -> Option<u64> {
+            let urls = list.and_then(Value::as_array)?.iter().filter_map(|s| s.get("url").and_then(Value::as_str));
+            let bits = urls.fold(0, |bits, u| bits | base_of_url.get(u).map_or(u64::MAX, |&i| 1 << sorted_index[i]));
+            (bits != 0).then_some(bits)
+        };
+        // No servers is a server at `/`: the empty base path.
+        let empty_base = 1u64 << sorted_index[0];
+        let root_bases = if spec.is_swagger2() {
+            urls.iter().fold(0, |bits, (u, _)| bits | base_of_url.get(u.as_str()).map_or(u64::MAX, |&i| 1 << sorted_index[i]))
+        } else {
+            declared(spec.root.get("servers")).unwrap_or(empty_base)
+        };
+        let swagger = spec.is_swagger2();
+        let item_bases = |item: &PathItem| if swagger { root_bases } else { declared(item.value.get("servers")).unwrap_or(root_bases) };
+        let op_bases: Vec<Vec<u64>> = items
+            .iter()
+            .map(|item| {
+                let inherited = item_bases(item);
+                item.operations
+                    .iter()
+                    .map(|(_, _, op)| if swagger { inherited } else { declared(op.get("servers")).unwrap_or(inherited) })
+                    .collect()
+            })
+            .collect();
+        for t in &mut templates {
+            t.bases = match t.ops.as_slice() {
+                [] => root_bases,
+                ops => ops.iter().fold(0, |bits, &o| bits | op_bases[entries[o].item][entries[o].op]),
+            };
+        }
         let servers = urls
             .iter()
             .map(|(u, _)| {
@@ -378,7 +435,7 @@ impl<'a> Router<'a> {
             })
             .collect();
         let dropped_servers = dropped.len();
-        Router { items, entries, templates, by_path, by_len, siblings, bases, servers, dropped_servers, skipped_operations }
+        Router { items, entries, templates, by_path, by_len, siblings, bases, op_bases, servers, dropped_servers, skipped_operations }
     }
 
     /// How many operations are listed (the indexes of [`Route::Operation`]).
@@ -448,25 +505,32 @@ impl<'a> Router<'a> {
         let segs: Vec<String> = path.split('/').filter(|s| !s.is_empty()).map(percent_decode_path).collect();
         let method = method.to_ascii_lowercase();
         let hinted = |i: usize| hint.is_some_and(|h| self.templates[i].ops.iter().any(|o| self.key(*o) == strip_dup(h)));
-        // (template score, base length, template index, base, segments the base takes).
-        type Best = Option<(usize, usize, usize, String, usize)>;
+        // Whether the servers of the operation the request would reach
+        // (else of any of the template's) declare base path `b`.
+        let declares = |t: &Template, b: usize| {
+            let op = t.ops.iter().copied().find(|o| self.method(*o) == method);
+            let op = op.or_else(|| if method == "head" { t.ops.iter().copied().find(|o| self.method(*o) == "get") } else { None });
+            let bits = op.map_or(t.bases, |o| self.op_bases[self.entries[o].item][self.entries[o].op]);
+            bits & (1 << b) != 0
+        };
+        // ((declared base, template score, base length), template index, base,
+        // segments the base takes).
+        type Best = Option<((bool, usize, usize), usize, String, usize)>;
         let mut best: Best = None;
-        let consider = |base_len: usize, base: String, taken: usize, best: &mut Best| {
+        let consider = |b: usize, base: String, taken: usize, best: &mut Best| {
             let rest = &segs[taken..];
             for &ti in self.by_len.get(&rest.len()).into_iter().flatten() {
                 let t = &self.templates[ti];
                 if !t.segs.iter().zip(rest).all(|(s, r)| s.matches(r)) {
                     continue;
                 }
-                let lits = t.score;
+                let rank = (declares(t, b), t.score, self.bases[b].loose.len());
                 let better = match best {
                     None => true,
-                    Some((bl, bb, bt, _, _)) => {
-                        (lits, base_len) > (*bl, *bb) || ((lits, base_len) == (*bl, *bb) && hinted(ti) && !hinted(*bt))
-                    }
+                    Some((have, bt, _, _)) => rank > *have || (rank == *have && hinted(ti) && !hinted(*bt)),
                 };
                 if better {
-                    *best = Some((lits, base_len, ti, base.clone(), taken));
+                    *best = Some((rank, ti, base.clone(), taken));
                 }
             }
         };
@@ -474,20 +538,20 @@ impl<'a> Router<'a> {
         // declared base path; the prefix is tried only when nothing matches
         // without it.
         for k in 0..=3.min(segs.len().saturating_sub(1)) {
-            for b in &self.bases {
+            for (bi, b) in self.bases.iter().enumerate() {
                 let bsegs = &b.loose;
                 let rest = &segs[k..];
                 if bsegs.len() <= rest.len() && bsegs.iter().zip(rest).all(|(s, r)| s.matches(r)) {
                     let n = k + bsegs.len();
                     let base = if n == 0 { String::new() } else { format!("/{}", segs[..n].join("/")) };
-                    consider(bsegs.len(), base, n, &mut best);
+                    consider(bi, base, n, &mut best);
                 }
             }
             if best.is_some() {
                 break;
             }
         }
-        let Some((_, _, ti, base, taken)) = best else {
+        let Some((_, ti, base, taken)) = best else {
             // Only a base whose variables have their declared values names
             // the base of an undeclared path.
             // (An unknown prefix may come first, as above.)
@@ -739,6 +803,70 @@ mod tests {
         assert_eq!(op_of(&r, r.route("GET", "/r/1.json/2", None)), "mixed @");
         assert_eq!(op_of(&r, r.route("GET", "/r/x.json/2", None)), "literal @");
         assert_eq!(op_of(&r, r.route("GET", "/r/1/2", None)), "params @");
+    }
+
+    /// A path key that spells a server's base path (`/v1/orders` under
+    /// `https://shop.example/v1`) is reached at `/v1/v1/orders`: the request
+    /// `/v1/orders` is `/orders` (#681). The path taken whole stays the
+    /// fallback when no template fits a declared base.
+    #[test]
+    fn a_declared_base_path_outranks_the_path_taken_whole() {
+        let s = spec(
+            r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"servers":[{"url":"https://shop.example/v1"}],
+              "paths":{
+                "/orders":{"get":{"operationId":"orders"}},
+                "/v1/orders":{"get":{"operationId":"v1Orders"}},
+                "/v1/legacy":{"get":{"operationId":"legacy"}},
+                "/stats":{"get":{"operationId":"stats","servers":[{"url":"https://shop.example/admin"}]}},
+                "/admin/stats":{"get":{"operationId":"adminStats"}},
+                "/reports":{"servers":[{"url":"https://reports.example/r"}],"get":{"operationId":"reports"}},
+                "/r/reports":{"get":{"operationId":"rReports"}}
+              }}"#,
+        );
+        let r = Router::new(&s);
+        for (method, url, want) in [
+            ("GET", "https://shop.example/v1/orders", "orders @/v1"),
+            ("HEAD", "https://shop.example/v1/orders", "orders @/v1"),
+            ("GET", "https://shop.example/v1/v1/orders", "v1Orders @/v1"),
+            // Only the path taken whole fits: the fallback.
+            ("GET", "https://shop.example/v1/legacy", "legacy @"),
+            ("GET", "http://localhost/orders", "orders @"),
+            // A gateway prefix in front of the declared base path.
+            ("GET", "https://gw.example/api/v1/orders", "orders @/api/v1"),
+            // An operation's own servers, and the description's for the rest.
+            ("GET", "https://shop.example/admin/stats", "stats @/admin"),
+            ("GET", "https://shop.example/v1/admin/stats", "adminStats @/v1"),
+            // A Path Item's servers apply to its operations only.
+            ("GET", "https://reports.example/r/reports", "reports @/r"),
+            ("GET", "https://shop.example/v1/r/reports", "rReports @/v1"),
+        ] {
+            assert_eq!(op_of(&r, r.route(method, url, None)), want, "{method} {url}");
+        }
+        // An explicit root server declares the empty base path too: both
+        // readings are declared, and the more literal template wins.
+        let s = spec(
+            r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},
+              "servers":[{"url":"https://shop.example"},{"url":"https://shop.example/v1"}],
+              "paths":{"/orders":{"get":{"operationId":"orders"}},"/v1/orders":{"get":{"operationId":"v1Orders"}}}}"#,
+        );
+        let r = Router::new(&s);
+        assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/orders", None)), "v1Orders @");
+        assert_eq!(op_of(&r, r.route("GET", "https://shop.example/orders", None)), "orders @");
+        // So does a description without servers (a server at `/`).
+        let s = spec(
+            r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},
+              "paths":{"/orders":{"get":{"operationId":"orders"}},"/v1/orders":{"get":{"operationId":"v1Orders"}}}}"#,
+        );
+        let r = Router::new(&s);
+        assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/orders", None)), "v1Orders @");
+        // Swagger's `basePath` is every operation's.
+        let s = spec(
+            r#"{"swagger":"2.0","info":{"title":"t","version":"1"},"host":"shop.example","basePath":"/v1",
+              "paths":{"/orders":{"get":{"operationId":"orders"}},"/v1/orders":{"get":{"operationId":"v1Orders"}}}}"#,
+        );
+        let r = Router::new(&s);
+        assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/orders", None)), "orders @/v1");
+        assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/v1/orders", None)), "v1Orders @/v1");
     }
 
     #[test]
