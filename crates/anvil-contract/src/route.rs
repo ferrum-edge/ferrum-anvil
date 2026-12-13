@@ -380,18 +380,20 @@ impl<'a> Router<'a> {
         }
         let mut slots: Vec<Option<Base>> = bases.into_iter().map(Some).collect();
         let bases: Vec<Base> = order.iter().map(|&i| slots[i].take().expect("each base once")).collect();
+        // The base paths of `bases` a server URL declares: none when its
+        // base path was not kept (no request reaches it through `bases`).
+        let bit = |u: &str| base_of_url.get(u).map_or(0, |&i| 1u64 << sorted_index[i]);
         // The base paths a list of servers declares; `None` when it lists
-        // none (the level above applies). A server whose base path was not
-        // kept could be any of them.
+        // none (the level above applies).
         let declared = |list: Option<&Value>| -> Option<u64> {
-            let urls = list.and_then(Value::as_array)?.iter().filter_map(|s| s.get("url").and_then(Value::as_str));
-            let bits = urls.fold(0, |bits, u| bits | base_of_url.get(u).map_or(u64::MAX, |&i| 1 << sorted_index[i]));
-            (bits != 0).then_some(bits)
+            let mut urls = list.and_then(Value::as_array)?.iter().filter_map(|s| s.get("url").and_then(Value::as_str)).peekable();
+            urls.peek()?;
+            Some(urls.fold(0, |bits, u| bits | bit(u)))
         };
         // No servers is a server at `/`: the empty base path.
         let empty_base = 1u64 << sorted_index[0];
         let root_bases = if spec.is_swagger2() {
-            urls.iter().fold(0, |bits, (u, _)| bits | base_of_url.get(u.as_str()).map_or(u64::MAX, |&i| 1 << sorted_index[i]))
+            urls.iter().fold(0, |bits, (u, _)| bits | bit(u))
         } else {
             declared(spec.root.get("servers")).unwrap_or(empty_base)
         };
@@ -513,24 +515,40 @@ impl<'a> Router<'a> {
             let bits = op.map_or(t.bases, |o| self.op_bases[self.entries[o].item][self.entries[o].op]);
             bits & (1 << b) != 0
         };
-        // ((declared base, template score, base length), template index, base,
-        // segments the base takes).
-        type Best = Option<((bool, usize, usize), usize, String, usize)>;
+        // ((declared base, template score, base length), template index, base).
+        type Best = Option<((bool, usize, usize), usize, String)>;
         let mut best: Best = None;
+        let shape = empty_shape(&path);
+        // A declared template that differs from `ti` only in empty segments,
+        // and has them where the request does after its base (which takes
+        // `taken` segments), is the operation meant (`/items/` rather than
+        // `/items`); it is ranked in its place.
+        let sibling = |ti: usize, taken: usize| match self.templates[ti].siblings {
+            Some(g) => {
+                // Just past the last segment the base takes.
+                let from = match taken {
+                    0 => 0,
+                    n => shape.iter().enumerate().filter(|(_, empty)| !**empty).nth(n - 1).map_or(shape.len(), |(i, _)| i + 1),
+                };
+                self.siblings[g].get(&shape[from..]).copied().unwrap_or(ti)
+            }
+            None => ti,
+        };
         let consider = |b: usize, base: String, taken: usize, best: &mut Best| {
             let rest = &segs[taken..];
             for &ti in self.by_len.get(&rest.len()).into_iter().flatten() {
-                let t = &self.templates[ti];
-                if !t.segs.iter().zip(rest).all(|(s, r)| s.matches(r)) {
+                if !self.templates[ti].segs.iter().zip(rest).all(|(s, r)| s.matches(r)) {
                     continue;
                 }
+                let ti = sibling(ti, taken);
+                let t = &self.templates[ti];
                 let rank = (declares(t, b), t.score, self.bases[b].loose.len());
                 let better = match best {
                     None => true,
-                    Some((have, bt, _, _)) => rank > *have || (rank == *have && hinted(ti) && !hinted(*bt)),
+                    Some((have, bt, _)) => rank > *have || (rank == *have && hinted(ti) && !hinted(*bt)),
                 };
                 if better {
-                    *best = Some((rank, ti, base.clone(), taken));
+                    *best = Some((rank, ti, base.clone()));
                 }
             }
         };
@@ -551,7 +569,7 @@ impl<'a> Router<'a> {
                 break;
             }
         }
-        let Some((_, ti, base, taken)) = best else {
+        let Some((_, ti, base)) = best else {
             // Only a base whose variables have their declared values names
             // the base of an undeclared path.
             // (An unknown prefix may come first, as above.)
@@ -566,21 +584,6 @@ impl<'a> Router<'a> {
                 })
                 .unwrap_or_default();
             return Route::Path { base };
-        };
-        // A declared template that differs from the one chosen only in empty
-        // segments, and has them where the request does after its base, is
-        // the operation meant (`/items/` rather than `/items`).
-        let ti = match self.templates[ti].siblings {
-            Some(g) => {
-                let shape = empty_shape(&path);
-                // Just past the last segment the base takes.
-                let from = match taken {
-                    0 => 0,
-                    n => shape.iter().enumerate().filter(|(_, empty)| !**empty).nth(n - 1).map_or(shape.len(), |(i, _)| i + 1),
-                };
-                self.siblings[g].get(&shape[from..]).copied().unwrap_or(ti)
-            }
-            None => ti,
         };
         let t = &self.templates[ti];
         let find = |m: &str| t.ops.iter().copied().find(|o| self.method(*o) == m);
@@ -842,6 +845,28 @@ mod tests {
         ] {
             assert_eq!(op_of(&r, r.route(method, url, None)), want, "{method} {url}");
         }
+        // A template differing only in empty segments is ranked with its own
+        // servers: `/v1/orders/` (at `/`) does not lend them to `/v1/orders`.
+        let s = spec(
+            r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"servers":[{"url":"https://shop.example/v1"}],
+              "paths":{
+                "/orders":{"get":{"operationId":"orders"}},
+                "/v1/orders":{"get":{"operationId":"v1Orders"}},
+                "/v1/orders/":{"get":{"operationId":"v1OrdersSlash","servers":[{"url":"https://shop.example/"}]}}
+              }}"#,
+        );
+        let r = Router::new(&s);
+        assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/orders", None)), "orders @/v1");
+        assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/orders/", None)), "v1OrdersSlash @");
+        // A server past the base path limit declares nothing it could be
+        // confused with: the kept `/v1` still comes first.
+        let mut servers: Vec<Value> = (1..=70).map(|i| json!({"url": format!("https://shop.example/v{i}")})).collect();
+        let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "servers": servers,
+            "paths": {"/orders": {"get": {"operationId": "orders"}}, "/v1/orders": {"get": {"operationId": "v1Orders"}}}});
+        let s = spec(&doc.to_string());
+        let r = Router::new(&s);
+        assert!(r.dropped_servers > 0);
+        assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/orders", None)), "orders @/v1");
         // An explicit root server declares the empty base path too: both
         // readings are declared, and the more literal template wins.
         let s = spec(
