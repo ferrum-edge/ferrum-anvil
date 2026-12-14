@@ -90,4 +90,12 @@ async fn an_imported_load_plan_runs_once_reviewed_and_trusted() {
     let o = anvil(data, &["load", "trust", "Audit", "smoke"]).await;
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(text(&o).contains("already trusted"), "{}", text(&o));
+
+    // A held workload's review shows how long it is held, not only its rate.
+    let o = anvil(data, &["load", "create", "Audit", "held", "--request", "Ping", "--rate", "5", "--duration", "600", "--warmup", "30"]).await;
+    assert!(o.status.success(), "{}", text(&o));
+    let o = anvil(data, &["load", "trust", "Audit", "held"]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("duration: up to 630 s"), "{}", text(&o));
+    assert_eq!(f.log.count_requests(), 4);
 }

@@ -434,12 +434,22 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
         }
         LoadCmd::Trust { workspace, plan } => {
             let ws = app.find_workspace(workspace)?.meta.id;
-            let mut p = find_plan(app, &ws, plan)?;
-            // What is being trusted, before it is: the same summary `run`
-            // shows before it starts.
+            let selected = find_plan(app, &ws, plan)?;
+            // The plan shown is the plan marked: re-read with its proof, and
+            // the proof checked again just before the save, so a plan replaced
+            // in between is refused instead of trusted unseen.
+            let (mut p, plan_authority) = app.load_plan_with_authority(&selected.id)?;
+            if p.workspace_id != ws {
+                bail!("the load plan belongs to another workspace");
+            }
+            // What is being trusted, before it is: the summary `run` shows
+            // before it starts, and how long the load is held.
             let pre = app.load_preflight(&p)?;
             eprintln!("destinations: {}", t(&pre.destinations.join(", ")));
             eprintln!("workload: {}", t(&pre.workload));
+            if pre.max_duration_secs > 0 {
+                eprintln!("duration: up to {} s (stages and warm-up)", pre.max_duration_secs);
+            }
             eprintln!("load unit: {} — {}", pre.unit_label, pre.semantics.completed_means);
             for w in &pre.warnings {
                 eprintln!("warning: {}", t(w));
@@ -449,6 +459,7 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
                 return Ok(0);
             }
             p.trusted = true;
+            plan_authority.check()?;
             let p = app.save_load_plan(p)?;
             println!("load plan '{}' is now trusted", t(&p.name));
             Ok(0)
