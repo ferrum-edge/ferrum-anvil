@@ -1099,3 +1099,51 @@ fn a_string_example_is_a_json_document_only_when_it_parses_as_one() {
         assert_eq!(v.is_object(), json_doc, "{example}: {text}");
     }
 }
+
+/// Every external `$ref` is listed with every location, including one used
+/// only by a response schema, which no request reaches (#694); a `$ref` key
+/// inside example data is data, not a reference.
+#[test]
+fn external_refs_in_responses_are_reported() {
+    let doc = json!({
+        "openapi": "3.0.3", "info": {"title": "t", "version": "1"},
+        "paths": {
+            "/req": {"post": {"operationId": "req",
+                "requestBody": {"content": {"application/json": {"schema": {"$ref": "https://schemas.example.com/request.json"}}}},
+                "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "https://schemas.example.com/request.json"}}}}}}},
+            "/resp": {"get": {"operationId": "resp", "responses": {
+                "200": {"description": "ok", "content": {"application/json": {
+                    "schema": {"$ref": "https://schemas.example.com/response.json"},
+                    "example": {"$ref": "https://not-a-reference.example/data"},
+                    "examples": {"one": {"externalValue": "https://examples.example.com/one.json"}}}}},
+                "default": {"$ref": "./common.yaml#/responses/Error"}}}},
+            "/resp-file": {"get": {"operationId": "respFile", "responses": {"200": {"description": "ok", "content": {"application/json": {
+                "schema": {"type": "object", "properties": {"value": {"$ref": "./common.yaml#/User"}, "default": {"type": "string", "default": {"$ref": "x.json"}}}}}}}}}}
+        }
+    });
+    let r = import(doc.to_string().as_bytes(), &opts()).unwrap();
+    let ext: Vec<(&str, Vec<&str>)> =
+        r.report.external_refs.iter().map(|e| (e.reference.as_str(), e.pointers.iter().map(String::as_str).collect())).collect();
+    let find = |reference: &str| {
+        ext.iter().find(|(r, _)| *r == reference).map(|(_, p)| p.clone()).unwrap_or_else(|| panic!("{reference}: {ext:?}"))
+    };
+    assert_eq!(
+        find("https://schemas.example.com/request.json"),
+        [
+            "/paths/~1req/post/requestBody/content/application~1json/schema",
+            "/paths/~1req/post/responses/200/content/application~1json/schema"
+        ]
+    );
+    assert_eq!(find("https://schemas.example.com/response.json"), ["/paths/~1resp/get/responses/200/content/application~1json/schema"]);
+    assert_eq!(find("./common.yaml#/responses/Error"), ["/paths/~1resp/get/responses/default"]);
+    assert_eq!(find("./common.yaml#/User"), ["/paths/~1resp-file/get/responses/200/content/application~1json/schema/properties/value"]);
+    assert_eq!(
+        find("https://examples.example.com/one.json"),
+        ["/paths/~1resp/get/responses/200/content/application~1json/examples/one/externalValue"]
+    );
+    assert!(
+        ext.iter().all(|(r, _)| !r.contains("not-a-reference") && *r != "x.json"),
+        "example and default data are not references: {ext:?}"
+    );
+    assert!(r.report.external_refs.iter().all(|e| e.requires_approval));
+}

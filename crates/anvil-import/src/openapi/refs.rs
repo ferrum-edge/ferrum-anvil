@@ -132,6 +132,80 @@ impl<'a> Refs<'a> {
     }
 }
 
+/// Objects whose keys are names the document chose (a property, a
+/// component, a path, a media type, …), not keywords: a key there is never
+/// a literal-valued keyword.
+const NAME_MAPS: &[&str] = &[
+    "properties",
+    "patternProperties",
+    "dependentSchemas",
+    "$defs",
+    "definitions",
+    "schemas",
+    "responses",
+    "parameters",
+    "requestBodies",
+    "headers",
+    "securitySchemes",
+    "links",
+    "callbacks",
+    "pathItems",
+    "paths",
+    "webhooks",
+    "content",
+    "encoding",
+    "variables",
+    "mapping",
+    "securityDefinitions",
+    "mediaTypes",
+];
+
+/// Keywords whose value is literal data (an example, a default, allowed
+/// values), where a `$ref` key is data, not a reference.
+const LITERALS: &[&str] = &["example", "default", "enum", "const", "value", "dataValue", "serializedValue"];
+
+/// Report every external `$ref` (and Example `externalValue`) in the
+/// document with its location (#694), whether or not generating a request
+/// reaches it: a response schema, a webhook or an unused component is
+/// listed as well, so `report.external_refs` holds every reference that
+/// would need approval. Nothing is resolved or charged against the
+/// resolution budget; the walk visits each node of the parsed document once.
+pub(crate) fn report_external_refs(root: &Value, report: &mut ImportReport) {
+    use crate::util::ptr;
+    let mut stack: Vec<(&Value, String, bool)> = vec![(root, String::new(), false)];
+    while let Some((v, at, name_map)) = stack.pop() {
+        match v {
+            Value::Object(m) => {
+                if !name_map {
+                    if let Some(r) = m.get("$ref").and_then(Value::as_str)
+                        && r.len() <= MAX_REF_LEN
+                        && matches!(classify(r), Target::External)
+                    {
+                        report.external_ref(r, &at);
+                    }
+                    if let Some(u) = m.get("externalValue").and_then(Value::as_str) {
+                        report.external_ref(u, &ptr(&at, "externalValue"));
+                    }
+                }
+                // Reversed, so the walk reports in document order.
+                for (k, child) in m.iter().rev() {
+                    if !name_map && (LITERALS.contains(&k.as_str()) || (k == "examples" && child.is_array())) {
+                        continue;
+                    }
+                    let child_is_map = !name_map && (NAME_MAPS.contains(&k.as_str()) || k == "examples");
+                    stack.push((child, ptr(&at, k), child_is_map));
+                }
+            }
+            Value::Array(items) => {
+                for (i, child) in items.iter().enumerate().rev() {
+                    stack.push((child, ptr(&at, &i.to_string()), false));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Last path segment of an internal reference (`#/components/schemas/Pet` → `Pet`).
 pub(crate) fn ref_name(r: &str) -> Option<String> {
     let frag = r.split('#').nth(1)?;

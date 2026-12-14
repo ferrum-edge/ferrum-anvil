@@ -46,6 +46,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **OpenAPI external references in responses:** An external `$ref` used
+  only by a response schema (or a webhook, or an unused component) was
+  missing from `report.external_refs`, and a reference shared by a request
+  and a response listed only the request location. The importer now scans the
+  whole document, so every external reference is listed with every location
+  (#694).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is

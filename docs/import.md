@@ -822,6 +822,13 @@ explicitly: `swagger-2.0`, `openapi-3.0`, `openapi-3.1`, `openapi-3.2`. Any
 other version (for example 3.3 or 4.0) is refused with
 `ImportError::UnsupportedDialect`; 3.2 is never treated as 3.1.
 
+**External references.** The whole document is scanned for external `$ref`s
+and Example `externalValue`s, so `report.external_refs` lists every one with
+every location, including those that no generated request reaches (a
+response schema, a webhook, an unused component). A `$ref` key inside
+literal data (`example`, `default`, `enum`, `const`, an Example's `value`) is
+data and is not listed.
+
 **Structure.** `info.title`/`version`/`summary`/`description` → workspace.
 Each server becomes an environment with `baseUrl` and the server variables
 (defaults as values, enums and descriptions in the variable description).
