@@ -52,16 +52,24 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **Destination-policy refusals are worded as such:** A request to a
+  reserved, documentation, multicast or transition address (`192.0.2.1`,
+  `224.0.0.1`, `2002::1`) was reported as "These settings cannot be
+  combined" with a fix-it step about `settings.redirects`. It now gets
+  `local.destination_refused`, naming the address and its range, with the
+  field `url`; a refused redirect hop gets `local.redirect_destination_refused`.
+  The record keeps `UnsupportedCombination` / `NotDispatched` (#697).
+- **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
+  `| grep -q` and other readers that stop early made `anvil` panic with
+  "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
+  pipe now stops quietly and the command exits with its own status (#687).
 - **Postman collection and folder `protocolProfileBehavior`:** Settings set
   on the collection or a folder were ignored: `followRedirects: false`,
   `maxRedirects` and `disableCookies` did not reach the requests under it, and
   a `strictSSL: false` there was not listed in `inactive_settings`. They now
   apply to every request below, key by key with the nearest level winning,
   and each `strictSSL: false` is reported at its own pointer (#695).
-- **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
-  `| grep -q` and other readers that stop early made `anvil` panic with
-  "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
-  pipe now stops quietly and the command exits with its own status (#687).
+
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
