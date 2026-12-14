@@ -37,7 +37,14 @@ to [crates.io](#cratesio).
    sibling that lacks an API this release uses; all `ferrum-anvil-*` crates
    are released together (cargo refuses a path dependency whose version does
    not match).
-3. Tag and push: `git tag anvil-v0.1.0 && git push origin anvil-v0.1.0`.
+3. Before tagging, dispatch the Lab on the version-bump commit of step 2 (once
+   it is the head of `main`: `gh workflow run lab.yml --ref main`), and wait
+   until CI, Desktop E2E and that Lab run have all succeeded on that exact
+   commit. The Lab of step 1 ran on an earlier commit and does not count: a
+   tagged release's `publish` job fails, after the full build, unless the
+   release commit itself has a successful CI, Desktop E2E and Lab run (see
+   [release evidence](#release-evidence)).
+   Tag and push: `git tag anvil-v0.1.0 && git push origin anvil-v0.1.0`.
    Or run the workflow manually **from the tag** (Run workflow → *Use workflow
    from* → Tags → `anvil-v0.1.0`). Set `dry_run` to `false` and optionally pass
    the same tag as input for a full release. Manual dispatch defaults to
