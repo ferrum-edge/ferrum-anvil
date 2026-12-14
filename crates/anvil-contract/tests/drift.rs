@@ -219,6 +219,58 @@ fn traffic_is_checked_the_same_way_in_every_dialect() {
     }
 }
 
+/// A blank or whitespace-only HAR `mimeType` is no metadata: the captured
+/// `Content-Type` header decides, for the response and for the request, the
+/// same as when `mimeType` is omitted or names the header's type (#707).
+#[test]
+fn a_blank_har_mime_type_falls_back_to_the_content_type_header() {
+    let doc = json!({"openapi": "3.1.0", "info": {"title": "Shop", "version": "1"}, "paths": {"/orders": {
+        "get": {"responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}},
+        "post": {"requestBody": {"content": {"application/json": {"schema": {"type": "object"}}}},
+                 "responses": {"200": {"description": "OK"}}}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    // The headers and payloads stay fixed; only the `mimeType` metadata varies.
+    let har = |response_mime: Option<&str>, request_mime: Option<&str>| {
+        let mut content = json!({"size": 3, "text": "\"x\""});
+        if let Some(m) = response_mime {
+            content["mimeType"] = json!(m);
+        }
+        let mut post = json!({"text": "abc"});
+        if let Some(m) = request_mime {
+            post["mimeType"] = json!(m);
+        }
+        json!({"log": {"version": "1.2", "entries": [
+            {"request": {"method": "GET", "url": "https://api.example.com/orders", "headers": []},
+             "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}], "content": content}},
+            {"request": {"method": "POST", "url": "https://api.example.com/orders", "bodySize": 3,
+                         "headers": [{"name": "Content-Type", "value": "text/plain"}], "postData": post},
+             "response": {"status": 200, "headers": [], "content": {"size": 0}}}
+        ]}})
+        .to_string()
+    };
+    for (response_mime, request_mime) in
+        [(Some(""), Some("")), (Some("  "), Some(" \t")), (None, None), (Some("application/json"), Some("text/plain"))]
+    {
+        let case = format!("mimeType {response_mime:?} / {request_mime:?}");
+        let obs = anvil_contract::observe::from_har(har(response_mime, request_mime).as_bytes()).unwrap().observations;
+        assert_eq!(obs[0].response.as_ref().unwrap().content_type.as_deref(), Some("application/json"), "{case}");
+        assert_eq!(obs[1].request_content_type.as_deref(), Some("text/plain"), "{case}");
+        let r = analyze(&spec, &obs, &DriftOptions::default());
+        let schema = r.findings.iter().find(|f| f.kind == DriftKind::ResponseSchemaMismatch);
+        assert!(schema.is_some(), "{case}: the JSON string body must break the object schema: {:#?}", r.findings);
+        let request = r.findings.iter().find(|f| f.kind == DriftKind::UndeclaredRequestContentType);
+        assert!(request.is_some_and(|f| f.message.contains("text/plain")), "{case}: {:#?}", r.findings);
+    }
+    // Neither metadata nor a header: no media type.
+    let bare = json!({"log": {"version": "1.2", "entries": [
+        {"request": {"method": "POST", "url": "https://api.example.com/orders", "headers": [], "postData": {"mimeType": " ", "text": "abc"}},
+         "response": {"status": 200, "headers": [{"name": "Content-Type", "value": ""}], "content": {"size": 3, "mimeType": "", "text": "abc"}}}
+    ]}});
+    let obs = anvil_contract::observe::from_har(bare.to_string().as_bytes()).unwrap().observations;
+    assert_eq!(obs[0].request_content_type, None);
+    assert_eq!(obs[0].response.as_ref().unwrap().content_type, None);
+}
+
 #[test]
 fn a_body_without_a_media_type_or_an_empty_body_breaks_declared_json_content() {
     let at = |id: &str, o: Obs| -> Observation {

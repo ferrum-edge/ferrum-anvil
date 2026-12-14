@@ -52,10 +52,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
-- **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
-  `| grep -q` and other readers that stop early made `anvil` panic with
-  "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
-  pipe now stops quietly and the command exits with its own status (#687).
+- **Destination-policy refusals are worded as such:** A request to a
+  reserved, documentation, multicast or transition address (`192.0.2.1`,
+  `224.0.0.1`, `2002::1`) was reported as "These settings cannot be
+  combined" with a fix-it step about `settings.redirects`. It now gets
+  `local.destination_refused`, naming the address and its range, with the
+  field `url`; a refused redirect hop gets `local.redirect_destination_refused`.
+  The record keeps `UnsupportedCombination` / `NotDispatched` (#697).
 - **`anvil spec-drift` names the operation and status that showed a
   difference:** A finding about a declaration several operations or statuses
   share (a Path Item parameter, a `components.responses` entry, a `2XX`
@@ -63,6 +66,17 @@ and the [security and support policy](SECURITY.md#supported-versions).
   the calls of all of them counted together. Each operation and status now
   gets its own finding and count; a suggested patch for the shared
   declaration is still made once (#709).
+
+- **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
+  `| grep -q` and other readers that stop early made `anvil` panic with
+  "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
+  pipe now stops quietly and the command exits with its own status (#687).
+- **`anvil spec-drift` reads the `Content-Type` header behind a blank HAR
+  `mimeType`:** A HAR entry whose `postData.mimeType` was `""` (or, for either
+  side, only whitespace) hid its `Content-Type` header, so a JSON response
+  body was not checked against its schema and a request body of an
+  undeclared media type was not reported. A blank `mimeType` now counts as
+  missing and the header decides (#707).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
@@ -107,6 +121,16 @@ and the [security and support policy](SECURITY.md#supported-versions).
   3xx. Such a request now has `redirects.follow = false`; with `-L` it
   follows up to `--max-redirs` (curl's default, 50). Reimporting an earlier
   cURL import shows the change as a source-driven settings change (#693).
+
+### Security
+
+- **Release builds compile without a restored build cache.** Every
+  `release.yml` job and the Microsoft Store package build restored the shared
+  Rust build cache (`~/.cargo` and `target/`) before compiling, and a cache
+  entry is not verified against the source being built. They now neither
+  restore nor save one, so shipped binaries compile from the tagged source
+  only. No published release is known to be affected: the `anvil-v1.1.0`
+  build legs found no cache.
 
 ## [1.1.0] - 2026-12-07
 
