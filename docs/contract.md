@@ -427,8 +427,14 @@ anvil spec-drift openapi.yaml --har traffic.har --revised openapi.revised.yaml -
 
 Each exchange is matched to an operation: its path, after a server's base
 path (`servers[*].url` at every level, Swagger `basePath`; server variables
-match any segment), against the path templates. Among matching templates,
-the one with the most literal segments wins (`/pets/mine` over
+match any segment), against the path templates. A template reached through
+a base path that its operation's servers declare (the operation's, else its
+Path Item's, else the description's; a description without servers has one
+at `/`) wins over one that is not: under the single server
+`https://shop.example/v1`, a request for `/v1/orders` is `/orders`, not a
+path key `/v1/orders` (that one is `/v1/v1/orders`). The path taken whole
+is still matched when no template fits a declared base path. Then, among
+matching templates, the one with the most literal segments wins (`/pets/mine` over
 `/pets/{id}`, and `/files/{name}.json` over `/files/{name}`), then the
 longest base path, then the operation the request was imported from. Empty
 segments are ignored while matching, so `/items/` reaches a lone `/items`;
