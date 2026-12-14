@@ -1858,8 +1858,10 @@ async fn forced_h3_tries_the_next_address_when_the_first_does_not_answer() {
     assert_eq!(f.connections(), 1);
 
     // With early data on (the resumable path), a new connection of the same
-    // ticket context tries the address that answered first: its tickets, and
-    // the 0-RTT try, belong there.
+    // ticket context tries the address that answered first: its tickets
+    // belong there. (This fixture's server does not accept 0-RTT, so this is
+    // the ordering of resumed handshakes; a 0-RTT try is offered only when
+    // that address is first in the answer anyway.)
     let e = Engine::new();
     let mut early = c.clone();
     run_layer(

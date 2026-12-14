@@ -1418,12 +1418,17 @@ impl H3Transport {
         };
         let ctx = self.tickets.context(ticket_generation, &plan.isolation, TicketTransport::Quic, &plan.host, plan.port, prepared, &["h3"]);
         // The address that answered this context's last handshake goes
-        // first: its tickets came from there, and early data goes only to
-        // the first try (#690).
+        // first: its tickets came from there (#690). A 0-RTT connection is
+        // used before its handshake completes, so it cannot fall back to the
+        // next address: early data is offered only when that address is also
+        // first in this answer (or there is one address), so a 0-RTT try is
+        // never sent anywhere a single-address dial would not go.
         let mut addrs = addrs;
+        let mut early_here = true;
         if let Some(pos) = ctx.answered.lock().and_then(|a| addrs.iter().position(|x| *x == a)) {
             addrs[..=pos].rotate_right(1);
             cobs.remote_address = Some(addrs[0].to_string());
+            early_here &= pos == 0;
         }
         track.tickets = Some((ctx.clone(), ctx.store.received()));
         let (sn, handle) = match tls::routed_handle(prepared, &plan.host, &["h3"]) {
@@ -1476,9 +1481,7 @@ impl H3Transport {
         let mut tries = QuicTries::new(addrs.len(), &plan.timeouts, hs_deadline, rec.us());
         let mut hs_idx = None;
         // One try per resolved address until one answers (#690). Early data
-        // goes only to the first: a 0-RTT connection is returned before its
-        // handshake completes (the address that answered last time is
-        // first, see `answered`).
+        // goes only to the first try, see `early_here`.
         let (quic, ticket_offered, hs_idx, addr) = 'tries: {
             for (i, &addr) in addrs.iter().enumerate() {
                 cobs.remote_address = Some(addr.to_string());
@@ -1529,7 +1532,8 @@ impl H3Transport {
                 // The ClientHello was built by `connect_with`: the store knows whether
                 // it took a ticket, and what that ticket allows.
                 let taken = ctx.store.taken();
-                let connecting = if want_early && i == 0 {
+                let early_try = want_early && early_here && i == 0;
+                let connecting = if early_try {
                     match connecting.into_0rtt() {
                         Ok((quic, accepted)) => {
                             track.obs.resumption_attempted = true;
@@ -1575,7 +1579,7 @@ impl H3Transport {
                 } else {
                     connecting
                 };
-                let ticket_offered = matches!(taken, Some(0)) || (taken.is_some() && !want_early);
+                let ticket_offered = matches!(taken, Some(0)) || (taken.is_some() && !early_try);
                 track.obs.resumption_attempted = ticket_offered;
                 let started = Instant::now();
                 let r = tries.wait(i, connecting, cancel).await;
