@@ -1326,6 +1326,20 @@ async fn load_units_that_never_reached_the_api_are_application_failures() {
         assert_eq!(r.failure_categories[0].category, category, "{name}");
         assert!(!format!("{:?}", r.failure_categories).contains("LOAD-SECRET-PW"), "{name}");
     }
+    // A GraphQL request whose variables hold the secret: the refused
+    // redirect names the category, not the body it was never judged from.
+    let mut graphql = ctx(RequestSpec {
+        body: Body::GraphQl { query: "{ me { id } }".into(), variables: r#"{"pw": "{{pw}}"}"#.into(), operation_name: None },
+        ..RequestSpec::http("POST", &f.url(&format!("/redirect?to={to}&status=307")))
+    });
+    graphql.var_layers.push(anvil_engine::vars::VarLayer {
+        label: "environment".into(),
+        vars: vec![anvil_engine::vars::VarEntry { name: "pw".into(), value: "LOAD-SECRET-PW".into(), secret: true, literal: false }],
+    });
+    let id = Id::new();
+    let r = run(plan(Workload::Iterations { iterations: 2, concurrency: 1 }, vec![id]), vec![(id, graphql)], None).await;
+    assert_eq!((r.requests.completed, r.requests.application_failures, r.latency_success.count), (2, 2, 0));
+    assert_eq!(r.failure_categories[0].category, "application_failure: redirect_not_followed", "{:?}", r.failure_categories);
     assert_eq!(other.log.count_requests(), 0, "ground truth: the refused body never reached the other origin");
 
     // A redirect followed to the API is a success.

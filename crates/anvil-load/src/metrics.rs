@@ -368,6 +368,11 @@ pub fn observe(out: &ExecutionOutput, wall_us: u64, step: &StepUnit) -> SendObse
     obs
 }
 
+/// The response is a redirect Anvil did not follow.
+fn redirect_not_followed(rec: &ExecutionRecord) -> bool {
+    rec.outcome.warnings.iter().any(|w| w.code == anvil_domain::outcome::WarningCode::RedirectNotFollowed)
+}
+
 /// A SOAP or GraphQL request whose application outcome the engine did not
 /// determine from the response body.
 fn not_determined_from_body(rec: &ExecutionRecord, step: &StepUnit) -> bool {
@@ -460,16 +465,12 @@ fn describe_failure(obs: &mut SendObservation, rec: &ExecutionRecord, step: &Ste
     let detail = match terminal {
         Terminal::Timeout => kind.clone().unwrap_or_else(|| "deadline".into()),
         Terminal::Completed if expectation_short => "tcp.expected_frames_not_received".into(),
+        // A redirect not followed names itself, whatever the body kind (#713).
+        Terminal::Completed if application_failure && rec.api_not_reached() && redirect_not_followed(rec) => "redirect_not_followed".into(),
         Terminal::Completed if not_determined_from_body(rec, step) => {
             top.clone().unwrap_or_else(|| "application.not_determined_from_body".into())
         }
-        Terminal::Completed if application_failure && rec.api_not_reached() => {
-            if rec.outcome.warnings.iter().any(|w| w.code == anvil_domain::outcome::WarningCode::RedirectNotFollowed) {
-                "redirect_not_followed".into()
-            } else {
-                anvil_domain::execution::LOGIN_STOP_FINDING.into()
-            }
-        }
+        Terminal::Completed if application_failure && rec.api_not_reached() => anvil_domain::execution::LOGIN_STOP_FINDING.into(),
         _ if assertion_failure && !application_failure => rec
             .assertion_results
             .iter()
