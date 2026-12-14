@@ -436,7 +436,10 @@ path key `/v1/orders` (that one is `/v1/v1/orders`). The path taken whole
 is still matched when no template fits a declared base path. Then, among
 matching templates, the one with the most literal segments wins (`/pets/mine` over
 `/pets/{id}`, and `/files/{name}.json` over `/files/{name}`), then the
-longest base path, then the operation the request was imported from. Empty
+longest base path, then the operation the request was imported from. Paths
+are compared percent-decoded, the text beside a parameter included
+(`/files/report%20{id}.json` matches `/files/report%201.json`); a `+` stays
+a plus and an encoded brace (`%7B`) is text, not a parameter. Empty
 segments are ignored while matching, so `/items/` reaches a lone `/items`;
 when the description also declares a path that differs from the chosen one
 only in empty segments (`/items` and `/items/`, `/a/b` and `/a//b`), the

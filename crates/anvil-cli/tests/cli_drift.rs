@@ -127,3 +127,19 @@ fn spec_drift_strips_the_declared_base_path_before_matching() {
         assert_eq!(code, Some(2), "{sent}");
     }
 }
+
+/// A mixed segment whose text is percent-encoded (`report%20{id}.json`)
+/// takes the request ahead of a bare parameter, so its schema is checked
+/// (#680).
+#[test]
+fn spec_drift_checks_the_mixed_segment_with_encoded_text() {
+    let data = tempfile::tempdir().unwrap();
+    let doc = serde_json::json!({"openapi": "3.1.0", "info": {"title": "Shop", "version": "1"},
+        "servers": [{"url": "https://shop.example"}],
+        "paths": {"/files/report%20{id}.json": get_op(true, Some("id")), "/files/{name}": get_op(false, Some("name"))}});
+    let (spec, har) = write_case(data.path(), "space", "https://shop.example/files/report%201.json", doc);
+    let (code, calls, errors) = drift_calls(data.path(), &spec, &har);
+    assert_eq!(calls, [("/files/report%20{id}.json".to_string(), 1), ("/files/{name}".to_string(), 0)]);
+    assert_eq!(errors, ["response_schema_mismatch GET /files/report%20{id}.json"]);
+    assert_eq!(code, Some(2));
+}

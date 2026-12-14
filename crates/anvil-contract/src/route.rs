@@ -106,22 +106,26 @@ fn parse_segments(path: &str) -> Vec<Seg> {
             if s.starts_with('{') && s.ends_with('}') && s.matches('{').count() == 1 {
                 return Seg::Param;
             }
+            // The text around the parameters is decoded as the request's
+            // segments are (`report%20{id}` matches `report 1`); a `{`
+            // written `%7B` is text, never a parameter.
+            let literal = |text: &str| regex::escape(&percent_decode_path(text));
             let mut re = String::from("^");
             let mut rest = s;
             while let Some(open) = rest.find('{') {
-                re.push_str(&regex::escape(&rest[..open]));
+                re.push_str(&literal(&rest[..open]));
                 match rest[open..].find('}') {
                     Some(close) => {
                         re.push_str("[^/]+");
                         rest = &rest[open + close + 1..];
                     }
                     None => {
-                        re.push_str(&regex::escape(&rest[open..]));
+                        re.push_str(&literal(&rest[open..]));
                         rest = "";
                     }
                 }
             }
-            re.push_str(&regex::escape(rest));
+            re.push_str(&literal(rest));
             re.push('$');
             Regex::new(&re).map(Seg::Mixed).unwrap_or_else(|_| Seg::Lit(s.to_string()))
         })
@@ -914,6 +918,35 @@ mod tests {
         let r = Router::new(&s);
         assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/orders", None)), "orders @/v1");
         assert_eq!(op_of(&r, r.route("GET", "https://shop.example/v1/v1/orders", None)), "v1Orders @/v1");
+    }
+
+    /// The text beside a parameter in a mixed segment is percent-decoded
+    /// like the request's segments (#680): a plus stays a plus and an
+    /// encoded brace is text, not a parameter.
+    #[test]
+    fn mixed_segments_decode_their_literal_text() {
+        let s = spec(
+            r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{
+              "/files/report%20{id}.json":{"get":{"operationId":"report"}},
+              "/files/{id}%20final":{"get":{"operationId":"final"}},
+              "/files/a+{id}":{"get":{"operationId":"plus"}},
+              "/files/%7Braw%7D{id}":{"get":{"operationId":"brace"}},
+              "/files/{name}":{"get":{"operationId":"generic"}}}}"#,
+        );
+        let r = Router::new(&s);
+        for (url, want) in [
+            ("http://localhost/files/report%201.json", "report @"),
+            ("http://localhost/files/report 1.json", "report @"),
+            ("http://localhost/files/7%20final", "final @"),
+            ("http://localhost/files/a+1", "plus @"),
+            ("http://localhost/files/a%2B1", "plus @"),
+            ("http://localhost/files/a%201", "generic @"),
+            ("http://localhost/files/%7Braw%7D1", "brace @"),
+            ("http://localhost/files/{raw}1", "brace @"),
+            ("http://localhost/files/report-1.json", "generic @"),
+        ] {
+            assert_eq!(op_of(&r, r.route("GET", url, None)), want, "{url}");
+        }
     }
 
     #[test]
