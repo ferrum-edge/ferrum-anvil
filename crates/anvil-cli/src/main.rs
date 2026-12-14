@@ -1050,10 +1050,11 @@ async fn run(cli: Cli) -> Result<i32> {
                     let app = open_app_for_rotation(&cli, *recovery_key_stdin)?;
                     if keychain {
                         let rotated = app.rotate_keychain_data_key()?;
-                        writeln!(
-                            std::io::stdout().lock(),
+                        // Rotation has committed: a reader that went away
+                        // must not turn it into an error (#687).
+                        println!(
                             "Local data key rotated into a new OS keychain entry; the profile stays keychain-protected. Old raw copies remain historical; full snapshot rollback is not prevented."
-                        )?;
+                        );
                         if !rotated.keychain_entry_removed {
                             eprintln!(
                                 "The old OS credential entry could not be removed; removal is retried at unlock. It cannot decrypt the rotated database."
@@ -1077,10 +1078,10 @@ async fn run(cli: Cli) -> Result<i32> {
                         bail!("recovery key acknowledgment did not match; rotation was not committed");
                     }
                     let rotated = app.rotate_data_key(&new, &recovery, KdfParams::interactive())?;
-                    writeln!(
-                        std::io::stdout().lock(),
+                    // Committed: a closed pipe is not an error here (#687).
+                    println!(
                         "Local data key rotated. Reopen with the new passphrase or new recovery key. Old raw copies remain historical; full snapshot rollback is not prevented."
-                    )?;
+                    );
                     if !rotated.keychain_entry_removed {
                         eprintln!(
                             "The old OS credential entry could not be removed; removal is retried at unlock. It cannot decrypt the rotated database."
@@ -1102,7 +1103,18 @@ async fn run(cli: Cli) -> Result<i32> {
                             .ok_or_else(|| anyhow!("provide the new passphrase with --passphrase-stdin or ANVIL_PASSPHRASE"))?;
                         let (s, _, recovery) = pm.create_passphrase(name, &p, KdfParams::interactive())?;
                         println!("created passphrase-protected profile {} ({})", s.display_name, s.profile_id);
-                        println!("RECOVERY KEY (shown once; store it offline): {}", recovery.as_str());
+                        // Shown once: unlike other output, a recovery key that
+                        // could not be written (a closed pipe included) is an
+                        // error, never silently dropped (#687).
+                        let mut out = std::io::stdout().lock();
+                        writeln!(out, "RECOVERY KEY (shown once; store it offline): {}", recovery.as_str())
+                            .and_then(|()| out.flush())
+                            .with_context(|| {
+                                format!(
+                                    "profile {} was created, but its recovery key could not be printed; run `anvil profile rotate-key` to replace it",
+                                    s.profile_id
+                                )
+                            })?;
                         s.profile_id
                     };
                     // Counted after the profile exists, so one created
