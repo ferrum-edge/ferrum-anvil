@@ -34,9 +34,6 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `--reviewed <code>` then trusts exactly that version (a plan changed since is
   refused); nothing is sent. `anvil load run` on an untrusted plan now names
   this command in its refusal (still exit 3, nothing sent). (#714)
-- The load preflight's maximum duration (the desktop's preflight table) no
-  longer adds the warm-up to the stages: the warm-up is the start of the
-  schedule, not extra time.
 - **Microsoft Store package (MSIX):** A Store build of the desktop app,
   packaged as an unsigned x64 MSIX that the Microsoft Store signs after
   certification, so this channel needs no code-signing certificate. The new
@@ -67,6 +64,9 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `| grep -q` and other readers that stop early made `anvil` panic with
   "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
   pipe now stops quietly and the command exits with its own status (#687).
+- The load preflight's maximum duration (the desktop's preflight table) no
+  longer adds the warm-up to the stages: the warm-up is the start of the
+  schedule, not extra time. (#714)
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
