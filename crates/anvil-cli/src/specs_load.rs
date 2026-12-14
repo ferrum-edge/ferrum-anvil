@@ -335,15 +335,18 @@ fn writable(path: &Path) -> std::io::Result<()> {
     use std::io::ErrorKind;
     match std::fs::metadata(path) {
         Ok(m) if m.is_dir() => Err(std::io::Error::other("it is a directory")),
-        Ok(m) if m.is_file() => std::fs::OpenOptions::new().write(true).open(path).map(drop),
+        // `create` too, as the write opens it: a kernel that refuses O_CREAT
+        // on another user's file in a sticky directory refuses it here.
+        Ok(m) if m.is_file() => std::fs::OpenOptions::new().write(true).create(true).open(path).map(drop),
         Ok(_) => Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound => {
             if std::fs::symlink_metadata(path).is_ok() {
                 return Ok(());
             }
             std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-            let _ = std::fs::remove_file(path);
-            Ok(())
+            // A file that can be created but not removed again is refused:
+            // the check must not leave anything behind.
+            std::fs::remove_file(path).map_err(|e| std::io::Error::new(e.kind(), format!("a check file there could not be removed: {e}")))
         }
         Err(e) => Err(e),
     }
@@ -526,6 +529,23 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             }
             let report = c.wait().await?;
             app.save_load_report(&report)?;
+            // The report files first, each on its own: one that cannot be
+            // written now (the path stopped being writable during the run)
+            // does not keep the others from being written, and the run is
+            // not reported as never started (#715).
+            let mut write_errors: Vec<(&str, &PathBuf, std::io::Error)> = Vec::new();
+            let outputs: [(&str, &Option<PathBuf>, &dyn Fn() -> String); 3] = [
+                ("json", json, &|| anvil_load::report::to_json(&report)),
+                ("html", html, &|| anvil_load::html::to_html(&report)),
+                ("csv", csv, &|| anvil_load::report::summary_csv(&report)),
+            ];
+            for (option, path, text) in outputs {
+                if let Some(path) = path
+                    && let Err(e) = std::fs::write(path, text())
+                {
+                    write_errors.push((option, path, e));
+                }
+            }
             let (k, u) = (&report.counts, &report.requests);
             println!(
                 "{:?}{}: iterations {} started, {} completed, {} transport failures, {} timeouts, {} application failures, {} assertion failures, {} dropped; {:.1}/s; success p50 {} p95 {} p99 {}",
@@ -559,25 +579,16 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             for n in &report.notes {
                 println!("  note: {}", t(n));
             }
-            // The report files after the summary: one that cannot be written
-            // now does not hide the result or keep the others from being
-            // written, and the run is not reported as never started (#715).
-            let mut write_failed = false;
-            let mut write = |option: &str, path: &Option<PathBuf>, text: &dyn Fn() -> String| {
-                if let Some(path) = path
-                    && let Err(e) = std::fs::write(path, text())
-                {
-                    eprintln!(
-                        "error: writing --{option} {}: {e}; the load report is saved in the workspace ({})",
-                        t(&path.display().to_string()),
-                        report.run_id
-                    );
-                    write_failed = true;
-                }
-            };
-            write("json", json, &|| anvil_load::report::to_json(&report));
-            write("html", html, &|| anvil_load::html::to_html(&report));
-            write("csv", csv, &|| anvil_load::report::summary_csv(&report));
+            // A report file that could not be written is reported after the
+            // summary, so it does not hide the result (#715).
+            for (option, path, e) in &write_errors {
+                eprintln!(
+                    "error: writing --{option} {}: {e}; the load report is saved in the workspace ({})",
+                    t(&path.display().to_string()),
+                    report.run_id
+                );
+            }
+            let write_failed = !write_errors.is_empty();
             // The CLI convention (`send`, `run`): an assertion failure wins
             // over every other failure. Decided per unit (send), not per
             // iteration: in a chain, step 1's failed assertion still counts
