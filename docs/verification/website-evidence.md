@@ -28,7 +28,7 @@ describe the published `anvil-v1.1.0`.
 
 | Run | Event | Anvil commit | Result |
 |---|---|---|---|
-| RUN_PLACEHOLDER |
+| [49284593748](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/49284593748) | pull_request, 2026-12-14 | `6ec97756` (the pin change; the run tests the pull request's merge into `main`) | `pass`: 648 tests, 646 pass, 0 fail, 0 cancelled, 2 skipped |
 
 The `anvil-v1.0.0` and `anvil-v1.1.0` release runs re-ran the website tests at the previous pin `5acfcd4`, whose
 Anvil pages describe `anvil-v0.1.9`; their website evidence therefore covers the 0.1.9 pages, not the 1.x ones
