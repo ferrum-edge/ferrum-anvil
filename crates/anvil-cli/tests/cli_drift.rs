@@ -125,6 +125,8 @@ fn spec_drift_strips_the_declared_base_path_before_matching() {
         assert_eq!(calls, want, "{sent}");
         assert_eq!(errors, [format!("response_schema_mismatch GET {strict}")], "{sent}");
         assert_eq!(code, Some(2), "{sent}");
+    }
+}
 
 #[test]
 fn spec_drift_reports_a_body_without_a_media_type_and_an_empty_body() {
