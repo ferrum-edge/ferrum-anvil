@@ -46,6 +46,10 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
+  `| grep -q` and other readers that stop early made `anvil` panic with
+  "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
+  pipe now stops quietly and the command exits with its own status (#687).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
