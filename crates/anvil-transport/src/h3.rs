@@ -543,75 +543,118 @@ pub(crate) fn client_endpoint(v6: bool) -> Result<quinn::Endpoint, TransportFail
     })
 }
 
-/// How long a QUIC try may wait for its handshake when no handshake
-/// deadline is configured and another address is left to try.
+/// How long a QUIC try may wait for its handshake when no deadline is
+/// configured and another address is left to try.
 const QUIC_TRY_WITHOUT_DEADLINE: Duration = Duration::from_secs(5);
 
-/// When try `i` of `n` (one per resolved address, in the resolver's order)
-/// stops waiting for its handshake (#690). QUIC learns nothing from an
-/// address that does not answer (no refusal, ICMP is not reported), so the
-/// tries are sequential: the last one waits until the handshake deadline
-/// (`overall`), an earlier one for an equal share of what is left of it, so
-/// a silent first address (`::1` when only IPv4 serves HTTP/3) leaves time
-/// for the next. One address keeps the whole budget, as before.
-fn quic_try_deadline(overall: Option<Instant>, i: usize, n: usize) -> Option<Instant> {
-    let left = n.saturating_sub(i);
-    if left <= 1 {
-        return overall;
-    }
-    let now = Instant::now();
-    Some(match overall {
-        Some(end) => now + end.saturating_duration_since(now) / left as u32,
-        None => now + QUIC_TRY_WITHOUT_DEADLINE,
-    })
-}
-
-/// Wait for one QUIC try's handshake until `until` ([`quic_try_deadline`]).
-/// A timeout is `quic_handshake_timeout` against the whole handshake
-/// deadline `hs_ms`; `tried` names the addresses when there were several.
-async fn quic_try(
-    connecting: impl std::future::Future<Output = Result<quinn::Connection, quinn::ConnectionError>>,
-    until: Option<Instant>,
-    hs_ms: Option<u64>,
-    cancel: &CancellationToken,
-) -> Result<quinn::Connection, TransportFailure> {
-    tokio::select! {
-        r = connecting => r.map_err(|e| quic_failure(&e, true, hs_ms)),
-        _ = sleep_until_opt(until) => Err(
-            TransportFailure::new(Phase::QuicHandshake, FailureKind::QuicHandshakeTimeout,
-                format!("no QUIC handshake completed within {} ms (UDP may be blocked, or the server does not serve HTTP/3 here)", hs_ms.unwrap_or(0)))
-            .with_deadline(hs_ms)),
-        _ = cancel.cancelled() => Err(TransportFailure::new(Phase::QuicHandshake, FailureKind::Canceled, "canceled during QUIC handshake")),
-    }
-}
-
-/// Record a QUIC try in `tries` (only when there are several addresses, as
-/// the TCP connector records its attempts), and name every address tried in
-/// a final handshake timeout.
-fn note_quic_try(
-    tries: &mut Vec<ConnectAttempt>,
+/// The QUIC tries of one connection, one per resolved address in order
+/// (#690). QUIC learns nothing from an address that does not answer (no
+/// refusal, and quinn does not report ICMP), so the tries are sequential: an
+/// earlier try waits for an equal share of what is left of the handshake
+/// deadline (or of the attempt's total deadline, when that ends first), the
+/// last one until the handshake deadline. A silent first address (`::1`
+/// when only IPv4 serves HTTP/3) therefore leaves time for the next. One
+/// address keeps the whole budget, as before.
+struct QuicTries {
     n: usize,
-    addr: SocketAddr,
-    started: Instant,
-    r: &mut Result<quinn::Connection, TransportFailure>,
-) {
-    if n < 2 {
-        return;
+    hs_ms: Option<u64>,
+    hs_end: Option<Instant>,
+    total_end: Option<Instant>,
+    tries: Vec<ConnectAttempt>,
+    /// The handshake timeout of an earlier try, kept for when a later try
+    /// cannot even start (its socket family is unavailable).
+    timed_out: Option<TransportFailure>,
+}
+
+impl QuicTries {
+    /// `elapsed_us`: how long the attempt has run (its total deadline
+    /// counts from its start).
+    /// `hs_end`: when the handshake deadline (`tls_handshake_ms`, else
+    /// `connect_ms`) ends.
+    fn new(n: usize, timeouts: &anvil_domain::settings::Timeouts, hs_end: Option<Instant>, elapsed_us: u64) -> Self {
+        let now = Instant::now();
+        QuicTries {
+            n,
+            hs_ms: timeouts.tls_handshake_ms.or(timeouts.connect_ms),
+            hs_end,
+            total_end: timeouts.total_ms.map(|ms| now + Duration::from_millis(ms).saturating_sub(Duration::from_micros(elapsed_us))),
+            tries: vec![],
+            timed_out: None,
+        }
     }
-    tries.push(ConnectAttempt {
-        address: addr.to_string(),
-        failure: r.as_ref().err().map(|f| f.kind),
-        duration_us: Some(started.elapsed().as_micros() as u64),
-    });
-    if let Err(f) = r
-        && f.kind == FailureKind::QuicHandshakeTimeout
-        && tries.len() > 1
-    {
-        let tried = tries.iter().map(|t| t.address.as_str()).collect::<Vec<_>>().join(", ");
-        f.message = format!(
-            "no QUIC handshake completed within {} ms (tried {tried}; UDP may be blocked, or the server does not serve HTTP/3 here)",
-            f.deadline_ms.unwrap_or(0)
-        );
+
+    fn more_after(&self, i: usize) -> bool {
+        i + 1 < self.n
+    }
+
+    /// When try `i` stops waiting for its handshake.
+    fn deadline(&self, i: usize) -> Option<Instant> {
+        let left = self.n.saturating_sub(i);
+        if left <= 1 {
+            return self.hs_end;
+        }
+        let now = Instant::now();
+        let end = match (self.hs_end, self.total_end) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        Some(match end {
+            Some(end) => now + end.saturating_duration_since(now) / left as u32,
+            None => now + QUIC_TRY_WITHOUT_DEADLINE,
+        })
+    }
+
+    /// Wait for try `i`'s handshake.
+    async fn wait(
+        &self,
+        i: usize,
+        connecting: impl std::future::Future<Output = Result<quinn::Connection, quinn::ConnectionError>>,
+        cancel: &CancellationToken,
+    ) -> Result<quinn::Connection, TransportFailure> {
+        let hs_ms = self.hs_ms;
+        tokio::select! {
+            r = connecting => r.map_err(|e| quic_failure(&e, true, hs_ms)),
+            _ = sleep_until_opt(self.deadline(i)) => Err(
+                TransportFailure::new(Phase::QuicHandshake, FailureKind::QuicHandshakeTimeout,
+                    format!("no QUIC handshake completed within {} ms (UDP may be blocked, or the server does not serve HTTP/3 here)", hs_ms.unwrap_or(0)))
+                .with_deadline(hs_ms)),
+            _ = cancel.cancelled() => Err(TransportFailure::new(Phase::QuicHandshake, FailureKind::Canceled, "canceled during QUIC handshake")),
+        }
+    }
+
+    /// Record a try (only with several addresses, as the TCP connector
+    /// records its attempts) and keep a timeout for [`Self::end`].
+    fn note(&mut self, addr: SocketAddr, started: Option<Instant>, failure: Option<&TransportFailure>) {
+        if self.n < 2 {
+            return;
+        }
+        self.tries.push(ConnectAttempt {
+            address: addr.to_string(),
+            failure: failure.map(|f| f.kind),
+            duration_us: Some(started.map(|t| t.elapsed().as_micros() as u64).unwrap_or(0)),
+        });
+        if let Some(f) = failure.filter(|f| f.kind == FailureKind::QuicHandshakeTimeout) {
+            self.timed_out = Some(f.clone());
+        }
+    }
+
+    /// The failure that ends the connection: a handshake timeout names
+    /// every address tried; a last try that could not start (`could_not_start`)
+    /// after an earlier one timed out reports that timeout, which is what the
+    /// peers did.
+    fn end(&mut self, f: TransportFailure, could_not_start: bool) -> TransportFailure {
+        let mut f = match self.timed_out.take() {
+            Some(t) if could_not_start => t,
+            _ => f,
+        };
+        if f.kind == FailureKind::QuicHandshakeTimeout && self.tries.len() > 1 {
+            let tried = self.tries.iter().map(|t| t.address.as_str()).collect::<Vec<_>>().join(", ");
+            f.message = format!(
+                "no QUIC handshake completed within {} ms (tried {tried}; UDP may be blocked, or the server does not serve HTTP/3 here)",
+                f.deadline_ms.unwrap_or(0)
+            );
+        }
+        f
     }
 }
 
@@ -760,52 +803,62 @@ pub(crate) async fn quic_connect_with(
         rustls_pki_types::ServerName::DnsName(d) => d.as_ref().to_string(),
         _ => host.to_string(),
     };
-    let hs_deadline = timeouts.tls_handshake_ms.or(timeouts.connect_ms);
-    let overall = hs_deadline.map(|ms| Instant::now() + Duration::from_millis(ms));
-    let mut tries = vec![];
+    let hs_end = timeouts.tls_handshake_ms.or(timeouts.connect_ms).map(|ms| Instant::now() + Duration::from_millis(ms));
+    let mut tries = QuicTries::new(addrs.len(), timeouts, hs_end, rec.us());
     let mut hs_idx = None;
     // One try per resolved address until one answers (#690).
     let (quic, ep) = 'tries: {
         for (i, &addr) in addrs.iter().enumerate() {
             cobs.remote_address = Some(addr.to_string());
-            let more = i + 1 < addrs.len();
+            let more = tries.more_after(i);
+            // A try that cannot start (no socket of this family, IPv6 off
+            // say) moves on to the next address.
             let ep = match endpoint(addr.is_ipv6()) {
                 Ok(e) => e,
-                // No socket of this family (IPv6 off, say): the next address.
-                Err(f) if more => {
-                    tries.push(ConnectAttempt { address: addr.to_string(), failure: Some(f.kind), duration_us: Some(0) });
-                    continue;
+                Err(f) => {
+                    tries.note(addr, None, Some(&f));
+                    if more {
+                        continue;
+                    }
+                    let f = tries.end(f, true);
+                    if let Some(idx) = hs_idx {
+                        rec.finish(idx, phase_status(f.kind));
+                    }
+                    cobs.connect_attempts = std::mem::take(&mut tries.tries);
+                    return Err((f, Some(cobs)));
                 }
-                Err(f) => return Err((f, None)),
             };
             let idx = *hs_idx.get_or_insert_with(|| rec.start(Phase::QuicHandshake));
             let connecting = match ep.connect_with(client_cfg.clone(), addr, &sni) {
                 Ok(c) => c,
-                Err(_) if more => {
-                    tries.push(ConnectAttempt { address: addr.to_string(), failure: Some(FailureKind::QuicOther), duration_us: Some(0) });
-                    continue;
-                }
                 Err(e) => {
-                    rec.finish(idx, PhaseStatus::Failed);
                     let f =
                         TransportFailure::new(Phase::QuicHandshake, FailureKind::QuicOther, format!("QUIC connect could not start: {e}"));
-                    return Err((f, None));
+                    tries.note(addr, None, Some(&f));
+                    if more {
+                        continue;
+                    }
+                    let f = tries.end(f, true);
+                    rec.finish(idx, phase_status(f.kind));
+                    cobs.connect_attempts = std::mem::take(&mut tries.tries);
+                    return Err((f, Some(cobs)));
                 }
             };
             let started = Instant::now();
-            let mut r = quic_try(connecting, quic_try_deadline(overall, i, addrs.len()), hs_deadline, cancel).await;
-            note_quic_try(&mut tries, addrs.len(), addr, started, &mut r);
+            let r = tries.wait(i, connecting, cancel).await;
+            tries.note(addr, Some(started), r.as_ref().err());
             match r {
                 Err(f) if f.kind == FailureKind::QuicHandshakeTimeout && more => continue,
                 Ok(c) => break 'tries (c, ep),
-                Err(mut f) => {
-                    rec.finish(idx, if f.kind == FailureKind::QuicHandshakeTimeout { PhaseStatus::TimedOut } else { PhaseStatus::Failed });
+                Err(f) => {
+                    let mut f = tries.end(f, false);
+                    rec.finish(idx, phase_status(f.kind));
                     let tls_obs = tls::observe(&handle, prepared, false);
                     if let TlsVerification::Failed { problem, .. } = &tls_obs.verification {
                         f.kind = *problem;
                     }
                     cobs.tls = Some(tls_obs);
-                    cobs.connect_attempts = tries;
+                    cobs.connect_attempts = std::mem::take(&mut tries.tries);
                     return Err((f, Some(cobs)));
                 }
             }
@@ -813,7 +866,7 @@ pub(crate) async fn quic_connect_with(
         unreachable!("a resolution has at least one address, and the last try returns");
     };
     let hs_idx = hs_idx.expect("a try started the handshake phase");
-    cobs.connect_attempts = tries;
+    cobs.connect_attempts = tries.tries;
     rec.finish(hs_idx, PhaseStatus::Completed);
     let mut tls_obs = tls::observe(&handle, prepared, true);
     tls_obs.version = Some("TLSv1_3".into());
@@ -1361,6 +1414,14 @@ impl H3Transport {
             Err(f) => return Err((f, Some(cobs), track)),
         };
         let ctx = self.tickets.context(ticket_generation, &plan.isolation, TicketTransport::Quic, &plan.host, plan.port, prepared, &["h3"]);
+        // The address that answered this context's last handshake goes
+        // first: its tickets came from there, and early data goes only to
+        // the first try (#690).
+        let mut addrs = addrs;
+        if let Some(pos) = ctx.answered.lock().and_then(|a| addrs.iter().position(|x| *x == a)) {
+            addrs[..=pos].rotate_right(1);
+            cobs.remote_address = Some(addrs[0].to_string());
+        }
         track.tickets = Some((ctx.clone(), ctx.store.received()));
         let (sn, handle) = match tls::routed_handle(prepared, &plan.host, &["h3"]) {
             Ok(x) => x,
@@ -1409,45 +1470,52 @@ impl H3Transport {
             rustls_pki_types::ServerName::DnsName(d) => d.as_ref().to_string(),
             _ => plan.host.clone(),
         };
-        let mut tries = vec![];
+        let mut tries = QuicTries::new(addrs.len(), &plan.timeouts, hs_deadline, rec.us());
         let mut hs_idx = None;
         // One try per resolved address until one answers (#690). Early data
         // goes only to the first: a 0-RTT connection is returned before its
-        // handshake completes.
-        let (quic, ticket_offered, hs_idx) = 'tries: {
+        // handshake completes (the address that answered last time is
+        // first, see `answered`).
+        let (quic, ticket_offered, hs_idx, addr) = 'tries: {
             for (i, &addr) in addrs.iter().enumerate() {
                 cobs.remote_address = Some(addr.to_string());
-                let more = i + 1 < addrs.len();
+                let more = tries.more_after(i);
+                // A try that cannot start (no socket of this family, IPv6
+                // off say) moves on to the next address.
                 let ep = match self.endpoint(addr.is_ipv6()) {
                     Ok(e) => e,
-                    // No socket of this family (IPv6 off, say): the next address.
-                    Err(f) if more => {
-                        tries.push(ConnectAttempt { address: addr.to_string(), failure: Some(f.kind), duration_us: Some(0) });
-                        continue;
+                    Err(f) => {
+                        tries.note(addr, None, Some(&f));
+                        if more {
+                            continue;
+                        }
+                        let f = tries.end(f, true);
+                        if let Some(idx) = hs_idx {
+                            rec.finish(idx, phase_status(f.kind));
+                        }
+                        cobs.connect_attempts = std::mem::take(&mut tries.tries);
+                        return Err((f, Some(cobs), track));
                     }
-                    Err(f) => return Err((f, None, track)),
                 };
                 let idx = *hs_idx.get_or_insert_with(|| rec.start(Phase::QuicHandshake));
                 // `taken` then says what this try's ClientHello took.
                 ctx.store.reset_take();
                 let connecting = match ep.connect_with(client_cfg.clone(), addr, &sni) {
                     Ok(c) => c,
-                    Err(_) if more => {
-                        tries.push(ConnectAttempt {
-                            address: addr.to_string(),
-                            failure: Some(FailureKind::QuicOther),
-                            duration_us: Some(0),
-                        });
-                        continue;
-                    }
                     Err(e) => {
-                        rec.finish(idx, PhaseStatus::Failed);
                         let f = TransportFailure::new(
                             Phase::QuicHandshake,
                             FailureKind::QuicOther,
                             format!("QUIC connect could not start: {e}"),
                         );
-                        return Err((f, None, track));
+                        tries.note(addr, None, Some(&f));
+                        if more {
+                            continue;
+                        }
+                        let f = tries.end(f, true);
+                        rec.finish(idx, phase_status(f.kind));
+                        cobs.connect_attempts = std::mem::take(&mut tries.tries);
+                        return Err((f, Some(cobs), track));
                     }
                 };
                 cobs.local_address = ep.local_addr().ok().map(|a| a.to_string());
@@ -1498,19 +1566,20 @@ impl H3Transport {
                 let ticket_offered = matches!(taken, Some(0)) || (taken.is_some() && !want_early);
                 track.obs.resumption_attempted = ticket_offered;
                 let started = Instant::now();
-                let mut r = quic_try(connecting, quic_try_deadline(hs_deadline, i, addrs.len()), hs_ms, cancel).await;
-                note_quic_try(&mut tries, addrs.len(), addr, started, &mut r);
+                let r = tries.wait(i, connecting, cancel).await;
+                tries.note(addr, Some(started), r.as_ref().err());
                 match r {
                     Err(f) if f.kind == FailureKind::QuicHandshakeTimeout && more => continue,
-                    Ok(c) => break 'tries (c, ticket_offered, idx),
-                    Err(mut f) => {
+                    Ok(c) => break 'tries (c, ticket_offered, idx, addr),
+                    Err(f) => {
+                        let mut f = tries.end(f, false);
                         rec.finish(idx, phase_status(f.kind));
                         let tls_obs = tls::observe(&handle, prepared, false);
                         if let TlsVerification::Failed { problem, .. } = &tls_obs.verification {
                             f.kind = *problem;
                         }
                         cobs.tls = Some(tls_obs);
-                        cobs.connect_attempts = tries;
+                        cobs.connect_attempts = std::mem::take(&mut tries.tries);
                         drop(guard);
                         return Err((f, Some(cobs), track));
                     }
@@ -1518,7 +1587,8 @@ impl H3Transport {
             }
             unreachable!("a resolution has at least one address, and the last try returns");
         };
-        cobs.connect_attempts = tries;
+        cobs.connect_attempts = tries.tries;
+        *ctx.answered.lock() = Some(addr);
         let (tls_obs, resumed) = resumable_tls(&quic, &handle, prepared, ticket_offered);
         drop(guard);
         rec.finish_with(hs_idx, PhaseStatus::Completed, if resumed { "resumed session (TLS 1.3 PSK)" } else { "full handshake" });

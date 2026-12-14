@@ -1856,4 +1856,40 @@ async fn forced_h3_tries_the_next_address_when_the_first_does_not_answer() {
     // The first try got a share of the 3 s handshake budget, not all of it.
     assert!(started.elapsed() < std::time::Duration::from_millis(2_900), "{:?}", started.elapsed());
     assert_eq!(f.connections(), 1);
+
+    // With early data on (the resumable path), a new connection of the same
+    // ticket context tries the address that answered first: its tickets, and
+    // the 0-RTT try, belong there.
+    let e = Engine::new();
+    let mut early = c.clone();
+    run_layer(
+        &mut early,
+        SettingsOverrides {
+            early_data: Some(EarlyDataPolicy { enabled: true, extra_methods: vec![] }),
+            keepalive: Some(false),
+            ..Default::default()
+        },
+    );
+    let tried = |o: &ExecutionOutput| -> Vec<String> {
+        let a = last(o);
+        assert!(a.failure.is_none(), "{:?}", a.failure);
+        a.connection.as_ref().unwrap().connect_attempts.iter().map(|t| t.address.clone()).collect()
+    };
+    assert_eq!(tried(&run(&e, &early).await), [format!("[::1]:{port}"), format!("127.0.0.1:{port}")]);
+    let started = std::time::Instant::now();
+    assert_eq!(tried(&run(&e, &early).await), [format!("127.0.0.1:{port}")], "only the address that answered was tried");
+    assert!(started.elapsed() < std::time::Duration::from_millis(1_000), "{:?}", started.elapsed());
+
+    // The share of a silent address also respects the attempt's total
+    // deadline when that ends before the handshake deadline.
+    let mut c = c.clone();
+    run_layer(
+        &mut c,
+        SettingsOverrides {
+            timeouts: Some(TimeoutOverrides { tls_handshake_ms: Some(Some(20_000)), total_ms: Some(Some(3_000)), ..Default::default() }),
+            ..Default::default()
+        },
+    );
+    let o = run(&e, &c).await;
+    assert!(last(&o).failure.is_none(), "{:?}", last(&o).failure);
 }
