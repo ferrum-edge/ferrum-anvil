@@ -324,20 +324,32 @@ pub enum LoadCmd {
     },
 }
 
+#[cfg(unix)]
+fn is_socket(m: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())
+}
+
+#[cfg(not(unix))]
+fn is_socket(_: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Whether `path` can be written, checked before a load run sends anything
 /// (#715). Nothing is changed: an existing file is opened for writing without
 /// truncating it (as the report write will, so an append-only file fails
 /// here), and a file that does not exist is created only to find out, then
-/// removed. A pipe or device is left to the write itself (opening it would
-/// signal its reader), and so is a dangling symlink (the write creates its
-/// target; probing through it would leave the wrong file behind).
+/// removed. A socket is refused. A pipe or device is left to the write
+/// itself (opening it would signal its reader), and so is a dangling symlink
+/// (the write creates its target; probing through it would leave the wrong
+/// file behind).
 fn writable(path: &Path) -> std::io::Result<()> {
     use std::io::ErrorKind;
     match std::fs::metadata(path) {
         Ok(m) if m.is_dir() => Err(std::io::Error::other("it is a directory")),
         // `create` too, as the write opens it: a kernel that refuses O_CREAT
         // on another user's file in a sticky directory refuses it here.
-        Ok(m) if m.is_file() => std::fs::OpenOptions::new().write(true).create(true).open(path).map(drop),
+        Ok(m) if m.is_file() => std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path).map(drop),
+        Ok(m) if is_socket(&m) => Err(std::io::Error::other("it is a socket")),
         Ok(_) => Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound => {
             if std::fs::symlink_metadata(path).is_ok() {
@@ -534,7 +546,8 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             // does not keep the others from being written, and the run is
             // not reported as never started (#715).
             let mut write_errors: Vec<(&str, &PathBuf, std::io::Error)> = Vec::new();
-            let outputs: [(&str, &Option<PathBuf>, &dyn Fn() -> String); 3] = [
+            type Output<'a> = (&'a str, &'a Option<PathBuf>, &'a dyn Fn() -> String);
+            let outputs: [Output<'_>; 3] = [
                 ("json", json, &|| anvil_load::report::to_json(&report)),
                 ("html", html, &|| anvil_load::html::to_html(&report)),
                 ("csv", csv, &|| anvil_load::report::summary_csv(&report)),
