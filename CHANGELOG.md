@@ -56,6 +56,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `| grep -q` and other readers that stop early made `anvil` panic with
   "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
   pipe now stops quietly and the command exits with its own status (#687).
+- **`anvil spec-drift` reads the `Content-Type` header behind a blank HAR
+  `mimeType`:** A HAR entry whose `postData.mimeType` was `""` (or, for either
+  side, only whitespace) hid its `Content-Type` header, so a JSON response
+  body was not checked against its schema and a request body of an
+  undeclared media type was not reported. A blank `mimeType` now counts as
+  missing and the header decides (#707).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
