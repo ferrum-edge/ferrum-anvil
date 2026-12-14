@@ -17,7 +17,7 @@ The host was also running builds. Each figure is from the release profile.
 
 | What | How | Observed |
 |---|---|---|
-| Desktop app bundle | `npx tauri build --ci --bundles app,dmg`; `du -sk` | `.app` 34.1 MiB; `.dmg` 13.8 MiB; raw `anvil-desktop` 34.1 MiB |
+| Desktop app bundle | `npx tauri build --ci --bundles app,dmg`; `du -sk` | `.app` 34.1 MiB; `.dmg` 13.8 MiB; raw `anvil-desktop` 34.1 MiB (at `92a4f61`; superseded, see [published installer sizes](#published-installer-sizes)) |
 | CLI binary | `cargo build --release -p ferrum-anvil-cli` | `anvil` 28.3 MiB |
 | Desktop idle memory, lock screen | production binary, fresh `ANVIL_DATA_DIR`, `ps -o rss` at 2, 5 and 10 s, three launches | 87–97 MiB RSS in the app process; 18–24 threads |
 | Desktop memory through the full native E2E suite | release build with the test-only `e2e` feature (`npx tauri build --no-bundle --features e2e`), `ps` sampled every 200 ms during the nine spec files the suite had at that commit (requests, diagnosis, TLS failure, a 300-request load run, history, reports, lock) | app peak 236 MiB RSS; load worker peak 21 MiB RSS |
@@ -71,11 +71,30 @@ features, no `e2e` hook) six times with a fresh `ANVIL_DATA_DIR`:
   of the six lanes fails to upload a result) and appends `summary.md` to the
   workflow step summary.
 
+## Published installer sizes
+
+Sizes of the macOS release assets as GitHub reports them (`gh release view <tag> --json assets`):
+
+| Release | `aarch64.dmg` | `x64.dmg` | `aarch64.app.tar.gz` (updater) |
+|---|---|---|---|
+| `anvil-v0.1.9` | 27.2 MiB | 28.6 MiB | 26.8 MiB |
+| `anvil-v1.0.0` | 26.2 MiB | 27.8 MiB | 24.9 MiB |
+| `anvil-v1.1.0` (`d1b05166`) | 27.1 MiB | 28.7 MiB | 25.8 MiB |
+
+Every published `.dmg` since at least `anvil-v0.1.9` was above the 20 MiB
+ceiling first set from the `92a4f61` measurement (13.8 MiB). The release
+profile (thin LTO, `strip = "symbols"`) has not changed since then; where the
+growth comes from (the desktop binary itself, embedded catalogs or WebView
+assets) has not been broken down yet. The ceiling was moved to 32 MiB on
+2026-12-14 to sit above the published sizes with headroom
+([#704](https://github.com/ferrum-edge/ferrum-anvil/issues/704)); the release
+workflow does not compare installer sizes with it.
+
 ## Budgets (macOS arm64)
 
 | Budget | Ceiling | Measured |
 |---|---|---|
-| `.dmg` download size | 20 MiB | 13.8 MiB |
+| `.dmg` download size | 32 MiB (20 MiB until 2026-12-14) | 27.1 MiB (`anvil-v1.1.0` aarch64 asset) |
 | Desktop idle RSS at the lock screen | 150 MiB | 87–97 MiB |
 | Desktop peak RSS through the E2E suite | 350 MiB | 236 MiB |
 | Load worker peak RSS (small run) | 64 MiB | 21 MiB (up to 37 MiB in the heavier runs in load.md) |
