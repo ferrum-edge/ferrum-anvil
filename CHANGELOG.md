@@ -46,6 +46,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **HTTP/3 tries every resolved address:** QUIC dialled only the first
+  resolved address, so forced HTTP/3 to `https://localhost:…` spent the whole
+  handshake budget on `::1` against a server listening on IPv4 only and
+  reported that the QUIC listener did not answer. The addresses are now tried
+  in order, each silent one with a share of the budget; the tries are listed
+  in `connect_attempts` (#690).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is

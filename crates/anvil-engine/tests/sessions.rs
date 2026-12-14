@@ -1815,3 +1815,45 @@ async fn proto_022_dtls_mutual_tls_positive_and_negative() {
     assert_eq!(last(&o).failure.as_ref().unwrap().tls_alert.as_deref(), Some("unknown_ca"));
     assert!(o.record.prepared.inferred.iter().any(|i| i.contains("ephemeral self-signed")));
 }
+
+/// Forced HTTP/3 to a name whose first address does not answer QUIC tries
+/// the next one within the handshake budget, as TCP does (#690): `localhost`
+/// resolving `::1` first must reach an HTTP/3 server that listens on IPv4 only.
+#[tokio::test]
+async fn forced_h3_tries_the_next_address_when_the_first_does_not_answer() {
+    init();
+    let f = h3server::serve("127.0.0.1:0", server_tls()).await.unwrap();
+    let port = f.addr.port();
+    // Nothing answers QUIC on the first address (held so no one else does;
+    // without IPv6 the try fails at once, which moves on just the same).
+    let _silent = std::net::UdpSocket::bind(("::1", port)).ok();
+    let e = Engine::new();
+    let mut c = ctx(RequestSpec::http("GET", &f.url_host("localhost", "/echo")));
+    lab_trust(&mut c);
+    run_layer(
+        &mut c,
+        SettingsOverrides {
+            http_version: Some(HttpVersionPolicy::Http3Only),
+            dns_overrides: vec![anvil_domain::settings::DnsOverride {
+                host: "localhost".into(),
+                addresses: vec!["::1".into(), "127.0.0.1".into()],
+            }],
+            ..fast()
+        },
+    );
+    let started = std::time::Instant::now();
+    let o = run(&e, &c).await;
+    let a = last(&o);
+    assert!(a.failure.is_none(), "{:?}", a.failure);
+    assert_eq!(o.record.response.as_ref().unwrap().http_version, "HTTP/3");
+    let conn = a.connection.as_ref().unwrap();
+    assert_eq!(conn.remote_address.as_deref(), Some(format!("127.0.0.1:{port}").as_str()), "the address that answered");
+    let tried: Vec<(&str, Option<FailureKind>)> = conn.connect_attempts.iter().map(|t| (t.address.as_str(), t.failure)).collect();
+    assert_eq!(tried.len(), 2, "{tried:?}");
+    assert_eq!(tried[0].0, format!("[::1]:{port}"));
+    assert!(tried[0].1.is_some(), "{tried:?}");
+    assert_eq!(tried[1], (format!("127.0.0.1:{port}").as_str(), None));
+    // The first try got a share of the 3 s handshake budget, not all of it.
+    assert!(started.elapsed() < std::time::Duration::from_millis(2_900), "{:?}", started.elapsed());
+    assert_eq!(f.connections(), 1);
+}

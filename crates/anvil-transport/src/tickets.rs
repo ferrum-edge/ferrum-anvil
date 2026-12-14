@@ -240,7 +240,7 @@ impl TicketStore {
         *self.taken.lock()
     }
 
-    fn reset_take(&self) {
+    pub(crate) fn reset_take(&self) {
         *self.taken.lock() = None;
     }
 }
