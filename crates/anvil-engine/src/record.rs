@@ -516,7 +516,13 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
     for d in a.extra_findings {
         diagnosis.findings.push(anvil_diagnostics::render::render(d));
     }
-    let body_complete = response.as_ref().map(|r| r.body.completeness.holds_the_answer()).unwrap_or(false);
+    // An event stream Anvil stopped as planned (`max_events`, the idle limit,
+    // a Close) ended without a failure but is never a complete body. Its HTTP
+    // status is the application answer, as for a stream the server ended
+    // (#689); a cancel or the total deadline is a failure and stays unjudged.
+    let planned_stream_stop = matches!(protocol_status, ProtocolStatus::Sse { closed_by: ClosedBy::Client | ClosedBy::Timeout, .. })
+        && transport == TransportState::Completed;
+    let body_complete = planned_stream_stop || response.as_ref().map(|r| r.body.completeness.holds_the_answer()).unwrap_or(false);
     // A partial or undecodable body cannot show an application-level fault.
     let body_complete = body_complete && decoding_gap.is_none();
     // A SOAP fault or GraphQL error arrives in a 2xx body. When only a prefix

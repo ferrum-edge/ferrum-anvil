@@ -7,7 +7,7 @@
 use anvil_contract::{LintOptions, LintReport, RuleSet, Severity, Spec, terminal_safe as t};
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, ValueEnum};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_SPEC_BYTES: u64 = 32 * 1024 * 1024;
@@ -119,7 +119,7 @@ pub fn lint_spec(a: &LintSpecArgs) -> Result<i32> {
             std::fs::write(p, out).with_context(|| format!("cannot write {}", p.display()))?;
             eprintln!("{}", summary(&report, a.fail_on));
         }
-        None => std::io::stdout().write_all(out.as_bytes())?,
+        None => crate::out::stdout_bytes(out.as_bytes())?,
     }
     if report.skipped_operations > 0 && !a.allow_incomplete {
         eprintln!(

@@ -131,8 +131,9 @@ fn tls005_lost_alert_after_certificate_request_is_likely_a_missing_certificate()
     assert_eq!(f.scope, SourceScope::ClientToPeer);
     assert!(f.explanation.contains("no client certificate") && !f.explanation.contains('{'), "{}", f.explanation);
     assert!(f.does_not_prove.iter().any(|x| x.contains("401")));
-    // The observed transport fact stays reported too.
-    assert!(find(&d, "exchange.closed_before_response").is_some());
+    // The observed transport fact stays reported too (worded for a request
+    // that was not written: this attempt is `not_dispatched`).
+    assert!(find(&d, "exchange.closed_before_request").is_some());
 }
 
 #[test]

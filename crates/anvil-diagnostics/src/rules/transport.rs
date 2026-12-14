@@ -3,6 +3,7 @@ use crate::{Draft, warn};
 use anvil_domain::diagnostics::{Confidence, EvidenceSource as E, Owner, Severity, SourceScope};
 use anvil_domain::execution::{BodyCompleteness, DispatchState, FailureKind as K, Phase};
 use anvil_domain::outcome::{ClosedBy, OutcomeWarning, WarningCode};
+use anvil_domain::request::Protocol;
 
 pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarning>) {
     let Some(a) = ctx.final_attempt() else { return };
@@ -43,6 +44,11 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
         return;
     }
     let status = a.response_status;
+    // An HTTP-family request none of which reached the peer (#691). Not a
+    // tunnel's own request (MASQUE CONNECT-UDP): its dispatch counts the
+    // datagrams, and the proxy may have processed the CONNECT.
+    let request_unsent = a.dispatch == DispatchState::NotDispatched
+        && matches!(ctx.input.protocol, Protocol::Http | Protocol::WebSocket | Protocol::Grpc | Protocol::Sse | Protocol::Mcp);
     let base = |code: &str, conf: Confidence, scope: SourceScope, owner: Owner, sev: Severity| {
         let mut d = Draft::new(code, "transport.exchange", conf, scope, owner, sev);
         d.rule_version = 2;
@@ -72,8 +78,17 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
         K::ResponseHeadersTimeout => {
             Some(base("exchange.headers_timeout", Confidence::Confirmed, SourceScope::ClientToPeer, Owner::Unknown, Severity::Error))
         }
+        // The wording follows the attempt's dispatch: a request that was not
+        // written cannot have been processed, so it is never told to check
+        // whether the operation took effect (#691).
+        K::ClosedBeforeResponse if request_unsent => {
+            Some(base("exchange.closed_before_request", Confidence::Confirmed, SourceScope::ClientToPeer, Owner::Unknown, Severity::Error))
+        }
         K::ClosedBeforeResponse => {
             Some(base("exchange.closed_before_response", Confidence::Confirmed, SourceScope::ClientToPeer, Owner::Unknown, Severity::Error))
+        }
+        K::ResetBeforeResponse if request_unsent => {
+            Some(base("exchange.reset_before_request", Confidence::Confirmed, SourceScope::ClientToPeer, Owner::Unknown, Severity::Error))
         }
         K::ResetBeforeResponse => {
             Some(base("exchange.reset_before_response", Confidence::Confirmed, SourceScope::ClientToPeer, Owner::Unknown, Severity::Error))
