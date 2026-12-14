@@ -72,14 +72,50 @@ async fn an_imported_load_plan_runs_once_reviewed_and_trusted() {
     assert!(text(&o).contains("anvil load trust"), "{}", text(&o));
     assert_eq!(f.log.count_requests(), 0);
 
-    // Trusting shows what is trusted (as the preflight does), sends nothing.
+    // Without a review code, trust only shows what would be trusted, with
+    // the code; nothing is sent and nothing is marked.
     let o = anvil(data, &["load", "trust", "Audit", "smoke"]).await;
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     let shown = text(&o);
     assert!(shown.contains("destinations: ") && shown.contains(&f.addr.to_string()), "{shown}");
-    assert!(shown.contains("workload: ") && shown.contains("is now trusted"), "{shown}");
+    assert!(shown.contains("workload: 4 iterations") && shown.contains("is not trusted yet"), "{shown}");
+    let code = review_code(&o);
+    assert!(!app(data).load_plans(&ws).unwrap()[0].trusted);
+
+    // A wrong code, or a code for a version that was since replaced, trusts
+    // nothing.
+    let o = anvil(data, &["load", "trust", "Audit", "smoke", "--reviewed", "0000000000000000"]).await;
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains("changed since it was reviewed"), "{}", text(&o));
+    {
+        let app = app(data);
+        let mut p = app.load_plans(&ws).unwrap().remove(0);
+        p.seed += 1;
+        app.save_load_plan(p).unwrap();
+    }
+    let o = anvil(data, &["load", "trust", "Audit", "smoke", "--reviewed", &code]).await;
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(!app(data).load_plans(&ws).unwrap()[0].trusted);
+    // The store-level step is atomic: a stale copy is refused, not saved.
+    {
+        let app = app(data);
+        let stale = app.load_plans(&ws).unwrap().remove(0);
+        let mut p = stale.clone();
+        p.seed += 1;
+        app.save_load_plan(p).unwrap();
+        assert!(app.trust_load_plan(&stale).is_err());
+        assert!(!app.load_plans(&ws).unwrap()[0].trusted);
+    }
     assert_eq!(f.log.count_requests(), 0);
-    assert!(app(data).load_plans(&ws).unwrap().iter().all(|p| p.trusted));
+
+    // The code of the version as it now stands trusts it.
+    let o = anvil(data, &["load", "trust", "Audit", "smoke"]).await;
+    let code = review_code(&o);
+    let o = anvil(data, &["load", "trust", "Audit", "smoke", "--reviewed", &code]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("is now trusted"), "{}", text(&o));
+    assert_eq!(f.log.count_requests(), 0);
+    assert!(app(data).load_plans(&ws).unwrap()[0].trusted);
     let o = anvil(data, &["load", "list", "Audit"]).await;
     assert!(!text(&o).contains("review before running"), "{}", text(&o));
 
@@ -91,12 +127,20 @@ async fn an_imported_load_plan_runs_once_reviewed_and_trusted() {
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(text(&o).contains("already trusted"), "{}", text(&o));
 
-    // A held workload's review shows how long it is held, not only its rate.
+    // A held workload's review shows how long it runs (the warm-up is its
+    // start, not added to it), not only its rate.
     let o =
         anvil(data, &["load", "create", "Audit", "held", "--request", "Ping", "--rate", "5", "--duration", "600", "--warmup", "30"]).await;
     assert!(o.status.success(), "{}", text(&o));
     let o = anvil(data, &["load", "trust", "Audit", "held"]).await;
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
-    assert!(text(&o).contains("duration: up to 630 s"), "{}", text(&o));
+    assert!(text(&o).contains("duration: 600 s (warm-up included)"), "{}", text(&o));
     assert_eq!(f.log.count_requests(), 4);
+}
+
+/// The review code a `load trust` without `--reviewed` printed.
+fn review_code(o: &Output) -> String {
+    let out = String::from_utf8_lossy(&o.stdout);
+    let code = out.split("--reviewed ").nth(1).unwrap_or_else(|| panic!("no review code: {}", text(o)));
+    code.trim().to_string()
 }

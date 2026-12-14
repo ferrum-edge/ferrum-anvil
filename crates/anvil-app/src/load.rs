@@ -189,6 +189,27 @@ impl App {
         Ok(p)
     }
 
+    /// Mark a reviewed load plan trusted (an explicit user action: `anvil
+    /// load trust`), only while the stored plan is still exactly `reviewed`.
+    /// Read, compared and written in one transaction, so a plan replaced or
+    /// deleted after it was shown is refused, never trusted unseen (#714).
+    pub fn trust_load_plan(&self, reviewed: &LoadPlan) -> Result<LoadPlan> {
+        validate_plan(reviewed)?;
+        self.check_plan_requests(reviewed)?;
+        let saved = self.store.atomically(|tx| {
+            let stored: Option<LoadPlan> = tx.get(kind::LOAD_PLAN, &reviewed.id)?;
+            if stored.as_ref() != Some(reviewed) {
+                return Ok(None);
+            }
+            let mut p = reviewed.clone();
+            p.trusted = true;
+            p.updated_at = anvil_domain::Timestamp::now();
+            tx.put(kind::LOAD_PLAN, &p.id, Some(&p.workspace_id), None, 0.0, &p)?;
+            Ok(Some(p))
+        })?;
+        saved.ok_or_else(|| AppError::Invalid("the load plan changed since it was shown; review it again".into()))
+    }
+
     pub fn delete_load_plan(&self, id: &Id) -> Result<()> {
         self.store.delete(kind::LOAD_PLAN, id)?;
         Ok(())
@@ -907,17 +928,23 @@ fn url_origin(url: &str) -> String {
     }
 }
 
+/// How long a staged workload runs: its stages' total. The warm-up is the
+/// first part of that schedule (excluded from the metrics), not added to it.
+fn schedule_secs(stages: &[anvil_domain::load::Stage]) -> u64 {
+    stages.iter().fold(0u64, |acc, s| acc.saturating_add(s.duration_secs))
+}
+
 fn describe(p: &LoadPlan) -> (String, u64, u64) {
     use anvil_domain::load::Workload::*;
     match &p.workload {
         ClosedVirtualUsers { stages, think_time_ms } => (
             format!("closed: up to {} virtual users, think time {think_time_ms} ms", stages.iter().map(|s| s.target).max().unwrap_or(0)),
-            stages.iter().map(|s| s.duration_secs).sum::<u64>() + p.warmup_secs,
+            schedule_secs(stages),
             stages.iter().map(|s| s.target).max().unwrap_or(0),
         ),
         OpenArrivalRate { stages, max_in_flight } => (
             format!("open: up to {}/s arrivals, at most {max_in_flight} in flight", stages.iter().map(|s| s.target).max().unwrap_or(0)),
-            stages.iter().map(|s| s.duration_secs).sum::<u64>() + p.warmup_secs,
+            schedule_secs(stages),
             stages.iter().map(|s| s.target).max().unwrap_or(0),
         ),
         Iterations { iterations, concurrency } => (format!("{iterations} iterations, concurrency {concurrency}"), 0, *concurrency),

@@ -262,9 +262,16 @@ pub enum LoadCmd {
     /// Show the destinations and planned load (nothing is sent).
     Preflight { workspace: String, plan: String },
     /// Mark a reviewed load plan as yours so it can run (imported plans start
-    /// untrusted). Shows the plan's destinations and planned load first, as
-    /// `preflight` does. Nothing is sent.
-    Trust { workspace: String, plan: String },
+    /// untrusted). Without --reviewed, shows the plan's destinations and
+    /// planned load and a review code; with the code, marks exactly that
+    /// version trusted. Nothing is sent.
+    Trust {
+        workspace: String,
+        plan: String,
+        /// The review code a previous `anvil load trust` printed for this plan.
+        #[arg(long)]
+        reviewed: Option<String>,
+    },
     /// Run a plan in a worker process. Requires --i-am-authorized.
     Run {
         workspace: String,
@@ -326,6 +333,29 @@ pub enum LoadCmd {
         #[arg(long)]
         html: Option<PathBuf>,
     },
+}
+
+/// The code `anvil load trust` prints for what it showed: the stored plan and
+/// the summary lines, so a code reviewed for one version does not trust
+/// another (#714).
+fn review_code(p: &LoadPlan, shown: &[String]) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(serde_json::to_vec(p)?);
+    for l in shown {
+        h.update([0u8]);
+        h.update(l.as_bytes());
+    }
+    Ok(h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect())
+}
+
+/// `s` as one shell word for a command line the user copies.
+fn shell_word(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c)) {
+        s.to_string()
+    } else {
+        format!("'{}'", t(s).replace('\'', "'\\''"))
+    }
 }
 
 /// The load plan of `ws` that `key` names: its exact id, or its name with case
@@ -432,37 +462,51 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             println!("{}", json_safe(&serde_json::to_string_pretty(&app.load_preflight(&p)?)?));
             Ok(0)
         }
-        LoadCmd::Trust { workspace, plan } => {
+        LoadCmd::Trust { workspace, plan, reviewed } => {
             let ws = app.find_workspace(workspace)?.meta.id;
-            let selected = find_plan(app, &ws, plan)?;
-            // The plan shown is the plan marked: re-read with its proof, and
-            // the proof checked again just before the save, so a plan replaced
-            // in between is refused instead of trusted unseen.
-            let (mut p, plan_authority) = app.load_plan_with_authority(&selected.id)?;
-            if p.workspace_id != ws {
-                bail!("the load plan belongs to another workspace");
-            }
+            let p = find_plan(app, &ws, plan)?;
             // What is being trusted, before it is: the summary `run` shows
             // before it starts, and how long the load is held.
             let pre = app.load_preflight(&p)?;
-            eprintln!("destinations: {}", t(&pre.destinations.join(", ")));
-            eprintln!("workload: {}", t(&pre.workload));
+            let mut shown = vec![format!("destinations: {}", t(&pre.destinations.join(", "))), format!("workload: {}", t(&pre.workload))];
             if pre.max_duration_secs > 0 {
-                eprintln!("duration: up to {} s (stages and warm-up)", pre.max_duration_secs);
+                shown.push(format!("duration: {} s (warm-up included)", pre.max_duration_secs));
             }
-            eprintln!("load unit: {} — {}", pre.unit_label, pre.semantics.completed_means);
-            for w in &pre.warnings {
-                eprintln!("warning: {}", t(w));
+            shown.push(format!("load unit: {} — {}", pre.unit_label, pre.semantics.completed_means));
+            shown.extend(pre.warnings.iter().map(|w| format!("warning: {}", t(w))));
+            for l in &shown {
+                eprintln!("{l}");
             }
             if p.trusted {
                 println!("load plan '{}' is already trusted", t(&p.name));
                 return Ok(0);
             }
-            p.trusted = true;
-            plan_authority.check()?;
-            let p = app.save_load_plan(p)?;
-            println!("load plan '{}' is now trusted", t(&p.name));
-            Ok(0)
+            // The review step: trusting takes the code of exactly what was
+            // shown (this plan as stored, and the summary above), so a plan
+            // replaced after the user reviewed it is not trusted unseen.
+            let code = review_code(&p, &shown)?;
+            match reviewed {
+                None => {
+                    println!(
+                        "load plan '{}' is not trusted yet; after reviewing the summary above, mark it as yours with: anvil load trust {} {} --reviewed {code}",
+                        t(&p.name),
+                        shell_word(workspace),
+                        shell_word(plan)
+                    );
+                    Ok(0)
+                }
+                Some(r) if r.trim().to_ascii_lowercase() != code => {
+                    eprintln!(
+                        "refusing to trust: the load plan or what it sends changed since it was reviewed (review code now {code}); review the summary above and run the command again with the new code"
+                    );
+                    Ok(3)
+                }
+                Some(_) => {
+                    let p = app.trust_load_plan(&p)?;
+                    println!("load plan '{}' is now trusted", t(&p.name));
+                    Ok(0)
+                }
+            }
         }
         LoadCmd::Run { workspace, plan, i_am_authorized, json, html, csv } => {
             let ws = app.find_workspace(workspace)?.meta.id;

@@ -29,10 +29,14 @@ and the [security and support policy](SECURITY.md#supported-versions).
 - **`anvil load trust <workspace> <plan>`:** marks a reviewed load plan as
   yours so `anvil load run` can start it. Imported plans arrive untrusted and
   could only be trusted by saving them in the desktop app, so an imported plan
-  could not run from the CLI at all. The command first shows the plan's
-  destinations, workload and load unit (the same summary `load run` shows) and
-  sends nothing. `anvil load run` on an untrusted plan now names this command
-  in its refusal (still exit 3, nothing sent). (#714)
+  could not run from the CLI at all. The command shows the plan's
+  destinations, workload, duration and load unit with a review code, and
+  `--reviewed <code>` then trusts exactly that version (a plan changed since is
+  refused); nothing is sent. `anvil load run` on an untrusted plan now names
+  this command in its refusal (still exit 3, nothing sent). (#714)
+- The load preflight's maximum duration (the desktop's preflight table) no
+  longer adds the warm-up to the stages: the warm-up is the start of the
+  schedule, not extra time.
 - **Microsoft Store package (MSIX):** A Store build of the desktop app,
   packaged as an unsigned x64 MSIX that the Microsoft Store signs after
   certification, so this channel needs no code-signing certificate. The new
