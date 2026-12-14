@@ -358,7 +358,12 @@ fn review_code(app: &App, p: &LoadPlan, shown: &[String]) -> Result<String> {
     for l in shown {
         part(l.as_bytes());
     }
-    Ok(h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect())
+    let mut code = String::with_capacity(16);
+    for b in h.finalize().iter().take(8) {
+        use std::fmt::Write as _;
+        let _ = write!(code, "{b:02x}");
+    }
+    Ok(code)
 }
 
 /// `v` with every object's keys sorted, so its bytes do not depend on the
