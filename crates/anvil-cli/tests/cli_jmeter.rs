@@ -326,6 +326,17 @@ fn load_012_cli_created_requests_can_be_exported() {
     ok(anvil(data, &["add", "Shop", "Hit", "--url", "http://127.0.0.1:9/hit", "--no-follow-redirects"]));
     ok(anvil(data, &["add", "Shop", "Follows", "--url", "http://127.0.0.1:9/hit"]));
     ok(anvil(data, &["add", "Shop", "Capped", "--url", "http://127.0.0.1:9/hit", "--max-redirects", "3"]));
+    // The saved policies, read back.
+    let saved = {
+        let s = ProfileManager::new(data).list().into_iter().next().unwrap();
+        let (h, key) = ProfileManager::unlock(&s.dir, anvil_app::profiles::Unlock::Passphrase(PASS)).unwrap();
+        let app = App::open(s.dir, h, key).unwrap();
+        let ws = app.find_workspace("Shop").unwrap();
+        move |name: &str| app.find_request(&ws.meta.id, name).unwrap().spec.settings.redirects
+    };
+    assert_eq!(saved("Hit"), Some(RedirectPolicy { follow: false, max: 10, forward_credentials_cross_origin: false }));
+    assert_eq!(saved("Follows"), None, "no option: the inherited default");
+    assert_eq!(saved("Capped"), Some(RedirectPolicy { follow: true, max: 3, forward_credentials_cross_origin: false }));
     for (plan, request) in [("P1", "Hit"), ("P2", "Follows"), ("P3", "Capped")] {
         ok(anvil(data, &["load", "create", "Shop", plan, "--request", request, "--iterations", "5", "--concurrency", "1"]));
     }
