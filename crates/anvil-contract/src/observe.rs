@@ -231,7 +231,9 @@ fn header_value<'a>(v: Option<&'a Value>, name: &str) -> Option<&'a str> {
 /// when the `mimeType` is missing, empty or only whitespace. Exporters write
 /// `""` when they did not record one; that is no claim about the body.
 fn media_type(mime_type: Option<&str>, header: Option<&str>) -> Option<String> {
-    let nonblank = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty());
+    fn nonblank(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|v| !v.is_empty())
+    }
     nonblank(mime_type).or_else(|| nonblank(header)).map(str::to_string)
 }
 
