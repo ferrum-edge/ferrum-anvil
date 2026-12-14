@@ -221,7 +221,8 @@ pub enum LoadCmd {
     /// Create a load plan over saved requests (a chain executed per iteration).
     /// Every request must produce the same load unit (HTTP requests, unary gRPC
     /// calls, gRPC or SSE streams, WebSocket sessions, TCP or UDP/DTLS
-    /// exchanges); unsupported combinations are refused before any traffic.
+    /// exchanges, MCP sessions); unsupported combinations are refused before
+    /// any traffic.
     Create {
         workspace: String,
         name: String,
