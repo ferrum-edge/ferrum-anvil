@@ -105,3 +105,30 @@ fn a_close_or_reset_after_the_request_may_have_been_sent_keeps_the_uncertain_wor
         }
     }
 }
+
+/// A MASQUE CONNECT-UDP stream reset before the proxy answered is recorded
+/// `not_dispatched` (no datagram was sent), but the proxy may have processed
+/// the CONNECT: it keeps the uncertain wording.
+#[test]
+fn a_tunnel_request_keeps_the_uncertain_wording() {
+    let attempts = vec![attempt(FailureKind::ResetBeforeResponse, DispatchState::NotDispatched)];
+    let trust = FerrumTrust::NotConfigured;
+    let d = diagnose(&DiagnosticInput {
+        protocol: Protocol::Udp,
+        method: "CONNECT",
+        preparation_failure: None,
+        attempts: &attempts,
+        response: None,
+        body: &[],
+        stream: None,
+        protocol_status: &ProtocolStatus::None,
+        trust: &trust,
+        tls_verification_enabled: true,
+        credentials_stripped_on_redirect: false,
+        protocol_fallback_from: None,
+        workload: None,
+        gateway_detail: None,
+        redact: None,
+    });
+    assert!(!codes(&d).contains(&"exchange.reset_before_request"), "{:?}", codes(&d));
+}
