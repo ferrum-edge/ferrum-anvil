@@ -39,8 +39,14 @@ const HEADER_MAY_BE_UNEXPECTED: &str = "alt.proxy_protocol.header_may_be_unexpec
 const ENVELOPE_MAY_BE_DROPPED: &str = "alt.proxy_protocol.envelope_may_be_dropped";
 
 /// Close findings that "the listener may require a header" can explain.
-const CLOSE_FINDINGS: &[&str] =
-    &["tcp.closed_without_data", "client.tls.connection_closed", "exchange.closed_before_response", "exchange.reset_before_response"];
+const CLOSE_FINDINGS: &[&str] = &[
+    "tcp.closed_without_data",
+    "client.tls.connection_closed",
+    "exchange.closed_before_response",
+    "exchange.reset_before_response",
+    "exchange.closed_before_request",
+    "exchange.reset_before_request",
+];
 
 /// Public refusals of a listener that read a PROXY header as the start of
 /// the request (HTTP 400) or of the TLS handshake (an alert).

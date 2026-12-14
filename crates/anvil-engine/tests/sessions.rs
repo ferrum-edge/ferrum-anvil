@@ -1372,11 +1372,21 @@ async fn sse_max_events_is_a_planned_client_stop() {
     assert_eq!(o.record.outcome.transport, TransportState::Completed);
     assert_eq!(o.record.outcome.assertions, AssertionState::Pass);
     assert!(matches!(o.record.outcome.protocol_status, ProtocolStatus::Sse { events: 3, closed_by: ClosedBy::Client, .. }));
+    // The 200 stream is an application success whether Anvil stopped it on
+    // max_events or the server ended it (#689).
+    assert_eq!(o.record.outcome.application, ApplicationState::Success);
     // A stream the server ends by itself is a peer close.
     let mut s = spec(Protocol::Sse, &format!("http://{}/sse?count=2&interval=5", f.addr));
     s.sse = Some(SseSpec { max_events: 0, idle_timeout_ms: 5_000, last_event_id: None, reconnect: false });
     let o = run(&e, &ctx(s)).await;
     assert!(matches!(o.record.outcome.protocol_status, ProtocolStatus::Sse { events: 2, closed_by: ClosedBy::Peer, .. }));
+    assert_eq!(o.record.outcome.application, ApplicationState::Success);
+    // So is one the idle limit stopped (closed_by timeout, no failure).
+    let mut s = spec(Protocol::Sse, &format!("http://{}/sse?count=2&interval=4000", f.addr));
+    s.sse = Some(SseSpec { max_events: 0, idle_timeout_ms: 300, last_event_id: None, reconnect: false });
+    let o = run(&e, &ctx(s)).await;
+    assert!(matches!(o.record.outcome.protocol_status, ProtocolStatus::Sse { events: 1, closed_by: ClosedBy::Timeout, .. }));
+    assert_eq!(o.record.outcome.transport, TransportState::Completed);
     assert_eq!(o.record.outcome.application, ApplicationState::Success);
 }
 
