@@ -1188,10 +1188,10 @@ impl<'a> State<'a> {
             // without a media type: neither can be checked against the
             // description, and both break it.
             // Responses HTTP forbids content in.
-            let bodiless = o.method == "HEAD"
+            let bodiless = o.method.eq_ignore_ascii_case("HEAD")
                 || r.status < 200
                 || matches!(r.status, 204 | 205 | 304)
-                || (o.method == "CONNECT" && (200..300).contains(&r.status));
+                || (o.method.eq_ignore_ascii_case("CONNECT") && (200..300).contains(&r.status));
             if resp.media.is_empty() || bodiless {
                 return;
             }
@@ -1222,7 +1222,12 @@ impl<'a> State<'a> {
             {
                 let key: Rc<str> = format!("empty|{}", resp.pointer).into();
                 let message = || format!("The {code} response of {label} had an empty body; the description declares {}", list());
-                self.finding(&key, DriftKind::ResponseSchemaMismatch, o, || (message(), Some(label.clone()), Some(resp.pointer.clone())));
+                // Past the cap on distinct differences it is not recorded.
+                if !self
+                    .finding(&key, DriftKind::ResponseSchemaMismatch, o, || (message(), Some(label.clone()), Some(resp.pointer.clone())))
+                {
+                    self.unchecked_bodies += 1;
+                }
             }
             return;
         };
@@ -2854,5 +2859,10 @@ mod tests {
         // Same for BODY_NOT_JSON at the cap.
         st.observe(&call("notjson", ObservedBody::Unavailable(BODY_NOT_JSON.into())));
         assert_eq!(st.unchecked_bodies, 2);
+        // Same for an empty body under a declared JSON schema at the cap.
+        let mut empty = call("empty", ObservedBody::Empty);
+        empty.response.as_mut().unwrap().bytes = Some(0);
+        st.observe(&empty);
+        assert_eq!(st.unchecked_bodies, 3);
     }
 }

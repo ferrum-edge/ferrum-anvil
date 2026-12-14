@@ -247,10 +247,11 @@ fn a_body_without_a_media_type_or_an_empty_body_breaks_declared_json_content() {
         let mut redacted = no_ct("c");
         redacted.response.as_mut().unwrap().headers.push("content-type".into());
         let head = at("d", Obs::new("d", "HEAD", &format!("{API}/orders/7")).empty(200));
+        let lower_head = at("d2", Obs::new("d2", "head", &format!("{API}/orders/7")).empty(200));
         let delete = at("e", Obs::new("e", "DELETE", &format!("{API}/orders/3")).empty(204));
         let mut name_redacted = no_ct("f");
         name_redacted.response.as_mut().unwrap().headers.push(format!("x-{}", anvil_domain::secret::REDACTED));
-        let r = analyze(&spec, &[redacted, head, delete, name_redacted], &DriftOptions::default());
+        let r = analyze(&spec, &[redacted, head, lower_head, delete, name_redacted], &DriftOptions::default());
         assert!(
             !r.findings.iter().any(|x| x.message.contains("Content-Type") || x.message.contains("empty body")),
             "{f}: {:#?}",
@@ -289,6 +290,7 @@ fn a_body_without_a_media_type_or_an_empty_body_breaks_declared_json_content() {
     cut.response.as_mut().unwrap().body = ObservedBody::Unavailable("the response was cut short before its body".into());
     let r = analyze(&spec, &[cut], &DriftOptions::default());
     assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+    assert_eq!(r.unchecked_bodies, 1);
 
     // No Content-Type and a body the capture neither kept nor sized: no
     // evidence there was a body.

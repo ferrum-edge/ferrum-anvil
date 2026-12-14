@@ -19,19 +19,6 @@ and the [security and support policy](SECURITY.md#supported-versions).
   page from a proxy, say) is now a `response_schema_mismatch` error instead
   of a note ([#685](https://github.com/ferrum-edge/ferrum-anvil/issues/685)).
 
-### Fixed
-
-- **`anvil spec-drift` no longer accepts a body without a media type, or an
-  empty body, where the description declares JSON content.** A response body
-  sent without a `Content-Type` header where the status declares content is
-  an `undeclared_content_type` warning (a redacted header is not missing),
-  and an empty body where the media type the server named (or, without one,
-  every media type the status declares) is JSON with a schema is a
-  `response_schema_mismatch` error (`HEAD`, `1xx`, `204`, `205`, `304` and a
-  successful `CONNECT` excepted; a body cut short is unchecked, not empty). Both were skipped with no finding or note, so the
-  report said "No drift"
-  ([#686](https://github.com/ferrum-edge/ferrum-anvil/issues/686)).
-
 ### Added
 
 - **Homebrew install channel:** a desktop build compiled with
@@ -59,6 +46,16 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **`anvil spec-drift` no longer accepts a body without a media type, or an
+  empty body, where the description declares JSON content.** A response body
+  sent without a `Content-Type` header where the status declares content is
+  an `undeclared_content_type` warning (a redacted header is not missing),
+  and an empty body where the media type the server named (or, without one,
+  every media type the status declares) is JSON with a schema is a
+  `response_schema_mismatch` error (`HEAD`, `1xx`, `204`, `205`, `304` and a
+  successful `CONNECT` excepted; a body cut short is unchecked, not empty).
+  Both were skipped with no finding or note, so the report said "No drift"
+  ([#686](https://github.com/ferrum-edge/ferrum-anvil/issues/686)).
 - **spec-drift strips the declared server base path first:** Under a server
   with a base path (`https://shop.example/v1`), a request for `/v1/orders`
   is now checked against `/orders`, as OpenAPI composes it, instead of a
