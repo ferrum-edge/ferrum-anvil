@@ -677,7 +677,15 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
 /// The refused-redirect warning of an execution whose response data was
 /// discarded, in fixed words: no traffic text or redirect target survives.
 pub fn refused_redirect_discarded(cause: Option<RedirectRefusal>) -> String {
-    let tail = "Nothing was sent to the redirect target, so the API it points to was not called; the response is the redirect itself (its details were discarded with the response data).";
+    let tail = match cause {
+        // Earlier redirects of a cut chain were sent (#712).
+        Some(RedirectRefusal::LimitReached) => {
+            "The chain was cut short, so the API it leads to was not reached; the response is the redirect itself (its details were discarded with the response data)."
+        }
+        _ => {
+            "Nothing was sent to the redirect target, so the API it points to was not called; the response is the redirect itself (its details were discarded with the response data)."
+        }
+    };
     match cause {
         Some(c) => format!("{REDIRECT_NOT_FOLLOWED}{}. {tail}", c.cause()),
         None => format!("The redirect was not followed. {tail}"),

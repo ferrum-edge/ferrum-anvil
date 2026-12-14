@@ -1021,7 +1021,7 @@ async fn a_chain_cut_short_by_the_limit_or_an_unfollowable_location_is_not_follo
     assert_refused_outcome_with(&o, RedirectRefusal::LimitReached);
 
     // A `Location` Anvil cannot follow, never read as a host name.
-    for location in ["ftp://127.0.0.1/file", "tel:1234", "mailto:ops@example.com"] {
+    for location in ["ftp://127.0.0.1/file", "tel:1234", "mailto:ops@example.com", "ftp:"] {
         a.log.clear();
         let o = run(&e, &ctx_for(&a.url(&format!("/redirect?to={}", url_encode(location))))).await;
         assert_eq!(o.record.attempts.len(), 1, "{location}");
