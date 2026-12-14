@@ -1179,7 +1179,10 @@ impl<'a> State<'a> {
                 let pointer = if media.schema.is_some() { media.schema_pointer.clone() } else { media.pointer.clone() };
                 let key: Rc<str> = format!("notjson|{}", media.pointer).into();
                 let message = || format!("The {code} response of {label} was sent as {ct} but its body is not valid JSON");
-                self.finding(&key, DriftKind::ResponseSchemaMismatch, o, || (message(), Some(label.clone()), Some(pointer)));
+                // Past the cap on distinct differences it is not recorded.
+                if !self.finding(&key, DriftKind::ResponseSchemaMismatch, o, || (message(), Some(label.clone()), Some(pointer))) {
+                    self.unchecked_bodies += 1;
+                }
                 return;
             }
             ObservedBody::Unavailable(why) => {

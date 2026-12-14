@@ -636,6 +636,16 @@ fn a_har_body_the_archive_sized_but_did_not_keep_is_unchecked() {
         let r = analyze(&spec, &obs, &DriftOptions::default());
         assert_eq!(r.unchecked_bodies, 1, "{encoding}: {:#?}", r.notes);
     }
+    // An empty `mimeType` falls back to the Content-Type header.
+    let har = json!({"log": {"entries": [{"request": {"method": "GET", "url": "http://127.0.0.1:9/pets/1", "headers": []},
+        "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}],
+            "content": {"size": 6, "mimeType": "", "text": "<html>"}}}]}});
+    let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
+    find(&analyze(&spec, &obs, &DriftOptions::default()), DriftKind::ResponseSchemaMismatch, "not valid JSON");
+    // A number serde_json cannot represent is a limit, not invalid JSON.
+    let mut b = anvil_contract::observe::BodyBudget::default();
+    let body = anvil_contract::observe::body_of(Some("application/json"), br#"{"id":1e400,"name":"x"}"#, true, &mut b);
+    assert!(matches!(&body, ObservedBody::Unavailable(why) if why != anvil_contract::observe::BODY_NOT_JSON), "{body:?}");
 }
 
 #[test]

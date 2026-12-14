@@ -141,10 +141,14 @@ pub fn body_of(content_type: Option<&str>, bytes: &[u8], complete: bool, budget:
             budget.values_left -= n;
             ObservedBody::Json(v)
         }
-        // serde_json refuses valid JSON nested deeper than it parses: a limit
-        // of the analysis, not invalid traffic.
+        // serde_json refuses some valid JSON: nested deeper than it parses,
+        // or a number it cannot represent (`1e400`). A limit of the analysis,
+        // not invalid traffic.
         Err(e) if e.to_string().contains("recursion limit") => {
             ObservedBody::Unavailable("the body nests deeper than the analysis parses".into())
+        }
+        Err(e) if e.to_string().contains("number out of range") => {
+            ObservedBody::Unavailable("the body has a number the analysis cannot represent".into())
         }
         Err(_) => ObservedBody::Unavailable(BODY_NOT_JSON.into()),
     }
@@ -275,9 +279,11 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
         let status = resp.and_then(|r| r.get("status")).and_then(Value::as_u64).filter(|s| (100..1000).contains(s));
         let response = status.map(|status| {
             let content = resp.and_then(|r| r.get("content"));
+            // An empty `mimeType` falls back to the header.
             let ct = content
                 .and_then(|c| c.get("mimeType"))
                 .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
                 .map(str::to_string)
                 .or_else(|| header_value(resp.and_then(|r| r.get("headers")), "content-type").map(str::to_string))
                 .filter(|c| !c.is_empty());
