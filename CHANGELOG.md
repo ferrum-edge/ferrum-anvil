@@ -46,6 +46,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **Postman collection and folder `protocolProfileBehavior`:** Settings set
+  on the collection or a folder were ignored: `followRedirects: false`,
+  `maxRedirects` and `disableCookies` did not reach the requests under it, and
+  a `strictSSL: false` there was not listed in `inactive_settings`. They now
+  apply to every request below, key by key with the nearest level winning,
+  and each `strictSSL: false` is reported at its own pointer (#695).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
