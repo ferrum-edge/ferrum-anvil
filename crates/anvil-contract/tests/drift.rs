@@ -335,6 +335,77 @@ fn a_body_without_a_media_type_or_an_empty_body_breaks_declared_json_content() {
     assert!(matches!(obs[0].response.as_ref().unwrap().body, ObservedBody::Unavailable(_)));
 }
 
+/// An object query parameter is sent under its keys when exploded:
+/// `filter[state]=open` for `deepObject`, `state=open` for `form` with
+/// `explode`, and under its own name otherwise (`filter=state,open`). Each
+/// is the declared parameter, not an undeclared one, and satisfies
+/// `required` (#708).
+#[test]
+fn exploded_object_query_parameters_are_their_declared_parameter() {
+    let spec_for = |param: Value| {
+        let doc = json!({"openapi": "3.1.0", "info": {"title": "Shop", "version": "1"}, "paths": {"/orders": {"get": {
+            "parameters": [param, {"name": "limit", "in": "query", "schema": {"type": "integer"}}],
+            "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}}}}});
+        Spec::parse(doc.to_string().as_bytes()).unwrap()
+    };
+    let object = json!({"type": "object", "properties": {"state": {"type": "string"}}});
+    let filter = |style: &str, explode: Option<bool>, schema: &Value| {
+        let mut p = json!({"name": "filter", "in": "query", "required": true, "style": style, "schema": schema});
+        if let Some(e) = explode {
+            p["explode"] = json!(e);
+        }
+        p
+    };
+    let deep = filter("deepObject", Some(true), &object);
+    let form = filter("form", Some(true), &object);
+    let form_default = filter("form", None, &object);
+    let flat = filter("form", Some(false), &object);
+    let mut by_ref = spec_for(filter("deepObject", Some(true), &json!({"$ref": "#/components/schemas/Filter"}))).root;
+    by_ref["components"] = json!({"schemas": {"Filter": object}});
+    let by_ref = Spec::parse(by_ref.to_string().as_bytes()).unwrap();
+    let call = |q: &str| Obs::new(q, "GET", &format!("https://api.example.com/orders?{q}")).json(200, json!({})).0;
+    let quiet = |spec: &Spec, q: &str| {
+        let r = analyze(spec, &[call(q)], &DriftOptions::default());
+        assert!(
+            !r.findings.iter().any(|f| matches!(f.kind, DriftKind::UndeclaredQueryParameter | DriftKind::MissingRequiredParameter)),
+            "{q}: {:#?}",
+            r.findings
+        );
+        assert!(!titles_of(&r).iter().any(|t| t.contains("query parameter")), "{q}: {:?}", titles_of(&r));
+    };
+    quiet(&spec_for(deep.clone()), "filter%5Bstate%5D=open");
+    quiet(&spec_for(deep.clone()), "filter[state]=open&limit=5");
+    quiet(&by_ref, "filter[state]=open");
+    quiet(&spec_for(form.clone()), "state=open");
+    quiet(&spec_for(form_default), "state=open&limit=5");
+    quiet(&spec_for(flat.clone()), "filter=state,open");
+    // A free-form exploded object takes any key.
+    quiet(&spec_for(filter("form", Some(true), &json!({"type": "object"}))), "anything=1");
+
+    // A genuinely absent object is still missing; an unrelated key is still
+    // undeclared, and so is a key that is not the object's.
+    for (spec, q, undeclared) in [
+        (spec_for(deep.clone()), "limit=5", None),
+        (spec_for(deep.clone()), "other=1", Some("other")),
+        (spec_for(deep.clone()), "filter[]=1", Some("filter[]")),
+        (spec_for(form.clone()), "status=open", Some("status")),
+        (spec_for(flat), "state=open", Some("state")),
+        // A closed free-form object has no keys; another parameter's name is
+        // never a free-form object's key.
+        (spec_for(filter("form", Some(true), &json!({"type": "object", "additionalProperties": false}))), "anything=1", Some("anything")),
+        (spec_for(filter("form", Some(true), &json!({"type": "object"}))), "limit=5", None),
+    ] {
+        let r = analyze(&spec, &[call(q)], &DriftOptions::default());
+        find(&r, DriftKind::MissingRequiredParameter, "parameter `filter`");
+        match undeclared {
+            Some(name) => {
+                find(&r, DriftKind::UndeclaredQueryParameter, &format!("`{name}`"));
+            }
+            None => assert!(!r.findings.iter().any(|f| f.kind == DriftKind::UndeclaredQueryParameter), "{q}: {:#?}", r.findings),
+        }
+    }
+}
+
 #[test]
 fn applying_the_suggestions_resolves_the_drift_they_cover() {
     for f in ["shop-3.1.yaml", "shop-3.0.yaml", "shop-3.2.yaml", "shop-2.0.json"] {

@@ -476,6 +476,67 @@ struct Declared<'a> {
     resps: Vec<Response<'a>>,
     /// The required headers of each of `resps`: name and pointer.
     required_headers: Vec<Vec<(&'a str, String)>>,
+    /// How each of `params` is written in a query string; `None` for one
+    /// written under its own name only.
+    query_wire: Vec<Option<QueryWire>>,
+}
+
+/// How an object-valued query parameter appears in a URL besides its own
+/// name (OpenAPI 3 `style`/`explode`, #708): `deepObject` as `name[key]=…`,
+/// `form` with `explode` (the default for `form`) as one `key=…` per
+/// property. `form` without `explode` (`name=k,v`) and every other parameter
+/// use the parameter's name.
+#[derive(Debug, Clone, PartialEq)]
+enum QueryWire {
+    /// `name[key]`.
+    DeepObject,
+    /// One query key per declared property; `any`: a free-form object (no
+    /// properties declared, additional ones allowed) whose keys can be
+    /// any name.
+    Exploded { keys: Vec<String>, any: bool },
+}
+
+/// [`QueryWire`] of `p`, its schema reference charged to `meter`.
+fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter) -> Option<QueryWire> {
+    if p.location != "query" {
+        return None;
+    }
+    let style = p.value.get("style").and_then(Value::as_str).unwrap_or("form");
+    let explode = p.value.get("explode").and_then(Value::as_bool).unwrap_or(style == "form");
+    if style != "deepObject" && !(style == "form" && explode) {
+        return None;
+    }
+    let (schema, _) = spec.resolve_within(p.value.get("schema")?, &ptr(&p.pointer, "schema"), meter)?;
+    let props = schema.get("properties").and_then(Value::as_object);
+    let (_, types, _) = schema_types(schema);
+    let object = if types.is_empty() { props.is_some() } else { types.iter().any(|t| t == "object") };
+    if !object {
+        return None;
+    }
+    if style == "deepObject" {
+        return Some(QueryWire::DeepObject);
+    }
+    let mut keys = vec![];
+    for k in props.into_iter().flat_map(|m| m.keys()) {
+        if !meter.charge(64 + k.len()) {
+            return None;
+        }
+        keys.push(k.clone());
+    }
+    let any = keys.is_empty() && schema.get("additionalProperties") != Some(&Value::Bool(false));
+    Some(QueryWire::Exploded { keys, any })
+}
+
+/// Whether query name `q` is (part of) parameter `p` written as `wire`.
+fn query_carries(p: &Param<'_>, wire: Option<&QueryWire>, q: &str) -> bool {
+    q == p.name
+        || match wire {
+            Some(QueryWire::DeepObject) => {
+                q.strip_prefix(p.name.as_str()).is_some_and(|r| r.len() > 2 && r.starts_with('[') && r.ends_with(']'))
+            }
+            Some(QueryWire::Exploded { keys, any }) => *any || keys.iter().any(|k| k == q),
+            None => false,
+        }
 }
 
 /// Compare observations with the description.
@@ -1010,7 +1071,8 @@ impl<'a> State<'a> {
         let body = body_of(spec, &op, &params, meter);
         let resps = responses(spec, &op, meter);
         let headers = resps.iter().map(|r| required_headers(spec, r, meter)).collect();
-        let found = (!meter.exhausted()).then(|| Rc::new(Declared { params, body, resps, required_headers: headers }));
+        let wires = params.iter().map(|p| query_wire(spec, p, meter)).collect();
+        let found = (!meter.exhausted()).then(|| Rc::new(Declared { params, body, resps, required_headers: headers, query_wire: wires }));
         self.declared.insert(object, found.clone());
         found
     }
@@ -1046,10 +1108,21 @@ impl<'a> State<'a> {
 
         // Parameters.
         let params = &lists.params;
+        let wires = &lists.query_wire;
+        // A query name belongs to a declared parameter written under that
+        // name, or as part of an exploded object parameter (#708). A
+        // parameter's own name is never taken as a free-form object's key.
+        let own_name = |q: &str| params.iter().any(|p| p.location == "query" && p.name == q);
+        let carries = |k: usize, q: &str| {
+            let p = &params[k];
+            p.location == "query"
+                && query_carries(p, wires[k].as_ref(), q)
+                && (q == p.name || !matches!(wires[k], Some(QueryWire::Exploded { any: true, .. })) || !own_name(q))
+        };
         let has_querystring = params.iter().any(|p| p.location == "querystring");
         if !has_querystring {
             for q in &o.query {
-                if !params.iter().any(|p| p.location == "query" && &p.name == q) {
+                if !(0..params.len()).any(|k| carries(k, q)) {
                     if !safe_name(q) {
                         self.note("undeclared query parameters whose names look like values were not reported");
                         continue;
@@ -1068,9 +1141,9 @@ impl<'a> State<'a> {
                 }
             }
         }
-        for p in params.iter().filter(|p| p.value.get("required").and_then(Value::as_bool) == Some(true)) {
+        for (k, p) in params.iter().enumerate().filter(|(_, p)| p.value.get("required").and_then(Value::as_bool) == Some(true)) {
             let present = match p.location.as_str() {
-                "query" => o.query.iter().any(|q| q == &p.name),
+                "query" => o.query.iter().any(|q| carries(k, q)),
                 "header" => o.request_headers.iter().any(|h| h.eq_ignore_ascii_case(&p.name)),
                 _ => true,
             };

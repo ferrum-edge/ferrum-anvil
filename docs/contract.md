@@ -462,8 +462,8 @@ that differ only in variable names are one base path; 64 are kept at most.
 | `undeclared_content_type` | warn | the response's media type is not declared for its status (`type/*` and `*/*` count), or a body came without a `Content-Type` where the status declares content |
 | `response_schema_mismatch` | error | a complete JSON body does not validate against its schema, a body sent under a JSON media type is not valid JSON, or the body was empty where the media type the server named (or, without one, every media type the status declares) is JSON with a schema (not for `HEAD`, `1xx`, `204`, `205`, `304` or a successful `CONNECT`) |
 | `undeclared_request_content_type` | warn | a request body's media type is not declared (or the operation declares no body) |
-| `undeclared_query_parameter` | info | a query parameter is not declared (unless the operation has a 3.2 `querystring` parameter) |
-| `missing_required_parameter` | info | a required query or header parameter was not sent |
+| `undeclared_query_parameter` | info | a query parameter is not declared (unless the operation has a 3.2 `querystring` parameter). An object parameter's own keys count as declared: `filter[state]` for `style: deepObject`, and each declared property name (any name, for an object without declared properties) for `style: form` with `explode` |
+| `missing_required_parameter` | info | a required query or header parameter was not sent (an exploded object parameter is sent when any of its keys is) |
 | `missing_response_header` | warn | a `required` response header was not returned |
 | `slower_than_declared` | error | the exchange took longer than the budget's `max_latency_ms` |
 | `response_larger_than_declared` | error | the body was larger than `max_response_bytes` |
