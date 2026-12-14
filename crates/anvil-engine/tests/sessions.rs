@@ -1864,3 +1864,34 @@ async fn ws_bootstrap_that_contradicts_the_version_policy_is_refused_before_traf
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(!accepted.load(std::sync::atomic::Ordering::SeqCst), "no TCP connection was opened");
 }
+
+/// The version check comes before any credential is prepared: a Workload
+/// API JWT-SVID is not fetched (here the agent does not exist, and its error
+/// must not hide the refusal) (#688).
+#[cfg(unix)]
+#[tokio::test]
+async fn ws_version_conflict_is_refused_before_a_jwt_svid_is_fetched() {
+    use anvil_domain::workload::{JwtSvidConfig, JwtSvidSource};
+    init();
+    let e = Engine::new();
+    let mut s = spec(Protocol::WebSocket, "wss://127.0.0.1:9/ws");
+    s.websocket = Some(ws_spec(vec![text("hi")]));
+    s.auth = AuthConfig::JwtSvid {
+        config: JwtSvidConfig {
+            source: JwtSvidSource::WorkloadApi,
+            audiences: vec!["spiffe://anvil.test/gateway".into()],
+            endpoint: "unix:///nonexistent/anvil-ws-precheck-agent.sock".into(),
+            spiffe_id: None,
+            verify_with_bundles: false,
+            send_despite_failed_checks: false,
+            header_name: "X-Workload-Token".into(),
+            prefix: String::new(),
+        },
+    };
+    let mut c = ctx(s);
+    run_layer(&mut c, SettingsOverrides { http_version: Some(HttpVersionPolicy::Http3Only), ..fast() });
+    let o = run(&e, &c).await;
+    let f = last(&o).failure.as_ref().expect("refused");
+    assert_eq!((f.kind, f.field.as_deref()), (FailureKind::UnsupportedCombination, Some("websocket.bootstrap")), "{}", f.message);
+    assert_eq!(o.record.outcome.dispatch, DispatchState::NotDispatched);
+}

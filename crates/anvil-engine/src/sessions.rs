@@ -697,6 +697,26 @@ fn ws_version_conflict(bootstrap: WsBootstrap, version: HttpVersionPolicy, secur
     )
 }
 
+/// [`ws_version_conflict`] from the request as written, before any
+/// credential is prepared (a Workload API JWT-SVID, an OAuth token) (#688):
+/// the effective version policy, the bootstrap and the URL scheme as
+/// written. A templated scheme, and a proxy, are checked once the request is
+/// prepared ([`WsOffer::handshake`]), still before auth signs anything.
+fn ws_precheck(ctx: &ExecutionContext) -> Result<(), TransportFailure> {
+    if ctx.spec.protocol != Protocol::WebSocket {
+        return Ok(());
+    }
+    let url = ctx.spec.url.trim_start();
+    let secure = match url.get(..6).map(str::to_ascii_lowercase).as_deref() {
+        Some("wss://") => true,
+        _ if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("ws://")) => false,
+        _ => return Ok(()),
+    };
+    let bootstrap = ctx.spec.websocket.as_ref().map(|w| w.bootstrap).unwrap_or_default();
+    let version = crate::settings::resolve(&ctx.settings_layers).http_version;
+    ws_version_conflict(bootstrap, version, secure, false).map_or(Ok(()), Err)
+}
+
 /// A WebSocket handshake and the messages the session sends once it is open.
 pub(crate) struct WsHandshake {
     pub(crate) request: SessionRequest,
@@ -2092,7 +2112,7 @@ pub(crate) async fn execute(engine: &Engine, ctx: &ExecutionContext, events: Eve
     // and handshake cookies received after either are not kept.
     let epoch = engine.epoch_for(ctx);
     let resolver = Resolver::new(ctx.var_layers.clone(), ctx.seed).with_secrets(ctx.secrets.clone());
-    if let Err(failure) = crate::oauth_http::validate_oauth_endpoint(ctx, &resolver) {
+    if let Err(failure) = crate::oauth_http::validate_oauth_endpoint(ctx, &resolver).and_then(|()| ws_precheck(ctx)) {
         return record::local_failure_with(ctx, &resolver, started_at, failure, None);
     }
     // Canceling the execution abandons a Workload API call in flight.
@@ -2279,11 +2299,12 @@ impl Engine {
         let resolver = Resolver::new(ctx.var_layers.clone(), ctx.seed).with_secrets(ctx.secrets.clone());
         let cancel = CancellationToken::new();
         let fallback = Box::new(ctx.clone());
-        let (materialized, workload) = if let Err(failure) = crate::oauth_http::validate_oauth_endpoint(&ctx, &resolver) {
-            (Err(failure), Default::default())
-        } else {
-            crate::workload::prepare(self, &ctx, &resolver, &cancel).await
-        };
+        let (materialized, workload) =
+            if let Err(failure) = crate::oauth_http::validate_oauth_endpoint(&ctx, &resolver).and_then(|()| ws_precheck(&ctx)) {
+                (Err(failure), Default::default())
+            } else {
+                crate::workload::prepare(self, &ctx, &resolver, &cancel).await
+            };
         let (ctx, prepared, workload) = match materialized {
             Ok(m) => {
                 let ctx = m.unwrap_or(ctx);
