@@ -829,6 +829,9 @@ pub(crate) async fn quic_connect_with(
                 }
             };
             let idx = *hs_idx.get_or_insert_with(|| rec.start(Phase::QuicHandshake));
+            if i > 0 {
+                handle.reset();
+            }
             let connecting = match ep.connect_with(client_cfg.clone(), addr, &sni) {
                 Ok(c) => c,
                 Err(e) => {
@@ -1498,8 +1501,12 @@ impl H3Transport {
                     }
                 };
                 let idx = *hs_idx.get_or_insert_with(|| rec.start(Phase::QuicHandshake));
-                // `taken` then says what this try's ClientHello took.
+                // `taken` then says what this try's ClientHello took, and the
+                // TLS evidence is this try's alone.
                 ctx.store.reset_take();
+                if i > 0 {
+                    handle.reset();
+                }
                 let connecting = match ep.connect_with(client_cfg.clone(), addr, &sni) {
                     Ok(c) => c,
                     Err(e) => {
@@ -1529,6 +1536,11 @@ impl H3Transport {
                             track.obs.offered = true;
                             track.obs.not_used = None;
                             cobs.protocol = Some("h3".into());
+                            // The try in flight (its handshake completes later).
+                            if tries.n > 1 {
+                                cobs.connect_attempts =
+                                    vec![ConnectAttempt { address: addr.to_string(), failure: None, duration_us: None }];
+                            }
                             let detail = Some("HTTP/3 set up in 0-RTT (before the handshake completed)");
                             let (driver, send) = match h3_setup(rec, &quic, &plan.limits, detail).await {
                                 Ok(x) => x,
