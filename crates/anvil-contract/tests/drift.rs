@@ -392,6 +392,18 @@ fn exploded_object_query_parameters_are_their_declared_parameter() {
     let mut deep_parts = spec_for(filter("deepObject", None, &json!({"allOf": [{"$ref": "#/components/schemas/Filter"}]}))).root;
     deep_parts["components"] = json!({"schemas": {"Filter": object}});
     quiet(&Spec::parse(deep_parts.to_string().as_bytes()).unwrap(), "filter[state]=open");
+    // ... or one of several alternatives, nested.
+    let mut alternatives =
+        spec_for(filter("form", Some(true), &json!({"anyOf": [{"allOf": [{"$ref": "#/components/schemas/Filter"}]}, {"type": "null"}]})))
+            .root;
+    alternatives["components"] = json!({"schemas": {"Filter": object}});
+    quiet(&Spec::parse(alternatives.to_string().as_bytes()).unwrap(), "state=open");
+    // Keys a declared pattern admits, and only those when others are closed.
+    let patterned = json!({"type": "object", "patternProperties": {"^filter_": {"type": "string"}}, "additionalProperties": false});
+    quiet(&spec_for(filter("form", Some(true), &patterned)), "filter_state=open");
+    let r = analyze(&spec_for(filter("form", Some(true), &patterned)), &[call("debug=true")], &DriftOptions::default());
+    find(&r, DriftKind::MissingRequiredParameter, "parameter `filter`");
+    find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
     // A HAR that keeps the name as encoded in the URL.
     let har = json!({"log": {"version": "1.2", "entries": [
         {"request": {"method": "GET", "url": "https://api.example.com/orders?filter%5Bstate%5D=open", "headers": [],
@@ -401,6 +413,14 @@ fn exploded_object_query_parameters_are_their_declared_parameter() {
     ]}});
     let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
     assert_eq!(obs[0].query, ["filter[state]"]);
+    // A name the HAR already decoded is not decoded again.
+    let decoded = json!({"log": {"version": "1.2", "entries": [
+        {"request": {"method": "GET", "url": "https://api.example.com/orders?rate%2520code=1", "headers": [],
+                     "queryString": [{"name": "rate%20code", "value": "1"}]},
+         "response": {"status": 200, "headers": [], "content": {"size": 0}}}
+    ]}});
+    let once = anvil_contract::observe::from_har(decoded.to_string().as_bytes()).unwrap().observations;
+    assert_eq!(once[0].query, ["rate%20code"]);
     let r = analyze(&spec_for(deep.clone()), &obs, &DriftOptions::default());
     assert!(
         !r.findings.iter().any(|f| matches!(f.kind, DriftKind::UndeclaredQueryParameter | DriftKind::MissingRequiredParameter)),

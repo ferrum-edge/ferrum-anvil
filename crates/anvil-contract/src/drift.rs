@@ -486,19 +486,26 @@ struct Declared<'a> {
 /// `form` with `explode` (the default for `form`) as one `key=…` per
 /// property. `form` without `explode` (`name=k,v`) and every other parameter
 /// use the parameter's name.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 enum QueryWire {
     /// `name[key]`.
     DeepObject,
-    /// One query key per declared property; `any`: other keys too (no
-    /// properties declared and additional ones not forbidden, or
-    /// `additionalProperties` / `patternProperties` declared).
-    Exploded { keys: Vec<String>, any: bool },
+    /// One query key per declared property, or matching a declared
+    /// `patternProperties` pattern; `any`: other keys too (no properties
+    /// declared and additional ones not forbidden, `additionalProperties`
+    /// declared, or a pattern that could not be compiled).
+    Exploded { keys: Vec<String>, patterns: Vec<regex::Regex>, any: bool },
 }
 
+/// Composition parts (`allOf`, `anyOf`, `oneOf`, nested) read for a query
+/// object's keys, and how deep.
+const MAX_QUERY_SCHEMA_PARTS: usize = 16;
+const MAX_QUERY_SCHEMA_DEPTH: usize = 4;
+
 /// [`QueryWire`] of `p`, its schema references charged to `meter`. The
-/// schema and the members of its `allOf` (an object declared in parts)
-/// say whether it is an object and which keys it has.
+/// schema and the parts it is composed of (an object declared in parts, or
+/// one of several alternatives) say whether it is an object and which keys
+/// it has.
 fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter) -> Option<QueryWire> {
     if p.location != "query" {
         return None;
@@ -508,12 +515,24 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter) -> Option<QueryWire
     if style != "deepObject" && !(style == "form" && explode) {
         return None;
     }
-    let (schema, at) = spec.resolve_within(p.value.get("schema")?, &ptr(&p.pointer, "schema"), meter)?;
-    let mut parts = vec![schema];
-    if let Some(all) = schema.get("allOf").and_then(Value::as_array) {
-        let base = ptr(&at, "allOf");
-        for (n, member) in all.iter().enumerate() {
-            parts.push(spec.resolve_within(member, &ptr(&base, &n.to_string()), meter)?.0);
+    let root = spec.resolve_within(p.value.get("schema")?, &ptr(&p.pointer, "schema"), meter)?;
+    let mut parts = vec![];
+    let mut stack = vec![(root.0, root.1, 0)];
+    while let Some((schema, at, depth)) = stack.pop() {
+        parts.push(schema);
+        if depth >= MAX_QUERY_SCHEMA_DEPTH {
+            continue;
+        }
+        for keyword in ["allOf", "anyOf", "oneOf"] {
+            let Some(list) = schema.get(keyword).and_then(Value::as_array) else { continue };
+            let base = ptr(&at, keyword);
+            for (n, member) in list.iter().enumerate() {
+                if parts.len() + stack.len() >= MAX_QUERY_SCHEMA_PARTS {
+                    break;
+                }
+                let (v, at) = spec.resolve_within(member, &ptr(&base, &n.to_string()), meter)?;
+                stack.push((v, at, depth + 1));
+            }
         }
     }
     let types: Vec<Vec<String>> = parts.iter().map(|s| schema_types(s).1).collect();
@@ -533,14 +552,23 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter) -> Option<QueryWire
         }
         keys.push(k.clone());
     }
+    let mut patterns = vec![];
+    let mut any = false;
+    for pattern in parts.iter().filter_map(|s| s.get("patternProperties").and_then(Value::as_object)).flat_map(|m| m.keys()) {
+        if !meter.charge(64 + pattern.len()) {
+            return None;
+        }
+        match regex::RegexBuilder::new(pattern).size_limit(1 << 16).build() {
+            Ok(re) => patterns.push(re),
+            Err(_) => any = true,
+        }
+    }
     // Other keys: an object without declared properties that does not
     // forbid them, or one that declares what they may be.
     let closed = parts.iter().any(|s| s.get("additionalProperties") == Some(&Value::Bool(false)));
-    let open = parts
-        .iter()
-        .any(|s| s.get("additionalProperties").is_some_and(|a| a != &Value::Bool(false)) || s.get("patternProperties").is_some());
-    let any = open || (keys.is_empty() && !closed);
-    Some(QueryWire::Exploded { keys, any })
+    any |= parts.iter().any(|s| s.get("additionalProperties").is_some_and(|a| a != &Value::Bool(false)));
+    any |= keys.is_empty() && patterns.is_empty() && !closed;
+    Some(QueryWire::Exploded { keys, patterns, any })
 }
 
 /// Whether query name `q` is (part of) parameter `p` written as `wire`.
@@ -550,7 +578,9 @@ fn query_carries(p: &Param<'_>, wire: Option<&QueryWire>, q: &str) -> bool {
             Some(QueryWire::DeepObject) => {
                 q.strip_prefix(p.name.as_str()).is_some_and(|r| r.len() > 2 && r.starts_with('[') && r.ends_with(']'))
             }
-            Some(QueryWire::Exploded { keys, any }) => *any || keys.iter().any(|k| k == q),
+            Some(QueryWire::Exploded { keys, patterns, any }) => {
+                *any || keys.iter().any(|k| k == q) || patterns.iter().any(|re| re.is_match(q))
+            }
             None => false,
         }
 }
