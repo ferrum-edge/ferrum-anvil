@@ -81,6 +81,11 @@ Sizes of the macOS release assets as GitHub reports them (`gh release view <tag>
 | `anvil-v1.0.0` | 26.2 MiB | 27.8 MiB | 24.9 MiB |
 | `anvil-v1.1.0` (`d1b05166`) | 27.1 MiB | 28.7 MiB | 25.8 MiB |
 
+The installed `.app` and the `anvil-desktop` binary have not been re-measured
+here; [#704](https://github.com/ferrum-edge/ferrum-anvil/issues/704) reports
+63.6 MiB and 62.2 MiB for the `anvil-v1.1.0` aarch64 `.app`, against 34.1 MiB
+at `92a4f61`.
+
 Every published `.dmg` since at least `anvil-v0.1.9` was above the 20 MiB
 ceiling first set from the `92a4f61` measurement (13.8 MiB). The release
 profile (thin LTO, `strip = "symbols"`) has not changed since then; where the
