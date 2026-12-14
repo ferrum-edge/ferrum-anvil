@@ -79,6 +79,7 @@ async fn an_imported_load_plan_runs_once_reviewed_and_trusted() {
     let shown = text(&o);
     assert!(shown.contains("destinations: ") && shown.contains(&f.addr.to_string()), "{shown}");
     assert!(shown.contains("workload: 4 iterations") && shown.contains("is not trusted yet"), "{shown}");
+    assert!(shown.contains("each iteration sends: 1 request in sequence"), "{shown}");
     let code = review_code(&o);
     assert!(!app(data).load_plans(&ws).unwrap()[0].trusted);
 
@@ -92,6 +93,19 @@ async fn an_imported_load_plan_runs_once_reviewed_and_trusted() {
         let mut p = app.load_plans(&ws).unwrap().remove(0);
         p.seed += 1;
         app.save_load_plan(p).unwrap();
+    }
+    let o = anvil(data, &["load", "trust", "Audit", "smoke", "--reviewed", &code]).await;
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(!app(data).load_plans(&ws).unwrap()[0].trusted);
+    // So is a code shown before a request the plan sends was changed, even
+    // when its destination (and so the summary) stays the same.
+    let o = anvil(data, &["load", "trust", "Audit", "smoke"]).await;
+    let code = review_code(&o);
+    {
+        let app = app(data);
+        let mut r = app.requests(&ws).unwrap().remove(0);
+        r.spec.url = f.url("/echo?changed=1");
+        app.save_request(r).unwrap();
     }
     let o = anvil(data, &["load", "trust", "Audit", "smoke", "--reviewed", &code]).await;
     assert_eq!(o.status.code(), Some(3), "{}", text(&o));

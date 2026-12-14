@@ -226,10 +226,11 @@ and the ownership reminder (`--i-am-authorized` in the CLI). Imported plans
 are never auto-started: an imported plan runs only after it is reviewed and
 marked as yours, by saving it in the desktop app or with `anvil load trust`.
 `anvil load trust <workspace> <plan>` shows the plan's destinations, workload,
-duration and load unit and prints a review code; `anvil load trust <workspace>
-<plan> --reviewed <code>` then marks exactly that version trusted. A plan (or
-a request it sends) changed after the code was printed gets a new code, and
-the old one is refused.
+duration, how many requests each iteration sends and its load unit, and
+prints a review code; `anvil load trust <workspace> <plan> --reviewed <code>`
+then marks exactly that version trusted. A plan, or a request it sends,
+changed after the code was printed gets a new code, and the old one is
+refused.
 
 The preflight names, next to each target, the proxy its traffic reaches
 first: a MASQUE proxy, or the selected proxy profile of any kind (HTTP,
