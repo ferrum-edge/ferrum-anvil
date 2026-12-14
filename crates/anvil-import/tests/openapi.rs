@@ -1165,6 +1165,21 @@ fn external_refs_in_responses_are_reported() {
         "{:?}",
         r.report.warnings
     );
+    // OpenAPI 3.2 custom methods are walked; `x-` entries of Paths and
+    // Responses and a Link's literal payload are data.
+    let doc = json!({
+        "openapi": "3.2.0", "info": {"title": "t", "version": "1"},
+        "paths": {
+            "x-meta": {"$ref": "paths-meta.json"},
+            "/a": {"additionalOperations": {"x-export": {"operationId": "x", "responses": {
+                "x-metadata": {"$ref": "responses-meta.json"},
+                "200": {"description": "ok",
+                    "content": {"application/json": {"schema": {"$ref": "https://schemas.example.com/export.json"}}},
+                    "links": {"next": {"operationId": "x", "requestBody": {"$ref": "customer.json"}, "parameters": {"id": {"$ref": "id.json"}}}}}}}}}}
+    });
+    let r = import(doc.to_string().as_bytes(), &opts()).unwrap();
+    let refs: Vec<&str> = r.report.external_refs.iter().map(|e| e.reference.as_str()).collect();
+    assert_eq!(refs, ["https://schemas.example.com/export.json"], "{:?}", r.report.external_refs);
     let doc = json!({
         "swagger": "2.0", "info": {"title": "t", "version": "1"},
         "paths": {"/a": {"get": {"operationId": "a", "responses": {"200": {"description": "ok",

@@ -827,7 +827,8 @@ and Example `externalValue`s, so `report.external_refs` lists every one with
 every location, including those that no generated request reaches (a
 response schema, a webhook, an unused component). A `$ref` key inside
 literal data (`example`, `default`, `enum`, `const`, an Example's `value`,
-Swagger 2.0 `examples`, `x-` extensions) is data and is not listed. A `$ref`
+Swagger 2.0 `examples`, a Link's `requestBody` and `parameters`, `x-`
+extensions) is data and is not listed. A `$ref`
 longer than 2,048 bytes is not listed but warned about (`ref_too_long`).
 
 **Structure.** `info.title`/`version`/`summary`/`description` → workspace.

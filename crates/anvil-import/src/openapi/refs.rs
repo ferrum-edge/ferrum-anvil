@@ -158,6 +158,7 @@ const NAME_MAPS: &[&str] = &[
     "mapping",
     "securityDefinitions",
     "mediaTypes",
+    "additionalOperations",
 ];
 
 /// Keywords whose value is literal data (an example, a default, allowed
@@ -170,16 +171,18 @@ const LITERALS: &[&str] = &["example", "default", "enum", "const", "value", "dat
 /// listed as well, so `report.external_refs` holds every reference that
 /// would need approval. Nothing is resolved or charged against the
 /// resolution budget. The walk visits each node of the parsed document once
-/// and holds only the open containers of the current path (borrowed keys),
-/// building a pointer only for what it reports. Literal data is skipped:
-/// values of `example`, `default`, `enum`, `const` and an Example's value, a
-/// JSON Schema `examples` array, Swagger 2.0 `examples` (payloads by media
-/// type) and `x-` extensions.
+/// and holds only the open containers of the current path; each keeps its
+/// pointer clipped to [`POINTER_KEPT`] bytes plus a digest of the whole, so a
+/// long key costs its length once, not once per reference below it. Literal
+/// data is skipped: values of `example`, `default`, `enum`, `const` and an
+/// Example's value, a JSON Schema `examples` array, Swagger 2.0 `examples`
+/// (payloads by media type), a Link's `requestBody` and `parameters`, and
+/// `x-` extensions.
 pub(crate) fn report_external_refs(root: &Value, swagger: bool, report: &mut ImportReport) {
     let mut stack: Vec<Frame<'_>> = vec![];
-    enter(root, None, false, &mut stack, report);
+    enter(root, None, Kind::Object, &mut stack, report);
     while let Some(top) = stack.last_mut() {
-        let name_map = top.name_map;
+        let kind = top.kind;
         let next = match &mut top.children {
             Children::Object(it) => it.next().map(|(k, c)| (Step::Key(k.as_str()), c)),
             Children::Array(it) => it.next().map(|(i, c)| (Step::Index(i), c)),
@@ -188,22 +191,49 @@ pub(crate) fn report_external_refs(root: &Value, swagger: bool, report: &mut Imp
             stack.pop();
             continue;
         };
-        let child_map = match step {
-            Step::Key(k) if !name_map => {
+        let child_kind = match (step, kind) {
+            // Paths and Responses objects are maps that also take extensions.
+            (Step::Key(k), Kind::NameMap(map)) if k.starts_with("x-") && EXTENSIBLE_MAPS.contains(&map) => continue,
+            (Step::Key(_), Kind::NameMap("links")) => Kind::Link,
+            (Step::Key(_), Kind::NameMap(_)) => Kind::Object,
+            (Step::Key(k), Kind::Link) if k == "requestBody" || k == "parameters" => continue,
+            (Step::Key(k), _) => {
                 if LITERALS.contains(&k) || k.starts_with("x-") || (k == "examples" && (swagger || child.is_array())) {
                     continue;
                 }
-                NAME_MAPS.contains(&k) || k == "examples"
+                match NAME_MAPS.iter().find(|m| **m == k) {
+                    Some(m) => Kind::NameMap(m),
+                    None if k == "examples" => Kind::NameMap("examples"),
+                    None => Kind::Object,
+                }
             }
-            _ => false,
+            (Step::Index(_), _) => Kind::Object,
         };
-        enter(child, Some(step), child_map, &mut stack, report);
+        enter(child, Some(step), child_kind, &mut stack, report);
     }
 }
 
+/// Bytes of a pointer kept as written; a longer one is reported clipped,
+/// with a digest of the whole.
+const POINTER_KEPT: usize = 1_024;
+
+/// Name maps whose objects also take `x-` extensions.
+const EXTENSIBLE_MAPS: &[&str] = &["paths", "responses"];
+
+#[derive(Clone, Copy)]
 enum Step<'v> {
     Key(&'v str),
     Index(usize),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// An object of keywords (or an array).
+    Object,
+    /// A map whose keys are names ([`NAME_MAPS`]), with its key.
+    NameMap(&'static str),
+    /// A Link Object, whose `requestBody` and `parameters` are literal.
+    Link,
 }
 
 enum Children<'v> {
@@ -213,46 +243,78 @@ enum Children<'v> {
 
 /// An open container of [`report_external_refs`]'s path.
 struct Frame<'v> {
-    /// The key or index that led here (none for the document root).
-    step: Option<Step<'v>>,
-    /// Whether its keys are names rather than keywords ([`NAME_MAPS`]).
-    name_map: bool,
+    kind: Kind,
+    /// Its pointer, clipped to [`POINTER_KEPT`] bytes.
+    pointer: String,
+    /// The whole pointer's length and FNV-1a digest.
+    len: usize,
+    digest: u64,
     children: Children<'v>,
 }
 
-fn pointer(stack: &[Frame<'_>]) -> String {
-    stack.iter().filter_map(|f| f.step.as_ref()).fold(String::new(), |at, step| match step {
-        Step::Key(k) => crate::util::ptr(&at, k),
-        Step::Index(i) => crate::util::ptr(&at, &i.to_string()),
-    })
+impl Frame<'_> {
+    fn shown(&self) -> String {
+        if self.len <= POINTER_KEPT { self.pointer.clone() } else { format!("{}#{:016x}", self.pointer, self.digest) }
+    }
 }
 
 /// Open `v` (a container) on the path and report its references.
-fn enter<'v>(v: &'v Value, step: Option<Step<'v>>, name_map: bool, stack: &mut Vec<Frame<'v>>, report: &mut ImportReport) {
+fn enter<'v>(v: &'v Value, step: Option<Step<'v>>, kind: Kind, stack: &mut Vec<Frame<'v>>, report: &mut ImportReport) {
     let children = match v {
         Value::Object(m) => Children::Object(m.iter()),
         Value::Array(a) => Children::Array(a.iter().enumerate()),
         _ => return,
     };
-    stack.push(Frame { step, name_map, children });
-    let Value::Object(m) = v else { return };
-    if name_map {
-        return;
+    let (mut pointer, mut len, mut digest) = match stack.last() {
+        Some(parent) => (parent.pointer.clone(), parent.len, parent.digest),
+        None => (String::new(), 0, 0xcbf2_9ce4_8422_2325),
+    };
+    let index;
+    let token = match step {
+        Some(Step::Key(k)) => Some(k),
+        Some(Step::Index(i)) => {
+            index = i.to_string();
+            Some(index.as_str())
+        }
+        None => None,
+    };
+    if let Some(token) = token {
+        let mut push = |c: char| {
+            let mut buf = [0u8; 4];
+            for b in c.encode_utf8(&mut buf).bytes() {
+                digest = (digest ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+            len += c.len_utf8();
+            if pointer.len() + c.len_utf8() <= POINTER_KEPT {
+                pointer.push(c);
+            }
+        };
+        push('/');
+        for c in token.chars() {
+            match c {
+                '~' => "~0".chars().for_each(&mut push),
+                '/' => "~1".chars().for_each(&mut push),
+                c => push(c),
+            }
+        }
     }
+    stack.push(Frame { kind, pointer, len, digest, children });
+    let (Value::Object(m), Kind::Object | Kind::Link) = (v, kind) else { return };
+    let at = || stack.last().map(Frame::shown).unwrap_or_default();
     if let Some(r) = m.get("$ref").and_then(Value::as_str) {
         if r.len() > MAX_REF_LEN {
             // Not followed, so not listed: say so, as resolution does.
             report.warn(
                 "ref_too_long",
-                &pointer(stack),
+                &at(),
                 Message::new("the $ref is longer than ").num(MAX_REF_LEN).text(" bytes and was not followed"),
             );
         } else if matches!(classify(r), Target::External) {
-            report.external_ref(r, &pointer(stack));
+            report.external_ref(r, &at());
         }
     }
     if let Some(u) = m.get("externalValue").and_then(Value::as_str) {
-        report.external_ref(u, &crate::util::ptr(&pointer(stack), "externalValue"));
+        report.external_ref(u, &crate::util::ptr(&at(), "externalValue"));
     }
 }
 
