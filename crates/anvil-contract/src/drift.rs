@@ -492,8 +492,8 @@ enum QueryWire {
     DeepObject,
     /// One query key per declared property, or matching a declared
     /// `patternProperties` pattern; `any`: other keys too (no properties
-    /// declared and additional ones not forbidden, `additionalProperties`
-    /// declared, or a pattern that could not be compiled).
+    /// declared and additional ones not forbidden, or `additionalProperties`
+    /// declared).
     Exploded { keys: Vec<String>, patterns: Vec<regex::Regex>, any: bool },
 }
 
@@ -515,7 +515,8 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter) -> Option<QueryWire
     if style != "deepObject" && !(style == "form" && explode) {
         return None;
     }
-    let root = spec.resolve_within(p.value.get("schema")?, &ptr(&p.pointer, "schema"), meter)?;
+    let raw = p.value.get("schema")?;
+    let root = spec.resolve_within(raw, &ptr(&p.pointer, "schema"), meter)?;
     let mut parts = vec![];
     let mut stack = vec![(root.0, root.1, 0)];
     while let Some((schema, at, depth)) = stack.pop() {
@@ -530,15 +531,28 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter) -> Option<QueryWire
                 if parts.len() + stack.len() >= MAX_QUERY_SCHEMA_PARTS {
                     break;
                 }
-                let (v, at) = spec.resolve_within(member, &ptr(&base, &n.to_string()), meter)?;
-                stack.push((v, at, depth + 1));
+                let at = ptr(&base, &n.to_string());
+                let (v, target) = spec.resolve_within(member, &at, meter)?;
+                // Keywords beside a `$ref` (3.1) constrain too.
+                if !std::ptr::eq(v, member) && member.as_object().is_some_and(|m| m.len() > 1) {
+                    stack.push((member, at, depth + 1));
+                }
+                stack.push((v, target, depth + 1));
             }
         }
     }
+    if !std::ptr::eq(root.0, raw) && raw.as_object().is_some_and(|m| m.len() > 1) {
+        parts.push(raw);
+    }
     let types: Vec<Vec<String>> = parts.iter().map(|s| schema_types(s).1).collect();
     let props = || parts.iter().filter_map(|s| s.get("properties").and_then(Value::as_object));
-    let object =
-        if types.iter().all(Vec::is_empty) { props().next().is_some() } else { types.iter().any(|t| t.iter().any(|t| t == "object")) };
+    let object = if types.iter().all(Vec::is_empty) {
+        parts
+            .iter()
+            .any(|s| ["properties", "additionalProperties", "patternProperties"].iter().any(|k| s.get(*k).is_some_and(Value::is_object)))
+    } else {
+        types.iter().any(|t| t.iter().any(|t| t == "object"))
+    };
     if !object {
         return None;
     }
@@ -553,21 +567,21 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter) -> Option<QueryWire
         keys.push(k.clone());
     }
     let mut patterns = vec![];
-    let mut any = false;
     for pattern in parts.iter().filter_map(|s| s.get("patternProperties").and_then(Value::as_object)).flat_map(|m| m.keys()) {
         if !meter.charge(64 + pattern.len()) {
             return None;
         }
-        match regex::RegexBuilder::new(pattern).size_limit(1 << 16).build() {
-            Ok(re) => patterns.push(re),
-            Err(_) => any = true,
+        // A pattern this engine cannot compile admits no key: the drift
+        // is reported rather than hidden.
+        if let Ok(re) = regex::RegexBuilder::new(pattern).size_limit(1 << 16).build() {
+            patterns.push(re);
         }
     }
     // Other keys: an object without declared properties that does not
     // forbid them, or one that declares what they may be.
     let closed = parts.iter().any(|s| s.get("additionalProperties") == Some(&Value::Bool(false)));
-    any |= parts.iter().any(|s| s.get("additionalProperties").is_some_and(|a| a != &Value::Bool(false)));
-    any |= keys.is_empty() && patterns.is_empty() && !closed;
+    let any = parts.iter().any(|s| s.get("additionalProperties").is_some_and(|a| a != &Value::Bool(false)))
+        || (keys.is_empty() && patterns.is_empty() && !closed);
     Some(QueryWire::Exploded { keys, patterns, any })
 }
 

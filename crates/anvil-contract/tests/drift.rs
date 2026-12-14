@@ -404,6 +404,18 @@ fn exploded_object_query_parameters_are_their_declared_parameter() {
     let r = analyze(&spec_for(filter("form", Some(true), &patterned)), &[call("debug=true")], &DriftOptions::default());
     find(&r, DriftKind::MissingRequiredParameter, "parameter `filter`");
     find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
+    // Keywords beside a `$ref` count, and an object known only by its
+    // `additionalProperties` is an object.
+    let mut siblings =
+        spec_for(filter("form", Some(true), &json!({"$ref": "#/components/schemas/Filter", "properties": {"region": {"type": "string"}}})))
+            .root;
+    siblings["components"] = json!({"schemas": {"Filter": object}});
+    quiet(&Spec::parse(siblings.to_string().as_bytes()).unwrap(), "region=west&state=open");
+    quiet(&spec_for(filter("deepObject", None, &json!({"additionalProperties": {"type": "string"}}))), "filter[state]=open");
+    // A pattern the regex engine cannot compile admits no key.
+    let lookahead = json!({"type": "object", "patternProperties": {"^filter_(?!internal$).*": {}}, "additionalProperties": false});
+    let r = analyze(&spec_for(filter("form", Some(true), &lookahead)), &[call("debug=true")], &DriftOptions::default());
+    find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
     // A HAR that keeps the name as encoded in the URL.
     let har = json!({"log": {"version": "1.2", "entries": [
         {"request": {"method": "GET", "url": "https://api.example.com/orders?filter%5Bstate%5D=open", "headers": [],
