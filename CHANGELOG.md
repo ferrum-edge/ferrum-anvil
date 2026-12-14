@@ -43,6 +43,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   Microsoft Store updates it. A standalone build running inside an MSIX
   package also leaves updating to the package. Settings → About shows the
   distribution.
+- **`anvil add --no-follow-redirects` / `--max-redirects N`:** The CLI can
+  now save a request that does not follow redirects (or follows at most N).
+  Every request saved with `anvil add` used to follow redirects, so
+  `anvil load export-jmx` refused every plan built from CLI-created requests
+  (`redirect_destination_policy`) with no CLI way to apply its remedy; the
+  refusal now names the option (#692).
 
 ### Fixed
 
