@@ -66,7 +66,9 @@ fn an_original_request_to_a_reserved_address_is_a_destination_refusal() {
         f.explanation
     );
     let remediation = f.remediation.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join(" ");
-    assert!(!remediation.contains("settings.redirects") && remediation.contains("192.0.2.1"), "{remediation}");
+    assert!(!remediation.contains("settings.redirects") && remediation.contains("routable unicast address"), "{remediation}");
+    // Only this attempt is known to be unsent (#697 review).
+    assert!(f.explanation.starts_with("Anvil did not send this attempt to 192.0.2.1"), "{}", f.explanation);
     assert!(!f.explanation.contains('{') && !remediation.contains('{'), "{} {remediation}", f.explanation);
 }
 
@@ -79,6 +81,9 @@ fn a_refused_redirect_hop_names_the_redirect_setting() {
     let f = d.findings.iter().find(|f| f.code == "local.redirect_destination_refused").unwrap_or_else(|| panic!("{:?}", codes(&d)));
     assert!(f.explanation.starts_with("Anvil did not follow the redirect: the redirect would leave"), "{}", f.explanation);
     assert!(f.remediation.iter().any(|r| r.text.contains("settings.redirects")), "{:?}", f.remediation);
+    // Never advises sending the original request (its method, body and
+    // credentials) straight to the refused target.
+    assert!(!f.remediation.iter().any(|r| r.text.contains("directly")), "{:?}", f.remediation);
 }
 
 #[test]

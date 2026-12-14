@@ -252,7 +252,7 @@ impl DestinationPolicy {
             // Preserve explicit original proxy requests. Even a later direct
             // NO_PROXY hop has no verified original zone to inherit.
             if !permitted_literal(&plan.host) {
-                return Err(refused("the original destination is not a permitted unicast address", false));
+                return Err(refused(format!("the original destination {} is not a permitted unicast address", plan.host), false));
             }
             if crate::http::forward_proxy_routes_authority(plan.https, plan.proxy.as_ref().map(|p| p.kind)) {
                 let authority = plan
@@ -261,8 +261,8 @@ impl DestinationPolicy {
                     .find(|(n, _)| n == http::header::HOST)
                     .and_then(|(_, v)| v.to_str().ok())
                     .unwrap_or(&plan.authority);
-                if crate::http::authority_host(authority).is_some_and(|host| !permitted_literal(&host)) {
-                    return Err(refused("the proxy request authority is not a permitted unicast address", false));
+                if let Some(host) = crate::http::authority_host(authority).filter(|host| !permitted_literal(host)) {
+                    return Err(refused(format!("the proxy request authority {host} is not a permitted unicast address"), false));
                 }
             }
             self.origin.lock().0 = Origin::OpaqueProxy;
