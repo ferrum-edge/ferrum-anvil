@@ -570,11 +570,11 @@ A schema that names no properties (a free-form object or a map) or uses
 `patternProperties` gets no property suggestions. At most 50 properties are
 suggested per schema, 500 schema changes, 50 query parameters per operation
 and 2,000 suggestions in all; at most 500 undeclared endpoints, 50
-undeclared servers and 20,000 distinct differences are collected. An
-exploded object query parameter with more than 128 distinct
-`patternProperties` patterns, or one whose patterns would take the
-analysis past 256 compiled in all, is matched by its name only (its keys
-are reported as undeclared). Each cap
+undeclared servers and 20,000 distinct differences are collected. The
+exploded object query parameters of one operation are matched with at
+most 128 distinct `patternProperties` patterns, and at most 256 are
+compiled in one analysis; a parameter whose patterns would pass either is
+matched by its name only (its keys are reported as undeclared). Each cap
 adds a note when it is reached; past the 20,000th difference, the counts of
 the differences already collected keep growing, but nothing new about them
 (suggestions, body walks) is gathered, so the report is partial. A suggestion's id is derived from the

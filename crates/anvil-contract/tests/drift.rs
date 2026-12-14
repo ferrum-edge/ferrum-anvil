@@ -412,6 +412,24 @@ fn exploded_object_query_parameters_are_their_declared_parameter() {
     siblings["components"] = json!({"schemas": {"Filter": object}});
     quiet(&Spec::parse(siblings.to_string().as_bytes()).unwrap(), "region=west&state=open");
     quiet(&spec_for(filter("deepObject", None, &json!({"additionalProperties": {"type": "string"}}))), "filter[state]=open");
+    // ... composition beside a `$ref` too.
+    let mut composed = spec_for(filter(
+        "form",
+        Some(true),
+        &json!({"$ref": "#/components/schemas/Filter", "allOf": [{"properties": {"region": {"type": "string"}}}]}),
+    ))
+    .root;
+    composed["components"] = json!({"schemas": {"Filter": object}});
+    quiet(&Spec::parse(composed.to_string().as_bytes()).unwrap(), "region=west&state=open");
+    // A part reached both at the depth limit and nearer the root is read
+    // where it is nearest, whichever comes first in the document.
+    let deep = json!({"$ref": "#/components/schemas/Region"});
+    let chain = json!({"allOf": [{"allOf": [{"allOf": [deep]}]}]});
+    for members in [json!([deep, chain]), json!([chain, deep])] {
+        let mut nested = spec_for(filter("form", Some(true), &json!({"allOf": members}))).root;
+        nested["components"] = json!({"schemas": {"Region": {"allOf": [{"properties": {"region": {"type": "string"}}}]}}});
+        quiet(&Spec::parse(nested.to_string().as_bytes()).unwrap(), "region=west");
+    }
     // A pattern the regex engine cannot compile admits no key.
     let lookahead = json!({"type": "object", "patternProperties": {"^filter_(?!internal$).*": {}}, "additionalProperties": false});
     let r = analyze(&spec_for(filter("form", Some(true), &lookahead)), &[call("debug=true")], &DriftOptions::default());
@@ -486,8 +504,9 @@ fn exploded_object_query_parameters_are_their_declared_parameter() {
 
 /// The `patternProperties` patterns an exploded object query parameter is
 /// matched with are bounded: a schema read through many parts is read
-/// once, at most 128 distinct patterns are read per parameter and 256
-/// compiled per analysis (each once, however many parameters share it).
+/// once, at most 128 distinct patterns are read for an operation's query
+/// parameters and 256 compiled per analysis (each once, however many
+/// parameters share it).
 /// Past a bound, the parameter is matched by its name only, with a note
 /// (#708).
 #[test]
@@ -511,9 +530,16 @@ fn query_object_patterns_are_bounded() {
     // One more than a parameter may have.
     paths.insert("/many".into(), op(patterns("m", 129)));
     // 128 more each: the second would pass 256 in all.
-    for i in 0..2 {
-        paths.insert(format!("/own{i}"), op(patterns(&format!("o{i}x"), 128)));
-    }
+    paths.insert("/own0".into(), op(patterns("oa", 128)));
+    paths.insert("/own1".into(), op(patterns("ob", 128)));
+    // Two parameters of one operation, 100 each: the second would pass 128.
+    paths.insert(
+        "/two".into(),
+        json!({"get": {"parameters": [
+            {"name": "filter", "in": "query", "style": "form", "explode": true, "schema": patterns("pa", 100)},
+            {"name": "sort", "in": "query", "style": "form", "explode": true, "schema": patterns("pb", 100)}],
+            "responses": {"200": {"description": "OK"}}}}),
+    );
     let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": paths,
         "components": {"schemas": {"Fits": patterns("f", 128)}}});
     let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
@@ -522,6 +548,7 @@ fn query_object_patterns_are_bounded() {
         r.findings.iter().filter(|f| f.kind == DriftKind::UndeclaredQueryParameter).map(|f| f.message.clone()).collect()
     };
     let spent = |r: &DriftReport| r.notes.iter().any(|n| n.contains("matched by their names only"));
+    let all_reported = |r: &DriftReport| !r.notes.iter().any(|n| n.contains("look like values"));
 
     let mut shared = vec![call("/fits", "f0_x=1&f127_y=2")];
     shared.extend((0..50).map(|i| call(&format!("/shared{i}"), "f64_z=1")));
@@ -532,15 +559,22 @@ fn query_object_patterns_are_bounded() {
     let start = std::time::Instant::now();
     let mut all = shared;
     all.push(call("/many", "m0_x=1"));
-    all.push(call("/own0", "o0x127_z=1"));
-    all.push(call("/own1", "o1x0_z=1"));
+    all.push(call("/own0", "oa127_z=1"));
+    all.push(call("/own1", "ob0_z=1"));
     let r = analyze(&spec, &all, &DriftOptions::default());
     assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
     assert!(spent(&r), "{:#?}", r.notes);
+    assert!(all_reported(&r), "{:#?}", r.notes);
     let found = undeclared(&r);
     assert_eq!(found.len(), 2, "{found:#?}");
     find(&r, DriftKind::UndeclaredQueryParameter, "`m0_x`");
-    find(&r, DriftKind::UndeclaredQueryParameter, "`o1x0_z`");
+    find(&r, DriftKind::UndeclaredQueryParameter, "`ob0_z`");
+
+    let r = analyze(&spec, &[call("/two", "pa5_x=1&pb5_x=1")], &DriftOptions::default());
+    assert!(spent(&r) && all_reported(&r), "{:#?}", r.notes);
+    let found = undeclared(&r);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("`pa5_x`") || found[0].contains("`pb5_x`"), "{found:#?}");
 }
 
 #[test]

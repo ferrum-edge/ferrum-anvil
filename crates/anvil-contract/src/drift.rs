@@ -49,7 +49,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 /// The extension an operation, path item or document declares its budget in.
@@ -503,9 +503,10 @@ enum QueryWire {
 /// object's keys, and how deep.
 const MAX_QUERY_SCHEMA_PARTS: usize = 16;
 const MAX_QUERY_SCHEMA_DEPTH: usize = 4;
-/// Distinct `patternProperties` patterns read for one query parameter (as
-/// many as one schema validator accepts), and compiled in one analysis.
-/// Past either, the parameter is matched by its name only, with a note.
+/// Distinct `patternProperties` patterns read for the query parameters of
+/// one operation (as many as one schema validator accepts; each is run on
+/// each query name of each call), and compiled in one analysis. Past
+/// either, a parameter is matched by its name only, with a note.
 const MAX_QUERY_PATTERNS: usize = schema::MAX_DISTINCT_PATTERNS;
 /// Each compiled pattern keeps automata of up to 128 KiB (and a search
 /// cache of as much), as in schema validation.
@@ -525,11 +526,12 @@ struct QueryPatterns {
     spent: bool,
 }
 
-/// [`QueryWire`] of `p`, its schema references charged to `meter`. The
-/// schema and the parts it is composed of (an object declared in parts, or
-/// one of several alternatives) say whether it is an object and which keys
-/// it has.
-fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut QueryPatterns) -> Option<QueryWire> {
+/// [`QueryWire`] of `p`, its schema references charged to `meter` and its
+/// distinct patterns to `left` (what the operation's earlier parameters
+/// left of [`MAX_QUERY_PATTERNS`]). The schema and the parts it is composed
+/// of (an object declared in parts, or one of several alternatives) say
+/// whether it is an object and which keys it has.
+fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut QueryPatterns, left: &mut usize) -> Option<QueryWire> {
     if p.location != "query" {
         return None;
     }
@@ -544,10 +546,14 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut Quer
     let raw = p.value.get("schema")?;
     let root = spec.resolve_within(raw, &ptr(&p.pointer, "schema"), meter)?;
     let mut parts: Vec<&Value> = vec![];
-    // Each schema is read once, however many parts reference it.
+    // Each schema is read once, however many parts reference it, and
+    // breadth first: where it is nearest the root.
     let mut seen: HashSet<*const Value> = HashSet::new();
-    let mut stack = vec![(root.0, root.1, 0)];
-    while let Some((schema, at, depth)) = stack.pop() {
+    let mut queue = VecDeque::from([(root.0, root.1, 0)]);
+    if siblings && !std::ptr::eq(root.0, raw) && raw.as_object().is_some_and(|m| m.len() > 1) {
+        queue.push_back((raw, ptr(&p.pointer, "schema"), 0));
+    }
+    while let Some((schema, at, depth)) = queue.pop_front() {
         if !seen.insert(std::ptr::from_ref(schema)) {
             continue;
         }
@@ -559,20 +565,17 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut Quer
             let Some(list) = schema.get(keyword).and_then(Value::as_array) else { continue };
             let base = ptr(&at, keyword);
             for (n, member) in list.iter().enumerate() {
-                if parts.len() + stack.len() >= MAX_QUERY_SCHEMA_PARTS {
+                if parts.len() + queue.len() >= MAX_QUERY_SCHEMA_PARTS {
                     break;
                 }
                 let at = ptr(&base, &n.to_string());
                 let (v, target) = spec.resolve_within(member, &at, meter)?;
                 if siblings && !std::ptr::eq(v, member) && member.as_object().is_some_and(|m| m.len() > 1) {
-                    stack.push((member, at, depth + 1));
+                    queue.push_back((member, at, depth + 1));
                 }
-                stack.push((v, target, depth + 1));
+                queue.push_back((v, target, depth + 1));
             }
         }
-    }
-    if siblings && !std::ptr::eq(root.0, raw) && raw.as_object().is_some_and(|m| m.len() > 1) {
-        parts.push(raw);
     }
     let types: Vec<Vec<String>> = parts.iter().map(|s| schema_types(s).1).collect();
     let props = || parts.iter().filter_map(|s| s.get("properties").and_then(Value::as_object));
@@ -596,16 +599,17 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut Quer
         }
         keys.push(k.clone());
     }
-    // The distinct patterns, at most `MAX_QUERY_PATTERNS` of them, and at
-    // most `MAX_QUERY_PATTERNS_TOTAL` compiled in all; past either, the
-    // parameter is matched by its name only (its keys are reported).
+    // The distinct patterns, at most what is `left` of the operation's
+    // `MAX_QUERY_PATTERNS`, and at most `MAX_QUERY_PATTERNS_TOTAL` compiled
+    // in all; past either, the parameter is matched by its name only (its
+    // keys are reported).
     let mut distinct: Vec<&str> = vec![];
     let mut fresh = 0;
     for pattern in parts.iter().filter_map(|s| s.get("patternProperties").and_then(Value::as_object)).flat_map(|m| m.keys()) {
         if distinct.contains(&pattern.as_str()) {
             continue;
         }
-        if distinct.len() >= MAX_QUERY_PATTERNS {
+        if distinct.len() >= *left {
             compiled.spent = true;
             return None;
         }
@@ -619,6 +623,7 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut Quer
         compiled.spent = true;
         return None;
     }
+    *left -= distinct.len();
     let mut patterns = vec![];
     for pattern in &distinct {
         let re = compiled
@@ -1188,7 +1193,8 @@ impl<'a> State<'a> {
         let resps = responses(spec, &op, meter);
         let headers = resps.iter().map(|r| required_headers(spec, r, meter)).collect();
         let compiled = &mut self.query_patterns;
-        let wires = params.iter().map(|p| query_wire(spec, p, meter, compiled)).collect();
+        let mut left = MAX_QUERY_PATTERNS;
+        let wires = params.iter().map(|p| query_wire(spec, p, meter, compiled, &mut left)).collect();
         let spent = std::mem::take(&mut compiled.spent);
         let found = (!meter.exhausted()).then(|| Rc::new(Declared { params, body, resps, required_headers: headers, query_wire: wires }));
         if spent {
