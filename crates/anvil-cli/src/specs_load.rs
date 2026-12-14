@@ -324,6 +324,20 @@ pub enum LoadCmd {
     },
 }
 
+/// Whether `path` can be written, checked before a load run sends anything
+/// (#715). A file created to find out is removed again.
+fn writable(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        return Err(std::io::Error::other("it is a directory"));
+    }
+    let existed = path.exists();
+    std::fs::OpenOptions::new().append(true).create(true).open(path)?;
+    if !existed {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
+}
+
 /// The load plan of `ws` that `key` names: its exact id, or its name with case
 /// ignored ([`names_match`]) when no other plan of `ws` has it. An id wins: a
 /// `key` that is one plan's id and another's name finds the id's owner.
@@ -450,6 +464,16 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
                 );
                 return Ok(3);
             }
+            // A report file that cannot be written is refused now, before
+            // anything is sent, not after the whole load (#715).
+            for (option, path) in [("json", json), ("html", html), ("csv", csv)] {
+                if let Some(path) = path
+                    && let Err(e) = writable(path)
+                {
+                    eprintln!("refusing to start: --{option} {} cannot be written: {e}", t(&path.display().to_string()));
+                    return Ok(3);
+                }
+            }
             plan_authority.check()?;
             let (job, job_authority) = app.worker_job_with_authority(&p, true)?;
             let exe = std::env::current_exe()?;
@@ -491,15 +515,6 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             }
             let report = c.wait().await?;
             app.save_load_report(&report)?;
-            if let Some(f) = json {
-                std::fs::write(f, anvil_load::report::to_json(&report))?;
-            }
-            if let Some(f) = html {
-                std::fs::write(f, anvil_load::html::to_html(&report))?;
-            }
-            if let Some(f) = csv {
-                std::fs::write(f, anvil_load::report::summary_csv(&report))?;
-            }
             let (k, u) = (&report.counts, &report.requests);
             println!(
                 "{:?}{}: iterations {} started, {} completed, {} transport failures, {} timeouts, {} application failures, {} assertion failures, {} dropped; {:.1}/s; success p50 {} p95 {} p99 {}",
@@ -533,6 +548,25 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             for n in &report.notes {
                 println!("  note: {}", t(n));
             }
+            // The report files after the summary: one that cannot be written
+            // now does not hide the result or keep the others from being
+            // written, and the run is not reported as never started (#715).
+            let mut write_failed = false;
+            let mut write = |option: &str, path: &Option<PathBuf>, text: &dyn Fn() -> String| {
+                if let Some(path) = path
+                    && let Err(e) = std::fs::write(path, text())
+                {
+                    eprintln!(
+                        "error: writing --{option} {}: {e}; the load report is saved in the workspace ({})",
+                        t(&path.display().to_string()),
+                        report.run_id
+                    );
+                    write_failed = true;
+                }
+            };
+            write("json", json, &|| anvil_load::report::to_json(&report));
+            write("html", html, &|| anvil_load::html::to_html(&report));
+            write("csv", csv, &|| anvil_load::report::summary_csv(&report));
             // The CLI convention (`send`, `run`): an assertion failure wins
             // over every other failure. Decided per unit (send), not per
             // iteration: in a chain, step 1's failed assertion still counts
@@ -540,7 +574,7 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             let failed = u.transport_failures + u.timeouts + u.application_failures > 0;
             Ok(if u.assertion_failures > 0 {
                 2
-            } else if report.completion != RunCompletion::Completed || report.partial || failed {
+            } else if report.completion != RunCompletion::Completed || report.partial || failed || write_failed {
                 1
             } else {
                 0

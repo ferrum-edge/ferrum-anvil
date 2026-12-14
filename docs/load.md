@@ -626,8 +626,8 @@ later step did:
 |---|---|
 | 0 | the run completed and every unit passed |
 | 2 | a unit failed an assertion, whatever else failed |
-| 1 | otherwise, a unit failed (transport failure, timeout, application failure), or the run was partial or did not complete (canceled, aborted by its rule, worker crash, profile locked) |
-| 3 | the run could not start: refused plan, missing `--i-am-authorized`, locked profile, usage error |
+| 1 | otherwise, a unit failed (transport failure, timeout, application failure), the run was partial or did not complete (canceled, aborted by its rule, worker crash, profile locked), or a `--json`/`--html`/`--csv` file could not be written after the run (the summary is printed first, the report is saved in the workspace, and the error names the file) |
+| 3 | the run could not start: refused plan, missing `--i-am-authorized`, a `--json`/`--html`/`--csv` path that cannot be written (checked before anything is sent), locked profile, usage error |
 
 ## Measured on this hardware (not product claims)
 
