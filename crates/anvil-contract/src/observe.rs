@@ -13,6 +13,10 @@ pub const MAX_BODIES_PARSED: usize = 32 * 1024 * 1024;
 /// one analysis: a body of `[0,0,…]` is two bytes per value, and a value
 /// takes far more memory than that.
 pub const MAX_BODY_VALUES: usize = 1_000_000;
+/// Why [`ObservedBody::Unavailable`] holds a body sent under a JSON media type
+/// that does not parse as JSON. Drift reports it as invalid traffic, not as a
+/// limit of the analysis.
+pub const BODY_NOT_JSON: &str = "the body is not valid JSON";
 /// HAR entries read at most.
 pub const MAX_HAR_ENTRIES: usize = 10_000;
 /// Largest HAR file read.
@@ -109,7 +113,8 @@ pub fn is_json(ct: &str) -> bool {
 /// Parse a response body for checks: JSON when the media type says so, the
 /// body is small enough and the analysis' budget is not spent.
 pub fn body_of(content_type: Option<&str>, bytes: &[u8], complete: bool, budget: &mut BodyBudget) -> ObservedBody {
-    if bytes.is_empty() {
+    // An empty prefix of a body cut short is not an empty body.
+    if bytes.is_empty() && complete {
         return ObservedBody::Empty;
     }
     if !content_type.is_some_and(is_json) {
@@ -137,7 +142,16 @@ pub fn body_of(content_type: Option<&str>, bytes: &[u8], complete: bool, budget:
             budget.values_left -= n;
             ObservedBody::Json(v)
         }
-        Err(_) => ObservedBody::Unavailable("the body is not valid JSON".into()),
+        // serde_json refuses some valid JSON: nested deeper than it parses,
+        // or a number it cannot represent (`1e400`). A limit of the analysis,
+        // not invalid traffic.
+        Err(e) if e.to_string().contains("recursion limit") => {
+            ObservedBody::Unavailable("the body nests deeper than the analysis parses".into())
+        }
+        Err(e) if e.to_string().contains("number out of range") => {
+            ObservedBody::Unavailable("the body has a number the analysis cannot represent".into())
+        }
+        Err(_) => ObservedBody::Unavailable(BODY_NOT_JSON.into()),
     }
 }
 
@@ -266,9 +280,11 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
         let status = resp.and_then(|r| r.get("status")).and_then(Value::as_u64).filter(|s| (100..1000).contains(s));
         let response = status.map(|status| {
             let content = resp.and_then(|r| r.get("content"));
+            // An empty `mimeType` falls back to the header.
             let ct = content
                 .and_then(|c| c.get("mimeType"))
                 .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
                 .map(str::to_string)
                 .or_else(|| header_value(resp.and_then(|r| r.get("headers")), "content-type").map(str::to_string))
                 .filter(|c| !c.is_empty());
@@ -276,6 +292,10 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
             let size = content.and_then(|c| c.get("size")).and_then(Value::as_i64).filter(|n| *n >= 0).map(|n| n as u64);
             // (body, decoded length when known).
             let (body, raw_len) = match (text, content.and_then(|c| c.get("encoding")).and_then(Value::as_str)) {
+                // An empty text for a body the archive sized was not kept.
+                (Some(t), _) if t.trim().is_empty() && size.is_some_and(|n| n > 0) => {
+                    (ObservedBody::Unavailable("the archive does not include the body".into()), None)
+                }
                 (Some(t), Some("base64")) => {
                     let t = t.trim();
                     // Sized before decoding: a large body is never copied.
@@ -366,6 +386,7 @@ mod tests {
         assert!(matches!(body_of(Some("application/json"), b"{\"a\":", true, b), ObservedBody::Unavailable(_)));
         assert!(matches!(body_of(Some("application/json"), b"{}", false, b), ObservedBody::Unavailable(_)));
         assert_eq!(body_of(Some("application/json"), b"", true, b), ObservedBody::Empty);
+        assert!(matches!(body_of(Some("application/json"), b"", false, b), ObservedBody::Unavailable(_)));
     }
 
     #[test]

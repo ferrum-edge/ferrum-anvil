@@ -6,6 +6,19 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Changed
+
+- **`anvil spec-drift` fails closed when it could not check response bodies.**
+  A report now counts, in `unchecked_bodies`, the responses whose body went
+  unchecked against a declared schema (a schema in another file or using an
+  unsupported feature, a body that was not captured or kept, past a work
+  limit). The CLI then exits with `3` and no longer prints "No drift: every
+  exchange matches the description", unless `--allow-incomplete` is passed;
+  the desktop Live traffic badge says how many bodies were not checked. A
+  body sent under a JSON media type that is not valid JSON (an HTML error
+  page from a proxy, say) is now a `response_schema_mismatch` error instead
+  of a note ([#685](https://github.com/ferrum-edge/ferrum-anvil/issues/685)).
+
 ### Added
 
 - **Homebrew install channel:** a desktop build compiled with

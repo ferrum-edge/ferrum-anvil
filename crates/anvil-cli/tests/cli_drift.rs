@@ -56,6 +56,47 @@ fn spec_drift_from_a_har_capture() {
     assert_eq!(out.status.code(), Some(0));
 }
 
+#[test]
+fn spec_drift_fails_closed_when_bodies_could_not_be_checked() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path();
+    // The response schema is in another file, which drift cannot compile.
+    let spec = r#"openapi: 3.0.3
+info: {title: Pets, version: "1"}
+servers: [{url: "http://127.0.0.1:9/"}]
+paths:
+  /pets/{id}:
+    get:
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: {$ref: "./pet.yaml"}
+"#;
+    std::fs::write(dir.join("spec.yaml"), spec).unwrap();
+    std::fs::write(dir.join("pet.yaml"), "type: object\nrequired: [id, name]\n").unwrap();
+    let har = serde_json::json!({"log": {"entries": [{"request": {"method": "GET", "url": "http://127.0.0.1:9/pets/1", "headers": []},
+        "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}],
+            "content": {"size": 30, "mimeType": "application/json", "text": "{\"id\":\"not-an-int\",\"name\":42}"}}}]}});
+    std::fs::write(dir.join("t.har"), har.to_string()).unwrap();
+    let (spec, har) = (dir.join("spec.yaml"), dir.join("t.har"));
+    let (spec, har) = (spec.to_str().unwrap(), har.to_str().unwrap());
+
+    let out = anvil(dir, &["spec-drift", spec, "--har", har, "--fail-on", "info"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(3), "{text}");
+    assert!(!text.contains("every exchange matches"), "{text}");
+    assert!(text.contains("1 response body could not be checked"), "{text}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--allow-incomplete"));
+
+    let out = anvil(dir, &["spec-drift", spec, "--har", har, "--format", "json", "--allow-incomplete"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["unchecked_bodies"], 1);
+}
+
 /// A one-exchange HAR whose 200 response has `{"count":"wrong"}`, with the
 /// description beside it, in `dir`.
 fn write_case(dir: &Path, name: &str, url: &str, doc: serde_json::Value) -> (String, String) {

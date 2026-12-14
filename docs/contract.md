@@ -460,7 +460,7 @@ that differ only in variable names are one base path; 64 are kept at most.
 | `undeclared_method` | warn | the path is declared, the method is not |
 | `undeclared_status` | warn | the status has no response, `4XX`-style range or `default` |
 | `undeclared_content_type` | warn | the response's media type is not declared for its status (`type/*` and `*/*` count) |
-| `response_schema_mismatch` | error | a complete JSON body does not validate against its schema |
+| `response_schema_mismatch` | error | a complete JSON body does not validate against its schema, or a body sent under a JSON media type is not valid JSON |
 | `undeclared_request_content_type` | warn | a request body's media type is not declared (or the operation declares no body) |
 | `undeclared_query_parameter` | info | a query parameter is not declared (unless the operation has a 3.2 `querystring` parameter) |
 | `missing_required_parameter` | info | a required query or header parameter was not sent |
@@ -480,7 +480,11 @@ maps (`additionalProperties`, `patternProperties`) are `*`, and undeclared
 keys that look like data (see below) are not named. A body is checked only
 when it was captured completely, decoded, is JSON and at most 1 MiB, and
 while the analysis has parsed less than 32 MiB of bodies in all; otherwise a
-note says why (history set to keep no response bodies, say). Schema
+note says why (history set to keep no response bodies, say), and the body is
+counted in `unchecked_bodies`, as is a body whose schema could not be
+compiled (a `$ref` to another file, an unsupported feature) or that is past
+the validation-work limit. A body sent as JSON that does not parse is not a
+limit of the analysis but a `response_schema_mismatch`. Schema
 compiles have budgets the size of the linter's (members and items, and
 bytes of names and strings), counted for the analysis on its own; a schema
 refused for its size gets a note of its own. The analysis also has work
@@ -638,6 +642,10 @@ belongs to an OpenAPI import, with the differences of that one send.
 writes the revision (`--revised`) and the JSON Patch (`--patch`) with the
 recommended suggestions or all of them (`--apply all`), and exits with `2`
 when a finding reaches `--fail-on` (default `error`), `3` on a local error.
+It also exits with `3` when response bodies could not be checked against
+their schema (`unchecked_bodies` above zero; the text report then does not
+claim "No drift"), unless `--allow-incomplete` is passed, as `lint-spec`
+does with an incomplete report.
 With `--har` it needs no profile; with `--import` it opens the profile and
 reads its history. Text output escapes control characters from the spec
 and the traffic and breaks workflow-command introducers (`::`, `##[`), as

@@ -37,7 +37,7 @@ use crate::locate::ptr;
 use crate::model::{
     Direction, METHODS, Media, OperationRef, Param, RequestBody, Response, body_of, parameters, responses, schema_types, swagger_media,
 };
-use crate::observe::{Observation, ObservedBody, count_values, essence, is_json, split_url};
+use crate::observe::{BODY_NOT_JSON, Observation, ObservedBody, count_values, essence, is_json, split_url};
 use crate::patch::{self, PatchOp};
 use crate::route::{Route, Router};
 use crate::ruleset::Severity;
@@ -282,6 +282,14 @@ pub struct DriftReport {
     pub suggestions: Vec<Suggestion>,
     /// Limits of the analysis (bodies not available, and why).
     pub notes: Vec<String>,
+    /// Responses with a body and a declared schema whose body was not
+    /// checked against that schema (not captured, too large, a schema that
+    /// could not be compiled, past a work limit, an operation the analysis
+    /// could not resolve: the notes say why). When it
+    /// is not zero, the absence of findings does not mean the traffic
+    /// matches the description.
+    #[serde(default)]
+    pub unchecked_bodies: usize,
 }
 
 /// A description revised with chosen suggestions.
@@ -445,6 +453,8 @@ struct State<'a> {
     /// Undeclared properties suggested per object schema.
     per_schema: HashMap<String, usize>,
     notes: BTreeMap<String, usize>,
+    /// See [`DriftReport::unchecked_bodies`].
+    unchecked_bodies: usize,
     matched: usize,
     without_response: usize,
     ignored: usize,
@@ -529,6 +539,18 @@ fn media_for<'a, 'b>(media: &'b [Media<'a>], ct: &str) -> Option<&'b Media<'a>> 
         .find(|m| essence(&m.media_type) == e)
         .or_else(|| media.iter().find(|m| essence(&m.media_type) == format!("{main}/*")))
         .or_else(|| media.iter().find(|m| essence(&m.media_type) == "*/*"))
+}
+
+/// Whether a declared media type can match a JSON body that drift checks.
+fn declared_media_can_be_json(media_type: &str) -> bool {
+    let e = essence(media_type);
+    is_json(&e) || matches!(e.as_str(), "*/*" | "application/*" | "text/*")
+}
+
+/// Whether an observed `ct` matched against a declared `media_type` is checked
+/// as JSON.
+fn is_checked_json(ct: &str, media_type: &str) -> bool {
+    is_json(ct) || is_json(media_type) || essence(media_type) == "*/*"
 }
 
 fn budget(spec: &Spec, op: &OperationRef<'_>) -> Budget {
@@ -741,6 +763,7 @@ impl<'a> State<'a> {
             walk_steps: 0,
             per_schema: HashMap::new(),
             notes: BTreeMap::new(),
+            unchecked_bodies: 0,
             matched: 0,
             without_response: 0,
             ignored: 0,
@@ -992,6 +1015,10 @@ impl<'a> State<'a> {
         }
         let Some(lists) = self.lists(i) else {
             self.note("the description is too large to compare completely; some calls to declared operations were not checked");
+            // Its responses may declare a schema its body was never checked against.
+            if o.response.as_ref().is_some_and(|r| !matches!(r.body, ObservedBody::Empty) && r.bytes != Some(0)) {
+                self.unchecked_bodies += 1;
+            }
             return;
         };
 
@@ -1129,6 +1156,11 @@ impl<'a> State<'a> {
         let Some(ct) = ct else {
             if let ObservedBody::Unavailable(why) = &r.body {
                 self.note(format!("response bodies not checked: {why}"));
+                // Its media type is unknown (not recorded, or redacted), so
+                // it may be one with a schema that went unchecked.
+                if resp.media.iter().any(|m| m.schema.is_some() && declared_media_can_be_json(&m.media_type)) {
+                    self.unchecked_bodies += 1;
+                }
             }
             return;
         };
@@ -1153,14 +1185,29 @@ impl<'a> State<'a> {
         };
         let body = match &r.body {
             ObservedBody::Json(v) => v,
+            // Sent as JSON but not JSON (an HTML error page from a proxy,
+            // say): the traffic breaks the description, whatever the schema.
+            ObservedBody::Unavailable(why) if why == BODY_NOT_JSON => {
+                let pointer = if media.schema.is_some() { media.schema_pointer.clone() } else { media.pointer.clone() };
+                let key: Rc<str> = format!("notjson|{}", media.pointer).into();
+                let message = || format!("The {code} response of {label} was sent as {ct} but its body is not valid JSON");
+                // Past the cap on distinct differences it is not recorded.
+                if !self.finding(&key, DriftKind::ResponseSchemaMismatch, o, || (message(), Some(label.clone()), Some(pointer))) {
+                    self.unchecked_bodies += 1;
+                }
+                return;
+            }
             ObservedBody::Unavailable(why) => {
-                self.note(format!("response bodies not checked: {why}"));
+                if media.schema.is_some() && is_checked_json(&ct, &media.media_type) {
+                    self.note(format!("response bodies not checked: {why}"));
+                    self.unchecked_bodies += 1;
+                }
                 return;
             }
             _ => return,
         };
         let Some(schema) = media.schema else { return };
-        if !is_json(&ct) && !is_json(&media.media_type) && media.media_type != "*/*" {
+        if !is_checked_json(&ct, &media.media_type) {
             return;
         }
         // Media types whose schema is only a `$ref` to the same target share
@@ -1186,10 +1233,14 @@ impl<'a> State<'a> {
             };
             self.validators.insert(vkey.clone(), v);
         }
-        let Some(checked) = self.validators.get(&vkey).and_then(Option::as_ref) else { return };
+        let Some(checked) = self.validators.get(&vkey).and_then(Option::as_ref) else {
+            self.unchecked_bodies += 1;
+            return;
+        };
         let mode = checked.plan.mode(body);
         if mode == schema::CheckMode::Skip {
             self.note("some response bodies exceed the supported schema-validation work limit and were not checked");
+            self.unchecked_bodies += 1;
             return;
         }
         let mut generic = false;
@@ -1206,12 +1257,12 @@ impl<'a> State<'a> {
         if generic {
             self.note("some response schema differences are reported without details to bound error collection");
         }
-        if self.findings_full() {
-            return;
-        }
         if messages.is_empty() {
-            // Still record required-property presence for relaxations.
-            self.walk(schema, &media.schema_pointer, body, "", 0, &label, &code, false);
+            // Still record required-property presence for relaxations, unless
+            // no more distinct differences are recorded.
+            if !self.findings_full() {
+                self.walk(schema, &media.schema_pointer, body, "", 0, &label, &code, false);
+            }
             return;
         }
         for (place, what, category) in &messages {
@@ -1219,12 +1270,16 @@ impl<'a> State<'a> {
             let key: Rc<str> = format!("schema|{}|{m}", media.schema_pointer).into();
             let message = || format!("The {code} response of {label} does not match its schema: {m}");
             let details = || (message(), Some(label.clone()), Some(media.schema_pointer.clone()));
+            // Past the cap on distinct differences it is not recorded.
             if !self.finding(&key, DriftKind::ResponseSchemaMismatch, o, details) {
+                self.unchecked_bodies += 1;
                 return;
             }
             self.schema_places.entry((label.clone(), code.clone(), place.clone(), category.clone())).or_default().insert(key);
         }
-        self.walk(schema, &media.schema_pointer, body, "", 0, &label, &code, true);
+        if !self.findings_full() {
+            self.walk(schema, &media.schema_pointer, body, "", 0, &label, &code, true);
+        }
     }
 
     /// Count `n` steps of walking bodies and their schemas; false once the
@@ -2122,6 +2177,7 @@ impl<'a> State<'a> {
             undeclared,
             suggestions,
             notes: self.notes.into_iter().map(|(n, c)| format!("{n} ({c}×)")).collect(),
+            unchecked_bodies: self.unchecked_bodies,
         }
     }
 }
@@ -2689,5 +2745,52 @@ mod tests {
             spec.walks.load(std::sync::atomic::Ordering::Relaxed)
         };
         assert_eq!(walks(&["POST"]), walks(&["POST", "PUT", "DELETE", "PATCH", "TRACE"]));
+    }
+
+    #[test]
+    fn schema_mismatch_dropped_at_findings_cap_is_counted_unchecked() {
+        let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"},
+            "paths": {"/pets": {"get": {"responses": {"200": {"description": "ok",
+                "content": {"application/json": {"schema": {"type": "object", "required": ["id"],
+                    "properties": {"id": {"type": "integer"}}}}}}}}}}});
+        let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+        let mut st = State::new(&spec, &DriftOptions::default());
+        for i in 0..MAX_FINDING_KEYS {
+            st.findings.insert(
+                format!("filler|{i}").into(),
+                FindingAcc { kind: Some(DriftKind::DeprecatedOperationCalled), count: 1, ..FindingAcc::default() },
+            );
+        }
+        assert!(st.findings_full());
+        let call = |id: &str, body: ObservedBody| Observation {
+            id: id.into(),
+            at: None,
+            method: "GET".into(),
+            url: "/pets".into(),
+            operation_hint: None,
+            request_content_type: None,
+            request_bytes: 0,
+            query: vec![],
+            request_headers: vec![],
+            response: Some(crate::observe::ObservedResponse {
+                status: 200,
+                content_type: Some("application/json".into()),
+                headers: vec![],
+                bytes: Some(20),
+                body,
+            }),
+            latency_ms: None,
+        };
+        // A valid body still passes validation and is not counted unchecked.
+        st.observe(&call("ok", ObservedBody::Json(json!({"id": 1}))));
+        assert_eq!(st.unchecked_bodies, 0);
+        // An invalid body whose mismatch cannot be recorded because the
+        // findings cap is full must be counted unchecked (matching BODY_NOT_JSON).
+        st.observe(&call("bad", ObservedBody::Json(json!({"id": "wrong"}))));
+        assert_eq!(st.unchecked_bodies, 1);
+        assert!(st.notes.keys().any(|n| n.contains("distinct differences were collected")), "{:?}", st.notes);
+        // Same for BODY_NOT_JSON at the cap.
+        st.observe(&call("notjson", ObservedBody::Unavailable(BODY_NOT_JSON.into())));
+        assert_eq!(st.unchecked_bodies, 2);
     }
 }
