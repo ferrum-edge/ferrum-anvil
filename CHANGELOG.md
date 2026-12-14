@@ -56,6 +56,15 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `| grep -q` and other readers that stop early made `anvil` panic with
   "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
   pipe now stops quietly and the command exits with its own status (#687).
+- **A redirect chain cut short is not an application success:** A chain
+  stopped by the request's redirect limit (a redirect loop, or a chain
+  longer than the limit), a redirect whose `Location` is not an http(s) URL
+  (`ftp://…`), and a redirect hop whose auth or headers could not be prepared
+  kept the last `3xx` as an application success, and `anvil run` passed the
+  step, although the API was never reached. They now
+  carry the `redirect_not_followed` warning with the reason, the application
+  outcome is `not_evaluated`, and `anvil run` fails the step, as for a
+  redirect Anvil refuses to follow (#712).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is

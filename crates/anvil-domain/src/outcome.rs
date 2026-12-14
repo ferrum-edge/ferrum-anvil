@@ -49,9 +49,10 @@ pub enum WarningCode {
     ReusedConnection,
     ClockSkewSuspected,
     ResponseIsUntrustedContent,
-    // The response is a redirect Anvil refused to follow (a body holding a
-    // secret would go to another origin, or the hop's route or TLS settings
-    // could not be prepared): nothing was sent to its target.
+    // The response is a redirect Anvil did not follow (a body holding a
+    // secret would go to another origin, the hop's route, TLS settings or
+    // request could not be prepared, the redirect limit was reached, or the
+    // `Location` is not an http(s) URL): nothing was sent to its target.
     RedirectNotFollowed,
 }
 
@@ -68,6 +69,13 @@ pub enum RedirectRefusal {
     ProxyRoute,
     /// The hop's TLS settings could not be prepared.
     TlsSettings,
+    /// The request's redirect limit was reached: the chain was cut short
+    /// (a redirect loop, or a chain longer than the limit).
+    LimitReached,
+    /// The `Location` is not an http or https URL Anvil can follow.
+    UnfollowableTarget,
+    /// The hop's request (its auth or headers) could not be prepared.
+    HopNotPrepared,
 }
 
 impl RedirectRefusal {
@@ -79,15 +87,20 @@ impl RedirectRefusal {
             Self::SecretBody => "a redirect would resend a body holding a secret to another origin",
             Self::ProxyRoute => "its proxy route could not be prepared",
             Self::TlsSettings => "its TLS settings could not be prepared",
+            Self::LimitReached => "the request's redirect limit was reached",
+            Self::UnfollowableTarget => "its Location is not an http or https URL Anvil can follow",
+            Self::HopNotPrepared => "the request to its target could not be prepared",
         }
     }
 
     /// The cause as a warning states it: the redirect's status for
-    /// [`Self::SecretBody`], the preparation error otherwise.
+    /// [`Self::SecretBody`], the cause alone for [`Self::LimitReached`] and
+    /// [`Self::UnfollowableTarget`], the preparation error otherwise.
     pub fn why(self, status: u16, error: &str) -> String {
         match self {
             Self::SecretBody => format!("a {status}{}", Self::SECRET_BODY_TAIL),
-            Self::ProxyRoute | Self::TlsSettings => format!("{}: {error}", self.cause()),
+            Self::LimitReached | Self::UnfollowableTarget => self.cause().to_string(),
+            Self::ProxyRoute | Self::TlsSettings | Self::HopNotPrepared => format!("{}: {error}", self.cause()),
         }
     }
 
@@ -101,6 +114,13 @@ impl RedirectRefusal {
             _ => self.cause().to_string(),
         };
         let redirect = status.map(|s| format!("{s} redirect")).unwrap_or_else(|| "redirect".into());
+        if self == Self::LimitReached {
+            // Earlier redirects of the chain were followed: only the last
+            // one's target received nothing.
+            return format!(
+                "{REDIRECT_NOT_FOLLOWED}{cause}. Nothing was sent to the target of the last redirect, so the API the chain leads to was not reached; the response is the {redirect} itself."
+            );
+        }
         format!(
             "{REDIRECT_NOT_FOLLOWED}{cause}. Nothing was sent to the redirect target, so the API it points to was not called; the response is the {redirect} itself."
         )
@@ -110,7 +130,7 @@ impl RedirectRefusal {
     /// it starts as [`Self::warning`] or [`Self::why`] words it.
     pub fn named_in(message: &str) -> Option<Self> {
         let rest = message.strip_prefix(REDIRECT_NOT_FOLLOWED)?;
-        for r in [Self::ProxyRoute, Self::TlsSettings] {
+        for r in [Self::ProxyRoute, Self::TlsSettings, Self::LimitReached, Self::UnfollowableTarget, Self::HopNotPrepared] {
             if rest.strip_prefix(r.cause()).is_some_and(|t| t.starts_with(':') || t.starts_with('.')) {
                 return Some(r);
             }
@@ -389,12 +409,20 @@ mod redirect_refusal_tests {
 
     #[test]
     fn a_warning_names_its_refusal() {
-        for r in [RedirectRefusal::SecretBody, RedirectRefusal::ProxyRoute, RedirectRefusal::TlsSettings] {
+        let all = [
+            RedirectRefusal::SecretBody,
+            RedirectRefusal::ProxyRoute,
+            RedirectRefusal::TlsSettings,
+            RedirectRefusal::LimitReached,
+            RedirectRefusal::UnfollowableTarget,
+            RedirectRefusal::HopNotPrepared,
+        ];
+        for r in all {
             let message =
                 format!("{REDIRECT_NOT_FOLLOWED}{}. Nothing was sent", r.why(307, "a proxy said: its TLS settings could not be prepared"));
             assert_eq!(RedirectRefusal::named_in(&message), Some(r), "{message}");
         }
-        for r in [RedirectRefusal::SecretBody, RedirectRefusal::ProxyRoute, RedirectRefusal::TlsSettings] {
+        for r in all {
             for status in [Some(307), None] {
                 assert_eq!(RedirectRefusal::named_in(&r.warning(status)), Some(r), "{}", r.warning(status));
             }
@@ -403,6 +431,12 @@ mod redirect_refusal_tests {
             RedirectRefusal::TlsSettings.warning(Some(308)),
             "The redirect was not followed: its TLS settings could not be prepared. Nothing was sent to the redirect target, so the API it points to was not called; the response is the 308 redirect itself."
         );
+        // A chain cut short by the limit: earlier redirects were followed.
+        assert_eq!(
+            RedirectRefusal::LimitReached.warning(Some(302)),
+            "The redirect was not followed: the request's redirect limit was reached. Nothing was sent to the target of the last redirect, so the API the chain leads to was not reached; the response is the 302 redirect itself."
+        );
+        assert_eq!(RedirectRefusal::UnfollowableTarget.why(302, "ignored"), RedirectRefusal::UnfollowableTarget.cause());
         assert_eq!(RedirectRefusal::named_in("The redirect was not followed. Nothing was sent"), None);
         assert_eq!(RedirectRefusal::named_in(&format!("{REDIRECT_NOT_FOLLOWED}a redirect would resend")), None);
         assert_eq!(RedirectRefusal::named_in(&format!("{REDIRECT_NOT_FOLLOWED}its proxy route could not be prepared yet")), None);

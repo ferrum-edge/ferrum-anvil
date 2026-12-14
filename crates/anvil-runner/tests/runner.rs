@@ -1126,3 +1126,36 @@ async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
     assert!(r.passed());
     assert_eq!(r.iterations[0].steps[0].failed_dimensions, vec![OutcomeDimension::Application], "the dimension is still reported");
 }
+
+/// A redirect chain cut short by the redirect limit, or one whose `Location`
+/// is not an http(s) URL, never reached the API: the step fails on its
+/// application dimension and says why (#712).
+#[tokio::test]
+async fn a_redirect_chain_cut_short_fails_the_step_and_says_why() {
+    init();
+    let a = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let mut p = Recording::default();
+    let enc = |s: &str| -> String { url::form_urlencoded::byte_serialize(s.as_bytes()).collect() };
+    let hop = format!("/redirect?to={}", enc("/echo"));
+    let limited = SettingsOverrides {
+        redirects: Some(anvil_domain::settings::RedirectPolicy { follow: true, max: 1, forward_credentials_cross_origin: false }),
+        ..Default::default()
+    };
+    let looped = p.add_with("Loop", RequestSpec::http("GET", &a.url(&format!("/redirect?to={}", enc(&hop)))), limited);
+    let ftp = p.add("Ftp", RequestSpec::http("GET", &a.url(&format!("/redirect?to={}", enc("ftp://127.0.0.1/file")))));
+    let engine = Engine::new();
+    let r = anvil_runner::run(&engine, &p, plan(&[(looped, "Loop"), (ftp, "Ftp")]), RunOptions::default(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(!r.passed(), "{r:#?}");
+    for (step, why) in r.iterations[0].steps.iter().zip(["redirect limit was reached", "not an http or https URL"]) {
+        assert_eq!(step.status, RunStepStatus::Failed, "{step:#?}");
+        assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Application]);
+        assert_eq!(step.application, Some(ApplicationState::NotEvaluated));
+        assert_eq!(step.http_status, Some(302));
+        let message = step.message.as_deref().unwrap_or_default();
+        assert!(message.contains("not followed") && message.contains(why), "{message}");
+    }
+    let junit = exports(&r).1;
+    assert!(junit.contains("redirect limit was reached"), "{junit}");
+}

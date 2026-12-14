@@ -244,11 +244,14 @@ against it).
     applies to 301/302 redirects that keep the body, such as for PUT, PATCH
     and DELETE.
 
-  A redirect that is not followed for this reason, or because its hop's
-  proxy route or TLS settings cannot be prepared, stays the final response,
+  A redirect that is not followed for this reason, because its hop's
+  proxy route, TLS settings or request cannot be prepared, because the
+  request's redirect limit is reached (a loop, or a longer chain), or
+  because its `Location` is not an http(s) URL, stays the final response,
   and the outcome says so: a `redirect_not_followed` warning gives the reason
-  in fixed words (a body holding a secret, the proxy route or the TLS
-  settings) and the redirect's status, never its target or a preparation
+  in fixed words (a body holding a secret, the proxy route, the TLS
+  settings, the hop's request, the redirect limit or the `Location`) and
+  the redirect's status, never its target or a preparation
   error, which can hold a value no redaction knows; those stay in the
   prepared request's notes (`anvil send` prints the warning, the desktop
   shows it with the response), the application outcome is `not_evaluated` rather than a

@@ -961,3 +961,91 @@ async fn redirect_back_to_the_bound_origin_keeps_its_attribution() {
     assert_eq!(o.record.compatibility_id.as_deref(), Some("ferrum-edge-1.0.1"));
     assert!(codes(&o).contains(&"ferrum.token.connection_failure".to_string()), "{:?}", codes(&o));
 }
+
+/// A chain cut short by the redirect limit (a loop, or a chain longer than
+/// the limit), or a `Location` that is not an http(s) URL, is a redirect not
+/// followed: the outcome says why and is not an application success (#712).
+#[tokio::test]
+async fn a_chain_cut_short_by_the_limit_or_an_unfollowable_location_is_not_followed() {
+    init();
+    let a = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let e = Engine::new();
+    // `n` redirects in a row, then `/echo`.
+    let chain = |n: usize| {
+        let mut to = "/echo".to_string();
+        for _ in 0..n {
+            to = format!("/redirect?to={}", url_encode(&to));
+        }
+        a.url(&to)
+    };
+    let limit = |ctx: &mut ExecutionContext, max: u8| {
+        settings(
+            ctx,
+            SettingsOverrides {
+                redirects: Some(RedirectPolicy { follow: true, max, forward_credentials_cross_origin: false }),
+                ..Default::default()
+            },
+        )
+    };
+
+    // Three redirects under a limit of two: the third is not followed.
+    let mut ctx = ctx_for(&chain(3));
+    limit(&mut ctx, 2);
+    let o = run(&e, &ctx).await;
+    assert_eq!(o.record.attempts.len(), 3, "the initial request and two redirects");
+    assert_eq!(o.record.response.as_ref().unwrap().status, 302);
+    assert_eq!(a.log.count_requests(), 3, "ground truth: /echo was never requested");
+    let w: Vec<&OutcomeWarning> = o.record.outcome.warnings.iter().filter(|w| w.code == WarningCode::RedirectNotFollowed).collect();
+    assert_eq!(w.len(), 1, "{:?}", o.record.outcome.warnings);
+    assert!(w[0].message.contains("redirect limit was reached"), "{}", w[0].message);
+    assert_eq!(RedirectRefusal::named_in(&w[0].message), Some(RedirectRefusal::LimitReached));
+    assert_eq!(o.record.outcome.redirect_refusal, Some(RedirectRefusal::LimitReached));
+    assert_eq!(w[0].message, RedirectRefusal::LimitReached.warning(Some(302)));
+    assert_eq!(o.record.outcome.application, ApplicationState::NotEvaluated);
+    assert!(o.record.outcome.summary.contains("application not evaluated"), "{}", o.record.outcome.summary);
+    assert!(inferred(&o).iter().any(|i| i.contains("limit of 2 redirect(s) was reached")), "{:?}", inferred(&o));
+
+    // The same chain within the limit reaches the API.
+    a.log.clear();
+    let mut ctx = ctx_for(&chain(3));
+    limit(&mut ctx, 3);
+    let o = run(&e, &ctx).await;
+    assert_eq!(o.record.response.as_ref().unwrap().status, 200);
+    assert!(not_refused(&o));
+    assert_eq!(o.record.outcome.application, ApplicationState::Success);
+
+    // A redirect loop under the default limit.
+    a.log.clear();
+    let o = run(&e, &ctx_for(&chain(11))).await;
+    assert_eq!(o.record.attempts.len(), 11, "the initial request and ten redirects");
+    assert_refused_outcome_with(&o, RedirectRefusal::LimitReached);
+
+    // A `Location` Anvil cannot follow.
+    let o = run(&e, &ctx_for(&a.url(&format!("/redirect?to={}", url_encode("ftp://127.0.0.1/file"))))).await;
+    assert_eq!(o.record.attempts.len(), 1);
+    assert_refused_outcome(&o, "its Location is not an http or https URL Anvil can follow");
+
+    // Not following redirects at all is the request's choice, not a cut
+    // chain; a 3xx without a `Location` has nothing to follow.
+    let mut ctx = ctx_for(&chain(1));
+    settings(
+        &mut ctx,
+        SettingsOverrides {
+            redirects: Some(RedirectPolicy { follow: false, max: 10, forward_credentials_cross_origin: false }),
+            ..Default::default()
+        },
+    );
+    let o = run(&e, &ctx).await;
+    assert_eq!(o.record.response.as_ref().unwrap().status, 302);
+    assert!(not_refused(&o));
+    assert_eq!(o.record.outcome.application, ApplicationState::Success);
+}
+
+fn assert_refused_outcome_with(o: &ExecutionOutput, refusal: RedirectRefusal) {
+    let w: Vec<&OutcomeWarning> = o.record.outcome.warnings.iter().filter(|w| w.code == WarningCode::RedirectNotFollowed).collect();
+    assert_eq!(w.len(), 1, "{:?}", o.record.outcome.warnings);
+    assert_eq!(o.record.outcome.redirect_refusal, Some(refusal));
+    assert_eq!(w[0].message, refusal.warning(o.record.response.as_ref().map(|r| r.status)));
+    assert_eq!(RedirectRefusal::named_in(&w[0].message), Some(refusal));
+    assert_eq!(o.record.outcome.application, ApplicationState::NotEvaluated);
+}
