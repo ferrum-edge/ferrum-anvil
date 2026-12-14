@@ -527,7 +527,12 @@ fn needs_json_value(spec: &Spec, m: &Media<'_>) -> bool {
     is_json(&m.media_type)
         && m.schema.is_some_and(|s| {
             // Through a `$ref` to its target (an unresolvable one counts as
-            // constraining).
+            // constraining), unless keywords beside it constrain already.
+            const ANNOTATIONS: [&str; 10] =
+                ["$ref", "$comment", "title", "description", "default", "example", "examples", "deprecated", "readOnly", "writeOnly"];
+            if s.as_object().is_some_and(|o| o.contains_key("$ref") && o.keys().any(|k| !ANNOTATIONS.contains(&k.as_str()))) {
+                return true;
+            }
             let s = spec.resolve(s, &m.schema_pointer).map_or(s, |(v, _)| v);
             match s {
                 Value::Object(o) => !o.is_empty(),
@@ -1151,7 +1156,10 @@ impl<'a> State<'a> {
             // without a media type: neither can be checked against the
             // description, and both break it.
             // Responses HTTP forbids content in.
-            let bodiless = o.method == "HEAD" || r.status < 200 || matches!(r.status, 204 | 205 | 304);
+            let bodiless = o.method == "HEAD"
+                || r.status < 200
+                || matches!(r.status, 204 | 205 | 304)
+                || (o.method == "CONNECT" && (200..300).contains(&r.status));
             if resp.media.is_empty() || bodiless {
                 return;
             }
@@ -1159,7 +1167,12 @@ impl<'a> State<'a> {
             if has_body {
                 // A Content-Type that was sent but redacted is not missing, nor
                 // is one whose header name may itself have been redacted.
-                if r.content_type.is_none() && !r.headers.iter().any(|h| h.eq_ignore_ascii_case("content-type") || redacted_name(h)) {
+                // A body the capture neither kept nor sized may not exist.
+                let evidenced = r.bytes.is_some_and(|n| n > 0) || !matches!(r.body, ObservedBody::Unavailable(_));
+                if evidenced
+                    && r.content_type.is_none()
+                    && !r.headers.iter().any(|h| h.eq_ignore_ascii_case("content-type") || redacted_name(h))
+                {
                     let key: Rc<str> = format!("ctype|{}|(none)", resp.pointer).into();
                     let message =
                         || format!("The {code} response of {label} had a body without a Content-Type; the description declares {}", list());

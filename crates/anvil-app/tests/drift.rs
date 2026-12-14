@@ -152,6 +152,16 @@ async fn redacted_media_types_are_unknown_instead_of_false_contract_drift() {
     body.wire_bytes = 0;
     let obs = anvil_app::drift::observation(&record, None, None, &mut BodyBudget::default());
     assert!(matches!(obs.response.unwrap().body, ObservedBody::Empty));
+    // A complete body that decoded to nothing (an empty gzip stream), kept
+    // by size only, is empty.
+    let body = &mut record.response.as_mut().unwrap().body;
+    body.wire_bytes = 20;
+    body.decoded_bytes = Some(0);
+    let obs = anvil_app::drift::observation(&record, None, None, &mut BodyBudget::default());
+    assert!(matches!(obs.response.unwrap().body, ObservedBody::Empty));
+    let body = &mut record.response.as_mut().unwrap().body;
+    body.wire_bytes = 0;
+    body.decoded_bytes = None;
     // Canceled (or cut short) before any body byte arrived: not an empty body,
     // so no "empty body" finding against declared JSON.
     for completeness in [anvil_domain::execution::BodyCompleteness::Canceled, anvil_domain::execution::BodyCompleteness::Incomplete] {

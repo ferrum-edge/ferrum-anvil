@@ -230,9 +230,13 @@ pub fn observation(r: &ExecutionRecord, raw: Option<&[u8]>, hint: Option<String>
         let metadata_redacted =
             (resp.body.content_type.is_some() && ct.is_none()) || resp.body.content_encoding.as_deref().is_some_and(redacted);
         let complete = matches!(resp.body.completeness, BodyCompleteness::Complete) && !resp.body.display_truncated;
+        let decoding_ok = !matches!(resp.body.decoding, Some(ContentDecoding::Failed | ContentDecoding::Unsupported));
         let body = match (resp.body.completeness, raw) {
             (BodyCompleteness::NoBody, _) => ObservedBody::Empty,
-            (_, None) if resp.body.wire_bytes == 0 && complete => ObservedBody::Empty,
+            // Nothing arrived, or what arrived decoded to nothing.
+            (_, None) if complete && (resp.body.wire_bytes == 0 || (decoding_ok && resp.body.decoded_bytes == Some(0))) => {
+                ObservedBody::Empty
+            }
             // Cut short before any of the body arrived: not an empty body.
             (_, None) if resp.body.wire_bytes == 0 => ObservedBody::Unavailable("the response was cut short before its body".into()),
             _ if metadata_redacted => ObservedBody::Unavailable("response media type or content coding was redacted".into()),
@@ -250,7 +254,6 @@ pub fn observation(r: &ExecutionRecord, raw: Option<&[u8]>, hint: Option<String>
                 }
             }
         };
-        let decoding_ok = !matches!(resp.body.decoding, Some(ContentDecoding::Failed | ContentDecoding::Unsupported));
         ObservedResponse {
             status: resp.status,
             content_type: ct,

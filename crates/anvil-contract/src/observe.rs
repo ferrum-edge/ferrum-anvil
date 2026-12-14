@@ -278,6 +278,10 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
             let size = content.and_then(|c| c.get("size")).and_then(Value::as_i64).filter(|n| *n >= 0).map(|n| n as u64);
             // (body, decoded length when known).
             let (body, raw_len) = match (text, content.and_then(|c| c.get("encoding")).and_then(Value::as_str)) {
+                // An empty text for a body the archive sized was not kept.
+                (Some(t), _) if t.trim().is_empty() && size.is_some_and(|n| n > 0) => {
+                    (ObservedBody::Unavailable("the archive does not include the body".into()), None)
+                }
                 (Some(t), Some("base64")) => {
                     let t = t.trim();
                     // Sized before decoding: a large body is never copied.
