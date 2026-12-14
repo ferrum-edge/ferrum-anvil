@@ -843,9 +843,11 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
     if !b.admit(&url_at) {
         return Ok(());
     }
-    if follow || max_redirs.is_some() {
-        settings.redirects = Some(RedirectPolicy { follow, max: max_redirs.unwrap_or(50), forward_credentials_cross_origin: false });
-    }
+    // curl follows redirects only with -L/--location(-trusted); without it the
+    // 3xx is the answer. Always write the policy: left unset, the request would
+    // inherit Anvil's follow-by-default and answer with the redirect's target
+    // (#693). With -L, curl's own default limit is 50.
+    settings.redirects = Some(RedirectPolicy { follow, max: max_redirs.unwrap_or(50), forward_credentials_cross_origin: false });
     let mut url = if raw_url.contains("://") || raw_url.starts_with("{{") { raw_url.clone() } else { format!("http://{raw_url}") };
     if raw_url != url {
         b.report.warn("curl_default_scheme", &url_at, "no scheme in the URL; curl defaults to http://");

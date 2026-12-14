@@ -71,6 +71,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   they are checked against that operation instead of a more generic one
   (`/files/{name}`) that let a schema violation pass with exit 0. A `+`
   stays a plus and an encoded brace is text (#680).
+- **cURL import follows redirects only with `-L`:** A command without
+  `-L`/`--location` was imported as a redirect-following request (Anvil's
+  default), so it answered with the redirect's target where curl shows the
+  3xx. Such a request now has `redirects.follow = false`; with `-L` it
+  follows up to `--max-redirs` (curl's default, 50). Reimporting an earlier
+  cURL import shows the change as a source-driven settings change (#693).
 
 ## [1.1.0] - 2026-12-07
 
