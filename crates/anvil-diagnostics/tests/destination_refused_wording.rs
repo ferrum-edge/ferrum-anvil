@@ -79,7 +79,12 @@ fn a_refused_redirect_hop_names_the_redirect_setting() {
         refusal("the redirect would leave the original destination's approved network zones", "settings.redirects"),
     );
     let f = d.findings.iter().find(|f| f.code == "local.redirect_destination_refused").unwrap_or_else(|| panic!("{:?}", codes(&d)));
-    assert!(f.explanation.starts_with("Anvil did not follow the redirect: the redirect would leave"), "{}", f.explanation);
+    assert!(
+        f.explanation.starts_with("Anvil did not send this attempt to the redirect target: the redirect would leave"),
+        "{}",
+        f.explanation
+    );
+    assert!(f.does_not_prove.iter().all(|x| !x.contains("no traffic was sent")), "{:?}", f.does_not_prove);
     assert!(f.remediation.iter().any(|r| r.text.contains("settings.redirects")), "{:?}", f.remediation);
     // Never advises sending the original request (its method, body and
     // credentials) straight to the refused target.

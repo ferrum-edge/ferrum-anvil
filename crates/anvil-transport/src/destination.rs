@@ -68,7 +68,12 @@ fn refused(message: impl Into<String>, redirected: bool) -> TransportFailure {
 
 /// Why an address that has no zone is never contacted, for the refusal.
 fn not_permitted(ip: IpAddr) -> &'static str {
+    // The embedded IPv4 address, as [`zone`] reads it.
     let ip = match ip {
+        IpAddr::V6(v6) if v6.segments()[..6] == [0x64, 0xff9b, 0, 0, 0, 0] => {
+            let [.., a, b, c, d] = v6.octets();
+            IpAddr::V4(Ipv4Addr::new(a, b, c, d))
+        }
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
         v4 => v4,
     };
@@ -409,6 +414,9 @@ mod tests {
             ("2001:db8::1", "documentation range"),
             ("ff02::1", "multicast"),
             ("fec0::1", "site-local"),
+            // NAT64 (64:ff9b::/96) is judged by the embedded IPv4 address.
+            ("64:ff9b::c000:201", "documentation range (TEST-NET)"),
+            ("::ffff:192.0.2.1", "documentation range (TEST-NET)"),
         ] {
             let f = DestinationPolicy::default().validate(HOST, &addresses(&[ip]), false).unwrap_err();
             assert_eq!((f.kind, f.phase, f.field.as_deref()), (FailureKind::UnsupportedCombination, Phase::Connect, Some("url")), "{ip}");

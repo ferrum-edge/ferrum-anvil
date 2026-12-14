@@ -161,10 +161,10 @@
     },
     "local.redirect_destination_refused": {
       "title": "A redirect was refused by the destination policy",
-      "explanation": "Anvil did not follow the redirect: {message}. Each redirect hop must stay within the network zones of the original destination, or be wholly public, so a redirect cannot reach an address the original request was not authorized for.",
+      "explanation": "Anvil did not send this attempt to the redirect target: {message}. Each redirect hop must stay within the network zones of the original destination, or be wholly public, so a redirect cannot reach an address the original request was not authorized for.",
       "alternatives": [],
       "does_not_prove": [
-        "That the redirect target is unreachable or misbehaving: no traffic was sent to it."
+        "That the redirect target is unreachable or misbehaving: this attempt sent it no traffic (an earlier attempt of the same request may have)."
       ],
       "remediation": [
         {
