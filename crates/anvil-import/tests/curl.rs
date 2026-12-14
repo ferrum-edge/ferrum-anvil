@@ -724,3 +724,21 @@ fn authorization_redaction_keeps_the_scheme_word() {
     let r = import(format!("curl -H 'Authorization: Bearer  {tok}' https://api.example.com/me").as_bytes(), &keep).unwrap();
     assert_eq!(header(&r.requests[0].spec, "Authorization").unwrap().value, format!("Bearer  {tok}"));
 }
+
+/// curl follows redirects only with `-L`/`--location`: without it the 3xx is
+/// the answer. The import says so explicitly instead of inheriting Anvil's
+/// follow-by-default policy (#693).
+#[test]
+fn without_location_redirects_are_not_followed() {
+    for cmd in ["curl https://example.com/old", "curl --max-redirs 3 https://example.com/old"] {
+        let r = curl(cmd);
+        let redirects = r.requests[0].spec.settings.redirects.expect(cmd);
+        assert!(!redirects.follow, "{cmd}");
+        assert!(!redirects.forward_credentials_cross_origin, "{cmd}");
+    }
+    for cmd in ["curl -L https://example.com/old", "curl --location https://example.com/old", "curl -sSL https://example.com/old"] {
+        let redirects = curl(cmd).requests[0].spec.settings.redirects.expect(cmd);
+        assert!(redirects.follow, "{cmd}");
+        assert_eq!(redirects.max, 50, "curl's default limit: {cmd}");
+    }
+}

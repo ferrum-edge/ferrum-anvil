@@ -205,6 +205,8 @@ fn gw003(env: &Env) -> Fut<'_> {
                         "client.connect.refused",
                         "exchange.closed_before_response",
                         "exchange.reset_before_response",
+                        "exchange.closed_before_request",
+                        "exchange.reset_before_request",
                         "exchange.write_failed",
                     ],
                 );

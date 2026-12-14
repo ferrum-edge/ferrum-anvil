@@ -1046,8 +1046,11 @@ only the first command of a pipeline/list is imported. `$VAR`/`${VAR}` become
 follows curl (data → POST, `-G` → GET with data in the query, `-I` → HEAD),
 also when the data is read from a file that is not imported (`-d @f`,
 `--json @f`, `--data-urlencode name@f`).
-A missing scheme defaults to `http://` (reported). `--max-redirs -1`
-(unlimited) follows up to 255 redirects (reported). Literal data keeps its
+A missing scheme defaults to `http://` (reported). Redirects are followed
+only with `-L`/`--location`/`--location-trusted`, as curl does; without them
+the imported request has `redirects.follow = false`, so it answers with the
+3xx. With `-L` it follows up to `--max-redirs` (curl's default, 50).
+`--max-redirs -1` (unlimited) follows up to 255 redirects (reported). Literal data keeps its
 bytes, line breaks included (curl strips CR/LF only from `@file` data);
 `--form-string` values are literal (no `;type=` metadata, no file reads).
 SOAP requests (`SOAPAction` + XML, or `application/soap+xml`) become SOAP
