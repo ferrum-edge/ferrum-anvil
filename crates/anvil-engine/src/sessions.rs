@@ -639,39 +639,62 @@ pub(crate) fn ws_offer(ctx: &ExecutionContext) -> Result<WsOffer, TransportFailu
     Ok(WsOffer { spec, deflate })
 }
 
-/// A WebSocket bootstrap the effective HTTP version policy forbids (#688):
-/// a forced policy is never silently changed, so the HTTP/1.1 Upgrade is
-/// refused under HTTP/2-only, h2c and HTTP/3-only, the HTTP/2 extended
-/// CONNECT under HTTP/1.1-only and HTTP/3-only, and the HTTP/3 one under
-/// HTTP/1.1-only, HTTP/2-only and h2c. The automatic policy and HTTP/3 with
-/// fallback leave the choice to the bootstrap.
-fn ws_version_conflict(bootstrap: WsBootstrap, version: HttpVersionPolicy) -> Option<TransportFailure> {
+/// A WebSocket bootstrap the effective HTTP version policy, or the URL,
+/// forbids (#688), refused before auth or any traffic: a forced policy is
+/// never silently changed. The HTTP/1.1 Upgrade is refused under
+/// HTTP/2-only, h2c and HTTP/3-only; the HTTP/2 extended CONNECT under
+/// HTTP/1.1-only and HTTP/3-only, under HTTP/2-only (TLS) with `ws://` and
+/// under h2c (cleartext) with `wss://`; the HTTP/3 one under HTTP/1.1-only,
+/// HTTP/2-only and h2c, and with `ws://` or a proxy (QUIC is always
+/// encrypted and is never proxied; the transport refuses those too). The
+/// automatic policy and HTTP/3 with fallback leave the choice to the
+/// bootstrap.
+fn ws_version_conflict(bootstrap: WsBootstrap, version: HttpVersionPolicy, secure: bool, proxied: bool) -> Option<TransportFailure> {
     use HttpVersionPolicy as V;
+    let refuse = |message: String, field: &str| {
+        Some(TransportFailure::new(Phase::Prepare, FailureKind::UnsupportedCombination, message).with_field(field))
+    };
+    if bootstrap == WsBootstrap::Http3ExtendedConnect {
+        if !secure {
+            return refuse(
+                "WebSocket over HTTP/3 needs TLS (QUIC is always encrypted): use a wss:// URL, or the HTTP/1.1 or HTTP/2 bootstrap for ws://"
+                    .into(),
+                "websocket.bootstrap",
+            );
+        }
+        if proxied {
+            return refuse("WebSocket over HTTP/3 cannot be sent through the configured HTTP/SOCKS proxy".into(), "settings.proxy");
+        }
+    }
     let (runs_over, conflicts) = match bootstrap {
         WsBootstrap::Http1Upgrade => ("an HTTP/1.1 Upgrade over TCP", matches!(version, V::Http2Only | V::H2c | V::Http3Only)),
-        WsBootstrap::Http2ExtendedConnect => ("an HTTP/2 extended CONNECT over TCP", matches!(version, V::Http1Only | V::Http3Only)),
+        WsBootstrap::Http2ExtendedConnect if secure => {
+            ("an HTTP/2 extended CONNECT over TLS", matches!(version, V::Http1Only | V::H2c | V::Http3Only))
+        }
+        WsBootstrap::Http2ExtendedConnect => {
+            ("a cleartext HTTP/2 extended CONNECT (h2c)", matches!(version, V::Http1Only | V::Http2Only | V::Http3Only))
+        }
         WsBootstrap::Http3ExtendedConnect => {
             ("an HTTP/3 extended CONNECT over QUIC", matches!(version, V::Http1Only | V::Http2Only | V::H2c))
         }
     };
     let forced = match version {
         V::Http1Only => "HTTP/1.1-only",
-        V::Http2Only => "HTTP/2-only",
+        V::Http2Only => "HTTP/2-only (TLS)",
         V::H2c => "HTTP/2 cleartext (h2c)",
         V::Http3Only => "forced HTTP/3",
         V::Auto | V::Http3WithFallback => return None,
     };
-    conflicts.then(|| {
-        TransportFailure::new(
-            Phase::Prepare,
-            FailureKind::UnsupportedCombination,
-            format!(
-                "the WebSocket bootstrap runs as {runs_over}, which the {forced} version policy (settings.http_version) does not allow; \
-                 choose the bootstrap that matches the policy, or another policy"
-            ),
-        )
-        .with_field("websocket.bootstrap")
-    })
+    if !conflicts {
+        return None;
+    }
+    refuse(
+        format!(
+            "the WebSocket bootstrap runs as {runs_over}, which the {forced} version policy (settings.http_version) does not allow; \
+             choose the bootstrap and URL scheme that match the policy, or another policy"
+        ),
+        "websocket.bootstrap",
+    )
 }
 
 /// A WebSocket handshake and the messages the session sends once it is open.
@@ -699,7 +722,8 @@ impl WsOffer {
         inferred: &mut Vec<String>,
     ) -> Result<WsHandshake, TransportFailure> {
         let WsOffer { spec, deflate } = self;
-        if let Some(f) = ws_version_conflict(spec.bootstrap, prep.settings.http_version) {
+        let secure = prep.http.target.scheme == "wss";
+        if let Some(f) = ws_version_conflict(spec.bootstrap, prep.settings.http_version, secure, prep.proxy.is_some()) {
             return Err(f);
         }
         let mut headers = prep.http.headers.clone();

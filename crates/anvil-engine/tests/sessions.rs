@@ -1837,8 +1837,12 @@ async fn ws_bootstrap_that_contradicts_the_version_policy_is_refused_before_traf
         ("ws", WsBootstrap::Http1Upgrade, HttpVersionPolicy::H2c),
         ("ws", WsBootstrap::Http2ExtendedConnect, HttpVersionPolicy::Http3Only),
         ("ws", WsBootstrap::Http2ExtendedConnect, HttpVersionPolicy::Http1Only),
+        ("ws", WsBootstrap::Http2ExtendedConnect, HttpVersionPolicy::Http2Only),
+        ("wss", WsBootstrap::Http2ExtendedConnect, HttpVersionPolicy::H2c),
         ("wss", WsBootstrap::Http3ExtendedConnect, HttpVersionPolicy::Http1Only),
         ("wss", WsBootstrap::Http3ExtendedConnect, HttpVersionPolicy::Http2Only),
+        // HTTP/3 with ws:// is refused here, before auth could fetch a token.
+        ("ws", WsBootstrap::Http3ExtendedConnect, HttpVersionPolicy::Http3Only),
     ] {
         let mut s = spec(Protocol::WebSocket, &format!("{scheme}://127.0.0.1:{port}/ws"));
         let mut w = ws_spec(vec![text("hi")]);
@@ -1854,7 +1858,7 @@ async fn ws_bootstrap_that_contradicts_the_version_policy_is_refused_before_traf
             "{bootstrap:?} {version:?}: {}",
             f.message
         );
-        assert!(f.message.contains("settings.http_version"), "{}", f.message);
+        assert!(f.message.contains("settings.http_version") || f.message.contains("needs TLS"), "{}", f.message);
         assert_eq!(o.record.outcome.dispatch, DispatchState::NotDispatched, "{bootstrap:?} {version:?}");
     }
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
