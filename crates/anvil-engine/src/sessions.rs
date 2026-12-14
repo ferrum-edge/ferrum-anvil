@@ -639,6 +639,41 @@ pub(crate) fn ws_offer(ctx: &ExecutionContext) -> Result<WsOffer, TransportFailu
     Ok(WsOffer { spec, deflate })
 }
 
+/// A WebSocket bootstrap the effective HTTP version policy forbids (#688):
+/// a forced policy is never silently changed, so the HTTP/1.1 Upgrade is
+/// refused under HTTP/2-only, h2c and HTTP/3-only, the HTTP/2 extended
+/// CONNECT under HTTP/1.1-only and HTTP/3-only, and the HTTP/3 one under
+/// HTTP/1.1-only, HTTP/2-only and h2c. The automatic policy and HTTP/3 with
+/// fallback leave the choice to the bootstrap.
+fn ws_version_conflict(bootstrap: WsBootstrap, version: HttpVersionPolicy) -> Option<TransportFailure> {
+    use HttpVersionPolicy as V;
+    let (runs_over, conflicts) = match bootstrap {
+        WsBootstrap::Http1Upgrade => ("an HTTP/1.1 Upgrade over TCP", matches!(version, V::Http2Only | V::H2c | V::Http3Only)),
+        WsBootstrap::Http2ExtendedConnect => ("an HTTP/2 extended CONNECT over TCP", matches!(version, V::Http1Only | V::Http3Only)),
+        WsBootstrap::Http3ExtendedConnect => {
+            ("an HTTP/3 extended CONNECT over QUIC", matches!(version, V::Http1Only | V::Http2Only | V::H2c))
+        }
+    };
+    let forced = match version {
+        V::Http1Only => "HTTP/1.1-only",
+        V::Http2Only => "HTTP/2-only",
+        V::H2c => "HTTP/2 cleartext (h2c)",
+        V::Http3Only => "forced HTTP/3",
+        V::Auto | V::Http3WithFallback => return None,
+    };
+    conflicts.then(|| {
+        TransportFailure::new(
+            Phase::Prepare,
+            FailureKind::UnsupportedCombination,
+            format!(
+                "the WebSocket bootstrap runs as {runs_over}, which the {forced} version policy (settings.http_version) does not allow; \
+                 choose the bootstrap that matches the policy, or another policy"
+            ),
+        )
+        .with_field("websocket.bootstrap")
+    })
+}
+
 /// A WebSocket handshake and the messages the session sends once it is open.
 pub(crate) struct WsHandshake {
     pub(crate) request: SessionRequest,
@@ -664,6 +699,9 @@ impl WsOffer {
         inferred: &mut Vec<String>,
     ) -> Result<WsHandshake, TransportFailure> {
         let WsOffer { spec, deflate } = self;
+        if let Some(f) = ws_version_conflict(spec.bootstrap, prep.settings.http_version) {
+            return Err(f);
+        }
         let mut headers = prep.http.headers.clone();
         if !has_explicit_header(&ctx.spec, "accept-encoding") {
             headers.retain(|(n, _)| !n.eq_ignore_ascii_case("accept-encoding"));

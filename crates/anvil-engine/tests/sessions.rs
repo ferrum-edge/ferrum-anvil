@@ -1815,3 +1815,48 @@ async fn proto_022_dtls_mutual_tls_positive_and_negative() {
     assert_eq!(last(&o).failure.as_ref().unwrap().tls_alert.as_deref(), Some("unknown_ca"));
     assert!(o.record.prepared.inferred.iter().any(|i| i.contains("ephemeral self-signed")));
 }
+
+/// A WebSocket bootstrap that contradicts the effective HTTP version policy
+/// is refused before any traffic (#688): forced HTTP/3 never touches TCP.
+#[tokio::test]
+async fn ws_bootstrap_that_contradicts_the_version_policy_is_refused_before_traffic() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = accepted.clone();
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let e = Engine::new();
+    for (scheme, bootstrap, version) in [
+        ("ws", WsBootstrap::Http1Upgrade, HttpVersionPolicy::Http3Only),
+        ("ws", WsBootstrap::Http1Upgrade, HttpVersionPolicy::Http2Only),
+        ("ws", WsBootstrap::Http1Upgrade, HttpVersionPolicy::H2c),
+        ("ws", WsBootstrap::Http2ExtendedConnect, HttpVersionPolicy::Http3Only),
+        ("ws", WsBootstrap::Http2ExtendedConnect, HttpVersionPolicy::Http1Only),
+        ("wss", WsBootstrap::Http3ExtendedConnect, HttpVersionPolicy::Http1Only),
+        ("wss", WsBootstrap::Http3ExtendedConnect, HttpVersionPolicy::Http2Only),
+    ] {
+        let mut s = spec(Protocol::WebSocket, &format!("{scheme}://127.0.0.1:{port}/ws"));
+        let mut w = ws_spec(vec![text("hi")]);
+        w.bootstrap = bootstrap;
+        s.websocket = Some(w);
+        let mut c = ctx(s);
+        run_layer(&mut c, SettingsOverrides { http_version: Some(version), ..fast() });
+        let o = run(&e, &c).await;
+        let f = last(&o).failure.as_ref().unwrap_or_else(|| panic!("{bootstrap:?} {version:?}: not refused"));
+        assert_eq!(
+            (f.kind, f.phase, f.field.as_deref()),
+            (FailureKind::UnsupportedCombination, Phase::Prepare, Some("websocket.bootstrap")),
+            "{bootstrap:?} {version:?}: {}",
+            f.message
+        );
+        assert!(f.message.contains("settings.http_version"), "{}", f.message);
+        assert_eq!(o.record.outcome.dispatch, DispatchState::NotDispatched, "{bootstrap:?} {version:?}");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!accepted.load(std::sync::atomic::Ordering::SeqCst), "no TCP connection was opened");
+}

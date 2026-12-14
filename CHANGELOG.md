@@ -46,6 +46,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **WebSocket and the HTTP version policy:** A WebSocket request ignored
+  `settings.http_version`: with forced HTTP/3 and the default bootstrap it
+  opened TCP and sent an HTTP/1.1 Upgrade. A bootstrap the effective policy
+  forbids (for example the HTTP/1.1 Upgrade under forced HTTP/3 or
+  HTTP/2-only) is now refused before traffic as `unsupported_combination`
+  (field `websocket.bootstrap`) (#688).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
