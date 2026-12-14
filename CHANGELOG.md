@@ -46,6 +46,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **Assertion comparison rules are documented.** `docs/runner.md` has a new
+  "How assertions compare" section: a JSONPath assertion compares the
+  selected node as text, so `equals 123` also passes for the string `"123"`
+  (use a JSON Schema assertion to check a type), and header and trailer
+  assertions read only the first value of a repeated field
+  ([#706](https://github.com/ferrum-edge/ferrum-anvil/issues/706)).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
