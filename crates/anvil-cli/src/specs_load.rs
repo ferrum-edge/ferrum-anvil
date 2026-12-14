@@ -261,6 +261,10 @@ pub enum LoadCmd {
     List { workspace: String },
     /// Show the destinations and planned load (nothing is sent).
     Preflight { workspace: String, plan: String },
+    /// Mark a reviewed load plan as yours so it can run (imported plans start
+    /// untrusted). Shows the plan's destinations and planned load first, as
+    /// `preflight` does. Nothing is sent.
+    Trust { workspace: String, plan: String },
     /// Run a plan in a worker process. Requires --i-am-authorized.
     Run {
         workspace: String,
@@ -428,6 +432,27 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             println!("{}", json_safe(&serde_json::to_string_pretty(&app.load_preflight(&p)?)?));
             Ok(0)
         }
+        LoadCmd::Trust { workspace, plan } => {
+            let ws = app.find_workspace(workspace)?.meta.id;
+            let mut p = find_plan(app, &ws, plan)?;
+            // What is being trusted, before it is: the same summary `run`
+            // shows before it starts.
+            let pre = app.load_preflight(&p)?;
+            eprintln!("destinations: {}", t(&pre.destinations.join(", ")));
+            eprintln!("workload: {}", t(&pre.workload));
+            eprintln!("load unit: {} — {}", pre.unit_label, pre.semantics.completed_means);
+            for w in &pre.warnings {
+                eprintln!("warning: {}", t(w));
+            }
+            if p.trusted {
+                println!("load plan '{}' is already trusted", t(&p.name));
+                return Ok(0);
+            }
+            p.trusted = true;
+            let p = app.save_load_plan(p)?;
+            println!("load plan '{}' is now trusted", t(&p.name));
+            Ok(0)
+        }
         LoadCmd::Run { workspace, plan, i_am_authorized, json, html, csv } => {
             let ws = app.find_workspace(workspace)?.meta.id;
             let selected = find_plan(app, &ws, plan)?;
@@ -443,6 +468,12 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             eprintln!("load unit: {} — {}", pre.unit_label, pre.semantics.completed_means);
             for w in &pre.warnings {
                 eprintln!("warning: {}", t(w));
+            }
+            if !p.trusted {
+                eprintln!(
+                    "refusing to start: this load plan was imported and has not been reviewed; review it with 'anvil load preflight' and mark it as yours with 'anvil load trust'"
+                );
+                return Ok(3);
             }
             if !i_am_authorized {
                 eprintln!(
