@@ -704,6 +704,24 @@ fn alpn_for(policy: HttpVersionPolicy) -> &'static [&'static str] {
 
 /// The failures of a connection closed or reset under a request before its
 /// response head: the peer closed it, typically as it went idle.
+/// A write failure (a broken pipe) after the request was handed over in
+/// full means the peer closed the connection before responding (e.g. an
+/// HTTP/2 GOAWAY covering this stream, then close). The message says the
+/// request was written only when bytes of it left (#691); an `unsent`
+/// request is labelled by the caller.
+fn relabel_written_request_failure(f: &mut TransportFailure, unsent: bool, from_bytes: DispatchState) {
+    f.kind = FailureKind::ClosedBeforeResponse;
+    if unsent {
+        return;
+    }
+    let note = if from_bytes == DispatchState::NotDispatched {
+        "the request was not written to the connection"
+    } else {
+        "after the request was fully written"
+    };
+    f.message = format!("{} ({note})", f.message);
+}
+
 fn closed_before_response(kind: FailureKind) -> bool {
     matches!(kind, FailureKind::ClosedBeforeResponse | FailureKind::ResetBeforeResponse | FailureKind::RequestWriteFailed)
 }
@@ -1267,19 +1285,15 @@ impl HttpTransport {
                 self.pool.evict(key, conn.template.id);
                 let mut f = classify_hyper(&e, HyperStage::AwaitHeaders);
                 apply_tls_tap(&mut f, &conn.stats);
+                let from_bytes = dispatch_from_bytes(&conn.stats, written_before);
                 if !write_done {
                     f.phase = Phase::RequestWrite;
                 } else if f.kind == FailureKind::RequestWriteFailed {
-                    // The request was fully written: a broken pipe now means
-                    // the peer closed the connection before responding (e.g.
-                    // an HTTP/2 GOAWAY covering this stream, then close).
-                    f.kind = FailureKind::ClosedBeforeResponse;
-                    f.message = format!("{} (after the request was fully written)", f.message);
+                    relabel_written_request_failure(&mut f, unsent, from_bytes);
                 }
                 // The HTTP/2 peer said it did not process the request (RFC
                 // 9113 §8.7), even if some of it was written.
                 let refused = crate::errors::h2_unprocessed(&e);
-                let from_bytes = dispatch_from_bytes(&conn.stats, written_before);
                 let dispatch = if unsent || refused { DispatchState::NotDispatched } else { from_bytes };
                 // A reused connection the peer had closed (or was closing) as
                 // the request went out fails it before any response: hyper had
@@ -1872,6 +1886,27 @@ pub async fn sleep_until_opt(at: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A broken pipe after the request was handed over is a close before the
+    /// response, and its message says the request was written only when
+    /// bytes of it left the client (#691).
+    #[test]
+    fn a_broken_pipe_claims_a_written_request_only_when_bytes_left() {
+        let epipe = || TransportFailure::new(Phase::AwaitResponseHeaders, FailureKind::RequestWriteFailed, "broken pipe");
+        let mut f = epipe();
+        relabel_written_request_failure(&mut f, false, DispatchState::NotDispatched);
+        assert_eq!(
+            (f.kind, f.message.as_str()),
+            (FailureKind::ClosedBeforeResponse, "broken pipe (the request was not written to the connection)")
+        );
+        let mut f = epipe();
+        relabel_written_request_failure(&mut f, false, DispatchState::MayHaveBeenSent);
+        assert_eq!((f.kind, f.message.as_str()), (FailureKind::ClosedBeforeResponse, "broken pipe (after the request was fully written)"));
+        // hyper's own "unsent" signal is labelled by the caller.
+        let mut f = epipe();
+        relabel_written_request_failure(&mut f, true, DispatchState::MayHaveBeenSent);
+        assert_eq!((f.kind, f.message.as_str()), (FailureKind::ClosedBeforeResponse, "broken pipe"));
+    }
 
     /// The race in a caller against cancel and the deadline can pick the
     /// interruption after the setup future last returned `Pending` (another
