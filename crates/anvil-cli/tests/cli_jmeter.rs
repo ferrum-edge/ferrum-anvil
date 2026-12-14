@@ -312,3 +312,39 @@ fn load_012_cli_exports_a_plan_refuses_strict_tls_and_imports_results() {
         assert!(!out.path().join("already-a-dir.dataset.csv").exists(), "invalid --out must not leave dataset behind");
     }
 }
+
+/// The documented headless workflow, `anvil add` → `anvil load create` →
+/// `anvil load export-jmx`: a request saved with `--no-follow-redirects`
+/// exports; one saved without it is refused with a hint naming the option
+/// (#692).
+#[test]
+fn load_012_cli_created_requests_can_be_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    setup(data);
+    let ok = |o: Output| assert!(o.status.success(), "{}", text(&o));
+    ok(anvil(data, &["add", "Shop", "Hit", "--url", "http://127.0.0.1:9/hit", "--no-follow-redirects"]));
+    ok(anvil(data, &["add", "Shop", "Follows", "--url", "http://127.0.0.1:9/hit"]));
+    ok(anvil(data, &["add", "Shop", "Capped", "--url", "http://127.0.0.1:9/hit", "--max-redirects", "3"]));
+    for (plan, request) in [("P1", "Hit"), ("P2", "Follows"), ("P3", "Capped")] {
+        ok(anvil(data, &["load", "create", "Shop", plan, "--request", request, "--iterations", "5", "--concurrency", "1"]));
+    }
+
+    let out = data.join("p1.jmx");
+    let o = anvil(data, &["load", "export-jmx", "Shop", "P1", "--out", out.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(out.exists());
+
+    for plan in ["P2", "P3"] {
+        let out = data.join(format!("{plan}.jmx"));
+        let o = anvil(data, &["load", "export-jmx", "Shop", plan, "--out", out.to_str().unwrap()]);
+        assert_eq!(o.status.code(), Some(3), "{plan}: {}", text(&o));
+        let t = text(&o);
+        assert!(t.contains("(redirect_destination_policy)") && t.contains("--no-follow-redirects"), "{plan}: {t}");
+        assert!(!out.exists());
+    }
+
+    // The two options cannot be combined.
+    let o = anvil(data, &["add", "Shop", "Both", "--url", "http://127.0.0.1:9/", "--no-follow-redirects", "--max-redirects", "2"]);
+    assert!(!o.status.success(), "{}", text(&o));
+}

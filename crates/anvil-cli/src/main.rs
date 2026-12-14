@@ -289,8 +289,28 @@ struct AddArgs {
     headers: Vec<String>,
     #[arg(long)]
     json: Option<String>,
+    /// Do not follow redirects: the 3xx response is the answer. A request
+    /// that follows redirects cannot be exported to JMeter (`load export-jmx`).
+    #[arg(long, conflicts_with = "max_redirects")]
+    no_follow_redirects: bool,
+    /// Follow at most N redirects (default 10).
+    #[arg(long, value_name = "N")]
+    max_redirects: Option<u8>,
     #[command(flatten)]
     mcp: McpArgs,
+}
+
+impl AddArgs {
+    /// The redirect policy the flags ask for; `None` keeps the default
+    /// (inherited from the folder and workspace settings).
+    fn redirects(&self) -> Option<anvil_domain::settings::RedirectPolicy> {
+        let default = anvil_domain::settings::RedirectPolicy::default();
+        match (self.no_follow_redirects, self.max_redirects) {
+            (true, _) => Some(anvil_domain::settings::RedirectPolicy { follow: false, ..default }),
+            (false, Some(max)) => Some(anvil_domain::settings::RedirectPolicy { follow: true, max, ..default }),
+            (false, None) => None,
+        }
+    }
 }
 
 /// Make the request an MCP (Streamable HTTP) request to the `--url`
@@ -1351,6 +1371,7 @@ async fn run_with_app(cli: &Cli) -> Result<i32> {
             if let Some(j) = &a.json {
                 spec.body = Body::Json { text: j.clone() };
             }
+            spec.settings.redirects = a.redirects();
             a.mcp.apply(&mut spec);
             let r = app.create_request(&w.meta.id, parent, &a.name, spec)?;
             println!("{}", r.meta.id);
