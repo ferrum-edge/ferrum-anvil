@@ -601,6 +601,44 @@ fn bodies_that_could_not_be_checked_are_counted() {
 }
 
 #[test]
+fn unavailable_non_json_bodies_with_schemas_are_not_counted_unchecked() {
+    let spec_for = |media_type: &str, schema: Value| {
+        let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/pets/{id}": {"get": {
+            "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+            "responses": {"200": {"description": "ok", "content": {media_type: {"schema": schema}}}}}}}});
+        Spec::parse(doc.to_string().as_bytes()).unwrap()
+    };
+    let obs_for = |ct: Option<&str>| {
+        let mut o = unavailable("history keeps no response bodies");
+        o.response.as_mut().unwrap().content_type = ct.map(str::to_string);
+        o
+    };
+
+    // Non-JSON media types are never schema-checked by drift, so an
+    // unavailable body must not increment `unchecked_bodies` or emit the note.
+    for ct in ["text/plain", "application/xml"] {
+        let spec = spec_for(ct, json!({"type": "string"}));
+        let r = analyze(&spec, &[obs_for(Some(ct))], &DriftOptions::default());
+        assert_eq!(r.unchecked_bodies, 0, "{ct}: {:#?}", r.notes);
+        assert!(r.notes.is_empty(), "{ct}: {:#?}", r.notes);
+        // Same when Content-Type is missing/redacted and the response only
+        // declares a non-JSON media type.
+        let r = analyze(&spec, &[obs_for(None)], &DriftOptions::default());
+        assert_eq!(r.unchecked_bodies, 0, "{ct} (no ct): {:#?}", r.notes);
+    }
+
+    // By contrast, an unavailable JSON (or `*/*`) body with a schema is counted.
+    for ct in ["application/json", "*/*"] {
+        let spec = spec_for(ct, json!({"type": "string"}));
+        let r = analyze(&spec, &[obs_for(Some("application/json"))], &DriftOptions::default());
+        assert_eq!(r.unchecked_bodies, 1, "{ct}: {:#?}", r.notes);
+        assert!(r.notes.iter().any(|n| n.contains("history keeps no response bodies")), "{ct}: {:#?}", r.notes);
+        let r = analyze(&spec, &[obs_for(None)], &DriftOptions::default());
+        assert_eq!(r.unchecked_bodies, 1, "{ct} (no ct): {:#?}", r.notes);
+    }
+}
+
+#[test]
 fn a_body_sent_as_json_that_is_not_json_is_a_schema_mismatch() {
     let spec = pet_spec(json!({"$ref": "#/components/schemas/Pet"}));
     let r = analyze(&spec, &[unavailable(anvil_contract::observe::BODY_NOT_JSON)], &DriftOptions::default());
