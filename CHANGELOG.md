@@ -52,12 +52,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
-- **Assertion comparison rules are documented.** `docs/runner.md` has a new
-  "How assertions compare" section: a JSONPath assertion compares the
-  selected node as text, so `equals 123` also passes for the string `"123"`
-  (use a JSON Schema assertion to check a type), and header and trailer
-  assertions read only the first value of a repeated field
-  ([#706](https://github.com/ferrum-edge/ferrum-anvil/issues/706)).
+- **Destination-policy refusals are worded as such:** A request to a
+  reserved, documentation, multicast or transition address (`192.0.2.1`,
+  `224.0.0.1`, `2002::1`) was reported as "These settings cannot be
+  combined" with a fix-it step about `settings.redirects`. It now gets
+  `local.destination_refused`, naming the address and its range, with the
+  field `url`; a refused redirect hop gets `local.redirect_destination_refused`.
+  The record keeps `UnsupportedCombination` / `NotDispatched` (#697).
 - **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
   `| grep -q` and other readers that stop early made `anvil` panic with
   "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
@@ -94,6 +95,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `exchange.reset_before_request` ("the server cannot have processed this
   attempt"), and a broken pipe is no longer labelled "after the request was
   fully written" when no byte of it left (#691).
+- **Assertion comparison rules are documented.** `docs/runner.md` has a new
+  "How assertions compare" section: a JSONPath assertion compares the
+  selected node as text, so `equals 123` also passes for the string `"123"`
+  (use a JSON Schema assertion to check a type), and header and trailer
+  assertions read only the first value of a repeated field
+  ([#706](https://github.com/ferrum-edge/ferrum-anvil/issues/706)).
+
 - **spec-drift decodes the text beside a path parameter:** A path whose
   segment mixes percent-encoded text and a parameter
   (`/files/report%20{id}.json`) now matches the requests it describes, so
