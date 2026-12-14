@@ -80,8 +80,8 @@ run counts such a completed request as an **application failure** in the
 category `application_failure: application.not_determined_from_body`, so it
 is in `application_failures` and the failure latency distribution, not in
 the successes. The same holds for any other `not_evaluated` outcome of a
-SOAP or GraphQL request (a login redirect, say). A request of any kind that
-never reached the API it names is an application failure too, in its own
+SOAP or GraphQL request (a login redirect, say). An `http_request` unit of any body
+kind that never reached the API it names is an application failure too, in its own
 category: `application_failure: redirect_not_followed` for a redirect Anvil
 did not follow (the `redirect_not_followed` warning), and
 `application_failure: auth.browser_session_required` for a chain that

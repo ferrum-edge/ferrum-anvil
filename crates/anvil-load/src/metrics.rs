@@ -349,6 +349,10 @@ pub fn observe(out: &ExecutionOutput, wall_us: u64, step: &StepUnit) -> SendObse
             // captured, say) is not a success; it counts as an application
             // failure.
             LoadUnitKind::HttpRequest if not_determined_from_body(rec, step) => obs.application_failure = true,
+            // Nor is a request that never reached the API it names: a
+            // redirect not followed, a chain stopped at a login (#713).
+            // (Units with protocol counters keep their own status rule.)
+            LoadUnitKind::HttpRequest if rec.api_not_reached() => obs.application_failure = true,
             // An operation not sent, or an answer that could not be judged,
             // is not a success.
             LoadUnitKind::McpSession if rec.outcome.application == ApplicationState::NotEvaluated => obs.application_failure = true,
@@ -397,10 +401,7 @@ fn classify_transport(transport: TransportState, failure: Option<&anvil_domain::
 pub fn observe_record(rec: &ExecutionRecord, wall_us: u64) -> SendObservation {
     let last_failure = rec.attempts.last().and_then(|a| a.failure.as_ref());
     let terminal = classify_transport(rec.outcome.transport, last_failure);
-    // A request that never reached the API it names (a redirect not
-    // followed, a chain stopped at a login) is not a success (#713).
-    let application_failure =
-        terminal == Terminal::Completed && (rec.outcome.application == ApplicationState::Failure || rec.api_not_reached());
+    let application_failure = terminal == Terminal::Completed && rec.outcome.application == ApplicationState::Failure;
     let assertion_failure = terminal == Terminal::Completed && rec.outcome.assertions == AssertionState::Fail;
     let latency_us = exchange_duration_us(&rec.attempts).unwrap_or(0);
     let mut obs = SendObservation {
