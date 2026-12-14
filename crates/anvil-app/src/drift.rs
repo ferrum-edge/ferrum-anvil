@@ -13,7 +13,7 @@
 
 use crate::specs::SpecSourceRecord;
 use crate::{App, AppError, Result};
-use anvil_contract::observe::{BodyBudget, MAX_BODY_CHECKED, ObservedBody, ObservedResponse, body_of, query_names};
+use anvil_contract::observe::{BODY_NOT_JSON, BodyBudget, MAX_BODY_CHECKED, ObservedBody, ObservedResponse, body_of, query_names};
 use anvil_contract::{DriftOptions, DriftReport, Observation, Revision, Spec};
 use anvil_domain::Id;
 use anvil_domain::execution::{BodyCompleteness, ContentDecoding, ExecutionRecord, exchange_duration_us};
@@ -209,6 +209,11 @@ fn metadata_notes(record: &ExecutionRecord) -> Vec<String> {
     notes
 }
 
+fn contains_redacted(body: &[u8]) -> bool {
+    let marker = anvil_domain::secret::REDACTED.as_bytes();
+    body.windows(marker.len()).any(|w| w == marker)
+}
+
 fn redacted(value: &str) -> bool {
     value.contains(anvil_domain::secret::REDACTED)
 }
@@ -245,12 +250,22 @@ pub fn observation(r: &ExecutionRecord, raw: Option<&[u8]>, hint: Option<String>
                 // Decoding stops just past what is checked (a larger body
                 // is reported as too large).
                 let limit = r.prepared.settings.limits.max_decoded_bytes.min(MAX_BODY_CHECKED as u64 + 1);
-                match anvil_transport::decode::decode(resp.body.content_encoding.as_deref(), bytes, limit) {
-                    anvil_transport::decode::DecodeOutcome::Identity => body_of(ct.as_deref(), bytes, complete, budget),
-                    anvil_transport::decode::DecodeOutcome::Decoded { bytes, truncated_at_limit } => {
-                        body_of(ct.as_deref(), &bytes, complete && !truncated_at_limit, budget)
+                let (body, scrubbed) = match anvil_transport::decode::decode(resp.body.content_encoding.as_deref(), bytes, limit) {
+                    anvil_transport::decode::DecodeOutcome::Identity => {
+                        (body_of(ct.as_deref(), bytes, complete, budget), contains_redacted(bytes))
                     }
-                    _ => ObservedBody::Unavailable("the body could not be decoded".into()),
+                    anvil_transport::decode::DecodeOutcome::Decoded { bytes, truncated_at_limit } => {
+                        (body_of(ct.as_deref(), &bytes, complete && !truncated_at_limit, budget), contains_redacted(&bytes))
+                    }
+                    _ => (ObservedBody::Unavailable("the body could not be decoded".into()), false),
+                };
+                // History scrubs sensitive extracted values out of the body it
+                // keeps, which can leave the server's valid JSON unparsable.
+                match body {
+                    ObservedBody::Unavailable(why) if scrubbed && why == BODY_NOT_JSON => {
+                        ObservedBody::Unavailable("sensitive values were redacted from the stored body".into())
+                    }
+                    body => body,
                 }
             }
         };

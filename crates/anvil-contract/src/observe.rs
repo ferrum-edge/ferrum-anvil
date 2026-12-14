@@ -13,6 +13,10 @@ pub const MAX_BODIES_PARSED: usize = 32 * 1024 * 1024;
 /// one analysis: a body of `[0,0,…]` is two bytes per value, and a value
 /// takes far more memory than that.
 pub const MAX_BODY_VALUES: usize = 1_000_000;
+/// Why [`ObservedBody::Unavailable`] holds a body sent under a JSON media type
+/// that does not parse as JSON. Drift reports it as invalid traffic, not as a
+/// limit of the analysis.
+pub const BODY_NOT_JSON: &str = "the body is not valid JSON";
 /// HAR entries read at most.
 pub const MAX_HAR_ENTRIES: usize = 10_000;
 /// Largest HAR file read.
@@ -138,7 +142,16 @@ pub fn body_of(content_type: Option<&str>, bytes: &[u8], complete: bool, budget:
             budget.values_left -= n;
             ObservedBody::Json(v)
         }
-        Err(_) => ObservedBody::Unavailable("the body is not valid JSON".into()),
+        // serde_json refuses some valid JSON: nested deeper than it parses,
+        // or a number it cannot represent (`1e400`). A limit of the analysis,
+        // not invalid traffic.
+        Err(e) if e.to_string().contains("recursion limit") => {
+            ObservedBody::Unavailable("the body nests deeper than the analysis parses".into())
+        }
+        Err(e) if e.to_string().contains("number out of range") => {
+            ObservedBody::Unavailable("the body has a number the analysis cannot represent".into())
+        }
+        Err(_) => ObservedBody::Unavailable(BODY_NOT_JSON.into()),
     }
 }
 
@@ -267,6 +280,7 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
         let status = resp.and_then(|r| r.get("status")).and_then(Value::as_u64).filter(|s| (100..1000).contains(s));
         let response = status.map(|status| {
             let content = resp.and_then(|r| r.get("content"));
+            // An empty `mimeType` falls back to the header.
             let ct = content
                 .and_then(|c| c.get("mimeType"))
                 .and_then(Value::as_str)

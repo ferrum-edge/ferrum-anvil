@@ -6,15 +6,29 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Changed
+
+- **`anvil spec-drift` fails closed when it could not check response bodies.**
+  A report now counts, in `unchecked_bodies`, the responses whose body went
+  unchecked against a declared schema (a schema in another file or using an
+  unsupported feature, a body that was not captured or kept, past a work
+  limit). The CLI then exits with `3` and no longer prints "No drift: every
+  exchange matches the description", unless `--allow-incomplete` is passed;
+  the desktop Live traffic badge says how many bodies were not checked. A
+  body sent under a JSON media type that is not valid JSON (an HTML error
+  page from a proxy, say) is now a `response_schema_mismatch` error instead
+  of a note ([#685](https://github.com/ferrum-edge/ferrum-anvil/issues/685)).
+
 ### Fixed
 
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
   an `undeclared_content_type` warning (a redacted header is not missing),
-  and an empty body where every declared media type is JSON with a schema is
-  a `response_schema_mismatch` error (`HEAD`, `1xx`, `204` and `304`
-  responses excepted). Both were skipped with no finding or note, so the
+  and an empty body where the media type the server named (or, without one,
+  every media type the status declares) is JSON with a schema is a
+  `response_schema_mismatch` error (`HEAD`, `1xx`, `204`, `205`, `304` and a
+  successful `CONNECT` excepted; a body cut short is unchecked, not empty). Both were skipped with no finding or note, so the
   report said "No drift"
   ([#686](https://github.com/ferrum-edge/ferrum-anvil/issues/686)).
 
@@ -54,6 +68,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   operation's own servers count (operation, then Path Item, then the
   description). A path taken whole is still matched when nothing fits a
   declared base path, and gateway prefixes and root servers work as before (#681).
+- **spec-drift decodes the text beside a path parameter:** A path whose
+  segment mixes percent-encoded text and a parameter
+  (`/files/report%20{id}.json`) now matches the requests it describes, so
+  they are checked against that operation instead of a more generic one
+  (`/files/{name}`) that let a schema violation pass with exit 0. A `+`
+  stays a plus and an encoded brace is text (#680).
 
 ## [1.1.0] - 2026-12-07
 

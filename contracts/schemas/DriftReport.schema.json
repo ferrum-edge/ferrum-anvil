@@ -75,6 +75,13 @@
       "items": {
         "type": "string"
       }
+    },
+    "unchecked_bodies": {
+      "description": "Responses with a body and a declared schema whose body was not\nchecked against that schema (not captured, too large, a schema that\ncould not be compiled, past a work limit, an operation the analysis\ncould not resolve: the notes say why). When it\nis not zero, the absence of findings does not mean the traffic\nmatches the description.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0,
+      "default": 0
     }
   },
   "required": [

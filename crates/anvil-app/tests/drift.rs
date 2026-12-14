@@ -175,3 +175,20 @@ async fn redacted_media_types_are_unknown_instead_of_false_contract_drift() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_body_scrubbed_of_sensitive_values_is_unchecked_not_invalid() {
+    use anvil_contract::observe::{BODY_NOT_JSON, BodyBudget, ObservedBody};
+    use anvil_engine::{Engine, ExecutionContext};
+    anvil_fixtures::init();
+    let f = anvil_fixtures::http::serve("127.0.0.1:0", None).await.unwrap();
+    let ctx = ExecutionContext::standalone(RequestSpec::http("GET", &f.url("/status/200")));
+    let out = Engine::new().execute(&ctx, EventCtx::none(), CancellationToken::new()).await;
+    // History replaced a sensitive extracted number: no longer JSON.
+    let scrubbed = format!("{{\"status\":{}}}", anvil_domain::secret::REDACTED);
+    let obs = anvil_app::drift::observation(&out.record, Some(scrubbed.as_bytes()), None, &mut BodyBudget::default());
+    assert!(matches!(&obs.response.unwrap().body, ObservedBody::Unavailable(why) if why.contains("redacted")));
+    // A body that was never JSON is still reported as such.
+    let obs = anvil_app::drift::observation(&out.record, Some(b"<html>502</html>"), None, &mut BodyBudget::default());
+    assert!(matches!(&obs.response.unwrap().body, ObservedBody::Unavailable(why) if why == BODY_NOT_JSON));
+}

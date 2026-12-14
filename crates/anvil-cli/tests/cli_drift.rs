@@ -56,6 +56,47 @@ fn spec_drift_from_a_har_capture() {
     assert_eq!(out.status.code(), Some(0));
 }
 
+#[test]
+fn spec_drift_fails_closed_when_bodies_could_not_be_checked() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path();
+    // The response schema is in another file, which drift cannot compile.
+    let spec = r#"openapi: 3.0.3
+info: {title: Pets, version: "1"}
+servers: [{url: "http://127.0.0.1:9/"}]
+paths:
+  /pets/{id}:
+    get:
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: {$ref: "./pet.yaml"}
+"#;
+    std::fs::write(dir.join("spec.yaml"), spec).unwrap();
+    std::fs::write(dir.join("pet.yaml"), "type: object\nrequired: [id, name]\n").unwrap();
+    let har = serde_json::json!({"log": {"entries": [{"request": {"method": "GET", "url": "http://127.0.0.1:9/pets/1", "headers": []},
+        "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}],
+            "content": {"size": 30, "mimeType": "application/json", "text": "{\"id\":\"not-an-int\",\"name\":42}"}}}]}});
+    std::fs::write(dir.join("t.har"), har.to_string()).unwrap();
+    let (spec, har) = (dir.join("spec.yaml"), dir.join("t.har"));
+    let (spec, har) = (spec.to_str().unwrap(), har.to_str().unwrap());
+
+    let out = anvil(dir, &["spec-drift", spec, "--har", har, "--fail-on", "info"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(3), "{text}");
+    assert!(!text.contains("every exchange matches"), "{text}");
+    assert!(text.contains("1 response body could not be checked"), "{text}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--allow-incomplete"));
+
+    let out = anvil(dir, &["spec-drift", spec, "--har", har, "--format", "json", "--allow-incomplete"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["unchecked_bodies"], 1);
+}
+
 /// A one-exchange HAR whose 200 response has `{"count":"wrong"}`, with the
 /// description beside it, in `dir`.
 fn write_case(dir: &Path, name: &str, url: &str, doc: serde_json::Value) -> (String, String) {
@@ -164,4 +205,20 @@ paths:
         assert_eq!(out.status.code(), Some(2), "{file}: {text}");
         assert!(text.contains(needle) && !text.contains("No drift"), "{file}: {text}");
     }
+}
+
+/// A mixed segment whose text is percent-encoded (`report%20{id}.json`)
+/// takes the request ahead of a bare parameter, so its schema is checked
+/// (#680).
+#[test]
+fn spec_drift_checks_the_mixed_segment_with_encoded_text() {
+    let data = tempfile::tempdir().unwrap();
+    let doc = serde_json::json!({"openapi": "3.1.0", "info": {"title": "Shop", "version": "1"},
+        "servers": [{"url": "https://shop.example"}],
+        "paths": {"/files/report%20{id}.json": get_op(true, Some("id")), "/files/{name}": get_op(false, Some("name"))}});
+    let (spec, har) = write_case(data.path(), "space", "https://shop.example/files/report%201.json", doc);
+    let (code, calls, errors) = drift_calls(data.path(), &spec, &har);
+    assert_eq!(calls, [("/files/report%20{id}.json".to_string(), 1), ("/files/{name}".to_string(), 0)]);
+    assert_eq!(errors, ["response_schema_mismatch GET /files/report%20{id}.json"]);
+    assert_eq!(code, Some(2));
 }
