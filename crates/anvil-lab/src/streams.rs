@@ -898,7 +898,14 @@ fn proto005(env: &Env) -> Fut<'_> {
         // library rejecting those bytes is a protocol mismatch, not the server sending GOAWAY.
         c.has_any(
             &o,
-            &["exchange.protocol_error", "exchange.closed_before_response", "exchange.reset_before_response", "exchange.write_failed"],
+            &[
+                "exchange.protocol_error",
+                "exchange.closed_before_response",
+                "exchange.reset_before_response",
+                "exchange.closed_before_request",
+                "exchange.reset_before_request",
+                "exchange.write_failed",
+            ],
         );
         c.absent_prefix(&o, "exchange.h2_goaway");
         c.absent_prefix(&o, "ferrum.");

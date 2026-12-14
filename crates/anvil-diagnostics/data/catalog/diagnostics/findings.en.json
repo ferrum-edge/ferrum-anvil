@@ -1000,6 +1000,29 @@
         "Server-side logs for the request."
       ]
     },
+    "exchange.closed_before_request": {
+      "title": "The connection closed before the server received the request",
+      "explanation": "{host} closed the connection before this attempt's request reached it: none of it was written, or the server said it did not process it. The server cannot have processed this attempt.",
+      "alternatives": [
+        "The server closed an idle/keep-alive connection just before the request was written to it.",
+        "The listener refuses this client or connection (a connection limit or an allowlist).",
+        "The server crashed or restarted.",
+        "A middlebox dropped the connection."
+      ],
+      "does_not_prove": [
+        "Why the connection was closed.",
+        "Anything about earlier attempts of the same request (a redirect or a retry), which may have been processed."
+      ],
+      "remediation": [
+        {
+          "text": "Nothing of this attempt was processed; if a new connection is closed the same way, check the server's or proxy's connection limits and logs.",
+          "owner": "api_owner"
+        }
+      ],
+      "confirm_with": [
+        "Server or proxy logs for this connection."
+      ]
+    },
     "exchange.closed_before_response": {
       "title": "The connection closed before a response",
       "explanation": "{host} closed the connection after the request was sent and before sending a response. The request may or may not have been processed.",
@@ -1020,6 +1043,27 @@
       "confirm_with": [
         "Server logs for this request."
       ]
+    },
+    "exchange.reset_before_request": {
+      "title": "The connection was reset before the server accepted the request",
+      "explanation": "{host} reset the connection or stream before accepting this attempt's request: none of it was written, or the server said it did not process it. The server cannot have processed this attempt.",
+      "alternatives": [
+        "The listener refuses this client or connection (a connection limit or an allowlist).",
+        "The server rejected the request unprocessed (for example HTTP/3 H3_REQUEST_REJECTED).",
+        "A middlebox reset the connection.",
+        "The server exceeded a resource limit."
+      ],
+      "does_not_prove": [
+        "Why the connection was reset.",
+        "Anything about earlier attempts of the same request (a redirect or a retry), which may have been processed."
+      ],
+      "remediation": [
+        {
+          "text": "Nothing of this attempt was processed; if a new connection is reset the same way, check the server's and proxy's connection limits and logs.",
+          "owner": "api_owner"
+        }
+      ],
+      "confirm_with": []
     },
     "exchange.reset_before_response": {
       "title": "The connection was reset before a response",
