@@ -6,6 +6,18 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`anvil spec-drift` no longer accepts a body without a media type, or an
+  empty body, where the description declares JSON content.** A response body
+  sent without a `Content-Type` header where the status declares content is
+  an `undeclared_content_type` warning (a redacted header is not missing),
+  and an empty body where every declared media type is JSON with a schema is
+  a `response_schema_mismatch` error (`HEAD`, `1xx`, `204` and `304`
+  responses excepted). Both were skipped with no finding or note, so the
+  report said "No drift"
+  ([#686](https://github.com/ferrum-edge/ferrum-anvil/issues/686)).
+
 ### Added
 
 - **Homebrew install channel:** a desktop build compiled with

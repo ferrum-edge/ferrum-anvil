@@ -220,6 +220,44 @@ fn traffic_is_checked_the_same_way_in_every_dialect() {
 }
 
 #[test]
+fn a_body_without_a_media_type_or_an_empty_body_breaks_declared_json_content() {
+    let at = |id: &str, o: Obs| -> Observation {
+        let mut o = o.0;
+        o.id = id.into();
+        o
+    };
+    let no_ct = |id: &str| {
+        let mut o = at(id, Obs::new(id, "GET", &format!("{API}/orders/7")).other(200, "x"));
+        let r = o.response.as_mut().unwrap();
+        r.content_type = None;
+        r.headers.retain(|h| h != "content-type");
+        o
+    };
+    for f in ["shop-3.1.yaml", "shop-3.0.yaml", "shop-3.2.yaml", "shop-2.0.json"] {
+        let spec = Spec::parse(fixture(f).as_bytes()).unwrap();
+        let r = analyze(&spec, &[no_ct("a")], &DriftOptions::default());
+        let missing = find(&r, DriftKind::UndeclaredContentType, "body without a Content-Type");
+        assert!(missing.message.contains("application/json"), "{f}: {}", missing.message);
+
+        let r = analyze(&spec, &[at("b", Obs::new("b", "GET", &format!("{API}/orders/7")).empty(200))], &DriftOptions::default());
+        find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
+
+        // A Content-Type that was sent but redacted is not missing; a HEAD
+        // response and a 204 carry no body by definition.
+        let mut redacted = no_ct("c");
+        redacted.response.as_mut().unwrap().headers.push("content-type".into());
+        let head = at("d", Obs::new("d", "HEAD", &format!("{API}/orders/7")).empty(200));
+        let delete = at("e", Obs::new("e", "DELETE", &format!("{API}/orders/3")).empty(204));
+        let r = analyze(&spec, &[redacted, head, delete], &DriftOptions::default());
+        assert!(
+            !r.findings.iter().any(|x| x.message.contains("Content-Type") || x.message.contains("empty body")),
+            "{f}: {:#?}",
+            r.findings
+        );
+    }
+}
+
+#[test]
 fn applying_the_suggestions_resolves_the_drift_they_cover() {
     for f in ["shop-3.1.yaml", "shop-3.0.yaml", "shop-3.2.yaml", "shop-2.0.json"] {
         let spec = Spec::parse(fixture(f).as_bytes()).unwrap();
