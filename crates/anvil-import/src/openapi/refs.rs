@@ -191,19 +191,24 @@ pub(crate) fn report_external_refs(root: &Value, swagger: bool, report: &mut Imp
             stack.pop();
             continue;
         };
+        let at_root = stack.len() == 1;
         let child_kind = match (step, kind) {
-            // Paths and Responses objects are maps that also take extensions.
-            (Step::Key(k), Kind::NameMap(map)) if k.starts_with("x-") && EXTENSIBLE_MAPS.contains(&map) => continue,
-            (Step::Key(_), Kind::NameMap("links")) => Kind::Link,
-            (Step::Key(_), Kind::NameMap(_)) => Kind::Object,
+            // The Paths object and an operation's Responses object are maps
+            // that also take extensions.
+            (Step::Key(k), Kind::NameMap(_, true)) if k.starts_with("x-") => continue,
+            (Step::Key(_), Kind::NameMap("links", _)) => Kind::Link,
+            (Step::Key(_), Kind::NameMap(..)) => Kind::Object,
             (Step::Key(k), Kind::Link) if k == "requestBody" || k == "parameters" => continue,
             (Step::Key(k), _) => {
                 if LITERALS.contains(&k) || k.starts_with("x-") || (k == "examples" && (swagger || child.is_array())) {
                     continue;
                 }
                 match NAME_MAPS.iter().find(|m| **m == k) {
-                    Some(m) => Kind::NameMap(m),
-                    None if k == "examples" => Kind::NameMap("examples"),
+                    // Reusable responses (under `components`, or Swagger
+                    // 2.0's top level) are named, so `x-Error` is a name.
+                    Some(m) => Kind::NameMap(m, *m == "paths" || (*m == "responses" && !at_root && kind != Kind::Components)),
+                    None if k == "examples" => Kind::NameMap("examples", false),
+                    None if k == "components" && at_root => Kind::Components,
                     None => Kind::Object,
                 }
             }
@@ -217,9 +222,6 @@ pub(crate) fn report_external_refs(root: &Value, swagger: bool, report: &mut Imp
 /// with a digest of the whole.
 const POINTER_KEPT: usize = 1_024;
 
-/// Name maps whose objects also take `x-` extensions.
-const EXTENSIBLE_MAPS: &[&str] = &["paths", "responses"];
-
 #[derive(Clone, Copy)]
 enum Step<'v> {
     Key(&'v str),
@@ -230,8 +232,11 @@ enum Step<'v> {
 enum Kind {
     /// An object of keywords (or an array).
     Object,
-    /// A map whose keys are names ([`NAME_MAPS`]), with its key.
-    NameMap(&'static str),
+    /// A map whose keys are names ([`NAME_MAPS`]), with its key and whether
+    /// it also takes `x-` extensions.
+    NameMap(&'static str, bool),
+    /// The root's `components`, whose maps hold named, reusable objects.
+    Components,
     /// A Link Object, whose `requestBody` and `parameters` are literal.
     Link,
 }
@@ -299,7 +304,7 @@ fn enter<'v>(v: &'v Value, step: Option<Step<'v>>, kind: Kind, stack: &mut Vec<F
         }
     }
     stack.push(Frame { kind, pointer, len, digest, children });
-    let (Value::Object(m), Kind::Object | Kind::Link) = (v, kind) else { return };
+    let (Value::Object(m), Kind::Object | Kind::Link | Kind::Components) = (v, kind) else { return };
     let at = || stack.last().map(Frame::shown).unwrap_or_default();
     if let Some(r) = m.get("$ref").and_then(Value::as_str) {
         if r.len() > MAX_REF_LEN {

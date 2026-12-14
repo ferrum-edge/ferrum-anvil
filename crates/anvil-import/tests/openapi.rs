@@ -1177,9 +1177,12 @@ fn external_refs_in_responses_are_reported() {
                     "content": {"application/json": {"schema": {"$ref": "https://schemas.example.com/export.json"}}},
                     "links": {"next": {"operationId": "x", "requestBody": {"$ref": "customer.json"}, "parameters": {"id": {"$ref": "id.json"}}}}}}}}}}
     });
+    let mut doc = doc;
+    doc["components"] = json!({"responses": {"x-Error": {"description": "named x-",
+        "content": {"application/json": {"schema": {"$ref": "./error.json"}}}}}});
     let r = import(doc.to_string().as_bytes(), &opts()).unwrap();
     let refs: Vec<&str> = r.report.external_refs.iter().map(|e| e.reference.as_str()).collect();
-    assert_eq!(refs, ["https://schemas.example.com/export.json"], "{:?}", r.report.external_refs);
+    assert_eq!(refs, ["https://schemas.example.com/export.json", "./error.json"], "{:?}", r.report.external_refs);
     let doc = json!({
         "swagger": "2.0", "info": {"title": "t", "version": "1"},
         "paths": {"/a": {"get": {"operationId": "a", "responses": {"200": {"description": "ok",
