@@ -52,12 +52,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
-- **HTTP/3 tries every resolved address:** QUIC dialled only the first
-  resolved address, so forced HTTP/3 to `https://localhost:…` spent the whole
-  handshake budget on `::1` against a server listening on IPv4 only and
-  reported that the QUIC listener did not answer. The addresses are now tried
-  in order, each silent one with a share of the budget; the tries are listed
-  in `connect_attempts` (#690).
+- **Destination-policy refusals are worded as such:** A request to a
+  reserved, documentation, multicast or transition address (`192.0.2.1`,
+  `224.0.0.1`, `2002::1`) was reported as "These settings cannot be
+  combined" with a fix-it step about `settings.redirects`. It now gets
+  `local.destination_refused`, naming the address and its range, with the
+  field `url`; a refused redirect hop gets `local.redirect_destination_refused`.
+  The record keeps `UnsupportedCombination` / `NotDispatched` (#697).
 - **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
   `| grep -q` and other readers that stop early made `anvil` panic with
   "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
@@ -77,6 +78,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   reported application `not_evaluated`, while the same stream ended by the
   server reported `success`. Both now take the application state from the
   HTTP status, as documented; a canceled stream stays not evaluated (#689).
+- **HTTP/3 tries every resolved address:** QUIC dialled only the first
+  resolved address, so forced HTTP/3 to `https://localhost:…` spent the whole
+  handshake budget on `::1` against a server listening on IPv4 only and
+  reported that the QUIC listener did not answer. The addresses are now tried
+  in order, each silent one with a share of the budget; the tries are listed
+  in `connect_attempts` (#690).
+
 - **spec-drift strips the declared server base path first:** Under a server
   with a base path (`https://shop.example/v1`), a request for `/v1/orders`
   is now checked against `/orders`, as OpenAPI composes it, instead of a

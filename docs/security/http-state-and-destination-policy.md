@@ -312,8 +312,13 @@ connects to the proxy for that hop, including same-host HTTP-to-HTTPS redirects.
 - A direct original cannot redirect into a proxy route.
 - Known invalid original IP literals are refused even through a proxy.
 
-A refused hop is recorded as `UnsupportedCombination` with `NotDispatched`. The
-preceding 3xx stays in the attempt evidence.
+A refused hop is recorded as `UnsupportedCombination` with `NotDispatched`, in
+the connect phase, with the field `settings.redirects` and the finding
+`local.redirect_destination_refused`. The preceding 3xx stays in the attempt
+evidence. An original request (or its retry) refused by this policy is recorded
+the same way with the field `url` and the finding `local.destination_refused`,
+which names the address and why Anvil never contacts it (for example "in an
+IPv4 documentation range (TEST-NET)").
 
 ## Compatibility changes
 
