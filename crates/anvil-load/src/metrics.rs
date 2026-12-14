@@ -465,12 +465,18 @@ fn describe_failure(obs: &mut SendObservation, rec: &ExecutionRecord, step: &Ste
     let detail = match terminal {
         Terminal::Timeout => kind.clone().unwrap_or_else(|| "deadline".into()),
         Terminal::Completed if expectation_short => "tcp.expected_frames_not_received".into(),
-        // A redirect not followed names itself, whatever the body kind (#713).
-        Terminal::Completed if application_failure && rec.api_not_reached() && redirect_not_followed(rec) => "redirect_not_followed".into(),
+        // A request that never reached the API names why, whatever the body
+        // kind: it was not judged from a body (#713).
+        Terminal::Completed if application_failure && rec.api_not_reached() => {
+            if redirect_not_followed(rec) {
+                "redirect_not_followed".into()
+            } else {
+                anvil_domain::execution::LOGIN_STOP_FINDING.into()
+            }
+        }
         Terminal::Completed if not_determined_from_body(rec, step) => {
             top.clone().unwrap_or_else(|| "application.not_determined_from_body".into())
         }
-        Terminal::Completed if application_failure && rec.api_not_reached() => anvil_domain::execution::LOGIN_STOP_FINDING.into(),
         _ if assertion_failure && !application_failure => rec
             .assertion_results
             .iter()

@@ -585,20 +585,12 @@ async fn load_soap_and_graphql_outcomes_not_determined_from_the_body_are_not_suc
     };
     let request = ctx(authorization_redirect);
     let manual = Engine::new().execute(&request, EventCtx::none(), CancellationToken::new()).await;
-    let top = manual
-        .record
-        .findings
-        .iter()
-        .filter(|f| f.severity >= anvil_domain::diagnostics::Severity::Warning)
-        .max_by_key(|f| f.severity)
-        .or(manual.record.findings.first())
-        .expect("redirect produces a diagnostic finding")
-        .code
-        .clone();
+    assert!(manual.record.api_not_reached(), "the chain stopped at a login: {:?}", manual.record.findings);
     let id = Id::new();
     let r = run(plan(Workload::Iterations { iterations: 1, concurrency: 1 }, vec![id]), vec![(id, request)], None).await;
     assert_eq!(r.requests.application_failures, 1);
-    assert_eq!(r.failure_categories[0].category, format!("application_failure: {top}"));
+    // A login stop names itself, whatever else the response showed (#713).
+    assert_eq!(r.failure_categories[0].category, "application_failure: auth.browser_session_required");
     assert_ne!(r.failure_categories[0].category, "application_failure: application.not_determined_from_body");
 
     // A plain request is judged by its status, which a prefix does not hide.
