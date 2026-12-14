@@ -66,6 +66,11 @@ and the [security and support policy](SECURITY.md#supported-versions).
   successful `CONNECT` excepted; a body cut short is unchecked, not empty).
   Both were skipped with no finding or note, so the report said "No drift"
   ([#686](https://github.com/ferrum-edge/ferrum-anvil/issues/686)).
+- **An SSE stream stopped by `max_events` is an application success:** A
+  `200` event stream that Anvil stopped on `max_events` (or the idle limit)
+  reported application `not_evaluated`, while the same stream ended by the
+  server reported `success`. Both now take the application state from the
+  HTTP status, as documented; a canceled stream stays not evaluated (#689).
 - **spec-drift strips the declared server base path first:** Under a server
   with a base path (`https://shop.example/v1`), a request for `/v1/orders`
   is now checked against `/orders`, as OpenAPI composes it, instead of a
