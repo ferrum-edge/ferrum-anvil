@@ -1145,14 +1145,16 @@ impl<'a> State<'a> {
             // Declared content, but the response had none, or had a body
             // without a media type: neither can be checked against the
             // description, and both break it.
-            let bodiless = o.method == "HEAD" || r.status < 200 || r.status == 204 || r.status == 304;
+            // Responses HTTP forbids content in.
+            let bodiless = o.method == "HEAD" || r.status < 200 || matches!(r.status, 204 | 205 | 304);
             if resp.media.is_empty() || bodiless {
                 return;
             }
             let list = || resp.media.iter().map(|m| m.media_type.clone()).collect::<Vec<_>>().join(", ");
             if has_body {
-                // A Content-Type that was sent but redacted is not missing.
-                if r.content_type.is_none() && !r.headers.iter().any(|h| h.eq_ignore_ascii_case("content-type")) {
+                // A Content-Type that was sent but redacted is not missing, nor
+                // is one whose header name may itself have been redacted.
+                if r.content_type.is_none() && !r.headers.iter().any(|h| h.eq_ignore_ascii_case("content-type") || redacted_name(h)) {
                     let key: Rc<str> = format!("ctype|{}|(none)", resp.pointer).into();
                     let message =
                         || format!("The {code} response of {label} had a body without a Content-Type; the description declares {}", list());
@@ -1160,7 +1162,14 @@ impl<'a> State<'a> {
                         (message(), Some(label.clone()), Some(resp.pointer.clone()))
                     });
                 }
-            } else if r.bytes == Some(0) && resp.media.iter().all(needs_json_value) {
+            } else if r.bytes == Some(0)
+                // The media type the server named, if it named one it
+                // declares; otherwise every declared one must need a value.
+                && match r.content_type.as_deref().and_then(|c| media_for(&resp.media, c)) {
+                    Some(m) => needs_json_value(m),
+                    None => resp.media.iter().all(needs_json_value),
+                }
+            {
                 let key: Rc<str> = format!("empty|{}", resp.pointer).into();
                 let message = || format!("The {code} response of {label} had an empty body; the description declares {}", list());
                 self.finding(&key, DriftKind::ResponseSchemaMismatch, o, || (message(), Some(label.clone()), Some(resp.pointer.clone())));

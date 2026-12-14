@@ -248,13 +248,38 @@ fn a_body_without_a_media_type_or_an_empty_body_breaks_declared_json_content() {
         redacted.response.as_mut().unwrap().headers.push("content-type".into());
         let head = at("d", Obs::new("d", "HEAD", &format!("{API}/orders/7")).empty(200));
         let delete = at("e", Obs::new("e", "DELETE", &format!("{API}/orders/3")).empty(204));
-        let r = analyze(&spec, &[redacted, head, delete], &DriftOptions::default());
+        let mut name_redacted = no_ct("f");
+        name_redacted.response.as_mut().unwrap().headers.push(format!("x-{}", anvil_domain::secret::REDACTED));
+        let r = analyze(&spec, &[redacted, head, delete, name_redacted], &DriftOptions::default());
         assert!(
             !r.findings.iter().any(|x| x.message.contains("Content-Type") || x.message.contains("empty body")),
             "{f}: {:#?}",
             r.findings
         );
     }
+
+    // Statuses without content, against a `default` that declares JSON; and
+    // the media type the server named decides whether empty is allowed.
+    let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/x": {"get": {"responses": {
+        "default": {"description": "any", "content": {"application/json": {"schema": {"type": "object"}}}},
+        "200": {"description": "ok", "content": {
+            "application/json": {"schema": {"type": "object"}}, "text/plain": {"schema": {"type": "string"}}}}}}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let empty = |id: &str, status: u16, ct: Option<&str>| {
+        let mut o = at(id, Obs::new(id, "GET", "/x").empty(status));
+        o.response.as_mut().unwrap().content_type = ct.map(str::to_string);
+        o
+    };
+    let r = analyze(&spec, &[empty("204", 204, None), empty("205", 205, None), empty("304", 304, None)], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+    let r = analyze(&spec, &[empty("plain", 200, Some("text/plain"))], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+    let r = analyze(&spec, &[empty("json", 200, Some("application/json"))], &DriftOptions::default());
+    find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
+    let r = analyze(&spec, &[empty("unnamed", 200, None)], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "text/plain may be empty: {:#?}", r.findings);
+    let r = analyze(&spec, &[empty("default", 201, None)], &DriftOptions::default());
+    find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
 }
 
 #[test]
