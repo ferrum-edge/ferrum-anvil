@@ -140,6 +140,42 @@
       ],
       "confirm_with": []
     },
+    "local.destination_refused": {
+      "title": "Anvil does not send to this address",
+      "explanation": "Nothing was sent to {host}: {message}. The destination network-zone policy refuses multicast, unspecified, reserved, documentation and transition (6to4, Teredo, ISATAP) addresses even for an original request, and keeps its retries within the zones the original answer was authorized for.",
+      "alternatives": [
+        "The name resolves to an unexpected address (split-horizon DNS, a DNS override, or a VPN or proxy that answers with a reserved address)."
+      ],
+      "does_not_prove": [
+        "Anything about the server: no traffic was sent."
+      ],
+      "remediation": [
+        {
+          "text": "Use a routable unicast address, or check what {host} resolves to and fix the DNS answer or override.",
+          "owner": "caller"
+        }
+      ],
+      "confirm_with": [
+        "The resolved addresses in the request's DNS phase."
+      ]
+    },
+    "local.redirect_destination_refused": {
+      "title": "A redirect was refused by the destination policy",
+      "explanation": "Anvil did not follow the redirect: {message}. Each redirect hop must stay within the network zones of the original destination, or be wholly public, so a redirect cannot reach an address the original request was not authorized for.",
+      "alternatives": [],
+      "does_not_prove": [
+        "That the redirect target is unreachable or misbehaving: no traffic was sent to it."
+      ],
+      "remediation": [
+        {
+          "text": "Send the request to the redirect target directly, or turn off following redirects ({field}) to see the redirect response itself.",
+          "owner": "caller"
+        }
+      ],
+      "confirm_with": [
+        "The redirect's Location and the resolved addresses of the refused hop."
+      ]
+    },
     "local.unsupported_combination": {
       "title": "These settings cannot be combined",
       "explanation": "{message} Anvil refuses unsupported combinations before sending instead of silently changing them.",

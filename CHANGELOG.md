@@ -46,6 +46,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **Destination-policy refusals are worded as such:** A request to a
+  reserved, documentation, multicast or transition address (`192.0.2.1`,
+  `224.0.0.1`, `2002::1`) was reported as "These settings cannot be
+  combined" with a fix-it step about `settings.redirects`. It now gets
+  `local.destination_refused`, naming the address and its range, with the
+  field `url`; a refused redirect hop gets `local.redirect_destination_refused`.
+  The record keeps `UnsupportedCombination` / `NotDispatched` (#697).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
