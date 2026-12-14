@@ -140,6 +140,42 @@
       ],
       "confirm_with": []
     },
+    "local.destination_refused": {
+      "title": "Anvil does not send to this address",
+      "explanation": "Anvil did not send this attempt to {host}: {message}. The destination network-zone policy refuses multicast, unspecified, reserved, documentation and transition (6to4, Teredo, ISATAP) addresses even for an original request, and keeps its retries within the zones the original answer was authorized for.",
+      "alternatives": [
+        "The name resolves to an unexpected address (split-horizon DNS, a DNS override, or a VPN or proxy that answers with a reserved address)."
+      ],
+      "does_not_prove": [
+        "Anything about the server: this attempt sent no traffic (an earlier attempt of the same request may have)."
+      ],
+      "remediation": [
+        {
+          "text": "Use a routable unicast address in the URL (and any Host header sent through a proxy), or check what the name resolves to and fix the DNS answer or override.",
+          "owner": "caller"
+        }
+      ],
+      "confirm_with": [
+        "The resolved addresses in the request's DNS phase."
+      ]
+    },
+    "local.redirect_destination_refused": {
+      "title": "A redirect was refused by the destination policy",
+      "explanation": "Anvil did not send this attempt to the redirect target: {message}. Each redirect hop must stay within the network zones of the original destination, or be wholly public, so a redirect cannot reach an address the original request was not authorized for.",
+      "alternatives": [],
+      "does_not_prove": [
+        "That the redirect target is unreachable or misbehaving: this attempt sent it no traffic (an earlier attempt of the same request may have)."
+      ],
+      "remediation": [
+        {
+          "text": "Check whether the redirect target is expected; to see the redirect response itself, turn off following redirects ({field}).",
+          "owner": "caller"
+        }
+      ],
+      "confirm_with": [
+        "The redirect's Location and the resolved addresses of the refused hop."
+      ]
+    },
     "local.unsupported_combination": {
       "title": "These settings cannot be combined",
       "explanation": "{message} Anvil refuses unsupported combinations before sending instead of silently changing them.",
@@ -1000,6 +1036,29 @@
         "Server-side logs for the request."
       ]
     },
+    "exchange.closed_before_request": {
+      "title": "The connection closed before the server received the request",
+      "explanation": "{host} closed the connection before this attempt's request reached it: none of it was written, or the server said it did not process it. The server cannot have processed this attempt.",
+      "alternatives": [
+        "The server closed an idle/keep-alive connection just before the request was written to it.",
+        "The listener refuses this client or connection (a connection limit or an allowlist).",
+        "The server crashed or restarted.",
+        "A middlebox dropped the connection."
+      ],
+      "does_not_prove": [
+        "Why the connection was closed.",
+        "Anything about earlier attempts of the same request (a redirect or a retry), which may have been processed."
+      ],
+      "remediation": [
+        {
+          "text": "Nothing of this attempt was processed; if a new connection is closed the same way, check the server's or proxy's connection limits and logs.",
+          "owner": "api_owner"
+        }
+      ],
+      "confirm_with": [
+        "Server or proxy logs for this connection."
+      ]
+    },
     "exchange.closed_before_response": {
       "title": "The connection closed before a response",
       "explanation": "{host} closed the connection after the request was sent and before sending a response. The request may or may not have been processed.",
@@ -1020,6 +1079,27 @@
       "confirm_with": [
         "Server logs for this request."
       ]
+    },
+    "exchange.reset_before_request": {
+      "title": "The connection was reset before the server accepted the request",
+      "explanation": "{host} reset the connection or stream before accepting this attempt's request: none of it was written, or the server said it did not process it. The server cannot have processed this attempt.",
+      "alternatives": [
+        "The listener refuses this client or connection (a connection limit or an allowlist).",
+        "The server rejected the request unprocessed (for example HTTP/3 H3_REQUEST_REJECTED).",
+        "A middlebox reset the connection.",
+        "The server exceeded a resource limit."
+      ],
+      "does_not_prove": [
+        "Why the connection was reset.",
+        "Anything about earlier attempts of the same request (a redirect or a retry), which may have been processed."
+      ],
+      "remediation": [
+        {
+          "text": "Nothing of this attempt was processed; if a new connection is reset the same way, check the server's and proxy's connection limits and logs.",
+          "owner": "api_owner"
+        }
+      ],
+      "confirm_with": []
     },
     "exchange.reset_before_response": {
       "title": "The connection was reset before a response",

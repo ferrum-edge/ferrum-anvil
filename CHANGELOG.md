@@ -52,6 +52,17 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **Destination-policy refusals are worded as such:** A request to a
+  reserved, documentation, multicast or transition address (`192.0.2.1`,
+  `224.0.0.1`, `2002::1`) was reported as "These settings cannot be
+  combined" with a fix-it step about `settings.redirects`. It now gets
+  `local.destination_refused`, naming the address and its range, with the
+  field `url`; a refused redirect hop gets `local.redirect_destination_refused`.
+  The record keeps `UnsupportedCombination` / `NotDispatched` (#697).
+- **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
+  `| grep -q` and other readers that stop early made `anvil` panic with
+  "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
+  pipe now stops quietly and the command exits with its own status (#687).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
@@ -62,6 +73,11 @@ and the [security and support policy](SECURITY.md#supported-versions).
   successful `CONNECT` excepted; a body cut short is unchecked, not empty).
   Both were skipped with no finding or note, so the report said "No drift"
   ([#686](https://github.com/ferrum-edge/ferrum-anvil/issues/686)).
+- **An SSE stream stopped by `max_events` is an application success:** A
+  `200` event stream that Anvil stopped on `max_events` (or the idle limit)
+  reported application `not_evaluated`, while the same stream ended by the
+  server reported `success`. Both now take the application state from the
+  HTTP status, as documented; a canceled stream stays not evaluated (#689).
 - **spec-drift strips the declared server base path first:** Under a server
   with a base path (`https://shop.example/v1`), a request for `/v1/orders`
   is now checked against `/orders`, as OpenAPI composes it, instead of a
@@ -71,12 +87,26 @@ and the [security and support policy](SECURITY.md#supported-versions).
   operation's own servers count (operation, then Path Item, then the
   description). A path taken whole is still matched when nothing fits a
   declared base path, and gateway prefixes and root servers work as before (#681).
+- **A close or reset before the request was sent is worded as such:** When
+  the peer closed or reset a connection before any of the request was
+  written (`dispatch: not_dispatched`), the finding still said the request
+  "was sent", "may or may not have been processed", and to check whether it
+  took effect. Such failures now get `exchange.closed_before_request` /
+  `exchange.reset_before_request` ("the server cannot have processed this
+  attempt"), and a broken pipe is no longer labelled "after the request was
+  fully written" when no byte of it left (#691).
 - **spec-drift decodes the text beside a path parameter:** A path whose
   segment mixes percent-encoded text and a parameter
   (`/files/report%20{id}.json`) now matches the requests it describes, so
   they are checked against that operation instead of a more generic one
   (`/files/{name}`) that let a schema violation pass with exit 0. A `+`
   stays a plus and an encoded brace is text (#680).
+- **cURL import follows redirects only with `-L`:** A command without
+  `-L`/`--location` was imported as a redirect-following request (Anvil's
+  default), so it answered with the redirect's target where curl shows the
+  3xx. Such a request now has `redirects.follow = false`; with `-L` it
+  follows up to `--max-redirs` (curl's default, 50). Reimporting an earlier
+  cURL import shows the change as a source-driven settings change (#693).
 
 ## [1.1.0] - 2026-12-07
 

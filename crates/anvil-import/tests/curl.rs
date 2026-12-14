@@ -659,3 +659,21 @@ fn double_dash_ends_option_parsing_and_cluster_expansion() {
     assert_eq!(header(&r.requests[0].spec, "X-After").unwrap().value, "yes");
     assert_eq!(r.requests[0].spec.url, "https://api.example.com/v1");
 }
+
+/// curl follows redirects only with `-L`/`--location`: without it the 3xx is
+/// the answer. The import says so explicitly instead of inheriting Anvil's
+/// follow-by-default policy (#693).
+#[test]
+fn without_location_redirects_are_not_followed() {
+    for cmd in ["curl https://example.com/old", "curl --max-redirs 3 https://example.com/old"] {
+        let r = curl(cmd);
+        let redirects = r.requests[0].spec.settings.redirects.expect(cmd);
+        assert!(!redirects.follow, "{cmd}");
+        assert!(!redirects.forward_credentials_cross_origin, "{cmd}");
+    }
+    for cmd in ["curl -L https://example.com/old", "curl --location https://example.com/old", "curl -sSL https://example.com/old"] {
+        let redirects = curl(cmd).requests[0].spec.settings.redirects.expect(cmd);
+        assert!(redirects.follow, "{cmd}");
+        assert_eq!(redirects.max, 50, "curl's default limit: {cmd}");
+    }
+}
