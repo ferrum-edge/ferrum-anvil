@@ -1146,4 +1146,32 @@ fn external_refs_in_responses_are_reported() {
         "example and default data are not references: {ext:?}"
     );
     assert!(r.report.external_refs.iter().all(|e| e.requires_approval));
+
+    // A response-only reference too long to follow is warned about, as
+    // resolution does; extensions and Swagger 2.0 example payloads are data.
+    let long = format!("https://schemas.example.com/{}.json", "a".repeat(3_000));
+    let doc = json!({
+        "openapi": "3.0.3", "info": {"title": "t", "version": "1"},
+        "paths": {"/a": {"get": {"operationId": "a", "responses": {"200": {"description": "ok", "content": {"application/json": {
+            "schema": {"$ref": long, "x-example": {"$ref": "ext-data.json"}}}}}}}}}
+    });
+    let r = import(doc.to_string().as_bytes(), &opts()).unwrap();
+    assert!(r.report.external_refs.is_empty(), "{:?}", r.report.external_refs);
+    assert!(
+        r.report
+            .warnings
+            .iter()
+            .any(|w| w.code == "ref_too_long" && w.pointer == "/paths/~1a/get/responses/200/content/application~1json/schema"),
+        "{:?}",
+        r.report.warnings
+    );
+    let doc = json!({
+        "swagger": "2.0", "info": {"title": "t", "version": "1"},
+        "paths": {"/a": {"get": {"operationId": "a", "responses": {"200": {"description": "ok",
+            "schema": {"$ref": "https://schemas.example.com/swagger.json"},
+            "examples": {"application/json": {"$ref": "data.json"}}}}}}}
+    });
+    let r = import(doc.to_string().as_bytes(), &opts()).unwrap();
+    let refs: Vec<(&str, &[String])> = r.report.external_refs.iter().map(|e| (e.reference.as_str(), e.pointers.as_slice())).collect();
+    assert_eq!(refs, [("https://schemas.example.com/swagger.json", &["/paths/~1a/get/responses/200/schema".to_string()][..])]);
 }

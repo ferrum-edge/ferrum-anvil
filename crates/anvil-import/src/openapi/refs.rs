@@ -169,40 +169,90 @@ const LITERALS: &[&str] = &["example", "default", "enum", "const", "value", "dat
 /// reaches it: a response schema, a webhook or an unused component is
 /// listed as well, so `report.external_refs` holds every reference that
 /// would need approval. Nothing is resolved or charged against the
-/// resolution budget; the walk visits each node of the parsed document once.
-pub(crate) fn report_external_refs(root: &Value, report: &mut ImportReport) {
-    use crate::util::ptr;
-    let mut stack: Vec<(&Value, String, bool)> = vec![(root, String::new(), false)];
-    while let Some((v, at, name_map)) = stack.pop() {
-        match v {
-            Value::Object(m) => {
-                if !name_map {
-                    if let Some(r) = m.get("$ref").and_then(Value::as_str)
-                        && r.len() <= MAX_REF_LEN
-                        && matches!(classify(r), Target::External)
-                    {
-                        report.external_ref(r, &at);
-                    }
-                    if let Some(u) = m.get("externalValue").and_then(Value::as_str) {
-                        report.external_ref(u, &ptr(&at, "externalValue"));
-                    }
+/// resolution budget. The walk visits each node of the parsed document once
+/// and holds only the open containers of the current path (borrowed keys),
+/// building a pointer only for what it reports. Literal data is skipped:
+/// values of `example`, `default`, `enum`, `const` and an Example's value, a
+/// JSON Schema `examples` array, Swagger 2.0 `examples` (payloads by media
+/// type) and `x-` extensions.
+pub(crate) fn report_external_refs(root: &Value, swagger: bool, report: &mut ImportReport) {
+    let mut stack: Vec<Frame<'_>> = vec![];
+    enter(root, None, false, &mut stack, report);
+    while let Some(top) = stack.last_mut() {
+        let name_map = top.name_map;
+        let next = match &mut top.children {
+            Children::Object(it) => it.next().map(|(k, c)| (Step::Key(k.as_str()), c)),
+            Children::Array(it) => it.next().map(|(i, c)| (Step::Index(i), c)),
+        };
+        let Some((step, child)) = next else {
+            stack.pop();
+            continue;
+        };
+        let child_map = match step {
+            Step::Key(k) if !name_map => {
+                if LITERALS.contains(&k) || k.starts_with("x-") || (k == "examples" && (swagger || child.is_array())) {
+                    continue;
                 }
-                // Reversed, so the walk reports in document order.
-                for (k, child) in m.iter().rev() {
-                    if !name_map && (LITERALS.contains(&k.as_str()) || (k == "examples" && child.is_array())) {
-                        continue;
-                    }
-                    let child_is_map = !name_map && (NAME_MAPS.contains(&k.as_str()) || k == "examples");
-                    stack.push((child, ptr(&at, k), child_is_map));
-                }
+                NAME_MAPS.contains(&k) || k == "examples"
             }
-            Value::Array(items) => {
-                for (i, child) in items.iter().enumerate().rev() {
-                    stack.push((child, ptr(&at, &i.to_string()), false));
-                }
-            }
-            _ => {}
+            _ => false,
+        };
+        enter(child, Some(step), child_map, &mut stack, report);
+    }
+}
+
+enum Step<'v> {
+    Key(&'v str),
+    Index(usize),
+}
+
+enum Children<'v> {
+    Object(serde_json::map::Iter<'v>),
+    Array(std::iter::Enumerate<std::slice::Iter<'v, Value>>),
+}
+
+/// An open container of [`report_external_refs`]'s path.
+struct Frame<'v> {
+    /// The key or index that led here (none for the document root).
+    step: Option<Step<'v>>,
+    /// Whether its keys are names rather than keywords ([`NAME_MAPS`]).
+    name_map: bool,
+    children: Children<'v>,
+}
+
+fn pointer(stack: &[Frame<'_>]) -> String {
+    stack.iter().filter_map(|f| f.step.as_ref()).fold(String::new(), |at, step| match step {
+        Step::Key(k) => crate::util::ptr(&at, k),
+        Step::Index(i) => crate::util::ptr(&at, &i.to_string()),
+    })
+}
+
+/// Open `v` (a container) on the path and report its references.
+fn enter<'v>(v: &'v Value, step: Option<Step<'v>>, name_map: bool, stack: &mut Vec<Frame<'v>>, report: &mut ImportReport) {
+    let children = match v {
+        Value::Object(m) => Children::Object(m.iter()),
+        Value::Array(a) => Children::Array(a.iter().enumerate()),
+        _ => return,
+    };
+    stack.push(Frame { step, name_map, children });
+    let Value::Object(m) = v else { return };
+    if name_map {
+        return;
+    }
+    if let Some(r) = m.get("$ref").and_then(Value::as_str) {
+        if r.len() > MAX_REF_LEN {
+            // Not followed, so not listed: say so, as resolution does.
+            report.warn(
+                "ref_too_long",
+                &pointer(stack),
+                Message::new("the $ref is longer than ").num(MAX_REF_LEN).text(" bytes and was not followed"),
+            );
+        } else if matches!(classify(r), Target::External) {
+            report.external_ref(r, &pointer(stack));
         }
+    }
+    if let Some(u) = m.get("externalValue").and_then(Value::as_str) {
+        report.external_ref(u, &crate::util::ptr(&pointer(stack), "externalValue"));
     }
 }
 
