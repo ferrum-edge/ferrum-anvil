@@ -325,17 +325,28 @@ pub enum LoadCmd {
 }
 
 /// Whether `path` can be written, checked before a load run sends anything
-/// (#715). A file created to find out is removed again.
+/// (#715). Nothing is changed: an existing file is opened for writing without
+/// truncating it (as the report write will, so an append-only file fails
+/// here), and a file that does not exist is created only to find out, then
+/// removed. A pipe or device is left to the write itself (opening it would
+/// signal its reader), and so is a dangling symlink (the write creates its
+/// target; probing through it would leave the wrong file behind).
 fn writable(path: &Path) -> std::io::Result<()> {
-    if path.is_dir() {
-        return Err(std::io::Error::other("it is a directory"));
+    use std::io::ErrorKind;
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => Err(std::io::Error::other("it is a directory")),
+        Ok(m) if m.is_file() => std::fs::OpenOptions::new().write(true).open(path).map(drop),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(path).is_ok() {
+                return Ok(());
+            }
+            std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+            let _ = std::fs::remove_file(path);
+            Ok(())
+        }
+        Err(e) => Err(e),
     }
-    let existed = path.exists();
-    std::fs::OpenOptions::new().append(true).create(true).open(path)?;
-    if !existed {
-        let _ = std::fs::remove_file(path);
-    }
-    Ok(())
 }
 
 /// The load plan of `ws` that `key` names: its exact id, or its name with case
