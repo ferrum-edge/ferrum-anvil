@@ -587,12 +587,23 @@ admin listener and the token Anvil sends to it:
 
 For the final response of a request to a destination matching the profile,
 Anvil looks up a well-formed reference as soon as the response arrives,
-through the engine transport and the request's DNS settings. That covers HTTP
+through the engine transport and the request's DNS settings (unless the
+request's TLS profile adds trust roots of its own: the lookup then trusts
+those roots, but resolves the admin host with the system resolver and uses
+no proxy). That covers HTTP
 requests and the HTTP head of an automation (non-interactive) session: a gRPC
 or gRPC-Web call (Ferrum Edge v0.9.21 references gRPC-Web rejections, which
 resolve with status 200) and a refused WebSocket handshake. An interactive
 session (client-streaming or bidirectional gRPC, an opened WebSocket) looks
-nothing up. A lookup is
+nothing up. After redirects, the request must have been sent to a host of
+the same profile as the origin of the final response: a request redirected
+into a gateway from another origin, or from another gateway profile's host,
+looks nothing up, and its record says why. The match is per host binding, so
+an `http://` to `https://` redirect on a profile whose binding pins one port
+starts no lookup. A scenario or load step that values of the run (extracted,
+dataset or load-plan variables) send to another origin than its saved
+request, or give other connection settings, looks nothing up either, and its
+record says why. A lookup is
 bounded on its own: connect within 2 s and everything within 5 s (or the
 request's shorter timeouts), including one retry 250 ms later when the
 record has no detail yet. The header alone is never evidence: a backend, a plugin or a server

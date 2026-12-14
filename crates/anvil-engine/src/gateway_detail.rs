@@ -1,7 +1,12 @@
 //! Ferrum Edge diagnostic reference lookups (G01; Ferrum Edge v0.9.9 and
 //! later): `GET <admin base URL>/diagnostics/v1/refs/<ref>` with the trusted
 //! gateway profile's lookup credential, through the engine transport (the
-//! request's DNS settings and trust roots, never a separate client).
+//! request's DNS settings and trust roots, never a separate client). A
+//! request whose TLS profile adds trust roots of its own lends the lookup
+//! those roots only: the lookup then resolves the admin host with the
+//! system resolver and connects without the request's proxy, so settings
+//! that chose a certificate authority cannot also choose who answers for the
+//! admin host.
 //!
 //! A lookup runs only for a destination the user declared as a Ferrum gateway
 //! with a lookup configured, and only for a well-formed reference on its
@@ -21,12 +26,14 @@
 use crate::context::{ExecutionContext, resolve_sensitive};
 use crate::prepare::{self, Target};
 use crate::redact::Redactor;
-use crate::vars::Resolver;
+use crate::vars::{Resolver, VarLayer};
 use crate::{Engine, SensitiveEpoch};
 use anvil_diagnostics::gateway_detail::{self as gd, Binding, GatewayDetail, LookupOutcome, ResponseRef};
+use anvil_domain::Id;
 use anvil_domain::execution::{AttemptObservation, AttemptReason, ResponseRecord, TlsVerification};
-use anvil_domain::integration::DiagnosticDetailAccess;
-use anvil_domain::settings::{EffectiveSettings, HttpVersionPolicy, Limits, Timeouts};
+use anvil_domain::integration::{DiagnosticDetailAccess, IntegrationKind};
+use anvil_domain::request::Protocol;
+use anvil_domain::settings::{DnsOverride, EffectiveSettings, HttpVersionPolicy, Limits, ResolverMode, Timeouts};
 use anvil_transport::dns::DnsConfig;
 use anvil_transport::http::HttpPlan;
 use anvil_transport::recorder::EventCtx;
@@ -238,12 +245,24 @@ impl Lookup<'_> {
         (channel_authenticated, outcome)
     }
 
+    /// The TLS profile the request selects, whose trust roots the lookup uses.
+    fn request_tls_profile(&self) -> Option<&anvil_domain::tls::TlsProfile> {
+        self.settings.tls_profile_id.and_then(|id| self.ctx.tls_profiles.iter().find(|p| p.id == id))
+    }
+
+    /// Whether the request's TLS profile adds trust roots of its own. Then
+    /// the request's settings chose who may answer for the admin host, and
+    /// the lookup takes nothing else from them that decides where it
+    /// connects: no DNS overrides, no custom resolver, no proxy.
+    fn adds_roots(&self) -> bool {
+        self.request_tls_profile().is_some_and(|p| !p.extra_roots_pem.is_empty())
+    }
+
     /// TLS for the admin listener: always verified, with the trust roots of the
     /// request's TLS profile (if it selects one), but never its verification
     /// bypass, SNI override, SPIFFE expectation or client identity.
     fn admin_tls(&self) -> Result<Arc<PreparedTls>, String> {
-        let profile = self.settings.tls_profile_id.and_then(|id| self.ctx.tls_profiles.iter().find(|p| p.id == id));
-        let (key, s) = match profile {
+        let (key, s) = match self.request_tls_profile() {
             Some(p) => (
                 format!("diagnostics|{}|{}", p.id, p.updated_at.unix_millis()),
                 TlsSettings {
@@ -266,9 +285,11 @@ impl Lookup<'_> {
         let https = target.scheme == "https";
         let tls = if https { Some(self.admin_tls()?) } else { None };
         // An https lookup may cross the request's forward proxy: its TLS is
-        // verified end to end. Plain HTTP goes straight to loopback, never
-        // through a proxy.
-        let proxy = if https {
+        // verified end to end, unless the request's TLS profile adds trust
+        // roots (see [`Lookup::adds_roots`]). Plain HTTP goes straight to
+        // loopback, never through a proxy.
+        let own_roots = self.adds_roots();
+        let proxy = if https && !own_roots {
             let mut inferred = vec![];
             crate::http_exec::proxy_for(self.engine, self.epoch, self.ctx, self.settings, target, &mut inferred)
                 .map_err(|e| format!("the proxy for the lookup could not be prepared: {}", e.message))?
@@ -292,10 +313,14 @@ impl Lookup<'_> {
             // A fresh connection per lookup: a resend on a reused connection
             // found closed would get a fresh deadline past the lookup's bound.
             keepalive: false,
-            dns: DnsConfig {
-                resolver: self.settings.resolver.clone(),
-                overrides: self.settings.dns_overrides.clone(),
-                ip_preference: self.settings.ip_preference,
+            dns: if own_roots {
+                DnsConfig { resolver: ResolverMode::System, overrides: Vec::new(), ip_preference: self.settings.ip_preference }
+            } else {
+                DnsConfig {
+                    resolver: self.settings.resolver.clone(),
+                    overrides: self.settings.dns_overrides.clone(),
+                    ip_preference: self.settings.ip_preference,
+                }
             },
             proxy,
             tls,
@@ -309,6 +334,182 @@ impl Lookup<'_> {
             body_stop: None,
         })
     }
+}
+
+/// What the record says when a gateway's response carried a diagnostic
+/// reference, but the request reached that gateway through a redirect from
+/// an origin that is not a host of the same gateway profile, so no lookup ran.
+pub const REDIRECT_LOOKUP_NOTE: &str =
+    "diagnostic lookup not run: the response came through a redirect from an origin that is not a host of the same Ferrum gateway profile";
+
+/// What the record of a run step says when [`limit_run_step_lookups`] took
+/// its diagnostic lookups out.
+pub const RUN_STEP_LOOKUP_NOTE: &str = "diagnostic lookup not run: values from this run (extracted, dataset or load-plan variables) change where this step connects from what its saved request uses";
+
+/// Take every diagnostic lookup out of `step`, a run step's context made by
+/// layering run values (extracted, dataset or load-plan variables) over
+/// `saved`, its saved request's own context, when those values change where
+/// the step connects: the origin of its URL (or of a UDP request's MASQUE
+/// proxy), or its DNS, resolver, TLS-profile or proxy settings. Whether a
+/// saved request may start a lookup is judged by its saved context (the
+/// desktop asks before a save that lets it start one), never by the values
+/// of a run. A step whose origin does not resolve the same way on both sides
+/// is taken to differ. Adds [`RUN_STEP_LOOKUP_NOTE`] to the step's notes
+/// when it took a lookup out, and returns whether it did.
+pub fn limit_run_step_lookups(saved: &ExecutionContext, step: &mut ExecutionContext) -> bool {
+    let has_lookup = step.integrations.iter().any(|i| {
+        let IntegrationKind::FerrumGateway { detail, .. } = &i.kind;
+        detail.is_some()
+    });
+    if !has_lookup {
+        return false;
+    }
+    let before = StepRoute::of(saved);
+    if before.is_some() && before == StepRoute::of(step) {
+        return false;
+    }
+    for i in &mut step.integrations {
+        let IntegrationKind::FerrumGateway { detail, .. } = &mut i.kind;
+        *detail = None;
+    }
+    step.notes.push(RUN_STEP_LOOKUP_NOTE.to_string());
+    true
+}
+
+/// Stand-in for a per-send value (`{{$uuid}}` and the like) when a run step's
+/// route is compared: both sides draw it again on every send.
+const PER_SEND: &str = "anvil-per-send-value";
+
+/// Where a context connects, as far as a gateway lookup it may start is concerned.
+#[derive(PartialEq)]
+struct StepRoute {
+    origin: String,
+    masque: Option<String>,
+    dns_overrides: Vec<DnsOverride>,
+    resolver: ResolverMode,
+    tls_profile_id: Option<Id>,
+    proxy_profile_id: Option<Id>,
+}
+
+impl StepRoute {
+    /// `None` when the origin of the URL (or of the MASQUE proxy) does not
+    /// resolve or parse. Vault values are never read here: an origin that
+    /// needs one does not resolve.
+    fn of(ctx: &ExecutionContext) -> Option<StepRoute> {
+        let mut layers = ctx.var_layers.clone();
+        for v in layers.iter_mut().flat_map(|l| l.vars.iter_mut()) {
+            v.value = crate::vars::mask_dynamic(&v.value, PER_SEND);
+        }
+        let r = Resolver::new(layers.clone(), None);
+        let schemes: &[&str] = match ctx.spec.protocol {
+            Protocol::Http | Protocol::Sse | Protocol::Mcp => &["https", "http"],
+            Protocol::WebSocket => &["wss", "ws"],
+            Protocol::Grpc => &["grpcs", "grpc", "https", "http"],
+            Protocol::Tcp => &["tcp", "tls"],
+            Protocol::Udp => &["udp", "dtls"],
+        };
+        let origin = template_origin(&r, &layers, &ctx.spec.url, "url", schemes)?;
+        let masque = match ctx.spec.udp.as_ref().and_then(|u| u.masque.as_ref()).filter(|_| ctx.spec.protocol == Protocol::Udp) {
+            Some(m) => Some(template_origin(&r, &layers, &m.proxy_url, "udp.masque.proxy_url", &["https", "http"])?),
+            None => None,
+        };
+        let s = crate::settings::resolve(&ctx.settings_layers);
+        Some(StepRoute {
+            origin,
+            masque,
+            dns_overrides: s.dns_overrides,
+            resolver: s.resolver,
+            tls_profile_id: s.tls_profile_id,
+            proxy_profile_id: s.proxy_profile_id,
+        })
+    }
+}
+
+/// `scheme://host:port` of the URL `template` resolves to through `r`, with
+/// per-send values masked; only what decides the origin has to resolve.
+fn template_origin(r: &Resolver, layers: &[VarLayer], template: &str, field: &str, schemes: &[&str]) -> Option<String> {
+    let url = origin_prefix(r, layers, template, field, 0)?;
+    match prepare::parse_target(&url, schemes, &mut Vec::new()) {
+        Ok(t) => Some(format!("{}://{}:{}", t.scheme, t.host.to_ascii_lowercase(), t.port)),
+        // A per-send value where it does not parse (a port): the origin as
+        // written, which both sides draw again on every send.
+        Err(_) if url.contains(PER_SEND) => {
+            let split = prepare::split_origin(&url);
+            Some(format!("{}://{}", split.scheme.to_ascii_lowercase(), split.authority.to_ascii_lowercase()))
+        }
+        Err(_) => None,
+    }
+}
+
+/// Whether the resolved prefix `acc` already fixes the scheme and authority
+/// [`prepare::parse_target`] extracts, whatever follows it.
+fn origin_complete(acc: &str) -> bool {
+    let s = acc.trim_start();
+    if s.is_empty() {
+        return false;
+    }
+    let split = prepare::split_origin(s);
+    if !split.scheme.is_empty() {
+        split.scheme.len() + 3 + split.authority.len() < s.len()
+    } else {
+        split.authority.len() < s.len() && !s.ends_with(":/")
+    }
+}
+
+/// How many levels of variables whose values are templates in turn
+/// [`origin_prefix`] follows.
+const MAX_NESTED_ORIGIN: usize = 8;
+
+/// Enough of `template` resolved (per-send values masked) to fix its scheme
+/// and authority: a variable only in the path, query or fragment after the
+/// origin is fixed need not resolve; any other one must. A variable of
+/// `layers` (those `r` resolves) whose value is a template in turn, as
+/// `{{endpoint}}` for `https://api.example/orders/{{id}}`, need only resolve
+/// as far as it fixes the origin; a secret or literal one must resolve whole.
+fn origin_prefix(r: &Resolver, layers: &[VarLayer], template: &str, field: &str, depth: usize) -> Option<String> {
+    let masked = crate::vars::mask_dynamic(template, PER_SEND);
+    let mut acc = String::with_capacity(masked.len());
+    let mut rest = masked.as_str();
+    while !rest.is_empty() {
+        let Some(open) = rest.find("{{") else {
+            acc.push_str(rest);
+            break;
+        };
+        if open > 0 {
+            acc.push_str(&rest[..open]);
+            if origin_complete(&acc) {
+                return Some(acc);
+            }
+        }
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("}}") else {
+            // Unterminated braces are literal text, as `Resolver::resolve` reads them.
+            acc.push_str(&rest[open..]);
+            break;
+        };
+        let token = &rest[open..open + 2 + close + 2];
+        match r.resolve(token, field) {
+            Ok(value) => acc.push_str(&value),
+            Err(_) if depth < MAX_NESTED_ORIGIN => {
+                // The variable as `Resolver::resolve` finds it: the last of
+                // that name in the last layer that has one.
+                let name = after[..close].trim();
+                let entry = layers.iter().rev().find_map(|l| l.vars.iter().rev().find(|v| v.name == name))?;
+                if entry.secret || entry.literal || !entry.value.contains("{{") {
+                    return None;
+                }
+                acc.push_str(&origin_prefix(r, layers, &entry.value, field, depth + 1)?);
+                // Only a part of its value that fixes the origin stands for the whole.
+                return origin_complete(&acc).then_some(acc);
+            }
+            Err(_) => return None,
+        }
+        rest = &after[close + 2..];
+        if origin_complete(&acc) {
+            return Some(acc);
+        }
+    }
+    Some(acc)
 }
 
 /// Look up the reference of a recorded response again, exactly as an
@@ -424,6 +625,173 @@ mod tests {
         let verified = plan("https://admin.example:9443/diagnostics/v1/refs/x");
         assert!(verified.proxy.is_some(), "an https lookup may cross the proxy");
         assert!(verified.tls.is_some() && !verified.keepalive);
+    }
+
+    /// A request whose TLS profile adds trust roots lends the lookup those
+    /// roots only: the lookup then resolves the admin host with the system
+    /// resolver and takes neither the request's DNS overrides nor its proxy.
+    /// Without such roots it takes both, as before.
+    #[tokio::test]
+    async fn a_lookup_trusting_the_requests_own_roots_takes_neither_its_dns_settings_nor_its_proxy() {
+        use anvil_domain::settings::{ProxySelection, SettingsOverrides};
+        use anvil_domain::tls::{ProxyKind, ProxyProfile, TlsProfile};
+        let engine = Engine::new();
+        let now = anvil_domain::Timestamp::now();
+        let proxy = ProxyProfile {
+            id: anvil_domain::Id::new(),
+            workspace_id: anvil_domain::Id::new(),
+            name: "corporate proxy".into(),
+            kind: ProxyKind::Http,
+            address: "192.0.2.1:3128".into(),
+            username: None,
+            password: None,
+            no_proxy: String::new(),
+            tls_profile_id: None,
+            hbone: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let admin_override = DnsOverride { host: "admin.example".into(), addresses: vec!["192.0.2.7".into()] };
+        let custom = ResolverMode::Custom { nameservers: vec!["192.0.2.53:53".into()] };
+        let binding = Binding {
+            reference: gd::parse_ref("fd1_3f9c2a7e5b1d4c8a9e0f6b2d7c4a1e5f").unwrap(),
+            status: 502,
+            gateway_error: None,
+            gateway_error_shown: None,
+            protocol: Some("http1"),
+            namespace: None,
+            not_before: now,
+            not_after: now,
+        };
+        let authorization = http::HeaderValue::from_static("Bearer lab");
+        let admin = target("https://admin.example:9443/diagnostics/v1/refs/x");
+        let lab_root = anvil_fixtures::pki::LabPki::generate().ca.cert.clone();
+        for (extra_roots_pem, own) in [(vec![], false), (vec![lab_root], true)] {
+            let profile = TlsProfile {
+                id: anvil_domain::Id::new(),
+                workspace_id: anvil_domain::Id::new(),
+                name: "lab".into(),
+                verify: true,
+                use_system_roots: true,
+                extra_roots_pem,
+                client_identity: None,
+                bindings: vec![],
+                min_version: Default::default(),
+                server_name_override: None,
+                server_spiffe: None,
+                created_at: now,
+                updated_at: now,
+            };
+            let selection = SettingsOverrides {
+                proxy_profile_id: Some(ProxySelection::Profile { id: proxy.id }),
+                tls_profile_id: Some(profile.id),
+                dns_overrides: vec![admin_override.clone()],
+                resolver: Some(custom.clone()),
+                ..Default::default()
+            };
+            let mut ctx = ExecutionContext::standalone(anvil_domain::request::RequestSpec::http("GET", "https://gateway.example/"));
+            ctx.proxy_profiles.push(proxy.clone());
+            ctx.tls_profiles.push(profile);
+            ctx.settings_layers.push(("run".into(), selection));
+            let settings = crate::settings::resolve(&ctx.settings_layers);
+            let resolver = Resolver::new(vec![], None);
+            let lookup = Lookup { engine: &engine, epoch: engine.sensitive_epoch(), ctx: &ctx, settings: &settings, resolver: &resolver };
+            let request = AdminRequest { target: &admin, endpoint: "", authorization: &authorization, binding: &binding };
+            let plan = lookup.plan(&request, TOTAL_MS).unwrap();
+            assert!(plan.tls.is_some(), "own roots: {own}");
+            if own {
+                assert!(plan.proxy.is_none(), "no proxy with the request's own roots");
+                assert!(plan.dns.overrides.is_empty(), "no DNS override with the request's own roots");
+                assert_eq!(plan.dns.resolver, ResolverMode::System);
+            } else {
+                assert!(plan.proxy.is_some());
+                assert_eq!(plan.dns.overrides, vec![admin_override.clone()]);
+                assert_eq!(plan.dns.resolver, custom);
+            }
+        }
+    }
+
+    /// A run step's lookups stay only while run values leave its origin, and
+    /// its connection settings, as its saved request has them; a value used
+    /// only in the path changes nothing.
+    #[test]
+    fn a_run_step_sent_elsewhere_by_run_values_starts_no_lookup() {
+        use crate::vars::{VarEntry, VarLayer};
+        let var = |name: &str, value: &str| VarLayer {
+            label: "test".into(),
+            vars: vec![VarEntry { name: name.into(), value: value.into(), secret: false, literal: false }],
+        };
+        let mut saved = ExecutionContext::standalone(anvil_domain::request::RequestSpec::http("GET", "https://{{h}}/orders/{{id}}"));
+        saved.var_layers.push(var("h", "api.example"));
+        saved.integrations.push(anvil_domain::integration::IntegrationProfile {
+            id: anvil_domain::Id::new(),
+            workspace_id: anvil_domain::Id::new(),
+            name: "gateway".into(),
+            kind: IntegrationKind::FerrumGateway {
+                hosts: vec![anvil_domain::tls::HostBinding { host: "gw.example".into(), port: None }],
+                compatibility_id: "ferrum-edge-1.0.1".into(),
+                require_verified_tls: false,
+                detail: Some(DiagnosticDetailAccess {
+                    base_url: "https://admin.example".into(),
+                    credential: anvil_domain::secret::SensitiveValue::template("t"),
+                    namespace: None,
+                }),
+                console_url: None,
+            },
+            created_at: anvil_domain::Timestamp::now(),
+            updated_at: anvil_domain::Timestamp::now(),
+        });
+        let looks_up = |c: &ExecutionContext| {
+            let IntegrationKind::FerrumGateway { detail, .. } = &c.integrations[0].kind;
+            detail.is_some()
+        };
+
+        let mut path_only = saved.clone();
+        path_only.var_layers.push(var("id", "42"));
+        assert!(!limit_run_step_lookups(&saved, &mut path_only));
+        assert!(looks_up(&path_only) && path_only.notes.is_empty());
+
+        let mut same_host = saved.clone();
+        same_host.var_layers.push(var("h", "API.example"));
+        assert!(!limit_run_step_lookups(&saved, &mut same_host), "the same origin, however it is written");
+
+        let mut elsewhere = saved.clone();
+        elsewhere.var_layers.push(var("h", "gw.example"));
+        assert!(limit_run_step_lookups(&saved, &mut elsewhere));
+        assert!(!looks_up(&elsewhere));
+        assert_eq!(elsewhere.notes, vec![RUN_STEP_LOOKUP_NOTE.to_string()]);
+
+        let mut unresolved = saved.clone();
+        unresolved.var_layers.clear();
+        unresolved.var_layers.push(var("h", "gw.example"));
+        let mut planted = ExecutionContext::standalone(anvil_domain::request::RequestSpec::http("GET", "https://{{h}}/"));
+        planted.integrations = saved.integrations.clone();
+        assert!(limit_run_step_lookups(&planted, &mut unresolved), "a saved origin that does not resolve is not the step's");
+
+        let mut rerouted = saved.clone();
+        let dns = DnsOverride { host: "admin.example".into(), addresses: vec!["192.0.2.7".into()] };
+        rerouted
+            .settings_layers
+            .push(("run".into(), anvil_domain::settings::SettingsOverrides { dns_overrides: vec![dns], ..Default::default() }));
+        assert!(limit_run_step_lookups(&saved, &mut rerouted), "other DNS overrides");
+
+        // A saved URL whose origin comes from a variable that is a template in
+        // turn, with a run value only in its path.
+        let mut nested = saved.clone();
+        nested.spec.url = "{{endpoint}}".into();
+        nested.var_layers.push(var("endpoint", "https://{{h}}/orders/{{id}}"));
+        let mut nested_step = nested.clone();
+        nested_step.var_layers.push(var("id", "42"));
+        assert!(!limit_run_step_lookups(&nested, &mut nested_step), "the run value is only in the nested path");
+        assert!(looks_up(&nested_step));
+        let mut random_port = saved.clone();
+        random_port.spec.url = "https://{{h}}:{{$randomFrom 8443|9443}}/orders/{{id}}".into();
+        let mut random_port_step = random_port.clone();
+        random_port_step.var_layers.push(var("id", "42"));
+        assert!(!limit_run_step_lookups(&random_port, &mut random_port_step), "a per-send port both sides draw alike");
+        let mut nested_elsewhere = nested.clone();
+        nested_elsewhere.var_layers.push(var("h", "gw.example"));
+        assert!(limit_run_step_lookups(&nested, &mut nested_elsewhere), "a run value in the nested origin");
     }
 
     #[test]
