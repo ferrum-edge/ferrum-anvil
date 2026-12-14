@@ -379,8 +379,34 @@ fn exploded_object_query_parameters_are_their_declared_parameter() {
     quiet(&spec_for(form.clone()), "state=open");
     quiet(&spec_for(form_default), "state=open&limit=5");
     quiet(&spec_for(flat.clone()), "filter=state,open");
-    // A free-form exploded object takes any key.
+    // A free-form exploded object takes any key, and so does one that
+    // declares what its other keys may be.
     quiet(&spec_for(filter("form", Some(true), &json!({"type": "object"}))), "anything=1");
+    let open = json!({"type": "object", "properties": {"state": {"type": "string"}}, "additionalProperties": {"type": "string"}});
+    quiet(&spec_for(filter("form", Some(true), &open)), "region=west");
+    // An object declared in `allOf` parts.
+    let mut parts = spec_for(filter("form", Some(true), &json!({"allOf": [{"$ref": "#/components/schemas/Filter"}]}))).root;
+    parts["components"] = json!({"schemas": {"Filter": object}});
+    let parts = Spec::parse(parts.to_string().as_bytes()).unwrap();
+    quiet(&parts, "state=open");
+    let mut deep_parts = spec_for(filter("deepObject", None, &json!({"allOf": [{"$ref": "#/components/schemas/Filter"}]}))).root;
+    deep_parts["components"] = json!({"schemas": {"Filter": object}});
+    quiet(&Spec::parse(deep_parts.to_string().as_bytes()).unwrap(), "filter[state]=open");
+    // A HAR that keeps the name as encoded in the URL.
+    let har = json!({"log": {"version": "1.2", "entries": [
+        {"request": {"method": "GET", "url": "https://api.example.com/orders?filter%5Bstate%5D=open", "headers": [],
+                     "queryString": [{"name": "filter%5Bstate%5D", "value": "open"}]},
+         "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}],
+                      "content": {"size": 2, "mimeType": "application/json", "text": "{}"}}}
+    ]}});
+    let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
+    assert_eq!(obs[0].query, ["filter[state]"]);
+    let r = analyze(&spec_for(deep.clone()), &obs, &DriftOptions::default());
+    assert!(
+        !r.findings.iter().any(|f| matches!(f.kind, DriftKind::UndeclaredQueryParameter | DriftKind::MissingRequiredParameter)),
+        "{:#?}",
+        r.findings
+    );
 
     // A genuinely absent object is still missing; an unrelated key is still
     // undeclared, and so is a key that is not the object's.

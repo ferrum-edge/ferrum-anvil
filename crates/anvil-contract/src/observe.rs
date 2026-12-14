@@ -257,7 +257,10 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
         let mut query: Vec<String> = req
             .and_then(|r| r.get("queryString"))
             .and_then(Value::as_array)
-            .map(|q| q.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).map(str::to_string).collect())
+            // Some exporters keep the names as encoded in the URL
+            // (`filter%5Bstate%5D`): decoded like the URL's own (#708). A
+            // `+` is kept, as a name already decoded may contain one.
+            .map(|q| q.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).map(percent_decode_path).collect())
             .unwrap_or_default();
         if query.is_empty() {
             query = query_names(url);

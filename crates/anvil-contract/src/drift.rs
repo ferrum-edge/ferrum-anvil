@@ -490,13 +490,15 @@ struct Declared<'a> {
 enum QueryWire {
     /// `name[key]`.
     DeepObject,
-    /// One query key per declared property; `any`: a free-form object (no
-    /// properties declared, additional ones allowed) whose keys can be
-    /// any name.
+    /// One query key per declared property; `any`: other keys too (no
+    /// properties declared and additional ones not forbidden, or
+    /// `additionalProperties` / `patternProperties` declared).
     Exploded { keys: Vec<String>, any: bool },
 }
 
-/// [`QueryWire`] of `p`, its schema reference charged to `meter`.
+/// [`QueryWire`] of `p`, its schema references charged to `meter`. The
+/// schema and the members of its `allOf` (an object declared in parts)
+/// say whether it is an object and which keys it has.
 fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter) -> Option<QueryWire> {
     if p.location != "query" {
         return None;
@@ -506,10 +508,18 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter) -> Option<QueryWire
     if style != "deepObject" && !(style == "form" && explode) {
         return None;
     }
-    let (schema, _) = spec.resolve_within(p.value.get("schema")?, &ptr(&p.pointer, "schema"), meter)?;
-    let props = schema.get("properties").and_then(Value::as_object);
-    let (_, types, _) = schema_types(schema);
-    let object = if types.is_empty() { props.is_some() } else { types.iter().any(|t| t == "object") };
+    let (schema, at) = spec.resolve_within(p.value.get("schema")?, &ptr(&p.pointer, "schema"), meter)?;
+    let mut parts = vec![schema];
+    if let Some(all) = schema.get("allOf").and_then(Value::as_array) {
+        let base = ptr(&at, "allOf");
+        for (n, member) in all.iter().enumerate() {
+            parts.push(spec.resolve_within(member, &ptr(&base, &n.to_string()), meter)?.0);
+        }
+    }
+    let types: Vec<Vec<String>> = parts.iter().map(|s| schema_types(s).1).collect();
+    let props = || parts.iter().filter_map(|s| s.get("properties").and_then(Value::as_object));
+    let object =
+        if types.iter().all(Vec::is_empty) { props().next().is_some() } else { types.iter().any(|t| t.iter().any(|t| t == "object")) };
     if !object {
         return None;
     }
@@ -517,13 +527,19 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter) -> Option<QueryWire
         return Some(QueryWire::DeepObject);
     }
     let mut keys = vec![];
-    for k in props.into_iter().flat_map(|m| m.keys()) {
+    for k in props().flat_map(|m| m.keys()) {
         if !meter.charge(64 + k.len()) {
             return None;
         }
         keys.push(k.clone());
     }
-    let any = keys.is_empty() && schema.get("additionalProperties") != Some(&Value::Bool(false));
+    // Other keys: an object without declared properties that does not
+    // forbid them, or one that declares what they may be.
+    let closed = parts.iter().any(|s| s.get("additionalProperties") == Some(&Value::Bool(false)));
+    let open = parts
+        .iter()
+        .any(|s| s.get("additionalProperties").is_some_and(|a| a != &Value::Bool(false)) || s.get("patternProperties").is_some());
+    let any = open || (keys.is_empty() && !closed);
     Some(QueryWire::Exploded { keys, any })
 }
 
