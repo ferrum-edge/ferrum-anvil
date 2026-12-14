@@ -1888,10 +1888,28 @@ async fn ws_version_conflict_is_refused_before_a_jwt_svid_is_fetched() {
             prefix: String::new(),
         },
     };
-    let mut c = ctx(s);
-    run_layer(&mut c, SettingsOverrides { http_version: Some(HttpVersionPolicy::Http3Only), ..fast() });
-    let o = run(&e, &c).await;
-    let f = last(&o).failure.as_ref().expect("refused");
-    assert_eq!((f.kind, f.field.as_deref()), (FailureKind::UnsupportedCombination, Some("websocket.bootstrap")), "{}", f.message);
-    assert_eq!(o.record.outcome.dispatch, DispatchState::NotDispatched);
+    for url in ["wss://127.0.0.1:9/ws", "{{base}}/ws"] {
+        let mut s = s.clone();
+        s.url = url.into();
+        let mut c = ctx(s);
+        c.var_layers.push(anvil_engine::vars::VarLayer {
+            label: "run".into(),
+            vars: vec![anvil_engine::vars::VarEntry {
+                name: "base".into(),
+                value: "wss://127.0.0.1:9".into(),
+                secret: false,
+                literal: false,
+            }],
+        });
+        run_layer(&mut c, SettingsOverrides { http_version: Some(HttpVersionPolicy::Http3Only), ..fast() });
+        let o = run(&e, &c).await;
+        let f = last(&o).failure.as_ref().expect("refused");
+        assert_eq!(
+            (f.kind, f.field.as_deref()),
+            (FailureKind::UnsupportedCombination, Some("websocket.bootstrap")),
+            "{url}: {}",
+            f.message
+        );
+        assert_eq!(o.record.outcome.dispatch, DispatchState::NotDispatched);
+    }
 }

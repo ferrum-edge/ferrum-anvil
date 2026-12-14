@@ -707,14 +707,19 @@ fn ws_precheck(ctx: &ExecutionContext) -> Result<(), TransportFailure> {
         return Ok(());
     }
     let url = ctx.spec.url.trim_start();
-    let secure = match url.get(..6).map(str::to_ascii_lowercase).as_deref() {
-        Some("wss://") => true,
-        _ if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("ws://")) => false,
-        _ => return Ok(()),
-    };
     let bootstrap = ctx.spec.websocket.as_ref().map(|w| w.bootstrap).unwrap_or_default();
     let version = crate::settings::resolve(&ctx.settings_layers).http_version;
-    ws_version_conflict(bootstrap, version, secure, false).map_or(Ok(()), Err)
+    let conflict = |secure| ws_version_conflict(bootstrap, version, secure, false);
+    let refused = if url.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("wss://")) {
+        conflict(true)
+    } else if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("ws://")) {
+        conflict(false)
+    } else {
+        // A templated or missing scheme: refused here only when the
+        // combination is refused with either scheme.
+        conflict(true).filter(|_| conflict(false).is_some())
+    };
+    refused.map_or(Ok(()), Err)
 }
 
 /// A WebSocket handshake and the messages the session sends once it is open.
