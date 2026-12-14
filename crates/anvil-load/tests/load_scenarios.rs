@@ -1291,3 +1291,50 @@ async fn oversized_sensitive_extraction_in_load_fails_closed_and_is_not_forwarde
         assert!(text.contains("64 KiB"), "{kind} should explain the 64 KiB refusal");
     }
 }
+
+/// A request that never reached the API it names is not a success, however
+/// fast its redirect or login page answered: a redirect Anvil refused to
+/// follow, and a chain that stopped at an interactive login (#713).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn load_units_that_never_reached_the_api_are_application_failures() {
+    let _g = serial().await;
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let other = fx::serve("127.0.0.1:0", None).await.unwrap();
+    // A 307 that would resend a body holding a secret to another origin.
+    let to: String = url::form_urlencoded::byte_serialize(other.url("/echo").as_bytes()).collect();
+    let mut refused = ctx(RequestSpec {
+        body: Body::Raw { text: "password={{pw}}".into(), content_type: None },
+        ..RequestSpec::http("POST", &f.url(&format!("/redirect?to={to}&status=307")))
+    });
+    refused.var_layers.push(anvil_engine::vars::VarLayer {
+        label: "environment".into(),
+        vars: vec![anvil_engine::vars::VarEntry { name: "pw".into(), value: "LOAD-SECRET-PW".into(), secret: true, literal: false }],
+    });
+    // A redirect to an identity provider's authorization endpoint.
+    let login = get(&f.url("/redirect?to=%2Foauth%2Fauthorize%3Fresponse_type%3Dcode%26client_id%3Dfixture"));
+    for (name, request, category) in [
+        ("refused", refused, "application_failure: redirect_not_followed"),
+        ("login", login, "application_failure: auth.browser_session_required"),
+    ] {
+        let id = Id::new();
+        let r = run(plan(Workload::Iterations { iterations: 5, concurrency: 1 }, vec![id]), vec![(id, request)], None).await;
+        assert_eq!((r.requests.completed, r.requests.application_failures), (5, 5), "{name}");
+        assert_eq!((r.counts.completed, r.counts.application_failures), (5, 5), "{name}");
+        assert_eq!(r.latency_success.count, 0, "{name}");
+        assert_eq!(r.latency_failure.count, 5, "{name}");
+        assert_eq!(r.failure_categories.len(), 1, "{name}: {:?}", r.failure_categories);
+        assert_eq!(r.failure_categories[0].category, category, "{name}");
+        assert!(!format!("{:?}", r.failure_categories).contains("LOAD-SECRET-PW"), "{name}");
+    }
+    assert_eq!(other.log.count_requests(), 0, "ground truth: the refused body never reached the other origin");
+
+    // A redirect followed to the API is a success.
+    let id = Id::new();
+    let r = run(
+        plan(Workload::Iterations { iterations: 3, concurrency: 1 }, vec![id]),
+        vec![(id, get(&f.url(&format!("/redirect?to={}", url::form_urlencoded::byte_serialize(b"/echo").collect::<String>()))))],
+        None,
+    )
+    .await;
+    assert_eq!((r.requests.completed, r.requests.application_failures, r.latency_success.count), (3, 0, 3));
+}

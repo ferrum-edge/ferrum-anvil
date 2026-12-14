@@ -392,7 +392,10 @@ fn classify_transport(transport: TransportState, failure: Option<&anvil_domain::
 pub fn observe_record(rec: &ExecutionRecord, wall_us: u64) -> SendObservation {
     let last_failure = rec.attempts.last().and_then(|a| a.failure.as_ref());
     let terminal = classify_transport(rec.outcome.transport, last_failure);
-    let application_failure = terminal == Terminal::Completed && rec.outcome.application == ApplicationState::Failure;
+    // A request that never reached the API it names (a redirect not
+    // followed, a chain stopped at a login) is not a success (#713).
+    let application_failure =
+        terminal == Terminal::Completed && (rec.outcome.application == ApplicationState::Failure || rec.api_not_reached());
     let assertion_failure = terminal == Terminal::Completed && rec.outcome.assertions == AssertionState::Fail;
     let latency_us = exchange_duration_us(&rec.attempts).unwrap_or(0);
     let mut obs = SendObservation {
@@ -459,6 +462,13 @@ fn describe_failure(obs: &mut SendObservation, rec: &ExecutionRecord, step: &Ste
         Terminal::Completed if expectation_short => "tcp.expected_frames_not_received".into(),
         Terminal::Completed if not_determined_from_body(rec, step) => {
             top.clone().unwrap_or_else(|| "application.not_determined_from_body".into())
+        }
+        Terminal::Completed if application_failure && rec.api_not_reached() => {
+            if rec.outcome.warnings.iter().any(|w| w.code == anvil_domain::outcome::WarningCode::RedirectNotFollowed) {
+                "redirect_not_followed".into()
+            } else {
+                anvil_domain::execution::LOGIN_STOP_FINDING.into()
+            }
         }
         _ if assertion_failure && !application_failure => rec
             .assertion_results

@@ -472,7 +472,8 @@ impl Run {
             // A redirect Anvil refused to follow never reached the API the
             // step calls: its application outcome is not evaluated, and the
             // step does not pass as if the call had succeeded.
-            if o.application == ApplicationState::Failure || refused_redirect(o).is_some() {
+            // Nor did a request stopped at an interactive login (#713).
+            if o.application == ApplicationState::Failure || refused_redirect(o).is_some() || rec.api_not_reached() {
                 dims.push(OutcomeDimension::Application);
             }
             if o.assertions == AssertionState::Fail {
@@ -534,6 +535,14 @@ impl Run {
             (Some(m), None) => Some(clip(&sec.text(m), MAX_TEXT)),
             (None, None) => None,
         }
+        .or_else(|| {
+            // A request stopped at a login step: the finding's title, in the
+            // catalog's fixed words (#713).
+            rec.findings
+                .iter()
+                .find(|f| f.code == anvil_domain::execution::LOGIN_STOP_FINDING && rec.api_not_reached())
+                .map(|f| clip(&sec.text(&format!("{}: the request stopped at a login step and did not reach the API", f.title)), MAX_TEXT))
+        })
         .or_else(|| {
             // Extraction misses are warnings on an otherwise complete step;
             // surface them because the next step will depend on them.
