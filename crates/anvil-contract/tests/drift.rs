@@ -544,6 +544,76 @@ fn wide_recursive_schemas_are_refused_before_body_validation() {
     assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
     assert!(r.notes.iter().any(|n| n.contains("work limit") && n.contains("not checked")), "{:#?}", r.notes);
     assert!(!r.findings.iter().any(|f| f.kind == DriftKind::ResponseSchemaMismatch));
+    assert_eq!(r.unchecked_bodies, 20, "every skipped body is counted");
+}
+
+/// A one-operation 3.0 description whose 200 response is `schema`.
+fn pet_spec(schema: Value) -> Spec {
+    let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/pets/{id}": {"get": {
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": schema}}}}}}},
+        "components": {"schemas": {"Pet": {"type": "object", "required": ["id", "name"],
+            "properties": {"id": {"type": "integer"}, "name": {"type": "string"}}}}}});
+    Spec::parse(doc.to_string().as_bytes()).unwrap()
+}
+
+fn unavailable(why: &str) -> Observation {
+    let mut o = Obs::new("u", "GET", "/pets/1").json(200, json!({})).0;
+    o.response.as_mut().unwrap().body = ObservedBody::Unavailable(why.into());
+    o
+}
+
+#[test]
+fn bodies_that_could_not_be_checked_are_counted() {
+    let invalid = || Obs::new("1", "GET", "/pets/1").json(200, json!({"id": "not-an-int", "name": 42})).0;
+
+    // Checked: the mismatch is found and nothing is left unchecked.
+    let r = analyze(&pet_spec(json!({"$ref": "#/components/schemas/Pet"})), &[invalid()], &DriftOptions::default());
+    assert!(r.findings.iter().any(|f| f.kind == DriftKind::ResponseSchemaMismatch), "{:#?}", r.findings);
+    assert_eq!(r.unchecked_bodies, 0);
+
+    // A schema in another file cannot be compiled: the body is not checked,
+    // and the report says so in a field, not only in a note.
+    let r = analyze(&pet_spec(json!({"$ref": "./pet.yaml"})), &[invalid(), invalid()], &DriftOptions::default());
+    assert!(r.findings.is_empty(), "{:#?}", r.findings);
+    assert_eq!(r.unchecked_bodies, 2, "{:#?}", r.notes);
+
+    // A body that was not kept (history set to keep none) or not captured.
+    let schema = || pet_spec(json!({"$ref": "#/components/schemas/Pet"}));
+    let r = analyze(&schema(), &[unavailable("history keeps no response bodies")], &DriftOptions::default());
+    assert_eq!(r.unchecked_bodies, 1);
+    assert!(r.notes.iter().any(|n| n.contains("history keeps no response bodies")), "{:#?}", r.notes);
+    // Nor with its media type unknown (redacted, or not recorded).
+    let mut o = unavailable("response media type or content coding was redacted");
+    o.response.as_mut().unwrap().content_type = None;
+    assert_eq!(analyze(&schema(), &[o], &DriftOptions::default()).unchecked_bodies, 1);
+
+    // A response without a schema has nothing to check the body against.
+    let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/pets/{id}": {"get": {
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "ok", "content": {"application/json": {}}}}}}}});
+    let r = analyze(
+        &Spec::parse(doc.to_string().as_bytes()).unwrap(),
+        &[unavailable("history keeps no response bodies")],
+        &DriftOptions::default(),
+    );
+    assert_eq!(r.unchecked_bodies, 0);
+}
+
+#[test]
+fn a_body_sent_as_json_that_is_not_json_is_a_schema_mismatch() {
+    let spec = pet_spec(json!({"$ref": "#/components/schemas/Pet"}));
+    let r = analyze(&spec, &[unavailable(anvil_contract::observe::BODY_NOT_JSON)], &DriftOptions::default());
+    let f = find(&r, DriftKind::ResponseSchemaMismatch, "not valid JSON");
+    assert_eq!(f.severity, anvil_contract::ruleset::Severity::Error);
+    assert_eq!(r.unchecked_bodies, 0, "invalid traffic is a finding, not a limit of the analysis");
+    // As read from a HAR capture.
+    let har = json!({"log": {"entries": [{"request": {"method": "GET", "url": "http://127.0.0.1:9/pets/1", "headers": []},
+        "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}],
+            "content": {"size": 28, "mimeType": "application/json", "text": "<html>502 Bad Gateway</html>"}}}]}});
+    let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
+    let r = analyze(&spec, &obs, &DriftOptions::default());
+    find(&r, DriftKind::ResponseSchemaMismatch, "not valid JSON");
 }
 
 #[test]

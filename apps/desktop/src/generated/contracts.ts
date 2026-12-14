@@ -2092,6 +2092,14 @@ export interface DriftReport {
    * Limits of the analysis (bodies not available, and why).
    */
   notes: string[];
+  /**
+   * Responses with a body and a declared schema whose body was not
+   * checked against that schema (not captured, too large, a schema that
+   * could not be compiled, past a work limit: the notes say why). When it
+   * is not zero, the absence of findings does not mean the traffic
+   * matches the description.
+   */
+  unchecked_bodies?: number;
 }
 /**
  * The linted document.

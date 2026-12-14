@@ -37,7 +37,7 @@ use crate::locate::ptr;
 use crate::model::{
     Direction, METHODS, Media, OperationRef, Param, RequestBody, Response, body_of, parameters, responses, schema_types, swagger_media,
 };
-use crate::observe::{Observation, ObservedBody, count_values, essence, is_json, split_url};
+use crate::observe::{BODY_NOT_JSON, Observation, ObservedBody, count_values, essence, is_json, split_url};
 use crate::patch::{self, PatchOp};
 use crate::route::{Route, Router};
 use crate::ruleset::Severity;
@@ -282,6 +282,13 @@ pub struct DriftReport {
     pub suggestions: Vec<Suggestion>,
     /// Limits of the analysis (bodies not available, and why).
     pub notes: Vec<String>,
+    /// Responses with a body and a declared schema whose body was not
+    /// checked against that schema (not captured, too large, a schema that
+    /// could not be compiled, past a work limit: the notes say why). When it
+    /// is not zero, the absence of findings does not mean the traffic
+    /// matches the description.
+    #[serde(default)]
+    pub unchecked_bodies: usize,
 }
 
 /// A description revised with chosen suggestions.
@@ -445,6 +452,8 @@ struct State<'a> {
     /// Undeclared properties suggested per object schema.
     per_schema: HashMap<String, usize>,
     notes: BTreeMap<String, usize>,
+    /// See [`DriftReport::unchecked_bodies`].
+    unchecked_bodies: usize,
     matched: usize,
     without_response: usize,
     ignored: usize,
@@ -741,6 +750,7 @@ impl<'a> State<'a> {
             walk_steps: 0,
             per_schema: HashMap::new(),
             notes: BTreeMap::new(),
+            unchecked_bodies: 0,
             matched: 0,
             without_response: 0,
             ignored: 0,
@@ -1129,6 +1139,11 @@ impl<'a> State<'a> {
         let Some(ct) = ct else {
             if let ObservedBody::Unavailable(why) = &r.body {
                 self.note(format!("response bodies not checked: {why}"));
+                // Its media type is unknown (not recorded, or redacted), so
+                // it may be one with a schema that went unchecked.
+                if resp.media.iter().any(|m| m.schema.is_some()) {
+                    self.unchecked_bodies += 1;
+                }
             }
             return;
         };
@@ -1153,8 +1168,20 @@ impl<'a> State<'a> {
         };
         let body = match &r.body {
             ObservedBody::Json(v) => v,
+            // Sent as JSON but not JSON (an HTML error page from a proxy,
+            // say): the traffic breaks the description, whatever the schema.
+            ObservedBody::Unavailable(why) if why == BODY_NOT_JSON => {
+                let pointer = if media.schema.is_some() { media.schema_pointer.clone() } else { media.pointer.clone() };
+                let key: Rc<str> = format!("notjson|{}", media.pointer).into();
+                let message = || format!("The {code} response of {label} was sent as {ct} but its body is not valid JSON");
+                self.finding(&key, DriftKind::ResponseSchemaMismatch, o, || (message(), Some(label.clone()), Some(pointer)));
+                return;
+            }
             ObservedBody::Unavailable(why) => {
                 self.note(format!("response bodies not checked: {why}"));
+                if media.schema.is_some() {
+                    self.unchecked_bodies += 1;
+                }
                 return;
             }
             _ => return,
@@ -1186,10 +1213,14 @@ impl<'a> State<'a> {
             };
             self.validators.insert(vkey.clone(), v);
         }
-        let Some(checked) = self.validators.get(&vkey).and_then(Option::as_ref) else { return };
+        let Some(checked) = self.validators.get(&vkey).and_then(Option::as_ref) else {
+            self.unchecked_bodies += 1;
+            return;
+        };
         let mode = checked.plan.mode(body);
         if mode == schema::CheckMode::Skip {
             self.note("some response bodies exceed the supported schema-validation work limit and were not checked");
+            self.unchecked_bodies += 1;
             return;
         }
         let mut generic = false;
@@ -2122,6 +2153,7 @@ impl<'a> State<'a> {
             undeclared,
             suggestions,
             notes: self.notes.into_iter().map(|(n, c)| format!("{n} ({c}×)")).collect(),
+            unchecked_bodies: self.unchecked_bodies,
         }
     }
 }

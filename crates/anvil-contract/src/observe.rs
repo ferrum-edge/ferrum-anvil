@@ -13,6 +13,10 @@ pub const MAX_BODIES_PARSED: usize = 32 * 1024 * 1024;
 /// one analysis: a body of `[0,0,…]` is two bytes per value, and a value
 /// takes far more memory than that.
 pub const MAX_BODY_VALUES: usize = 1_000_000;
+/// Why [`ObservedBody::Unavailable`] holds a body sent under a JSON media type
+/// that does not parse as JSON. Drift reports it as invalid traffic, not as a
+/// limit of the analysis.
+pub const BODY_NOT_JSON: &str = "the body is not valid JSON";
 /// HAR entries read at most.
 pub const MAX_HAR_ENTRIES: usize = 10_000;
 /// Largest HAR file read.
@@ -137,7 +141,7 @@ pub fn body_of(content_type: Option<&str>, bytes: &[u8], complete: bool, budget:
             budget.values_left -= n;
             ObservedBody::Json(v)
         }
-        Err(_) => ObservedBody::Unavailable("the body is not valid JSON".into()),
+        Err(_) => ObservedBody::Unavailable(BODY_NOT_JSON.into()),
     }
 }
 
