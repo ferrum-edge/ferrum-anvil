@@ -345,7 +345,7 @@ fn review_code(app: &App, p: &LoadPlan, shown: &[String]) -> Result<String> {
         h.update(bytes);
         h.update([0u8]);
     };
-    part(&serde_json::to_vec(&canonical(serde_json::to_value(p)?))?);
+    part(serde_json::to_vec(&canonical(serde_json::to_value(p)?))?.as_slice());
     let mut ids: Vec<Id> = p.chain.clone();
     for s in &p.mix {
         if !ids.contains(&s.request_id) {
@@ -353,7 +353,7 @@ fn review_code(app: &App, p: &LoadPlan, shown: &[String]) -> Result<String> {
         }
     }
     for id in ids {
-        part(&serde_json::to_vec(&canonical(serde_json::to_value(app.request(&id)?)?))?);
+        part(serde_json::to_vec(&canonical(serde_json::to_value(app.request(&id)?)?))?.as_slice());
     }
     for l in shown {
         part(l.as_bytes());
