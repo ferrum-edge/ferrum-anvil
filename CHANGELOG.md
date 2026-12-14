@@ -31,6 +31,18 @@ and the [security and support policy](SECURITY.md#supported-versions).
   package also leaves updating to the package. Settings → About shows the
   distribution.
 
+### Fixed
+
+- **spec-drift strips the declared server base path first:** Under a server
+  with a base path (`https://shop.example/v1`), a request for `/v1/orders`
+  is now checked against `/orders`, as OpenAPI composes it, instead of a
+  path key `/v1/orders` that only matched because the base path was ignored
+  (that operation's URL is `/v1/v1/orders`); a schema violation it hid now
+  fails the check and coverage is credited to the right operation. Each
+  operation's own servers count (operation, then Path Item, then the
+  description). A path taken whole is still matched when nothing fits a
+  declared base path, and gateway prefixes and root servers work as before (#681).
+
 ## [1.1.0] - 2026-12-07
 
 Minor release: Anvil `1.1.0` adds the `ferrum-edge-1.1.0` gateway
