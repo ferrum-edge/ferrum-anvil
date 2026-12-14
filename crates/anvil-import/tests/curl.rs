@@ -659,3 +659,40 @@ fn double_dash_ends_option_parsing_and_cluster_expansion() {
     assert_eq!(header(&r.requests[0].spec, "X-After").unwrap().value, "yes");
     assert_eq!(r.requests[0].spec.url, "https://api.example.com/v1");
 }
+
+/// A literal `Authorization` / `Proxy-Authorization` credential after a known
+/// scheme word is redacted without the scheme: the request keeps
+/// `Bearer {{secret_…}}`, so filling in the token, as the report asks, sends
+/// `Bearer <token>` (#696). A value without a known scheme is redacted whole.
+#[test]
+fn authorization_redaction_keeps_the_scheme_word() {
+    for (cmd, name, scheme) in [
+        ("curl -H 'Authorization: Bearer example-token-123' https://api.example.com/me", "Authorization", Some("Bearer")),
+        ("curl -H 'authorization: bearer   example-token-123' https://api.example.com/me", "authorization", Some("bearer")),
+        ("curl -H 'Authorization: Basic dXNlcjpwYXNz' https://api.example.com/me", "Authorization", Some("Basic")),
+        ("curl -H 'Proxy-Authorization: Token tok-123' https://api.example.com/me", "Proxy-Authorization", Some("Token")),
+        ("curl -H 'Authorization: example-token-123' https://api.example.com/me", "Authorization", None),
+        ("curl -H 'Authorization: AWS4-HMAC-SHA256 Credential=AKID/x, Signature=abc' https://api.example.com/me", "Authorization", None),
+    ] {
+        let r = curl(cmd);
+        let h = header(&r.requests[0].spec, name).unwrap();
+        assert!(h.sensitive, "{cmd}");
+        let placeholder = match scheme {
+            Some(scheme) => h.value.strip_prefix(&format!("{scheme} ")).unwrap_or_else(|| panic!("{cmd}: {}", h.value)),
+            None => h.value.as_str(),
+        };
+        assert!(is_secret_ref(placeholder), "{cmd}: {}", h.value);
+        let var = &placeholder[2..placeholder.len() - 2];
+        let required = r.report.required_variables.iter().find(|v| v.name == var).unwrap_or_else(|| panic!("{cmd}: {var}"));
+        assert!(required.secret, "{cmd}");
+        let json = serde_json::to_string(&r.requests).unwrap();
+        assert!(!json.contains("example-token-123") && !json.contains("dXNlcjpwYXNz") && !json.contains("tok-123"), "{cmd}");
+    }
+    // A reference after the scheme is not a literal and is kept as written.
+    let r = curl("curl -H 'Authorization: Bearer {{token}}' https://api.example.com/me");
+    assert_eq!(header(&r.requests[0].spec, "Authorization").unwrap().value, "Bearer {{token}}");
+    // With include_credentials the literal is kept exactly.
+    let keep = ImportOptions { include_credentials: true, ..opts() };
+    let r = import(b"curl -H 'Authorization: Bearer  example-token-123' https://api.example.com/me", &keep).unwrap();
+    assert_eq!(header(&r.requests[0].spec, "Authorization").unwrap().value, "Bearer  example-token-123");
+}

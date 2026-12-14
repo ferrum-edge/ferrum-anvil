@@ -334,7 +334,32 @@ pub fn maybe_redact(b: &mut Builder, name: &str, value: &str, pointer: &str, wha
     if !is_credential_name(name) || value.trim().is_empty() {
         return (value.to_string(), false);
     }
+    // `Authorization: Bearer <token>` keeps its scheme word and only the
+    // credential becomes the placeholder (`Bearer {{secret_…}}`), so filling
+    // in the credential, as the report asks, sends what the source sent
+    // (#696). `Bearer {{…}}` is not a literal secret, so it stays a reference.
+    if let Some((scheme, credential)) = auth_scheme_split(name, value) {
+        let redacted = credential_text(b, credential, name, pointer, &format!("{what} {name}"));
+        if redacted == credential {
+            return (value.to_string(), true);
+        }
+        return (format!("{scheme} {redacted}"), true);
+    }
     (credential_text(b, value, name, pointer, &format!("{what} {name}")), true)
+}
+
+/// An `Authorization` / `Proxy-Authorization` value split into a known
+/// auth-scheme word ([`anvil_domain::secret::is_auth_scheme_word`]) and the
+/// credential after it (RFC 9110 §11.4: `scheme SP credentials`). `None` for
+/// another field, an unknown scheme, or a value without a credential.
+fn auth_scheme_split<'v>(name: &str, value: &'v str) -> Option<(&'v str, &'v str)> {
+    let name = name.trim();
+    if !name.eq_ignore_ascii_case("authorization") && !name.eq_ignore_ascii_case("proxy-authorization") {
+        return None;
+    }
+    let (scheme, credential) = value.trim().split_once(' ')?;
+    let credential = credential.trim_start_matches(' ');
+    (anvil_domain::secret::is_auth_scheme_word(scheme) && !credential.trim().is_empty()).then_some((scheme, credential))
 }
 
 /// [`maybe_redact`] for a path parameter's value. A valueless parameter

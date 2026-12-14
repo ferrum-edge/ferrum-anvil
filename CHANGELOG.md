@@ -46,6 +46,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **Import redaction keeps the `Authorization` scheme:** A literal
+  `Authorization: Bearer <token>` (cURL, HAR, Postman, Insomnia) was
+  replaced whole by `{{secret_…}}`, so filling in the token as the report
+  asks sent it without `Bearer`. Only the credential after a known scheme
+  word (`Bearer`, `Basic`, `Token`, `Digest`, …) is now redacted
+  (`Bearer {{secret_…}}`); `Proxy-Authorization` likewise. Reimporting an
+  earlier import shows the new placeholder as a change (#696).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is

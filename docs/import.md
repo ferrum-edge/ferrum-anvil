@@ -37,6 +37,12 @@ content-addressed attachment keyed by `ImportedSource::sha256`, and saves.
   variables, cached OAuth tokens) are replaced by `{{placeholder}}` variables
   and listed in `report.redactions`, unless `ImportOptions::include_credentials`
   is set (kept values are then marked sensitive).
+- An `Authorization` or `Proxy-Authorization` header whose value starts with
+  an auth scheme word (`Bearer`, `Basic`, `Token`, `Digest`, `ApiKey`, `DPoP`,
+  `HMAC`, `Negotiate`, `JWT`) and a space keeps the word: only the credential
+  after it is redacted, so `Bearer abc123` becomes `Bearer {{secret_…}}` and
+  the placeholder stands for the token alone. Any other value is redacted
+  whole.
 - A value that is only plain variable references plus an auth scheme word
   (`Bearer {{token}}`) is not a literal secret and is kept. What counts as a
   reference follows the source (`anvil_domain::secret::classify_template_value`):
