@@ -98,8 +98,12 @@ reload PID lookup) have no failure-signal outcome and are not recorded.
 
 - **Catalog state:** `source_audited_pending_hosted_lab`. Source-audited against
   immutable Edge `v1.1.0` (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) and
-  `contracts-edge-1.1.0` (`d773575ae688a5c66f5a0b36949c52700d8a871c`). No live `v1.1.0` evidence is
-  recorded yet.
+  `contracts-edge-1.1.0` (`d773575ae688a5c66f5a0b36949c52700d8a871c`). The
+  catalog's `qualification` block (`live_1_1_0_evidence: false`) has not yet
+  been moved to record the hosted runs below.
 - **Hosted Lab:** Runs against the published Edge `v1.1.0` binary pin in
-  `.github/workflows/lab.yml` on the `anvil-v1.1.0` release PR (all profiles on
-  Linux, `core` on macOS) and nightly.
+  `.github/workflows/lab.yml` on PRs that touch the engine, diagnostics or lab
+  (all profiles on Linux, `core` on macOS) and on the schedule (Tuesday and
+  Friday, all profiles on both systems). Hosted runs against this pin passed
+  on the `anvil-v1.1.0` release PR (Lab run 47794967519, head `6c128dc4`) and
+  on the release commit (scheduled Lab run 47858602894, `d1b05166`).
