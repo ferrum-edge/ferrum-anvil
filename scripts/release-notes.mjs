@@ -229,6 +229,18 @@ export function checkEvidence(evidence, version) {
 // targets: `os`, `signed`, `signing_applicable`): `signed` is true only when
 // every target that has platform code signing (macOS, Windows) is signed and
 // verified, and at least one exists; Linux never counts as signed or unsigned.
+/** Workflows a tagged release needs a successful run of on its commit
+ * (docs/release.md, "Cutting a release", step 1). */
+export const REQUIRED_RUNS = ["CI", "Desktop E2E", "Lab"];
+
+/** The required workflows with no `completed`/`success` run among `runs`
+ * (the Actions runs for the release commit, as release.yml lists them). A
+ * skipped, failed, cancelled or still-running run does not count. */
+export function missingRequiredRuns(runs) {
+  const list = Array.isArray(runs) ? runs : [];
+  return REQUIRED_RUNS.filter((wf) => !list.some((r) => r?.workflow === wf && r.status === "completed" && r.conclusion === "success"));
+}
+
 export function signingSummary(targets) {
   const groups = {};
   for (const t of targets) {

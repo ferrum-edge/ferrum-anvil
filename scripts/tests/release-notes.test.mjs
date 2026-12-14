@@ -16,6 +16,7 @@ import {
   assertNoDraftText,
   changelogSection,
   checkEvidence,
+  missingRequiredRuns,
   releaseNotes,
   signingSummary,
   summaryParagraph,
@@ -114,6 +115,22 @@ function baseEvidence(overrides = {}) {
     ...overrides,
   };
 }
+
+test("a tagged release needs a successful CI, Desktop E2E and Lab run on its commit (#700)", () => {
+  const run = (workflow, status = "completed", conclusion = "success") => ({ workflow, run_id: 1, event: "push", status, conclusion, url: RUN_URL });
+  // anvil-v1.1.0's listing: green, but no Lab run on the release commit.
+  const v110 = [run("CI"), run("Release", "in_progress", null), run("JMeter round trip"), run("Updater E2E"), run("Desktop E2E"), run("XML signature interop")];
+  assert.deepEqual(missingRequiredRuns(v110), ["Lab"]);
+  assert.deepEqual(missingRequiredRuns([...v110, run("Lab")]), []);
+  // Skipped, failed or still-running runs do not count; another workflow's name does not either.
+  assert.deepEqual(missingRequiredRuns([run("CI", "completed", "skipped"), run("Desktop E2E", "in_progress", null), run("Lab", "completed", "failure"), run("Lab E2E")]), ["CI", "Desktop E2E", "Lab"]);
+  assert.deepEqual(missingRequiredRuns(null), ["CI", "Desktop E2E", "Lab"]);
+  // release-evidence.mjs turns them into problems (which fail the publish job) only for a tagged release.
+  const evScript = readFileSync(join(root, "scripts", "release-evidence.mjs"), "utf8");
+  assert.match(evScript, /const missingRuns = missingRequiredRuns\(runs\);\nif \(arg\("--tag"\)\) \{/);
+  assert.match(evScript, /problems\.push\(\s*`tests: no successful \$\{wf\} run on the release commit`/);
+  assert.match(evScript, /required: REQUIRED_RUNS,\n\s+missing: missingRuns,/);
+});
 
 test("reads a section's lead paragraphs and headings", () => {
   const s = changelogSection(changelog, "1.2.0");

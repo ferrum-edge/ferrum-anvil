@@ -256,9 +256,14 @@ generated parts and re-check for draft-only text.
   (`lab/gateway/RELEASE.lock`) and every release the lab supports
   (`lab/gateway/releases/*.lock`);
 - tests: the CI / Desktop E2E / Lab runs for the commit with their
-  conclusions. A missing or skipped run is not a pass — check them.
+  conclusions, the required workflows (`required`) and those with no
+  successful run (`missing`). A missing or skipped run is not a pass.
 
-The script lists every problem in `problems` and exits non-zero if a target
+The script lists every problem in `problems` and exits non-zero if a tagged
+release's commit has no successful (`completed`, `success`) CI, Desktop E2E or
+Lab run when the evidence is assembled (dispatch the missing one on `main`,
+for the Lab `gh workflow run lab.yml --ref main`, wait for it, then re-run the
+release's failed jobs; a dry run only records `missing`), if a target
 has no passing release check, no installer, no CLI archive or no SBOM, if two
 artifacts share a name, or if updater signatures, artifacts and `latest.json`
 do not match, do not verify against the public key the builds compiled into
