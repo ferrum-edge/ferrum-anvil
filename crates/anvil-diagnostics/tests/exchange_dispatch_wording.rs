@@ -82,7 +82,9 @@ fn a_close_or_reset_before_the_request_was_written_says_it_was_not_sent() {
         text.extend(f.remediation.iter().map(|r| r.text.as_str()));
         let text = text.join(" ");
         assert!(text.contains("cannot have processed this attempt"), "{text}");
-        for claim in ["after the request was sent", "may or may not", "took effect", "went out", "safe"] {
+        // PROXY protocol advice comes only from the connection-aware
+        // annotation (`proxy_header::annotate`), never unconditionally.
+        for claim in ["after the request was sent", "may or may not", "took effect", "went out", "safe", "PROXY"] {
             assert!(!text.contains(claim), "{claim:?}: {text}");
         }
         // Earlier attempts (a redirect, a retry) are not vouched for.
