@@ -696,6 +696,7 @@ pub(crate) async fn open(
             &plan.tls,
             crate::h3::client_endpoint,
             cancel,
+            total_deadline,
             H3ClientOptions { h3_datagrams: true, ..H3ClientOptions::new(&plan.limits) },
         );
         tokio::select! {

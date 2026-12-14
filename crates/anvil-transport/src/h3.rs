@@ -567,20 +567,12 @@ struct QuicTries {
 }
 
 impl QuicTries {
-    /// `elapsed_us`: how long the attempt has run (its total deadline
-    /// counts from its start).
+    /// `total_end`: the caller's total deadline (an SSE stream's spans its
+    /// reconnections).
     /// `hs_end`: when the handshake deadline (`tls_handshake_ms`, else
     /// `connect_ms`) ends.
-    fn new(n: usize, timeouts: &anvil_domain::settings::Timeouts, hs_end: Option<Instant>, elapsed_us: u64) -> Self {
-        let now = Instant::now();
-        QuicTries {
-            n,
-            hs_ms: timeouts.tls_handshake_ms.or(timeouts.connect_ms),
-            hs_end,
-            total_end: timeouts.total_ms.map(|ms| now + Duration::from_millis(ms).saturating_sub(Duration::from_micros(elapsed_us))),
-            tries: vec![],
-            timed_out: None,
-        }
+    fn new(n: usize, timeouts: &anvil_domain::settings::Timeouts, hs_end: Option<Instant>, total_end: Option<Instant>) -> Self {
+        QuicTries { n, hs_ms: timeouts.tls_handshake_ms.or(timeouts.connect_ms), hs_end, total_end, tries: vec![], timed_out: None }
     }
 
     fn more_after(&self, i: usize) -> bool {
@@ -753,8 +745,9 @@ pub(crate) async fn quic_connect(
     prepared: &Arc<tls::PreparedTls>,
     endpoint: impl Fn(bool) -> Result<quinn::Endpoint, TransportFailure>,
     cancel: &CancellationToken,
+    total_end: Option<Instant>,
 ) -> Result<QuicConnected, (TransportFailure, Option<ConnectionObservation>)> {
-    quic_connect_with(rec, host, port, dns_cfg, timeouts, prepared, endpoint, cancel, H3ClientOptions::new(limits)).await
+    quic_connect_with(rec, host, port, dns_cfg, timeouts, prepared, endpoint, cancel, total_end, H3ClientOptions::new(limits)).await
 }
 
 /// [`quic_connect`] with explicit HTTP/3 client options.
@@ -768,6 +761,7 @@ pub(crate) async fn quic_connect_with(
     prepared: &Arc<tls::PreparedTls>,
     endpoint: impl Fn(bool) -> Result<quinn::Endpoint, TransportFailure>,
     cancel: &CancellationToken,
+    total_end: Option<Instant>,
     options: H3ClientOptions,
 ) -> Result<QuicConnected, (TransportFailure, Option<ConnectionObservation>)> {
     let mut cobs = crate::connector::blank_observation(crate::connector::next_connection_id());
@@ -804,7 +798,7 @@ pub(crate) async fn quic_connect_with(
         _ => host.to_string(),
     };
     let hs_end = timeouts.tls_handshake_ms.or(timeouts.connect_ms).map(|ms| Instant::now() + Duration::from_millis(ms));
-    let mut tries = QuicTries::new(addrs.len(), timeouts, hs_end, rec.us());
+    let mut tries = QuicTries::new(addrs.len(), timeouts, hs_end, total_end);
     let mut hs_idx = None;
     // One try per resolved address until one answers (#690).
     let (quic, ep) = 'tries: {
@@ -1408,6 +1402,7 @@ impl H3Transport {
         prepared: &Arc<tls::PreparedTls>,
         ticket_generation: u64,
         cancel: &CancellationToken,
+        total_end: Option<Instant>,
     ) -> Result<Fresh, (TransportFailure, Option<ConnectionObservation>, EarlyTrack)> {
         let intent = plan.early_data;
         let mut track = EarlyTrack::new(intent);
@@ -1478,7 +1473,7 @@ impl H3Transport {
             rustls_pki_types::ServerName::DnsName(d) => d.as_ref().to_string(),
             _ => plan.host.clone(),
         };
-        let mut tries = QuicTries::new(addrs.len(), &plan.timeouts, hs_deadline, rec.us());
+        let mut tries = QuicTries::new(addrs.len(), &plan.timeouts, hs_deadline, total_end);
         let mut hs_idx = None;
         // One try per resolved address until one answers (#690). Early data
         // goes only to the first try, see `early_here`.
@@ -1816,7 +1811,7 @@ impl H3Transport {
                 // The attempt's total deadline bounds connection setup, as
                 // on TCP.
                 let resumed = {
-                    let connect = self.connect_resumable(&mut rec, plan, &prepared, ticket_generation, cancel);
+                    let connect = self.connect_resumable(&mut rec, plan, &prepared, ticket_generation, cancel, total_deadline);
                     tokio::select! {
                         r = connect => Some(r),
                         _ = sleep_until_opt(total_deadline) => None,
@@ -1853,6 +1848,7 @@ impl H3Transport {
                         &prepared,
                         |v6| self.endpoint(v6),
                         cancel,
+                        total_deadline,
                     );
                     tokio::select! {
                         r = connect => Some(r),

@@ -568,6 +568,7 @@ async fn run_h3(plan: &WsPlan, events: &EventCtx, cancel: &CancellationToken, co
             &tls,
             crate::h3::client_endpoint,
             cancel,
+            total_deadline,
         );
         tokio::select! {
             biased;
