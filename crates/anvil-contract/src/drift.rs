@@ -512,6 +512,12 @@ const MAX_QUERY_PATTERNS: usize = schema::MAX_DISTINCT_PATTERNS;
 /// Each compiled pattern keeps automata of up to 128 KiB (and a search
 /// cache of as much), as in schema validation.
 const MAX_QUERY_PATTERNS_TOTAL: usize = 256;
+/// A longer query name is not looked up among an object's declared keys
+/// and patterns (each lookup reads all of it); it is reported as undeclared
+/// if its name would be reported at all.
+const MAX_QUERY_KEY_BYTES: usize = 1024;
+/// Keywords that say which keys an object has, or where to find them.
+const QUERY_KEY_KEYWORDS: [&str; 7] = ["type", "properties", "patternProperties", "additionalProperties", "allOf", "anyOf", "oneOf"];
 /// The note for a parameter past [`MAX_QUERY_PATTERNS`] or
 /// [`MAX_QUERY_PATTERNS_TOTAL`].
 const QUERY_PATTERNS_SPENT: &str = "query object parameters with too many `patternProperties` patterns were matched by their names only";
@@ -551,7 +557,10 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut Quer
     // breadth first: where it is nearest the root.
     let mut seen: HashSet<*const Value> = HashSet::from([std::ptr::from_ref(root.0)]);
     let mut queue = VecDeque::from([(root.0, root.1, 0)]);
-    if siblings && !std::ptr::eq(root.0, raw) && raw.as_object().is_some_and(|m| m.len() > 1) {
+    // Keywords beside a `$ref` take a part only when they say which keys
+    // the object has (not a `description` alone).
+    let shapes = |s: &Value| s.as_object().is_some_and(|m| QUERY_KEY_KEYWORDS.iter().any(|k| m.contains_key(*k)));
+    if siblings && !std::ptr::eq(root.0, raw) && shapes(raw) {
         seen.insert(std::ptr::from_ref(raw));
         queue.push_back((raw, ptr(&p.pointer, "schema"), 0));
     }
@@ -569,11 +578,7 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut Quer
                 }
                 let at = ptr(&base, &n.to_string());
                 let (v, target) = spec.resolve_within(member, &at, meter)?;
-                if siblings
-                    && !std::ptr::eq(v, member)
-                    && member.as_object().is_some_and(|m| m.len() > 1)
-                    && seen.insert(std::ptr::from_ref(member))
-                {
+                if siblings && !std::ptr::eq(v, member) && shapes(member) && seen.insert(std::ptr::from_ref(member)) {
                     queue.push_back((member, at, depth + 1));
                 }
                 if seen.insert(std::ptr::from_ref(v)) {
@@ -658,7 +663,9 @@ fn query_carries(p: &Param<'_>, wire: Option<&QueryWire>, q: &str) -> bool {
             Some(QueryWire::DeepObject) => {
                 q.strip_prefix(p.name.as_str()).is_some_and(|r| r.len() > 2 && r.starts_with('[') && r.ends_with(']'))
             }
-            Some(QueryWire::Exploded { keys, patterns, any }) => *any || keys.contains(q) || patterns.iter().any(|re| re.is_match(q)),
+            Some(QueryWire::Exploded { keys, patterns, any }) => {
+                *any || (q.len() <= MAX_QUERY_KEY_BYTES && (keys.contains(q) || patterns.iter().any(|re| re.is_match(q))))
+            }
             None => false,
         }
 }
@@ -1244,16 +1251,19 @@ impl<'a> State<'a> {
         // name, or as part of an exploded object parameter (#708). A
         // parameter's own name is never taken as a free-form object's key.
         let own_names: HashSet<&str> = params.iter().filter(|p| p.location == "query").map(|p| p.name.as_str()).collect();
-        let carries = |k: usize, q: &str| {
-            let p = &params[k];
+        // Whether each observed name is some parameter's own name, looked
+        // up once per name.
+        let own: Vec<bool> = o.query.iter().map(|q| own_names.contains(q.as_str())).collect();
+        let carries = |k: usize, n: usize| {
+            let (p, q) = (&params[k], o.query[n].as_str());
             p.location == "query"
                 && query_carries(p, wires[k].as_ref(), q)
-                && (q == p.name || !matches!(wires[k], Some(QueryWire::Exploded { any: true, .. })) || !own_names.contains(q))
+                && (q == p.name || !matches!(wires[k], Some(QueryWire::Exploded { any: true, .. })) || !own[n])
         };
         let has_querystring = params.iter().any(|p| p.location == "querystring");
         if !has_querystring {
-            for q in &o.query {
-                if !(0..params.len()).any(|k| carries(k, q)) {
+            for (n, q) in o.query.iter().enumerate() {
+                if !(0..params.len()).any(|k| carries(k, n)) {
                     if !safe_name(q) {
                         self.note("undeclared query parameters whose names look like values were not reported");
                         continue;
@@ -1274,7 +1284,7 @@ impl<'a> State<'a> {
         }
         for (k, p) in params.iter().enumerate().filter(|(_, p)| p.value.get("required").and_then(Value::as_bool) == Some(true)) {
             let present = match p.location.as_str() {
-                "query" => o.query.iter().any(|q| carries(k, q)),
+                "query" => (0..o.query.len()).any(|n| carries(k, n)),
                 "header" => o.request_headers.iter().any(|h| h.eq_ignore_ascii_case(&p.name)),
                 _ => true,
             };

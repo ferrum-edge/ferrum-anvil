@@ -431,6 +431,16 @@ fn exploded_object_query_parameters_are_their_declared_parameter() {
         nested["components"] = json!({"schemas": {"Region": {"allOf": [{"properties": {"region": {"type": "string"}}}]}}});
         quiet(&Spec::parse(nested.to_string().as_bytes()).unwrap(), "region=west");
     }
+    // A `description` beside a `$ref` takes no place among the parts.
+    let mut members = vec![json!({}); 14];
+    members.push(json!({"properties": {"state": {"type": "string"}}, "additionalProperties": false}));
+    let mut wide =
+        spec_for(filter("form", Some(true), &json!({"$ref": "#/components/schemas/Wide", "description": "Which orders to list"}))).root;
+    wide["components"] = json!({"schemas": {"Wide": {"type": "object", "allOf": members}}});
+    let wide = Spec::parse(wide.to_string().as_bytes()).unwrap();
+    quiet(&wide, "state=open");
+    let r = analyze(&wide, &[call("state=open&debug=true")], &DriftOptions::default());
+    find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
     // A part that forbids other keys does, whatever another part allows.
     let closed_part = json!({"allOf": [{"type": "object", "additionalProperties": {"type": "string"}},
         {"properties": {"state": {"type": "string"}}, "additionalProperties": false}]});

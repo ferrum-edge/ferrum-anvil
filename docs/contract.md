@@ -575,7 +575,8 @@ exploded object query parameters of one operation are matched with at
 most 128 `patternProperties` patterns in all (each parameter's distinct
 patterns counted), and at most 256 distinct ones are compiled in one
 analysis; a parameter whose patterns would pass either is
-matched by its name only (its keys are reported as undeclared). Each cap
+matched by its name only (its keys are reported as undeclared). A query
+name longer than 1 KiB is not looked up among such a parameter's keys. Each cap
 adds a note when it is reached; past the 20,000th difference, the counts of
 the differences already collected keep growing, but nothing new about them
 (suggestions, body walks) is gathered, so the report is partial. A suggestion's id is derived from the
