@@ -496,17 +496,18 @@ enum QueryWire {
     /// `patternProperties` pattern; `any`: other keys too (neither
     /// properties nor patterns declared and additional ones not forbidden,
     /// or `additionalProperties` declared).
-    Exploded { keys: Vec<String>, patterns: Vec<Rc<regex::Regex>>, any: bool },
+    Exploded { keys: HashSet<String>, patterns: Vec<Rc<regex::Regex>>, any: bool },
 }
 
 /// Composition parts (`allOf`, `anyOf`, `oneOf`, nested) read for a query
 /// object's keys, and how deep.
 const MAX_QUERY_SCHEMA_PARTS: usize = 16;
 const MAX_QUERY_SCHEMA_DEPTH: usize = 4;
-/// Distinct `patternProperties` patterns read for the query parameters of
-/// one operation (as many as one schema validator accepts; each is run on
-/// each query name of each call), and compiled in one analysis. Past
-/// either, a parameter is matched by its name only, with a note.
+/// `patternProperties` patterns read for the query parameters of one
+/// operation, each parameter's distinct ones counted (as many as one schema
+/// validator accepts; each is run on each query name of each call), and
+/// distinct ones compiled in one analysis. Past either, a parameter is
+/// matched by its name only, with a note.
 const MAX_QUERY_PATTERNS: usize = schema::MAX_DISTINCT_PATTERNS;
 /// Each compiled pattern keeps automata of up to 128 KiB (and a search
 /// cache of as much), as in schema validation.
@@ -546,17 +547,15 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut Quer
     let raw = p.value.get("schema")?;
     let root = spec.resolve_within(raw, &ptr(&p.pointer, "schema"), meter)?;
     let mut parts: Vec<&Value> = vec![];
-    // Each schema is read once, however many parts reference it, and
+    // Each schema is queued once, however many parts reference it, and
     // breadth first: where it is nearest the root.
-    let mut seen: HashSet<*const Value> = HashSet::new();
+    let mut seen: HashSet<*const Value> = HashSet::from([std::ptr::from_ref(root.0)]);
     let mut queue = VecDeque::from([(root.0, root.1, 0)]);
     if siblings && !std::ptr::eq(root.0, raw) && raw.as_object().is_some_and(|m| m.len() > 1) {
+        seen.insert(std::ptr::from_ref(raw));
         queue.push_back((raw, ptr(&p.pointer, "schema"), 0));
     }
     while let Some((schema, at, depth)) = queue.pop_front() {
-        if !seen.insert(std::ptr::from_ref(schema)) {
-            continue;
-        }
         parts.push(schema);
         if depth >= MAX_QUERY_SCHEMA_DEPTH {
             continue;
@@ -570,10 +569,16 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut Quer
                 }
                 let at = ptr(&base, &n.to_string());
                 let (v, target) = spec.resolve_within(member, &at, meter)?;
-                if siblings && !std::ptr::eq(v, member) && member.as_object().is_some_and(|m| m.len() > 1) {
+                if siblings
+                    && !std::ptr::eq(v, member)
+                    && member.as_object().is_some_and(|m| m.len() > 1)
+                    && seen.insert(std::ptr::from_ref(member))
+                {
                     queue.push_back((member, at, depth + 1));
                 }
-                queue.push_back((v, target, depth + 1));
+                if seen.insert(std::ptr::from_ref(v)) {
+                    queue.push_back((v, target, depth + 1));
+                }
             }
         }
     }
@@ -592,12 +597,12 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut Quer
     if style == "deepObject" {
         return Some(QueryWire::DeepObject);
     }
-    let mut keys = vec![];
+    let mut keys = HashSet::new();
     for k in props().flat_map(|m| m.keys()) {
         if !meter.charge(64 + k.len()) {
             return None;
         }
-        keys.push(k.clone());
+        keys.insert(k.clone());
     }
     // The distinct patterns, at most what is `left` of the operation's
     // `MAX_QUERY_PATTERNS`, and at most `MAX_QUERY_PATTERNS_TOTAL` compiled
@@ -636,12 +641,13 @@ fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut Quer
             patterns.push(Rc::clone(re));
         }
     }
-    // Other keys: an object that declares neither properties nor patterns
-    // (whether or not these compile) and does not forbid other keys, or one
-    // that declares what they may be.
+    // Other keys, unless a part forbids them: an object that declares
+    // neither properties nor patterns (whether or not these compile), or
+    // one that declares what they may be.
     let closed = parts.iter().any(|s| s.get("additionalProperties") == Some(&Value::Bool(false)));
-    let any = parts.iter().any(|s| s.get("additionalProperties").is_some_and(|a| a != &Value::Bool(false)))
-        || (keys.is_empty() && distinct.is_empty() && !closed);
+    let any = !closed
+        && ((keys.is_empty() && distinct.is_empty())
+            || parts.iter().any(|s| s.get("additionalProperties").is_some_and(|a| a != &Value::Bool(false))));
     Some(QueryWire::Exploded { keys, patterns, any })
 }
 
@@ -652,9 +658,7 @@ fn query_carries(p: &Param<'_>, wire: Option<&QueryWire>, q: &str) -> bool {
             Some(QueryWire::DeepObject) => {
                 q.strip_prefix(p.name.as_str()).is_some_and(|r| r.len() > 2 && r.starts_with('[') && r.ends_with(']'))
             }
-            Some(QueryWire::Exploded { keys, patterns, any }) => {
-                *any || keys.iter().any(|k| k == q) || patterns.iter().any(|re| re.is_match(q))
-            }
+            Some(QueryWire::Exploded { keys, patterns, any }) => *any || keys.contains(q) || patterns.iter().any(|re| re.is_match(q)),
             None => false,
         }
 }

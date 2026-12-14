@@ -423,13 +423,21 @@ fn exploded_object_query_parameters_are_their_declared_parameter() {
     quiet(&Spec::parse(composed.to_string().as_bytes()).unwrap(), "region=west&state=open");
     // A part reached both at the depth limit and nearer the root is read
     // where it is nearest, whichever comes first in the document.
-    let deep = json!({"$ref": "#/components/schemas/Region"});
-    let chain = json!({"allOf": [{"allOf": [{"allOf": [deep]}]}]});
-    for members in [json!([deep, chain]), json!([chain, deep])] {
+    let region = json!({"$ref": "#/components/schemas/Region"});
+    let chain = json!({"allOf": [{"allOf": [{"allOf": [region]}]}]});
+    // ... and a part referenced 15 times takes one place among the parts.
+    for members in [json!([region, chain]), json!([chain, region]), json!(vec![region.clone(); 15])] {
         let mut nested = spec_for(filter("form", Some(true), &json!({"allOf": members}))).root;
         nested["components"] = json!({"schemas": {"Region": {"allOf": [{"properties": {"region": {"type": "string"}}}]}}});
         quiet(&Spec::parse(nested.to_string().as_bytes()).unwrap(), "region=west");
     }
+    // A part that forbids other keys does, whatever another part allows.
+    let closed_part = json!({"allOf": [{"type": "object", "additionalProperties": {"type": "string"}},
+        {"properties": {"state": {"type": "string"}}, "additionalProperties": false}]});
+    quiet(&spec_for(filter("form", Some(true), &closed_part)), "state=open");
+    let r = analyze(&spec_for(filter("form", Some(true), &closed_part)), &[call("debug=true")], &DriftOptions::default());
+    find(&r, DriftKind::MissingRequiredParameter, "parameter `filter`");
+    find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
     // A pattern the regex engine cannot compile admits no key.
     let lookahead = json!({"type": "object", "patternProperties": {"^filter_(?!internal$).*": {}}, "additionalProperties": false});
     let r = analyze(&spec_for(filter("form", Some(true), &lookahead)), &[call("debug=true")], &DriftOptions::default());
@@ -504,8 +512,9 @@ fn exploded_object_query_parameters_are_their_declared_parameter() {
 
 /// The `patternProperties` patterns an exploded object query parameter is
 /// matched with are bounded: a schema read through many parts is read
-/// once, at most 128 distinct patterns are read for an operation's query
-/// parameters and 256 compiled per analysis (each once, however many
+/// once, at most 128 patterns are read for an operation's query
+/// parameters (each one's distinct patterns counted) and 256 compiled per
+/// analysis (each once, however many
 /// parameters share it).
 /// Past a bound, the parameter is matched by its name only, with a note
 /// (#708).

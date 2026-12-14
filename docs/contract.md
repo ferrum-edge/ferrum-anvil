@@ -572,8 +572,9 @@ suggested per schema, 500 schema changes, 50 query parameters per operation
 and 2,000 suggestions in all; at most 500 undeclared endpoints, 50
 undeclared servers and 20,000 distinct differences are collected. The
 exploded object query parameters of one operation are matched with at
-most 128 distinct `patternProperties` patterns, and at most 256 are
-compiled in one analysis; a parameter whose patterns would pass either is
+most 128 `patternProperties` patterns in all (each parameter's distinct
+patterns counted), and at most 256 distinct ones are compiled in one
+analysis; a parameter whose patterns would pass either is
 matched by its name only (its keys are reported as undeclared). Each cap
 adds a note when it is reached; past the 20,000th difference, the counts of
 the differences already collected keep growing, but nothing new about them
