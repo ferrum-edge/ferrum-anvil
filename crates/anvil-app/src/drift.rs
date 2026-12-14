@@ -232,7 +232,9 @@ pub fn observation(r: &ExecutionRecord, raw: Option<&[u8]>, hint: Option<String>
         let complete = matches!(resp.body.completeness, BodyCompleteness::Complete) && !resp.body.display_truncated;
         let body = match (resp.body.completeness, raw) {
             (BodyCompleteness::NoBody, _) => ObservedBody::Empty,
-            (_, None) if resp.body.wire_bytes == 0 => ObservedBody::Empty,
+            (_, None) if resp.body.wire_bytes == 0 && complete => ObservedBody::Empty,
+            // Cut short before any of the body arrived: not an empty body.
+            (_, None) if resp.body.wire_bytes == 0 => ObservedBody::Unavailable("the response was cut short before its body".into()),
             _ if metadata_redacted => ObservedBody::Unavailable("response media type or content coding was redacted".into()),
             (_, None) => ObservedBody::Unavailable("history keeps no response bodies (Settings → History)".into()),
             (_, Some(bytes)) => {

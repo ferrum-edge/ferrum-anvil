@@ -523,12 +523,17 @@ fn declared_response(resps: &[Response<'_>], code: &str) -> Option<usize> {
 /// Whether `m` is a JSON media type with a schema that constrains its value,
 /// which an empty body (no JSON value at all) cannot satisfy. A media type
 /// that is not JSON, or has no schema or an empty one, may be empty.
-fn needs_json_value(m: &Media<'_>) -> bool {
+fn needs_json_value(spec: &Spec, m: &Media<'_>) -> bool {
     is_json(&m.media_type)
-        && m.schema.is_some_and(|s| match s {
-            Value::Object(o) => !o.is_empty(),
-            Value::Bool(b) => !b,
-            _ => true,
+        && m.schema.is_some_and(|s| {
+            // Through a `$ref` to its target (an unresolvable one counts as
+            // constraining).
+            let s = spec.resolve(s, &m.schema_pointer).map_or(s, |(v, _)| v);
+            match s {
+                Value::Object(o) => !o.is_empty(),
+                Value::Bool(b) => !b,
+                _ => true,
+            }
         })
 }
 
@@ -1162,12 +1167,12 @@ impl<'a> State<'a> {
                         (message(), Some(label.clone()), Some(resp.pointer.clone()))
                     });
                 }
-            } else if r.bytes == Some(0)
+            } else if matches!(r.body, ObservedBody::Empty)
                 // The media type the server named, if it named one it
                 // declares; otherwise every declared one must need a value.
                 && match r.content_type.as_deref().and_then(|c| media_for(&resp.media, c)) {
-                    Some(m) => needs_json_value(m),
-                    None => resp.media.iter().all(needs_json_value),
+                    Some(m) => needs_json_value(self.spec, m),
+                    None => resp.media.iter().all(|m| needs_json_value(self.spec, m)),
                 }
             {
                 let key: Rc<str> = format!("empty|{}", resp.pointer).into();

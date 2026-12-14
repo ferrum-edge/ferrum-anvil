@@ -109,7 +109,8 @@ pub fn is_json(ct: &str) -> bool {
 /// Parse a response body for checks: JSON when the media type says so, the
 /// body is small enough and the analysis' budget is not spent.
 pub fn body_of(content_type: Option<&str>, bytes: &[u8], complete: bool, budget: &mut BodyBudget) -> ObservedBody {
-    if bytes.is_empty() {
+    // An empty prefix of a body cut short is not an empty body.
+    if bytes.is_empty() && complete {
         return ObservedBody::Empty;
     }
     if !content_type.is_some_and(is_json) {
@@ -269,6 +270,7 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
             let ct = content
                 .and_then(|c| c.get("mimeType"))
                 .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
                 .map(str::to_string)
                 .or_else(|| header_value(resp.and_then(|r| r.get("headers")), "content-type").map(str::to_string))
                 .filter(|c| !c.is_empty());
@@ -366,6 +368,7 @@ mod tests {
         assert!(matches!(body_of(Some("application/json"), b"{\"a\":", true, b), ObservedBody::Unavailable(_)));
         assert!(matches!(body_of(Some("application/json"), b"{}", false, b), ObservedBody::Unavailable(_)));
         assert_eq!(body_of(Some("application/json"), b"", true, b), ObservedBody::Empty);
+        assert!(matches!(body_of(Some("application/json"), b"", false, b), ObservedBody::Unavailable(_)));
     }
 
     #[test]

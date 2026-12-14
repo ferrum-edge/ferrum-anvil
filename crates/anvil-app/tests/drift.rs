@@ -152,4 +152,16 @@ async fn redacted_media_types_are_unknown_instead_of_false_contract_drift() {
     body.wire_bytes = 0;
     let obs = anvil_app::drift::observation(&record, None, None, &mut BodyBudget::default());
     assert!(matches!(obs.response.unwrap().body, ObservedBody::Empty));
+    // Canceled (or cut short) before any body byte arrived: not an empty body,
+    // so no "empty body" finding against declared JSON.
+    for completeness in [anvil_domain::execution::BodyCompleteness::Canceled, anvil_domain::execution::BodyCompleteness::Incomplete] {
+        record.response.as_mut().unwrap().body.completeness = completeness;
+        for raw in [None, Some(&[][..])] {
+            let obs = anvil_app::drift::observation(&record, raw, None, &mut BodyBudget::default());
+            assert!(matches!(&obs.response.as_ref().unwrap().body, ObservedBody::Unavailable(_)), "{completeness:?} {raw:?}");
+            let spec = anvil_contract::Spec::parse(br#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/status/200":{"post":{"responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"type":"object"}}}}}}}}}"#).unwrap();
+            let report = anvil_contract::analyze(&spec, &[obs], &anvil_contract::DriftOptions::default());
+            assert!(!report.findings.iter().any(|f| f.message.contains("empty body")), "{:#?}", report.findings);
+        }
+    }
 }

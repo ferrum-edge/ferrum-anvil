@@ -280,6 +280,23 @@ fn a_body_without_a_media_type_or_an_empty_body_breaks_declared_json_content() {
     assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "text/plain may be empty: {:#?}", r.findings);
     let r = analyze(&spec, &[empty("default", 201, None)], &DriftOptions::default());
     find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
+    // A body that decodes to nothing (an empty gzip stream has wire bytes) is
+    // empty; one cut short before any byte arrived is not.
+    let mut gz = empty("gz", 200, Some("application/json"));
+    gz.response.as_mut().unwrap().bytes = Some(20);
+    find(&analyze(&spec, &[gz], &DriftOptions::default()), DriftKind::ResponseSchemaMismatch, "had an empty body");
+    let mut cut = empty("cut", 200, Some("application/json"));
+    cut.response.as_mut().unwrap().body = ObservedBody::Unavailable("the response was cut short before its body".into());
+    let r = analyze(&spec, &[cut], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+
+    // A `$ref` to an unconstrained schema is unconstrained.
+    let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/x": {"get": {"responses": {
+        "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Any"}}}}}}}},
+        "components": {"schemas": {"Any": {}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let r = analyze(&spec, &[empty("any", 200, Some("application/json"))], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
 }
 
 #[test]
