@@ -702,6 +702,10 @@ fn authorization_redaction_keeps_the_scheme_word() {
     // Only headers: a query parameter named Authorization is redacted whole.
     let r = curl("curl 'https://api.example.com/a?Authorization=Token%20%20abc'");
     assert!(is_secret_ref(&param(&r.requests[0].spec, "Authorization").unwrap().value), "{:?}", r.requests[0].spec.params);
+    // Literal text mixed with a reference after the scheme is a literal.
+    let r = curl("curl -H 'Authorization: Bearer token{{suffix}}' https://api.example.com/me");
+    let v = &header(&r.requests[0].spec, "Authorization").unwrap().value;
+    assert!(v.strip_prefix("Bearer ").is_some_and(is_secret_ref), "{v}");
     // A reference after the scheme is not a literal and is kept as written.
     let r = curl("curl -H 'Authorization: Bearer {{token}}' https://api.example.com/me");
     assert_eq!(header(&r.requests[0].spec, "Authorization").unwrap().value, "Bearer {{token}}");

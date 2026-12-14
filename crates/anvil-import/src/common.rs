@@ -30,8 +30,18 @@ use serde_json::Value;
 /// in the output. At that point every such name came from the source,
 /// however the import derived it.
 pub fn literal_name(b: &mut Builder, kind: &'static str, field: &str, suffix: Option<&'static str>, literal: &str) -> String {
+    literal_name_bound(b, kind, field, suffix, &[literal])
+}
+
+/// [`literal_name`] bound to several parts (`binding`) in place of one
+/// literal: `HMAC(key, kind | field | part…)`, length-prefixed, so it never
+/// equals a name bound to one literal. An `Authorization` credential is bound
+/// to its scheme and itself (#696).
+fn literal_name_bound(b: &mut Builder, kind: &'static str, field: &str, suffix: Option<&'static str>, binding: &[&str]) -> String {
     let field = field.to_ascii_lowercase();
-    let mac = hex::encode(crate::util::hmac_sha256(&b.credential_key, &hmac_input(&[kind, &field, literal])));
+    let mut input = vec![kind, field.as_str()];
+    input.extend_from_slice(binding);
+    let mac = hex::encode(crate::util::hmac_sha256(&b.credential_key, &hmac_input(&input)));
     if let Some(token) = b.literal_names.get(&mac) {
         return token.clone();
     }
@@ -289,15 +299,15 @@ fn credential_placeholder(
     pointer: &str,
     label: &str,
 ) -> String {
-    credential_placeholder_bound(b, value, value, literal, (kind, field, suffix), pointer, label)
+    credential_placeholder_bound(b, value, &[value], literal, (kind, field, suffix), pointer, label)
 }
 
 /// [`credential_placeholder`] with the placeholder bound to `binding`
-/// ([`literal_name`]) instead of `value`.
+/// ([`literal_name_bound`]) instead of `value`.
 fn credential_placeholder_bound(
     b: &mut Builder,
     value: &str,
-    binding: &str,
+    binding: &[&str],
     literal: bool,
     (kind, field, suffix): (&'static str, &str, Option<&'static str>),
     pointer: &str,
@@ -307,7 +317,7 @@ fn credential_placeholder_bound(
     if t.is_empty() || !literal || b.opts.include_credentials {
         return value.to_string();
     }
-    let var = literal_name(b, kind, field, suffix, binding);
+    let var = literal_name_bound(b, kind, field, suffix, binding);
     let placeholder = format!("{{{{{var}}}}}");
     b.report.redacted(pointer, label, &placeholder);
     b.report.require_var(&var, true, "the credential was redacted on import", pointer);
@@ -352,18 +362,27 @@ pub fn maybe_redact(b: &mut Builder, name: &str, value: &str, pointer: &str, wha
     // written, and only the credential becomes the placeholder
     // (`Bearer {{secret_…}}`), so filling in the credential, as the report
     // asks, sends what the source sent (#696). The placeholder is bound to
-    // the scheme and the credential, so `Bearer x` and `Basic x` get
-    // different ones, and to neither a whole value (a NUL cannot be in a
-    // header), so a variable filled for an earlier import's whole-value
-    // placeholder is not reused. Headers only: a query or form field named
+    // the scheme and the credential ([`literal_name_bound`]), so `Bearer x`
+    // and `Basic x` get different ones, and it is never the name of a
+    // whole-value placeholder, so a variable filled for an earlier import's
+    // `Bearer x` is not reused for `x`. Whether there is a literal is decided
+    // on the whole value, as for any header (`Bearer {{t}}` is kept;
+    // `Bearer token{{t}}` is not). Headers only: a query or form field named
     // `Authorization` is redacted whole.
     if what == "header"
         && let Some((prefix, scheme, credential)) = auth_scheme_split(name, value)
     {
-        let literal = has_literal_secret(credential.trim(), b.template_syntax);
-        let binding = format!("{}\0{credential}", scheme.to_ascii_lowercase());
-        let redacted =
-            credential_placeholder_bound(b, credential, &binding, literal, ("secret", name, None), pointer, &format!("{what} {name}"));
+        let literal = has_literal_secret(value.trim(), b.template_syntax);
+        let scheme = scheme.to_ascii_lowercase();
+        let redacted = credential_placeholder_bound(
+            b,
+            credential,
+            &[&scheme, credential],
+            literal,
+            ("secret", name, None),
+            pointer,
+            &format!("{what} {name}"),
+        );
         return (format!("{prefix}{redacted}"), true);
     }
     (credential_text(b, value, name, pointer, &format!("{what} {name}")), true)
