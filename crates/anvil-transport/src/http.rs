@@ -1267,19 +1267,25 @@ impl HttpTransport {
                 self.pool.evict(key, conn.template.id);
                 let mut f = classify_hyper(&e, HyperStage::AwaitHeaders);
                 apply_tls_tap(&mut f, &conn.stats);
+                let from_bytes = dispatch_from_bytes(&conn.stats, written_before);
                 if !write_done {
                     f.phase = Phase::RequestWrite;
                 } else if f.kind == FailureKind::RequestWriteFailed {
-                    // The request was fully written: a broken pipe now means
-                    // the peer closed the connection before responding (e.g.
-                    // an HTTP/2 GOAWAY covering this stream, then close).
+                    // The request was handed over in full: a broken pipe now
+                    // means the peer closed the connection before responding
+                    // (e.g. an HTTP/2 GOAWAY covering this stream, then close).
                     f.kind = FailureKind::ClosedBeforeResponse;
-                    f.message = format!("{} (after the request was fully written)", f.message);
+                    // Say it was written only when bytes of it left (#691).
+                    // (An unsent request is labelled below.)
+                    if !unsent && from_bytes != DispatchState::NotDispatched {
+                        f.message = format!("{} (after the request was fully written)", f.message);
+                    } else if !unsent {
+                        f.message = format!("{} (the request was not written to the connection)", f.message);
+                    }
                 }
                 // The HTTP/2 peer said it did not process the request (RFC
                 // 9113 §8.7), even if some of it was written.
                 let refused = crate::errors::h2_unprocessed(&e);
-                let from_bytes = dispatch_from_bytes(&conn.stats, written_before);
                 let dispatch = if unsent || refused { DispatchState::NotDispatched } else { from_bytes };
                 // A reused connection the peer had closed (or was closing) as
                 // the request went out fails it before any response: hyper had

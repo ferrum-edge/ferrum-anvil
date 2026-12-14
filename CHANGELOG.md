@@ -71,6 +71,14 @@ and the [security and support policy](SECURITY.md#supported-versions).
   operation's own servers count (operation, then Path Item, then the
   description). A path taken whole is still matched when nothing fits a
   declared base path, and gateway prefixes and root servers work as before (#681).
+- **A close or reset before the request was sent is worded as such:** When
+  the peer closed or reset a connection before any of the request was
+  written (`dispatch: not_dispatched`), the finding still said the request
+  "was sent", "may or may not have been processed", and to check whether it
+  took effect. Such failures now get `exchange.closed_before_request` /
+  `exchange.reset_before_request` ("the server cannot have processed this
+  request"), and a broken pipe is no longer labelled "after the request was
+  fully written" when no byte of it left (#691).
 - **spec-drift decodes the text beside a path parameter:** A path whose
   segment mixes percent-encoded text and a parameter
   (`/files/report%20{id}.json`) now matches the requests it describes, so

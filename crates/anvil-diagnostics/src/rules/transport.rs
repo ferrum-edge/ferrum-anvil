@@ -72,8 +72,17 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
         K::ResponseHeadersTimeout => {
             Some(base("exchange.headers_timeout", Confidence::Confirmed, SourceScope::ClientToPeer, Owner::Unknown, Severity::Error))
         }
+        // The wording follows the attempt's dispatch: a request that was not
+        // written cannot have been processed, so it is never told to check
+        // whether the operation took effect (#691).
+        K::ClosedBeforeResponse if a.dispatch == DispatchState::NotDispatched => {
+            Some(base("exchange.closed_before_request", Confidence::Confirmed, SourceScope::ClientToPeer, Owner::Unknown, Severity::Error))
+        }
         K::ClosedBeforeResponse => {
             Some(base("exchange.closed_before_response", Confidence::Confirmed, SourceScope::ClientToPeer, Owner::Unknown, Severity::Error))
+        }
+        K::ResetBeforeResponse if a.dispatch == DispatchState::NotDispatched => {
+            Some(base("exchange.reset_before_request", Confidence::Confirmed, SourceScope::ClientToPeer, Owner::Unknown, Severity::Error))
         }
         K::ResetBeforeResponse => {
             Some(base("exchange.reset_before_response", Confidence::Confirmed, SourceScope::ClientToPeer, Owner::Unknown, Severity::Error))

@@ -1000,6 +1000,28 @@
         "Server-side logs for the request."
       ]
     },
+    "exchange.closed_before_request": {
+      "title": "The connection closed before the request was sent",
+      "explanation": "{host} closed the connection before the request reached it: nothing of the request was written, or the server said it did not process it. The server cannot have processed this request.",
+      "alternatives": [
+        "The server closes idle/keep-alive connections at the same moment the request went out.",
+        "The listener refuses this client or connection (a connection limit, an allowlist, or a listener that expects a PROXY protocol header).",
+        "The server crashed or restarted.",
+        "A middlebox dropped the connection."
+      ],
+      "does_not_prove": [
+        "Why the connection was closed."
+      ],
+      "remediation": [
+        {
+          "text": "The request was not sent, so sending it again is safe; if a new connection is closed the same way, check the server's or proxy's connection limits and logs.",
+          "owner": "api_owner"
+        }
+      ],
+      "confirm_with": [
+        "Server or proxy logs for this connection."
+      ]
+    },
     "exchange.closed_before_response": {
       "title": "The connection closed before a response",
       "explanation": "{host} closed the connection after the request was sent and before sending a response. The request may or may not have been processed.",
@@ -1020,6 +1042,25 @@
       "confirm_with": [
         "Server logs for this request."
       ]
+    },
+    "exchange.reset_before_request": {
+      "title": "The connection was reset before the request was sent",
+      "explanation": "{host} reset the connection before the request reached it: nothing of the request was written, or the server said it did not process it. The server cannot have processed this request.",
+      "alternatives": [
+        "The listener refuses this client or connection (a connection limit, an allowlist, or a listener that expects a PROXY protocol header).",
+        "A middlebox reset the connection.",
+        "The server exceeded a resource limit."
+      ],
+      "does_not_prove": [
+        "Why the connection was reset."
+      ],
+      "remediation": [
+        {
+          "text": "The request was not sent, so sending it again is safe; if a new connection is reset the same way, check the server's and proxy's connection limits and logs.",
+          "owner": "api_owner"
+        }
+      ],
+      "confirm_with": []
     },
     "exchange.reset_before_response": {
       "title": "The connection was reset before a response",
