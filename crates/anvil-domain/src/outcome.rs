@@ -115,10 +115,10 @@ impl RedirectRefusal {
         };
         let redirect = status.map(|s| format!("{s} redirect")).unwrap_or_else(|| "redirect".into());
         if self == Self::LimitReached {
-            // Earlier redirects of the chain were followed: only the last
-            // one's target received nothing.
+            // Earlier redirects of the chain were followed (a loop sends to
+            // the same target again and again): the chain stops here.
             return format!(
-                "{REDIRECT_NOT_FOLLOWED}{cause}. Nothing was sent to the target of the last redirect, so the API the chain leads to was not reached; the response is the {redirect} itself."
+                "{REDIRECT_NOT_FOLLOWED}{cause}. The chain was cut short, so the API it leads to was not reached; the response is the {redirect} itself."
             );
         }
         format!(
@@ -434,7 +434,7 @@ mod redirect_refusal_tests {
         // A chain cut short by the limit: earlier redirects were followed.
         assert_eq!(
             RedirectRefusal::LimitReached.warning(Some(302)),
-            "The redirect was not followed: the request's redirect limit was reached. Nothing was sent to the target of the last redirect, so the API the chain leads to was not reached; the response is the 302 redirect itself."
+            "The redirect was not followed: the request's redirect limit was reached. The chain was cut short, so the API it leads to was not reached; the response is the 302 redirect itself."
         );
         assert_eq!(RedirectRefusal::UnfollowableTarget.why(302, "ignored"), RedirectRefusal::UnfollowableTarget.cause());
         assert_eq!(RedirectRefusal::named_in("The redirect was not followed. Nothing was sent"), None);

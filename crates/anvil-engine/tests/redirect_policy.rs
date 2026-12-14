@@ -1020,10 +1020,14 @@ async fn a_chain_cut_short_by_the_limit_or_an_unfollowable_location_is_not_follo
     assert_eq!(o.record.attempts.len(), 11, "the initial request and ten redirects");
     assert_refused_outcome_with(&o, RedirectRefusal::LimitReached);
 
-    // A `Location` Anvil cannot follow.
-    let o = run(&e, &ctx_for(&a.url(&format!("/redirect?to={}", url_encode("ftp://127.0.0.1/file"))))).await;
-    assert_eq!(o.record.attempts.len(), 1);
-    assert_refused_outcome(&o, "its Location is not an http or https URL Anvil can follow");
+    // A `Location` Anvil cannot follow, never read as a host name.
+    for location in ["ftp://127.0.0.1/file", "tel:1234", "mailto:ops@example.com"] {
+        a.log.clear();
+        let o = run(&e, &ctx_for(&a.url(&format!("/redirect?to={}", url_encode(location))))).await;
+        assert_eq!(o.record.attempts.len(), 1, "{location}");
+        assert_eq!(a.log.count_requests(), 1, "{location}");
+        assert_refused_outcome(&o, "its Location is not an http or https URL Anvil can follow");
+    }
 
     // Not following redirects at all is the request's choice, not a cut
     // chain; a 3xx without a `Location` has nothing to follow.
@@ -1048,4 +1052,36 @@ fn assert_refused_outcome_with(o: &ExecutionOutput, refusal: RedirectRefusal) {
     assert_eq!(w[0].message, refusal.warning(o.record.response.as_ref().map(|r| r.status)));
     assert_eq!(RedirectRefusal::named_in(&w[0].message), Some(refusal));
     assert_eq!(o.record.outcome.application, ApplicationState::NotEvaluated);
+}
+
+/// A redirect hop whose request cannot be prepared is not followed: a 302
+/// turns a WS-Security SOAP POST into a GET without a body, which cannot be
+/// signed (#712).
+#[tokio::test]
+async fn a_redirect_hop_whose_request_cannot_be_prepared_is_not_followed() {
+    init();
+    let a = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let e = Engine::new();
+    let mut s = RequestSpec::http("POST", &a.url(&format!("/redirect?to={}&status=302", url_encode("/echo"))));
+    s.body = Body::Soap {
+        version: anvil_domain::request::SoapVersion::Soap11,
+        envelope: r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body/></soap:Envelope>"#.into(),
+        action: None,
+    };
+    s.auth = AuthConfig::Wsse {
+        config: anvil_domain::auth::WsseConfig {
+            username: "alice".into(),
+            password: SensitiveValue::template("pw-hop-1"),
+            password_type: anvil_domain::auth::WssePasswordType::PasswordText,
+            timestamp_ttl_secs: None,
+            saml_assertion: None,
+            username_token: true,
+            signature: None,
+        },
+    };
+    let o = run(&e, &ExecutionContext::standalone(s)).await;
+    assert_eq!(o.record.attempts.len(), 1);
+    assert_eq!(a.log.count_requests(), 1, "ground truth: the hop was not sent");
+    assert!(inferred(&o).iter().any(|i| i.contains("was not sent")), "{:?}", inferred(&o));
+    assert_refused_outcome(&o, "the request to its target could not be prepared");
 }

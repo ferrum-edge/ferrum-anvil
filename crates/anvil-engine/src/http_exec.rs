@@ -1163,7 +1163,16 @@ pub(crate) async fn execute_viewing(
                     break;
                 }
                 let base = url::Url::parse(&current.target.url()).ok();
-                let next = base.and_then(|b| b.join(&loc).ok()).map(|u| u.to_string()).unwrap_or(loc.clone());
+                let joined = base.and_then(|b| b.join(&loc).ok());
+                // A `Location` with another scheme (`ftp:`, `tel:`) is never
+                // read as a host name (#712).
+                if joined.as_ref().is_some_and(|u| !matches!(u.scheme(), "http" | "https")) {
+                    prep.inferred.push(format!("redirect not followed: {}", RedirectRefusal::UnfollowableTarget.cause()));
+                    redirect_not_followed = Some(RedirectRefusal::UnfollowableTarget);
+                    last = Some(out);
+                    break;
+                }
+                let next = joined.map(|u| u.to_string()).unwrap_or(loc.clone());
                 let mut inf = vec![];
                 match prepare::parse_target(&next, &["https", "http"], &mut inf) {
                     Ok(t) => {
