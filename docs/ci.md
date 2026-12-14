@@ -136,8 +136,13 @@ that only lockfile metadata changed.
 Build settings that keep the Rust lanes fast:
 
 - The Rust build cache is saved even when a job fails (`cache-on-failure`), so
-  a lane that keeps failing still starts warm. Release jobs opt out: a failed
-  release never writes the cache.
+  a lane that keeps failing still starts warm.
+- Release jobs (`release.yml`) and the Microsoft Store package build
+  (`microsoft-store-build.yml` `build`) use no Rust build cache at all
+  (`rust-cache: "false"`): they neither restore nor save one. A cache entry is
+  not verified against the source being built, so a binary that ships compiles
+  from the tagged source only. The npm cache stays: `npm ci` checks every
+  tarball against the lockfile's integrity hashes.
 - `ci.yml` builds the dev and test profiles with
   `debug = "line-tables-only"` (`CARGO_PROFILE_{DEV,TEST}_DEBUG`). Backtraces
   keep file and line, while link time and cache size drop.

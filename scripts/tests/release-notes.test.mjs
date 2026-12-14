@@ -1451,3 +1451,37 @@ print("OK")
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "OK");
 });
+
+test("release and Microsoft Store package builds restore and save no Rust build cache", () => {
+  // The setup action runs Swatinem/rust-cache only when asked to.
+  const action = readFileSync(join(root, ".github", "actions", "setup", "action.yml"), "utf8");
+  const cacheSteps = action.split(/\n(?=    - )/).filter((s) => s.includes("uses: Swatinem/rust-cache@"));
+  assert.equal(cacheSteps.length, 1);
+  assert.match(cacheSteps[0], /\n      if: inputs\.rust-cache == 'true'\n/);
+  assert.match(action, /\n  rust-cache:\n(?: {4}.*\n)*? {4}default: "true"\n/);
+
+  const shipping = {
+    "release.yml": ["preflight", "build", "publish", "crates-io"],
+    "microsoft-store-build.yml": ["build"],
+  };
+  for (const [file, expected] of Object.entries(shipping)) {
+    const workflow = readFileSync(join(root, ".github", "workflows", file), "utf8");
+    assert.ok(!/uses: (?:Swatinem\/rust-cache|actions\/cache)(?:\/\w+)?@/.test(workflow), `${file} restores no cache directly`);
+    const jobsText = workflow.slice(workflow.indexOf("\njobs:\n"));
+    const jobs = Object.fromEntries(
+      jobsText
+        .split(/\n(?=  [a-z][a-z0-9-]*:\n)/)
+        .slice(1)
+        .map((block) => [block.match(/^  ([a-z][a-z0-9-]*):/)[1], block]),
+    );
+    const setupJobs = [];
+    for (const [name, text] of Object.entries(jobs)) {
+      for (const step of jobSteps(text).filter((s) => /^      - uses: \.\/\.github\/actions\/setup\n/.test(s))) {
+        setupJobs.push(name);
+        assert.match(step, /\n          rust-cache: "false"(?:\n|$)/, `${file} ${name}: no Rust build cache`);
+        assert.ok(!/cache-key:|cache-on-failure:/.test(step), `${file} ${name}: no cache settings left`);
+      }
+    }
+    assert.deepEqual(setupJobs.sort(), [...expected].sort(), `${file}: the jobs that run the setup action`);
+  }
+});

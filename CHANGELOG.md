@@ -101,6 +101,16 @@ and the [security and support policy](SECURITY.md#supported-versions).
   follows up to `--max-redirs` (curl's default, 50). Reimporting an earlier
   cURL import shows the change as a source-driven settings change (#693).
 
+### Security
+
+- **Release builds compile without a restored build cache.** Every
+  `release.yml` job and the Microsoft Store package build restored the shared
+  Rust build cache (`~/.cargo` and `target/`) before compiling, and a cache
+  entry is not verified against the source being built. They now neither
+  restore nor save one, so shipped binaries compile from the tagged source
+  only. No published release is known to be affected: the `anvil-v1.1.0`
+  build legs found no cache.
+
 ## [1.1.0] - 2026-12-07
 
 Minor release: Anvil `1.1.0` adds the `ferrum-edge-1.1.0` gateway
