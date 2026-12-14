@@ -678,7 +678,9 @@ fn authorization_redaction_keeps_the_scheme_word() {
         let h = header(&r.requests[0].spec, name).unwrap();
         assert!(h.sensitive, "{cmd}");
         let placeholder = match scheme {
-            Some(scheme) => h.value.strip_prefix(&format!("{scheme} ")).unwrap_or_else(|| panic!("{cmd}: {}", h.value)),
+            Some(scheme) => {
+                h.value.strip_prefix(&format!("{scheme} ")).map(str::trim_start).unwrap_or_else(|| panic!("{cmd}: {}", h.value))
+            }
             None => h.value.as_str(),
         };
         assert!(is_secret_ref(placeholder), "{cmd}: {}", h.value);
@@ -688,6 +690,18 @@ fn authorization_redaction_keeps_the_scheme_word() {
         let json = serde_json::to_string(&r.requests).unwrap();
         assert!(!json.contains("example-token-123") && !json.contains("dXNlcjpwYXNz") && !json.contains("tok-123"), "{cmd}");
     }
+    // The same credential under different schemes gets different
+    // placeholders, so each can be filled in on its own.
+    let bearer = curl("curl -H 'Authorization: Bearer same-123' https://api.example.com/a");
+    let basic = curl("curl -H 'Authorization: Basic same-123' https://api.example.com/a");
+    let cred = |r: &ImportResult| header(&r.requests[0].spec, "Authorization").unwrap().value.split_once(' ').unwrap().1.to_string();
+    assert_ne!(cred(&bearer), cred(&basic));
+    // Spacing after the scheme is kept as written.
+    let r = curl("curl -H 'Authorization: Bearer   same-123' https://api.example.com/a");
+    assert!(header(&r.requests[0].spec, "Authorization").unwrap().value.strip_prefix("Bearer   ").is_some_and(is_secret_ref));
+    // Only headers: a query parameter named Authorization is redacted whole.
+    let r = curl("curl 'https://api.example.com/a?Authorization=Token%20%20abc'");
+    assert!(is_secret_ref(&param(&r.requests[0].spec, "Authorization").unwrap().value), "{:?}", r.requests[0].spec.params);
     // A reference after the scheme is not a literal and is kept as written.
     let r = curl("curl -H 'Authorization: Bearer {{token}}' https://api.example.com/me");
     assert_eq!(header(&r.requests[0].spec, "Authorization").unwrap().value, "Bearer {{token}}");

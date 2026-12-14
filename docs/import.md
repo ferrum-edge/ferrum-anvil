@@ -39,10 +39,11 @@ content-addressed attachment keyed by `ImportedSource::sha256`, and saves.
   is set (kept values are then marked sensitive).
 - An `Authorization` or `Proxy-Authorization` header whose value starts with
   an auth scheme word (`Bearer`, `Basic`, `Token`, `Digest`, `ApiKey`, `DPoP`,
-  `HMAC`, `Negotiate`, `JWT`) and a space keeps the word: only the credential
-  after it is redacted, so `Bearer abc123` becomes `Bearer {{secret_…}}` and
-  the placeholder stands for the token alone. Any other value is redacted
-  whole.
+  `HMAC`, `Negotiate`, `JWT`) and a space keeps the word as written: only the
+  credential after it is redacted, so `Bearer abc123` becomes
+  `Bearer {{secret_…}}` and the placeholder stands for the token alone (one
+  placeholder per scheme and credential). Any other value, and a query or
+  form field named `Authorization`, is redacted whole.
 - A value that is only plain variable references plus an auth scheme word
   (`Bearer {{token}}`) is not a literal secret and is kept. What counts as a
   reference follows the source (`anvil_domain::secret::classify_template_value`):
