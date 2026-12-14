@@ -174,8 +174,8 @@ fn request(b: &mut Builder, it: &Value, at: &str, folder: Option<Id>, inherited:
     r.description = desc;
 }
 
-/// `inherited` with the `protocolProfileBehavior` object `v` (at `at`)
-/// merged over it key by key. Each key of `v` is reported once, at its own
+/// `inherited` with the settings of the `protocolProfileBehavior` object `v`
+/// (at `at`) that map ([`behavior`]) merged over it key by key. Each key of `v` is reported once, at its own
 /// pointer: a TLS-verification bypass or credential forwarding is listed as
 /// inactive and never applied (DATA-008), an unknown key as unsupported.
 fn inherit_behavior(b: &mut Builder, inherited: &Map<String, Value>, v: Option<&Value>, at: &str) -> Map<String, Value> {
@@ -203,7 +203,11 @@ fn inherit_behavior(b: &mut Builder, inherited: &Map<String, Value>, v: Option<&
             // included); the pointer locates it.
             _ => b.report.unsupported("request_setting", &p, "this Postman setting is not imported"),
         }
-        merged.insert(k.clone(), val.clone());
+        // Only the settings that map are carried down (scalars), so an
+        // unknown or large value is not copied into every request below.
+        if matches!((k.as_str(), val), ("followRedirects" | "disableCookies", Value::Bool(_)) | ("maxRedirects", Value::Number(_))) {
+            merged.insert(k.clone(), val.clone());
+        }
     }
     merged
 }
