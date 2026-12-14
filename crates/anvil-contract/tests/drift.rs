@@ -220,6 +220,122 @@ fn traffic_is_checked_the_same_way_in_every_dialect() {
 }
 
 #[test]
+fn a_body_without_a_media_type_or_an_empty_body_breaks_declared_json_content() {
+    let at = |id: &str, o: Obs| -> Observation {
+        let mut o = o.0;
+        o.id = id.into();
+        o
+    };
+    let no_ct = |id: &str| {
+        let mut o = at(id, Obs::new(id, "GET", &format!("{API}/orders/7")).other(200, "x"));
+        let r = o.response.as_mut().unwrap();
+        r.content_type = None;
+        r.headers.retain(|h| h != "content-type");
+        o
+    };
+    for f in ["shop-3.1.yaml", "shop-3.0.yaml", "shop-3.2.yaml", "shop-2.0.json"] {
+        let spec = Spec::parse(fixture(f).as_bytes()).unwrap();
+        let r = analyze(&spec, &[no_ct("a")], &DriftOptions::default());
+        let missing = find(&r, DriftKind::UndeclaredContentType, "body without a Content-Type");
+        assert!(missing.message.contains("application/json"), "{f}: {}", missing.message);
+
+        let r = analyze(&spec, &[at("b", Obs::new("b", "GET", &format!("{API}/orders/7")).empty(200))], &DriftOptions::default());
+        find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
+
+        // A Content-Type that was sent but redacted is not missing; a HEAD
+        // response and a 204 carry no body by definition.
+        let mut redacted = no_ct("c");
+        redacted.response.as_mut().unwrap().headers.push("content-type".into());
+        let head = at("d", Obs::new("d", "HEAD", &format!("{API}/orders/7")).empty(200));
+        let lower_head = at("d2", Obs::new("d2", "head", &format!("{API}/orders/7")).empty(200));
+        let delete = at("e", Obs::new("e", "DELETE", &format!("{API}/orders/3")).empty(204));
+        let mut name_redacted = no_ct("f");
+        name_redacted.response.as_mut().unwrap().headers.push(format!("x-{}", anvil_domain::secret::REDACTED));
+        let r = analyze(&spec, &[redacted, head, lower_head, delete, name_redacted], &DriftOptions::default());
+        assert!(
+            !r.findings.iter().any(|x| x.message.contains("Content-Type") || x.message.contains("empty body")),
+            "{f}: {:#?}",
+            r.findings
+        );
+    }
+
+    // Statuses without content, against a `default` that declares JSON; and
+    // the media type the server named decides whether empty is allowed.
+    let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/x": {"get": {"responses": {
+        "default": {"description": "any", "content": {"application/json": {"schema": {"type": "object"}}}},
+        "200": {"description": "ok", "content": {
+            "application/json": {"schema": {"type": "object"}}, "text/plain": {"schema": {"type": "string"}}}}}}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let empty = |id: &str, status: u16, ct: Option<&str>| {
+        let mut o = at(id, Obs::new(id, "GET", "/x").empty(status));
+        o.response.as_mut().unwrap().content_type = ct.map(str::to_string);
+        o
+    };
+    let r = analyze(&spec, &[empty("204", 204, None), empty("205", 205, None), empty("304", 304, None)], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+    let r = analyze(&spec, &[empty("plain", 200, Some("text/plain"))], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+    let r = analyze(&spec, &[empty("json", 200, Some("application/json"))], &DriftOptions::default());
+    find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
+    let r = analyze(&spec, &[empty("unnamed", 200, None)], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "text/plain may be empty: {:#?}", r.findings);
+    let r = analyze(&spec, &[empty("default", 201, None)], &DriftOptions::default());
+    find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
+    // A body that decodes to nothing (an empty gzip stream has wire bytes) is
+    // empty; one cut short before any byte arrived is not.
+    let mut gz = empty("gz", 200, Some("application/json"));
+    gz.response.as_mut().unwrap().bytes = Some(20);
+    find(&analyze(&spec, &[gz], &DriftOptions::default()), DriftKind::ResponseSchemaMismatch, "had an empty body");
+    let mut cut = empty("cut", 200, Some("application/json"));
+    cut.response.as_mut().unwrap().body = ObservedBody::Unavailable("the response was cut short before its body".into());
+    let r = analyze(&spec, &[cut], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+    assert_eq!(r.unchecked_bodies, 1);
+
+    // No Content-Type and a body the capture neither kept nor sized: no
+    // evidence there was a body.
+    let mut no_size = empty("unsized", 200, None);
+    let resp = no_size.response.as_mut().unwrap();
+    resp.bytes = None;
+    resp.body = ObservedBody::Unavailable("the archive does not include the body".into());
+    let r = analyze(&spec, &[no_size], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("Content-Type")), "{:#?}", r.findings);
+
+    // A `$ref` to an unconstrained schema is unconstrained.
+    let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/x": {"get": {"responses": {
+        "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Any"}}}}}}}},
+        "components": {"schemas": {"Any": {}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let r = analyze(&spec, &[empty("any", 200, Some("application/json"))], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+    // ... but keywords beside the `$ref` (3.1) still constrain.
+    let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": {"/x": {"get": {"responses": {
+        "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Any", "type": "object", "description": "d"}}}}}}}},
+        "components": {"schemas": {"Any": {}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let r = analyze(&spec, &[empty("typed", 200, Some("application/json"))], &DriftOptions::default());
+    find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
+
+    // CONNECT's successful answer carries no content (3.2 additionalOperations).
+    let doc = json!({"openapi": "3.2.0", "info": {"title": "t", "version": "1"}, "paths": {"/x": {"additionalOperations": {"CONNECT": {"responses": {
+        "default": {"description": "any", "content": {"application/json": {"schema": {"type": "object"}}}}}}}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let connect = at("connect", Obs::new("connect", "CONNECT", "/x").empty(200));
+    let r = analyze(&spec, &[connect], &DriftOptions::default());
+    assert_eq!(r.matched, 1, "{:#?}", r);
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+
+    // A HAR body exported as "" with a positive size was not kept: not empty.
+    let har = json!({"log": {"version": "1.2", "entries": [
+        {"startedDateTime": "2026-09-30T10:00:00Z", "time": 31,
+         "request": {"method": "GET", "url": "https://shop.example/x", "headers": []},
+         "response": {"status": 200, "headers": [], "content": {"size": 40, "mimeType": "application/json", "text": ""}}}
+    ]}});
+    let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
+    assert!(matches!(obs[0].response.as_ref().unwrap().body, ObservedBody::Unavailable(_)));
+}
+
+#[test]
 fn applying_the_suggestions_resolves_the_drift_they_cover() {
     for f in ["shop-3.1.yaml", "shop-3.0.yaml", "shop-3.2.yaml", "shop-2.0.json"] {
         let spec = Spec::parse(fixture(f).as_bytes()).unwrap();

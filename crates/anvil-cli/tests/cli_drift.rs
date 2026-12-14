@@ -169,6 +169,44 @@ fn spec_drift_strips_the_declared_base_path_before_matching() {
     }
 }
 
+#[test]
+fn spec_drift_reports_a_body_without_a_media_type_and_an_empty_body() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path();
+    let spec = r#"openapi: 3.0.3
+info: {title: Pets, version: "1"}
+servers: [{url: "http://127.0.0.1:9/"}]
+paths:
+  /pets/{id}:
+    get:
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: {type: object, required: [id, name], properties: {id: {type: integer}, name: {type: string}}}
+"#;
+    std::fs::write(dir.join("spec.yaml"), spec).unwrap();
+    let har = |headers: serde_json::Value, mime: &str, text: &str| {
+        serde_json::json!({"log": {"entries": [{"request": {"method": "GET", "url": "http://127.0.0.1:9/pets/1", "headers": []},
+            "response": {"status": 200, "headers": headers, "content": {"size": text.len(), "mimeType": mime, "text": text}}}]}})
+        .to_string()
+    };
+    let body = r#"{"id":"not-an-int","name":42}"#;
+    std::fs::write(dir.join("noct.har"), har(serde_json::json!([]), "", body)).unwrap();
+    let json_ct = serde_json::json!([{"name": "Content-Type", "value": "application/json"}]);
+    std::fs::write(dir.join("empty.har"), har(json_ct, "application/json", "")).unwrap();
+    let spec = dir.join("spec.yaml");
+    for (file, needle, fail_on) in [("noct.har", "had a body without a Content-Type", "warn"), ("empty.har", "had an empty body", "error")]
+    {
+        let out = anvil(dir, &["spec-drift", spec.to_str().unwrap(), "--har", dir.join(file).to_str().unwrap(), "--fail-on", fail_on]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(2), "{file}: {text}");
+        assert!(text.contains(needle) && !text.contains("No drift"), "{file}: {text}");
+    }
+}
+
 /// A mixed segment whose text is percent-encoded (`report%20{id}.json`)
 /// takes the request ahead of a bare parameter, so its schema is checked
 /// (#680).

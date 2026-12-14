@@ -459,8 +459,8 @@ that differ only in variable names are one base path; 64 are kept at most.
 | `undeclared_path` | warn | the path matches no template (reported generalized: `/users/123` → `/users/{userId}`; see below) |
 | `undeclared_method` | warn | the path is declared, the method is not |
 | `undeclared_status` | warn | the status has no response, `4XX`-style range or `default` |
-| `undeclared_content_type` | warn | the response's media type is not declared for its status (`type/*` and `*/*` count) |
-| `response_schema_mismatch` | error | a complete JSON body does not validate against its schema, or a body sent under a JSON media type is not valid JSON |
+| `undeclared_content_type` | warn | the response's media type is not declared for its status (`type/*` and `*/*` count), or a body came without a `Content-Type` where the status declares content |
+| `response_schema_mismatch` | error | a complete JSON body does not validate against its schema, a body sent under a JSON media type is not valid JSON, or the body was empty where the media type the server named (or, without one, every media type the status declares) is JSON with a schema (not for `HEAD`, `1xx`, `204`, `205`, `304` or a successful `CONNECT`) |
 | `undeclared_request_content_type` | warn | a request body's media type is not declared (or the operation declares no body) |
 | `undeclared_query_parameter` | info | a query parameter is not declared (unless the operation has a 3.2 `querystring` parameter) |
 | `missing_required_parameter` | info | a required query or header parameter was not sent |
