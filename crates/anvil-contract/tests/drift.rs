@@ -335,6 +335,66 @@ fn a_body_without_a_media_type_or_an_empty_body_breaks_declared_json_content() {
     assert!(matches!(obs[0].response.as_ref().unwrap().body, ObservedBody::Unavailable(_)));
 }
 
+/// A declaration several operations or statuses share (a Path Item
+/// parameter, a `components.responses` entry, a `2XX` range) gives one
+/// finding per operation and status that showed the difference, each
+/// counting its own calls, in either capture order (#709).
+#[test]
+fn shared_declarations_report_the_operation_and_status_that_showed_them() {
+    let doc = json!({"openapi": "3.1.0", "info": {"title": "Shop", "version": "1"},
+        "paths": {"/orders": {
+            "parameters": [{"name": "limit", "in": "query", "required": true, "schema": {"type": "integer"}}],
+            "get": {"responses": {"200": {"$ref": "#/components/responses/Order"}}},
+            "post": {"responses": {"200": {"$ref": "#/components/responses/Order"}}},
+            "put": {"responses": {"2XX": {"description": "ok", "content": {"application/json": {"schema": {"type": "object"}}}}}}}},
+        "components": {"responses": {"Order": {"description": "ok",
+            "headers": {"X-Request-Id": {"required": true, "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"type": "object"}}}}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let call = |id: &str, method: &str| Obs::new(id, method, "https://api.example.com/orders").typed(200, "text/plain", json!("x")).0;
+    let get = [call("g1", "GET"), call("g2", "GET")];
+    let post = call("p1", "POST");
+    for order in [vec![get[0].clone(), get[1].clone(), post.clone()], vec![post.clone(), get[0].clone(), get[1].clone()]] {
+        let r = analyze(&spec, &order, &DriftOptions::default());
+        for kind in [DriftKind::MissingRequiredParameter, DriftKind::MissingResponseHeader, DriftKind::UndeclaredContentType] {
+            let mut of_kind: Vec<(&str, usize, Vec<String>)> = r
+                .findings
+                .iter()
+                .filter(|f| f.kind == kind)
+                .map(|f| (f.operation.as_deref().unwrap_or(""), f.count, f.observations.clone()))
+                .collect();
+            of_kind.sort();
+            assert_eq!(
+                of_kind,
+                [("GET /orders", 2, vec!["g1".to_string(), "g2".into()]), ("POST /orders", 1, vec!["p1".to_string()])],
+                "{kind:?}: {:#?}",
+                r.findings
+            );
+            for f in r.findings.iter().filter(|f| f.kind == kind) {
+                assert!(f.message.contains(f.operation.as_deref().unwrap()), "{}", f.message);
+            }
+        }
+        // The media type is suggested once, on the shared response.
+        let documents = r.suggestions.iter().filter(|s| s.title.starts_with("Document text/plain")).count();
+        assert_eq!(documents, 1, "{:#?}", titles_of(&r));
+        for f in r.findings.iter().filter(|f| f.kind == DriftKind::UndeclaredContentType) {
+            assert_eq!(f.suggestions.len(), 1, "{f:#?}");
+        }
+    }
+
+    // One `2XX` response: each observed status is its own finding.
+    let put = |id: &str, status: u16| Obs::new(id, "PUT", "https://api.example.com/orders?limit=1").json(status, json!([])).0;
+    let r = analyze(&spec, &[put("a", 200), put("b", 201), put("c", 201)], &DriftOptions::default());
+    let mut schema: Vec<(usize, Vec<String>, bool)> = r
+        .findings
+        .iter()
+        .filter(|f| f.kind == DriftKind::ResponseSchemaMismatch)
+        .map(|f| (f.count, f.observations.clone(), f.message.contains("The 201 response")))
+        .collect();
+    schema.sort();
+    assert_eq!(schema, [(1, vec!["a".to_string()], false), (2, vec!["b".to_string(), "c".into()], true)], "{:#?}", r.findings);
+}
+
 #[test]
 fn applying_the_suggestions_resolves_the_drift_they_cover() {
     for f in ["shop-3.1.yaml", "shop-3.0.yaml", "shop-3.2.yaml", "shop-2.0.json"] {
