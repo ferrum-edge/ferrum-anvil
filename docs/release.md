@@ -261,9 +261,10 @@ generated parts and re-check for draft-only text.
 
 The script lists every problem in `problems` and exits non-zero if a tagged
 release's commit has no successful (`completed`, `success`) CI, Desktop E2E or
-Lab run when the evidence is assembled (dispatch the missing one on `main`,
-for the Lab `gh workflow run lab.yml --ref main`, wait for it, then re-run the
-release's failed jobs; a dry run only records `missing`), if a target
+Lab run of that commit when the evidence is assembled (a pull request run does
+not count: it tested a merge commit). Dispatch the missing one on the tag (for
+the Lab `gh workflow run lab.yml --ref anvil-vX.Y.Z`), wait for it, then re-run
+the release's failed jobs; a dry run only records `missing`. It also fails if a target
 has no passing release check, no installer, no CLI archive or no SBOM, if two
 artifacts share a name, or if updater signatures, artifacts and `latest.json`
 do not match, do not verify against the public key the builds compiled into

@@ -125,11 +125,42 @@ test("a tagged release needs a successful CI, Desktop E2E and Lab run on its com
   // Skipped, failed or still-running runs do not count; another workflow's name does not either.
   assert.deepEqual(missingRequiredRuns([run("CI", "completed", "skipped"), run("Desktop E2E", "in_progress", null), run("Lab", "completed", "failure"), run("Lab E2E")]), ["CI", "Desktop E2E", "Lab"]);
   assert.deepEqual(missingRequiredRuns(null), ["CI", "Desktop E2E", "Lab"]);
-  // release-evidence.mjs turns them into problems (which fail the publish job) only for a tagged release.
-  const evScript = readFileSync(join(root, "scripts", "release-evidence.mjs"), "utf8");
-  assert.match(evScript, /const missingRuns = missingRequiredRuns\(runs\);\nif \(arg\("--tag"\)\) \{/);
-  assert.match(evScript, /problems\.push\(\s*`tests: no successful \$\{wf\} run on the release commit`/);
-  assert.match(evScript, /required: REQUIRED_RUNS,\n\s+missing: missingRuns,/);
+  // A pull request run tested a merge commit, not the release commit.
+  assert.deepEqual(missingRequiredRuns([run("CI"), run("Desktop E2E"), { ...run("Lab"), event: "pull_request" }]), ["Lab"]);
+  assert.deepEqual(missingRequiredRuns([run("CI"), run("Desktop E2E"), { ...run("Lab"), event: "workflow_dispatch" }]), []);
+
+  // The evidence script fails a tagged release (exit 1, which fails the publish job) and only records a dry run's gap.
+  const dir = mkdtempSync(join(tmpdir(), "anvil-evidence-"));
+  try {
+    const dist = join(dir, "dist");
+    const target = join(dist, "linux");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "build-info.json"), JSON.stringify({ target: "x86_64-unknown-linux-gnu", os: "Linux", arch: "x86_64", signing: { signed: false, applicable: false } }));
+    writeFileSync(join(target, "Ferrum-Anvil_1.1.0_amd64.deb"), "deb");
+    writeFileSync(join(target, "anvil-cli-1.1.0-x86_64-unknown-linux-gnu.tar.gz"), "cli");
+    writeFileSync(join(target, "anvil.cdx.json"), "{}");
+    writeFileSync(join(target, "release-check-linux.json"), JSON.stringify({ result: "pass" }));
+    const evidence = (runs, tag) => {
+      writeFileSync(join(dir, "runs.json"), JSON.stringify(runs));
+      const args = [join(root, "scripts", "release-evidence.mjs"), "--dist", dist, "--test-runs", join(dir, "runs.json"), ...(tag ? ["--tag", tag] : [])];
+      const r = spawnSync(process.execPath, args, { encoding: "utf8" });
+      return { status: r.status, stderr: r.stderr, tests: JSON.parse(readFileSync(join(dist, "release-evidence.json"), "utf8")).tests };
+    };
+    const dry = evidence(v110);
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.deepEqual(dry.tests.missing, ["Lab"]);
+    const tagged = evidence(v110, "anvil-v1.1.0");
+    assert.equal(tagged.status, 1);
+    assert.match(tagged.stderr, /tests: no successful Lab run on the release commit \(dispatch it on the tag: gh workflow run lab\.yml --ref anvil-v1\.1\.0/);
+    const withLab = evidence([...v110, { ...run("Lab"), event: "schedule" }], "anvil-v1.1.0");
+    assert.equal(withLab.status, 0, withLab.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // release.yml passes the tag on a tagged run, so the gate applies to it.
+  const step = jobSteps(workflowJobs().publish).find((st) => st.startsWith("      - name: Checksums and release evidence\n"));
+  assert.ok(step, "evidence step");
+  assert.match(step, /args=\(--dist dist --test-runs "\$RUNNER_TEMP\/runs\.json"\)\n\s+\[ -n "\$TAG" \] && args\+=\(--tag "\$TAG"\)\n\s+node scripts\/release-evidence\.mjs "\$\{args\[@\]\}"/);
 });
 
 test("reads a section's lead paragraphs and headings", () => {

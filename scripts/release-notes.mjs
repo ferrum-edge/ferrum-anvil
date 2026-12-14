@@ -233,12 +233,19 @@ export function checkEvidence(evidence, version) {
  * (docs/release.md, "Cutting a release", step 1). */
 export const REQUIRED_RUNS = ["CI", "Desktop E2E", "Lab"];
 
-/** The required workflows with no `completed`/`success` run among `runs`
- * (the Actions runs for the release commit, as release.yml lists them). A
- * skipped, failed, cancelled or still-running run does not count. */
+/** Events whose run tests a merge commit, not the listed head commit. */
+const MERGE_EVENTS = new Set(["pull_request", "pull_request_target", "merge_group"]);
+
+/** The required workflows with no `completed`/`success` run of the release
+ * commit itself among `runs` (the Actions runs whose head is the release
+ * commit, as release.yml lists them). A skipped, failed, cancelled or
+ * still-running run does not count, nor does a pull request run, which
+ * tested a merge of that head into its base. */
 export function missingRequiredRuns(runs) {
   const list = Array.isArray(runs) ? runs : [];
-  return REQUIRED_RUNS.filter((wf) => !list.some((r) => r?.workflow === wf && r.status === "completed" && r.conclusion === "success"));
+  return REQUIRED_RUNS.filter(
+    (wf) => !list.some((r) => r?.workflow === wf && r.status === "completed" && r.conclusion === "success" && !MERGE_EVENTS.has(r.event)),
+  );
 }
 
 export function signingSummary(targets) {

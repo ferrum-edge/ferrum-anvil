@@ -254,8 +254,8 @@ if (arg("--tag")) {
   else
     for (const wf of missingRuns)
       problems.push(
-        `tests: no successful ${wf} run on the release commit` +
-          (wf === "Lab" ? " (dispatch it: gh workflow run lab.yml --ref main, then re-run the failed jobs)" : ""),
+        `tests: no successful ${wf} run on the release commit (dispatch it on the tag: ` +
+          `gh workflow run ${wf === "Lab" ? "lab.yml" : wf === "CI" ? "ci.yml" : "e2e.yml"} --ref ${arg("--tag")}, then re-run the failed jobs)`,
       );
 }
 let signingStatus;
