@@ -201,7 +201,7 @@ export function DriftPage(props: { importId: string; fileName: string; notify: (
           {n}
         </p>
       ))}
-      {report.findings.length === 0 && report.observations > 0 && <div className="ok-box">Every send matched the description.</div>}
+      {report.findings.length === 0 && report.observations > 0 && unchecked === 0 && <div className="ok-box">Every send matched the description.</div>}
       {report.findings.map((f, i) => (
         <DriftFindingCard key={`${f.kind}|${f.message}|${i}`} f={f} suggestions={report.suggestions} />
       ))}

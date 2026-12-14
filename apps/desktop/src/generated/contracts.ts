@@ -2095,7 +2095,8 @@ export interface DriftReport {
   /**
    * Responses with a body and a declared schema whose body was not
    * checked against that schema (not captured, too large, a schema that
-   * could not be compiled, past a work limit: the notes say why). When it
+   * could not be compiled, past a work limit, an operation the analysis
+   * could not resolve: the notes say why). When it
    * is not zero, the absence of findings does not mean the traffic
    * matches the description.
    */

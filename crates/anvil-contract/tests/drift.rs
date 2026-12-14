@@ -614,6 +614,28 @@ fn a_body_sent_as_json_that_is_not_json_is_a_schema_mismatch() {
     let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
     let r = analyze(&spec, &obs, &DriftOptions::default());
     find(&r, DriftKind::ResponseSchemaMismatch, "not valid JSON");
+
+    // Valid JSON nested deeper than the parser goes is a limit, not invalid.
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    let mut b = anvil_contract::observe::BodyBudget::default();
+    let mut o = unavailable("x");
+    o.response.as_mut().unwrap().body = anvil_contract::observe::body_of(Some("application/json"), deep.as_bytes(), true, &mut b);
+    let r = analyze(&spec, &[o], &DriftOptions::default());
+    assert!(r.findings.is_empty(), "{:#?}", r.findings);
+    assert_eq!(r.unchecked_bodies, 1);
+}
+
+#[test]
+fn a_har_body_the_archive_sized_but_did_not_keep_is_unchecked() {
+    let spec = pet_spec(json!({"$ref": "#/components/schemas/Pet"}));
+    for encoding in [json!(null), json!("base64")] {
+        let har = json!({"log": {"entries": [{"request": {"method": "GET", "url": "http://127.0.0.1:9/pets/1", "headers": []},
+            "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}],
+                "content": {"size": 120, "mimeType": "application/json", "text": "", "encoding": encoding}}}]}});
+        let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
+        let r = analyze(&spec, &obs, &DriftOptions::default());
+        assert_eq!(r.unchecked_bodies, 1, "{encoding}: {:#?}", r.notes);
+    }
 }
 
 #[test]

@@ -284,7 +284,8 @@ pub struct DriftReport {
     pub notes: Vec<String>,
     /// Responses with a body and a declared schema whose body was not
     /// checked against that schema (not captured, too large, a schema that
-    /// could not be compiled, past a work limit: the notes say why). When it
+    /// could not be compiled, past a work limit, an operation the analysis
+    /// could not resolve: the notes say why). When it
     /// is not zero, the absence of findings does not mean the traffic
     /// matches the description.
     #[serde(default)]
@@ -1002,6 +1003,10 @@ impl<'a> State<'a> {
         }
         let Some(lists) = self.lists(i) else {
             self.note("the description is too large to compare completely; some calls to declared operations were not checked");
+            // Its responses may declare a schema its body was never checked against.
+            if o.response.as_ref().is_some_and(|r| !matches!(r.body, ObservedBody::Empty) && r.bytes != Some(0)) {
+                self.unchecked_bodies += 1;
+            }
             return;
         };
 

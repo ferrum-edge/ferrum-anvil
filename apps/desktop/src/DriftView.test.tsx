@@ -111,6 +111,7 @@ test("no differences with bodies left unchecked is not shown as a match", async 
   render(<DriftPage importId="i1" fileName="shop.yaml" notify={notify} onReimported={() => {}} />);
   expect(await screen.findByText("3 response bodies not checked")).toBeTruthy();
   expect(screen.queryByText("matches the description")).toBeNull();
+  expect(screen.queryByText("Every send matched the description.")).toBeNull();
 });
 
 test("updating the import previews the reimport, then applies exactly the chosen revisions", async () => {
