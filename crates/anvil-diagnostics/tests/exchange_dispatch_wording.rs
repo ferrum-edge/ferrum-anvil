@@ -77,12 +77,16 @@ fn a_close_or_reset_before_the_request_was_written_says_it_was_not_sent() {
         let d = diagnose_one(kind, DispatchState::NotDispatched);
         let f = d.findings.iter().find(|f| f.code == code).unwrap_or_else(|| panic!("{kind:?}: {:?}", codes(&d)));
         assert!(!codes(&d).iter().any(|c| c.ends_with("_before_response")), "{:?}", codes(&d));
-        let text = format!("{} {} {:?}", f.title, f.explanation, f.remediation);
-        assert!(text.contains("before the request was") && text.contains("cannot have processed"), "{text}");
-        assert!(
-            !text.contains("after the request was sent") && !text.contains("may or may not") && !text.contains("took effect"),
-            "{text}"
-        );
+        let mut text = vec![f.title.as_str(), f.explanation.as_str()];
+        text.extend(f.alternatives.iter().map(String::as_str));
+        text.extend(f.remediation.iter().map(|r| r.text.as_str()));
+        let text = text.join(" ");
+        assert!(text.contains("cannot have processed this attempt"), "{text}");
+        for claim in ["after the request was sent", "may or may not", "took effect", "went out", "safe"] {
+            assert!(!text.contains(claim), "{claim:?}: {text}");
+        }
+        // Earlier attempts (a redirect, a retry) are not vouched for.
+        assert!(f.does_not_prove.iter().any(|x| x.contains("earlier attempts")), "{:?}", f.does_not_prove);
         assert!(!f.explanation.contains('{'), "every placeholder is filled: {}", f.explanation);
         assert!(!codes(&d).contains(&"request.processing_uncertain"), "{:?}", codes(&d));
     }

@@ -77,7 +77,7 @@ and the [security and support policy](SECURITY.md#supported-versions).
   "was sent", "may or may not have been processed", and to check whether it
   took effect. Such failures now get `exchange.closed_before_request` /
   `exchange.reset_before_request` ("the server cannot have processed this
-  request"), and a broken pipe is no longer labelled "after the request was
+  attempt"), and a broken pipe is no longer labelled "after the request was
   fully written" when no byte of it left (#691).
 - **spec-drift decodes the text beside a path parameter:** A path whose
   segment mixes percent-encoded text and a parameter
