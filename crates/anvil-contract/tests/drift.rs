@@ -628,10 +628,10 @@ fn a_body_sent_as_json_that_is_not_json_is_a_schema_mismatch() {
 #[test]
 fn a_har_body_the_archive_sized_but_did_not_keep_is_unchecked() {
     let spec = pet_spec(json!({"$ref": "#/components/schemas/Pet"}));
-    for encoding in [json!(null), json!("base64")] {
+    for (encoding, text) in [(json!(null), ""), (json!("base64"), ""), (json!("base64"), "\n")] {
         let har = json!({"log": {"entries": [{"request": {"method": "GET", "url": "http://127.0.0.1:9/pets/1", "headers": []},
             "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}],
-                "content": {"size": 120, "mimeType": "application/json", "text": "", "encoding": encoding}}}]}});
+                "content": {"size": 120, "mimeType": "application/json", "text": text, "encoding": encoding}}}]}});
         let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
         let r = analyze(&spec, &obs, &DriftOptions::default());
         assert_eq!(r.unchecked_bodies, 1, "{encoding}: {:#?}", r.notes);
