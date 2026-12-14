@@ -63,12 +63,6 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `| grep -q` and other readers that stop early made `anvil` panic with
   "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
   pipe now stops quietly and the command exits with its own status (#687).
-- **`anvil spec-drift` reads exploded object query parameters:** A required
-  object parameter sent as `filter[state]=open` (`style: deepObject`) or as
-  `state=open` (`style: form`, `explode`) was reported as a missing
-  `filter` plus an undeclared `filter[state]` / `state`, and the suggested
-  patch added the key as a separate parameter. A key of a declared object
-  parameter now counts as that parameter (#708).
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
@@ -84,6 +78,14 @@ and the [security and support policy](SECURITY.md#supported-versions).
   reported application `not_evaluated`, while the same stream ended by the
   server reported `success`. Both now take the application state from the
   HTTP status, as documented; a canceled stream stays not evaluated (#689).
+- **`anvil spec-drift` reads exploded object query parameters:** A required
+  object parameter sent as `filter[state]=open` (`style: deepObject`) or as
+  `state=open` (`style: form`, `explode`) was reported as a missing
+  `filter` plus an undeclared `filter[state]` / `state`, and the suggested
+  patch added the key as a separate parameter. A key of a declared object
+  parameter now counts as that parameter, so an operation with a free-form
+  exploded object query parameter (`schema: {type: object}`, the default
+  `form` style) now reports no undeclared query parameters (#708).
 - **spec-drift strips the declared server base path first:** Under a server
   with a base path (`https://shop.example/v1`), a request for `/v1/orders`
   is now checked against `/orders`, as OpenAPI composes it, instead of a

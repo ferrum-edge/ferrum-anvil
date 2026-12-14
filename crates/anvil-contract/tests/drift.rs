@@ -416,6 +416,26 @@ fn exploded_object_query_parameters_are_their_declared_parameter() {
     let lookahead = json!({"type": "object", "patternProperties": {"^filter_(?!internal$).*": {}}, "additionalProperties": false});
     let r = analyze(&spec_for(filter("form", Some(true), &lookahead)), &[call("debug=true")], &DriftOptions::default());
     find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
+    // ... also when other keys are not forbidden: the object declares its
+    // keys by pattern, so it is not free-form.
+    let lookahead_open = json!({"type": "object", "patternProperties": {"^filter_(?!internal$).*": {}}});
+    let r = analyze(&spec_for(filter("form", Some(true), &lookahead_open)), &[call("debug=true")], &DriftOptions::default());
+    find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
+    // An ordinary Unicode class compiles, as it does in schema validation.
+    let word = json!({"type": "object", "patternProperties": {"^\\w+$": {}}});
+    quiet(&spec_for(filter("form", Some(true), &word)), "state_1=open");
+    let r = analyze(&spec_for(filter("form", Some(true), &word)), &[call("a-b=1")], &DriftOptions::default());
+    find(&r, DriftKind::UndeclaredQueryParameter, "`a-b`");
+    // 3.0 ignores keywords beside a `$ref`.
+    let mut legacy =
+        spec_for(filter("form", Some(true), &json!({"$ref": "#/components/schemas/Filter", "properties": {"region": {"type": "string"}}})))
+            .root;
+    legacy["openapi"] = json!("3.0.3");
+    legacy["components"] = json!({"schemas": {"Filter": object}});
+    let legacy = Spec::parse(legacy.to_string().as_bytes()).unwrap();
+    quiet(&legacy, "state=open");
+    let r = analyze(&legacy, &[call("region=west&state=open")], &DriftOptions::default());
+    find(&r, DriftKind::UndeclaredQueryParameter, "`region`");
     // A HAR that keeps the name as encoded in the URL.
     let har = json!({"log": {"version": "1.2", "entries": [
         {"request": {"method": "GET", "url": "https://api.example.com/orders?filter%5Bstate%5D=open", "headers": [],
@@ -462,6 +482,65 @@ fn exploded_object_query_parameters_are_their_declared_parameter() {
             None => assert!(!r.findings.iter().any(|f| f.kind == DriftKind::UndeclaredQueryParameter), "{q}: {:#?}", r.findings),
         }
     }
+}
+
+/// The `patternProperties` patterns an exploded object query parameter is
+/// matched with are bounded: a schema read through many parts is read
+/// once, at most 128 distinct patterns are read per parameter and 256
+/// compiled per analysis (each once, however many parameters share it).
+/// Past a bound, the parameter is matched by its name only, with a note
+/// (#708).
+#[test]
+fn query_object_patterns_are_bounded() {
+    let patterns = |prefix: &str, n: usize| -> Value {
+        let map: serde_json::Map<String, Value> = (0..n).map(|i| (format!("^{prefix}{i}_"), json!({}))).collect();
+        json!({"type": "object", "patternProperties": map, "additionalProperties": false})
+    };
+    let op = |schema: Value| {
+        json!({"get": {"parameters": [{"name": "filter", "in": "query", "style": "form", "explode": true, "schema": schema}],
+            "responses": {"200": {"description": "OK"}}}})
+    };
+    let fits = json!({"$ref": "#/components/schemas/Fits"});
+    let mut paths = serde_json::Map::new();
+    // 128 patterns, through a part repeated 15 times.
+    paths.insert("/fits".into(), op(json!({"allOf": vec![fits.clone(); 15]})));
+    // The same 128 in 50 more operations: compiled once.
+    for i in 0..50 {
+        paths.insert(format!("/shared{i}"), op(fits.clone()));
+    }
+    // One more than a parameter may have.
+    paths.insert("/many".into(), op(patterns("m", 129)));
+    // 128 more each: the second would pass 256 in all.
+    for i in 0..2 {
+        paths.insert(format!("/own{i}"), op(patterns(&format!("o{i}x"), 128)));
+    }
+    let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": paths,
+        "components": {"schemas": {"Fits": patterns("f", 128)}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let call = |path: &str, q: &str| Obs::new(path, "GET", &format!("https://api.example.com{path}?{q}")).json(200, json!({})).0;
+    let undeclared = |r: &DriftReport| -> Vec<String> {
+        r.findings.iter().filter(|f| f.kind == DriftKind::UndeclaredQueryParameter).map(|f| f.message.clone()).collect()
+    };
+    let spent = |r: &DriftReport| r.notes.iter().any(|n| n.contains("matched by their names only"));
+
+    let mut shared = vec![call("/fits", "f0_x=1&f127_y=2")];
+    shared.extend((0..50).map(|i| call(&format!("/shared{i}"), "f64_z=1")));
+    let r = analyze(&spec, &shared, &DriftOptions::default());
+    assert!(undeclared(&r).is_empty(), "{:#?}", r.findings);
+    assert!(!spent(&r), "{:#?}", r.notes);
+
+    let start = std::time::Instant::now();
+    let mut all = shared;
+    all.push(call("/many", "m0_x=1"));
+    all.push(call("/own0", "o0x127_z=1"));
+    all.push(call("/own1", "o1x0_z=1"));
+    let r = analyze(&spec, &all, &DriftOptions::default());
+    assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
+    assert!(spent(&r), "{:#?}", r.notes);
+    let found = undeclared(&r);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    find(&r, DriftKind::UndeclaredQueryParameter, "`m0_x`");
+    find(&r, DriftKind::UndeclaredQueryParameter, "`o1x0_z`");
 }
 
 #[test]
