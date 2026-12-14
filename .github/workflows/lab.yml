@@ -4,7 +4,7 @@
 # Anvil's engine with and without the destination declared as a trusted
 # Ferrum profile.
 #   PR (engine/diagnostics/lab changes): default pin; all profiles, core only on macOS
-#   scheduled (Tue, Fri):                all profiles, default pin (the only supported release)
+#   scheduled (Tue, Fri):                all profiles, default pin only (other supported pins: dispatch)
 #   manual:                              chosen profile and release
 # PRs run every profile (except on macOS, to spare its runners) so a change
 # that breaks a non-core scenario shows on the PR, not first in the scheduled

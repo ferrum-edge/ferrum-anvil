@@ -262,6 +262,14 @@ async fn op_log(env: &Env, from: usize, proxy_id: &str) -> Vec<String> {
     crate::fixtures_policy::wait_for_op_log(|| op_lines(env, from, proxy_id)).await
 }
 
+/// Like [`op_log`], but waits for the transaction line that records `status`
+/// and for a line mentioning each of `needles` (#701): the gateway writes a
+/// proxy's runtime WARN before the transaction line, so the first line for
+/// the proxy is not the one the checks read. The checks stay strict.
+async fn op_log_status(env: &Env, from: usize, proxy_id: &str, status: u16, needles: &[&str]) -> Vec<String> {
+    crate::fixtures_policy::wait_for_op_status(|| op_lines(env, from, proxy_id), status, needles).await
+}
+
 fn op_from(env: &Env) -> usize {
     env.gateway.log_lines().len()
 }
@@ -393,7 +401,7 @@ fn ctrl(env: &Env) -> Fut<'_> {
             "",
         );
         c.add(CheckKind::GroundTruth, "backend received the request relayed from QUIC", env.fx.echo.log.count_requests() > before, "");
-        let lines = op_log(env, from, "h3x-echo").await;
+        let lines = op_log_status(env, from, "h3x-echo", 200, &[]).await;
         operator_status(&mut c, &lines, 200);
         Outcome { main: Some(o), recovery: None, checks: c, operator_log: lines }
     })
@@ -442,7 +450,7 @@ fn proto018_h3(env: &Env) -> Fut<'_> {
             hdrs.iter().any(|(n, v)| n == "accept" && v == "text/event-stream"),
             format!("{hdrs:?}"),
         );
-        let lines = op_log(env, from, "h3x-sse").await;
+        let lines = op_log_status(env, from, "h3x-sse", 200, &[]).await;
         operator_status(&mut c, &lines, 200);
         Outcome { main: Some(o), recovery: None, checks: c, operator_log: lines }
     })
@@ -689,7 +697,7 @@ fn masque001(env: &Env) -> Fut<'_> {
             datagrams(&env.fx.udp_echo.log) >= before + 3,
             format!("{before} → {}", datagrams(&env.fx.udp_echo.log)),
         );
-        let lines = op_log(env, from, MASQUE_PROXY_ID).await;
+        let lines = op_log_status(env, from, MASQUE_PROXY_ID, 200, &["CONNECT-UDP (RFC 9298) tunnel established"]).await;
         operator_status(&mut c, &lines, 200);
         operator_says(&mut c, &lines, "CONNECT-UDP (RFC 9298) tunnel established");
         Outcome { main: Some(o), recovery: None, checks: c, operator_log: lines }
@@ -782,7 +790,7 @@ fn masque003(env: &Env) -> Fut<'_> {
             datagrams(&env.fx.udp_unlisted.log) == before,
             "",
         );
-        let lines = op_log(env, from, MASQUE_PROXY_ID).await;
+        let lines = op_log_status(env, from, MASQUE_PROXY_ID, 403, &["connect_udp_target_not_allowed"]).await;
         operator_status(&mut c, &lines, 403);
         operator_says(&mut c, &lines, "connect_udp_target_not_allowed");
         let r = masque_recovery(env, &mut c).await;
@@ -800,7 +808,7 @@ fn masque004(env: &Env) -> Fut<'_> {
                 .await;
         refusal_checks(&mut c, &o, 400, "does not expand the connect-udp URI template", UDP_ECHO);
         c.add(CheckKind::GroundTruth, "the target received nothing", datagrams(&env.fx.udp_echo.log) == before, "");
-        let lines = op_log(env, from, MASQUE_PROXY_ID).await;
+        let lines = op_log_status(env, from, MASQUE_PROXY_ID, 400, &["template_anchor_missing"]).await;
         operator_status(&mut c, &lines, 400);
         operator_says(&mut c, &lines, "template_anchor_missing");
         let r = masque_recovery(env, &mut c).await;
@@ -819,7 +827,7 @@ fn masque005(env: &Env) -> Fut<'_> {
         c.add(CheckKind::GroundTruth, "the route's method policy refused CONNECT (405)", status == 405, format!("{status}"));
         refusal_checks(&mut c, &o, 405, "", UDP_ECHO);
         c.add(CheckKind::GroundTruth, "the target received nothing", datagrams(&env.fx.udp_echo.log) == before, "");
-        let lines = op_log(env, from, "h3x-masque-get-only").await;
+        let lines = op_log_status(env, from, "h3x-masque-get-only", 405, &[]).await;
         operator_status(&mut c, &lines, 405);
         let r = masque_recovery(env, &mut c).await;
         Outcome { main: Some(o), recovery: Some(r), checks: c, operator_log: lines }
@@ -1053,7 +1061,7 @@ fn masque_dtls_001(env: &Env) -> Fut<'_> {
                 datagrams(&env.fx.dtls_echo.log)
             ),
         );
-        let lines = op_log(env, from, MASQUE_PROXY_ID).await;
+        let lines = op_log_status(env, from, MASQUE_PROXY_ID, 200, &["CONNECT-UDP (RFC 9298) tunnel established"]).await;
         operator_status(&mut c, &lines, 200);
         operator_says(&mut c, &lines, "CONNECT-UDP (RFC 9298) tunnel established");
         Outcome { main: Some(o), recovery: None, checks: c, operator_log: lines }
@@ -1108,7 +1116,7 @@ fn masque_dtls_002(env: &Env) -> Fut<'_> {
                 && datagrams(&env.fx.dtls_untrusted.log) == before,
             format!("handshakes {hs_before} → {}", handshakes(&env.fx.dtls_untrusted)),
         );
-        let lines = op_log(env, from, MASQUE_PROXY_ID).await;
+        let lines = op_log_status(env, from, MASQUE_PROXY_ID, 200, &[]).await;
         operator_status(&mut c, &lines, 200);
         let r = send(env, &dtls_ctx(env, DTLS_ECHO, &["recovered"], None)).await;
         c.add(
@@ -1146,7 +1154,7 @@ fn masque_dtls_003(env: &Env) -> Fut<'_> {
             env.fx.dtls_unlisted.log.entries().is_empty(),
             format!("{} entries", env.fx.dtls_unlisted.log.entries().len()),
         );
-        let lines = op_log(env, from, MASQUE_PROXY_ID).await;
+        let lines = op_log_status(env, from, MASQUE_PROXY_ID, 403, &["connect_udp_target_not_allowed"]).await;
         operator_status(&mut c, &lines, 403);
         operator_says(&mut c, &lines, "connect_udp_target_not_allowed");
         let r = send(env, &dtls_ctx(env, DTLS_ECHO, &["recovered"], None)).await;
@@ -1202,7 +1210,7 @@ fn masque_dtls_004(env: &Env) -> Fut<'_> {
             datagrams(&env.fx.udp_silent.log) > before,
             format!("{before} → {}", datagrams(&env.fx.udp_silent.log)),
         );
-        let lines = op_log(env, from, MASQUE_PROXY_ID).await;
+        let lines = op_log_status(env, from, MASQUE_PROXY_ID, 200, &[]).await;
         operator_status(&mut c, &lines, 200);
         let r = send(env, &dtls_ctx(env, DTLS_ECHO, &["recovered"], None)).await;
         c.add(

@@ -52,12 +52,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
-- **WebSocket and the HTTP version policy:** A WebSocket request ignored
-  `settings.http_version`: with forced HTTP/3 and the default bootstrap it
-  opened TCP and sent an HTTP/1.1 Upgrade. A bootstrap the effective policy
-  forbids (for example the HTTP/1.1 Upgrade under forced HTTP/3 or
-  HTTP/2-only) is now refused before traffic as `unsupported_combination`
-  (field `websocket.bootstrap`) (#688).
+- **Destination-policy refusals are worded as such:** A request to a
+  reserved, documentation, multicast or transition address (`192.0.2.1`,
+  `224.0.0.1`, `2002::1`) was reported as "These settings cannot be
+  combined" with a fix-it step about `settings.redirects`. It now gets
+  `local.destination_refused`, naming the address and its range, with the
+  field `url`; a refused redirect hop gets `local.redirect_destination_refused`.
+  The record keeps `UnsupportedCombination` / `NotDispatched` (#697).
 - **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
   `| grep -q` and other readers that stop early made `anvil` panic with
   "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
@@ -72,6 +73,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   successful `CONNECT` excepted; a body cut short is unchecked, not empty).
   Both were skipped with no finding or note, so the report said "No drift"
   ([#686](https://github.com/ferrum-edge/ferrum-anvil/issues/686)).
+- **WebSocket and the HTTP version policy:** A WebSocket request ignored
+  `settings.http_version`: with forced HTTP/3 and the default bootstrap it
+  opened TCP and sent an HTTP/1.1 Upgrade. A bootstrap the effective policy
+  forbids (for example the HTTP/1.1 Upgrade under forced HTTP/3 or
+  HTTP/2-only) is now refused before traffic as `unsupported_combination`
+  (field `websocket.bootstrap`) (#688).
+
 - **An SSE stream stopped by `max_events` is an application success:** A
   `200` event stream that Anvil stopped on `max_events` (or the idle limit)
   reported application `not_evaluated`, while the same stream ended by the
