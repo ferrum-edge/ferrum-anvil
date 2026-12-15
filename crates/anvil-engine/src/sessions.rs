@@ -639,6 +639,89 @@ pub(crate) fn ws_offer(ctx: &ExecutionContext) -> Result<WsOffer, TransportFailu
     Ok(WsOffer { spec, deflate })
 }
 
+/// A WebSocket bootstrap the effective HTTP version policy, or the URL,
+/// forbids (#688), refused before auth or any traffic: a forced policy is
+/// never silently changed. The HTTP/1.1 Upgrade is refused under
+/// HTTP/2-only, h2c and HTTP/3-only; the HTTP/2 extended CONNECT under
+/// HTTP/1.1-only and HTTP/3-only, under HTTP/2-only (TLS) with `ws://` and
+/// under h2c (cleartext) with `wss://`; the HTTP/3 one under HTTP/1.1-only,
+/// HTTP/2-only and h2c, and with `ws://` or a proxy (QUIC is always
+/// encrypted and is never proxied; the transport refuses those too). The
+/// automatic policy and HTTP/3 with fallback leave the choice to the
+/// bootstrap.
+fn ws_version_conflict(bootstrap: WsBootstrap, version: HttpVersionPolicy, secure: bool, proxied: bool) -> Option<TransportFailure> {
+    use HttpVersionPolicy as V;
+    let refuse = |message: String, field: &str| {
+        Some(TransportFailure::new(Phase::Prepare, FailureKind::UnsupportedCombination, message).with_field(field))
+    };
+    if bootstrap == WsBootstrap::Http3ExtendedConnect {
+        if !secure {
+            return refuse(
+                "WebSocket over HTTP/3 needs TLS (QUIC is always encrypted): use a wss:// URL, or the HTTP/1.1 or HTTP/2 bootstrap for ws://"
+                    .into(),
+                "websocket.bootstrap",
+            );
+        }
+        if proxied {
+            return refuse("WebSocket over HTTP/3 cannot be sent through the configured HTTP/SOCKS proxy".into(), "settings.proxy");
+        }
+    }
+    let (runs_over, conflicts) = match bootstrap {
+        WsBootstrap::Http1Upgrade => ("an HTTP/1.1 Upgrade over TCP", matches!(version, V::Http2Only | V::H2c | V::Http3Only)),
+        WsBootstrap::Http2ExtendedConnect if secure => {
+            ("an HTTP/2 extended CONNECT over TLS", matches!(version, V::Http1Only | V::H2c | V::Http3Only))
+        }
+        WsBootstrap::Http2ExtendedConnect => {
+            ("a cleartext HTTP/2 extended CONNECT (h2c)", matches!(version, V::Http1Only | V::Http2Only | V::Http3Only))
+        }
+        WsBootstrap::Http3ExtendedConnect => {
+            ("an HTTP/3 extended CONNECT over QUIC", matches!(version, V::Http1Only | V::Http2Only | V::H2c))
+        }
+    };
+    let forced = match version {
+        V::Http1Only => "HTTP/1.1-only",
+        V::Http2Only => "HTTP/2-only (TLS)",
+        V::H2c => "HTTP/2 cleartext (h2c)",
+        V::Http3Only => "forced HTTP/3",
+        V::Auto | V::Http3WithFallback => return None,
+    };
+    if !conflicts {
+        return None;
+    }
+    refuse(
+        format!(
+            "the WebSocket bootstrap runs as {runs_over}, which the {forced} version policy (settings.http_version) does not allow; \
+             choose the bootstrap and URL scheme that match the policy, or another policy"
+        ),
+        "websocket.bootstrap",
+    )
+}
+
+/// [`ws_version_conflict`] from the request as written, before any
+/// credential is prepared (a Workload API JWT-SVID, an OAuth token) (#688):
+/// the effective version policy, the bootstrap and the URL scheme as
+/// written. A templated scheme, and a proxy, are checked once the request is
+/// prepared ([`WsOffer::handshake`]), still before auth signs anything.
+fn ws_precheck(ctx: &ExecutionContext) -> Result<(), TransportFailure> {
+    if ctx.spec.protocol != Protocol::WebSocket {
+        return Ok(());
+    }
+    let url = ctx.spec.url.trim_start();
+    let bootstrap = ctx.spec.websocket.as_ref().map(|w| w.bootstrap).unwrap_or_default();
+    let version = crate::settings::resolve(&ctx.settings_layers).http_version;
+    let conflict = |secure| ws_version_conflict(bootstrap, version, secure, false);
+    let refused = if url.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("wss://")) {
+        conflict(true)
+    } else if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("ws://")) {
+        conflict(false)
+    } else {
+        // A templated or missing scheme: refused here only when the
+        // combination is refused with either scheme.
+        conflict(true).filter(|_| conflict(false).is_some())
+    };
+    refused.map_or(Ok(()), Err)
+}
+
 /// A WebSocket handshake and the messages the session sends once it is open.
 pub(crate) struct WsHandshake {
     pub(crate) request: SessionRequest,
@@ -664,6 +747,10 @@ impl WsOffer {
         inferred: &mut Vec<String>,
     ) -> Result<WsHandshake, TransportFailure> {
         let WsOffer { spec, deflate } = self;
+        let secure = prep.http.target.scheme == "wss";
+        if let Some(f) = ws_version_conflict(spec.bootstrap, prep.settings.http_version, secure, prep.proxy.is_some()) {
+            return Err(f);
+        }
         let mut headers = prep.http.headers.clone();
         if !has_explicit_header(&ctx.spec, "accept-encoding") {
             headers.retain(|(n, _)| !n.eq_ignore_ascii_case("accept-encoding"));
@@ -2041,7 +2128,7 @@ pub(crate) async fn execute(engine: &Engine, ctx: &ExecutionContext, events: Eve
     // and handshake cookies received after either are not kept.
     let epoch = engine.epoch_for(ctx);
     let resolver = Resolver::new(ctx.var_layers.clone(), ctx.seed).with_secrets(ctx.secrets.clone());
-    if let Err(failure) = crate::oauth_http::validate_oauth_endpoint(ctx, &resolver) {
+    if let Err(failure) = crate::oauth_http::validate_oauth_endpoint(ctx, &resolver).and_then(|()| ws_precheck(ctx)) {
         return record::local_failure_with(ctx, &resolver, started_at, failure, None);
     }
     // Canceling the execution abandons a Workload API call in flight.
@@ -2228,11 +2315,12 @@ impl Engine {
         let resolver = Resolver::new(ctx.var_layers.clone(), ctx.seed).with_secrets(ctx.secrets.clone());
         let cancel = CancellationToken::new();
         let fallback = Box::new(ctx.clone());
-        let (materialized, workload) = if let Err(failure) = crate::oauth_http::validate_oauth_endpoint(&ctx, &resolver) {
-            (Err(failure), Default::default())
-        } else {
-            crate::workload::prepare(self, &ctx, &resolver, &cancel).await
-        };
+        let (materialized, workload) =
+            if let Err(failure) = crate::oauth_http::validate_oauth_endpoint(&ctx, &resolver).and_then(|()| ws_precheck(&ctx)) {
+                (Err(failure), Default::default())
+            } else {
+                crate::workload::prepare(self, &ctx, &resolver, &cancel).await
+            };
         let (ctx, prepared, workload) = match materialized {
             Ok(m) => {
                 let ctx = m.unwrap_or(ctx);

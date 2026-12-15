@@ -128,6 +128,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   successful `CONNECT` excepted; a body cut short is unchecked, not empty).
   Both were skipped with no finding or note, so the report said "No drift"
   ([#686](https://github.com/ferrum-edge/ferrum-anvil/issues/686)).
+- **WebSocket and the HTTP version policy:** A WebSocket request ignored
+  `settings.http_version`: with forced HTTP/3 and the default bootstrap it
+  opened TCP and sent an HTTP/1.1 Upgrade. A bootstrap the effective policy
+  forbids (for example the HTTP/1.1 Upgrade under forced HTTP/3 or
+  HTTP/2-only) is now refused before traffic as `unsupported_combination`
+  (field `websocket.bootstrap`) (#688).
+
 - **An SSE stream stopped by `max_events` is an application success:** A
   `200` event stream that Anvil stopped on `max_events` (or the idle limit)
   reported application `not_evaluated`, while the same stream ended by the
