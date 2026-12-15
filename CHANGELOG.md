@@ -181,6 +181,15 @@ and the [security and support policy](SECURITY.md#supported-versions).
   a `strictSSL: false` there was not listed in `inactive_settings`. They now
   apply to every request below, key by key with the nearest level winning,
   and each `strictSSL: false` is reported at its own pointer (#695).
+- **A redirect chain cut short is not an application success:** A chain
+  stopped by the request's redirect limit (a redirect loop, or a chain
+  longer than the limit), a redirect whose `Location` is not an http(s) URL
+  (`ftp://…`), and a redirect hop whose auth or headers could not be prepared
+  kept the last `3xx` as an application success, and `anvil run` passed the
+  step, although the API was never reached. They now
+  carry the `redirect_not_followed` warning with the reason, the application
+  outcome is `not_evaluated`, and `anvil run` fails the step, as for a
+  redirect Anvil refuses to follow (#712).
 
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
