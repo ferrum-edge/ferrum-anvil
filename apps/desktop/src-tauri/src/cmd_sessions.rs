@@ -193,10 +193,12 @@ pub(crate) async fn session_open(
     let opts = input.options(true)?;
     let draft = input.spec.is_some();
     // Built on a blocking thread; a cancel meanwhile ends the open at once.
-    let ctx = match app.build_context_off_runtime(rid, ws, input.spec, opts.clone(), pending.token()).await {
+    let mut ctx = match app.build_context_off_runtime(rid, ws, input.spec, opts.clone(), pending.token()).await {
         Err(AppError::Canceled) => return Err(CANCELED_BEFORE_OPEN.into()),
         built => built.map_err(e)?,
     };
+    // An interactive session never looks a gateway reference up.
+    crate::draft_authority::without_lookups(&mut ctx);
     if draft {
         crate::draft_authority::authorize(&st, &NativePresence(window), &app, rid, ws, &ctx, &opts).await?;
         if pending.token().is_cancelled() {

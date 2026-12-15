@@ -614,7 +614,7 @@ pub(crate) fn prepare_http_with_redaction_names(
                 &format!("headers[{i}].name"),
             ));
         }
-        if http::HeaderValue::from_str(&v).is_err() {
+        if http::HeaderValue::from_bytes(v.as_bytes()).is_err() {
             return Err(local(
                 FailureKind::InvalidHeader,
                 format!("the value of '{n}' contains characters not allowed in a header"),

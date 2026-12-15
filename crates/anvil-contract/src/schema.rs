@@ -54,7 +54,7 @@ const MAX_UNION_ANALYSIS: usize = 1_000_000;
 /// Union discriminator inference hashes each required name against property
 /// maps, including names that none of those maps contains.
 const MAX_UNION_NAME_WORK: usize = 32 * 1024 * 1024;
-const MAX_DISTINCT_PATTERNS: usize = 128;
+pub(crate) const MAX_DISTINCT_PATTERNS: usize = 128;
 const MAX_DEPENDENCY_COPY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_VALIDATION_WORK: usize = 50_000_000;
 const MAX_TEXT_INSTANCE_WORK: usize = 256 * 1024 * 1024;

@@ -30,7 +30,7 @@
 //! working.
 
 use crate::commands::{CANCELED, R, e};
-use crate::presence::{Presence, Prompt, confirm, shown};
+use crate::presence::{Presence, Prompt, confirm, shown, shown_whole};
 use crate::state::DesktopState;
 use anvil_app::App;
 use anvil_app::exec::SendOptions;
@@ -83,9 +83,14 @@ const SAVED_UNKNOWN_OAUTH: &str = "OAuth endpoint: the saved request's is one An
 /// Whether `ctx` carries anything from the workspace's vault or its secret
 /// settings: auth in effect (the request's own or inherited), a secret
 /// variable in any scope it resolves, a vault reference in the spec or in
-/// the TLS, proxy or integration profile its settings select, or a client
-/// identity in a selected TLS profile.
+/// the TLS, proxy or integration profile its settings select, a client
+/// identity in a selected TLS profile, or a vault-backed diagnostic lookup
+/// that a response from its destination starts (the Ferrum gateway profile
+/// the destination matches, see [`starts_vault_lookup`]).
 pub(crate) fn carries_vault_authority(ctx: &ExecutionContext) -> bool {
+    if starts_vault_lookup(ctx) {
+        return true;
+    }
     if !matches!(ctx.effective_auth().1, AuthConfig::None) {
         return true;
     }
@@ -107,6 +112,131 @@ pub(crate) fn carries_vault_authority(ctx: &ExecutionContext) -> bool {
         Ok(v) => names_a_secret(v),
         Err(_) => true,
     })
+}
+
+/// Whether a response from the destination of `ctx` may start a diagnostic
+/// reference lookup (G01) that sends a vault secret: the engine picks the
+/// Ferrum gateway profile by the destination host, not by the settings, and
+/// sends the profile's credential to its admin URL. A destination that is
+/// not known before sending is taken to match when any profile has such a
+/// lookup. (A credential template reaches the vault only through a secret
+/// variable, which [`carries_vault_authority`] already counts.) The engine
+/// starts a lookup only when the request's own destination matches the same
+/// profile as the origin of the final response, so a redirect cannot start
+/// one this does not see.
+fn starts_vault_lookup(ctx: &ExecutionContext) -> bool {
+    lookup_destination(ctx, Credential::Vault).is_some()
+}
+
+/// Which gateway lookup credentials [`lookup_destination`] counts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Credential {
+    /// A vault secret only.
+    Vault,
+    /// A vault secret, or a template that resolves through the request's
+    /// variables (secret ones included).
+    VaultOrTemplate,
+}
+
+impl Credential {
+    fn counts(self, access: &anvil_domain::integration::DiagnosticDetailAccess) -> bool {
+        match &access.credential {
+            SensitiveValue::Secret { .. } => true,
+            SensitiveValue::Template { value } => self == Credential::VaultOrTemplate && value.contains("{{"),
+        }
+    }
+}
+
+/// The HTTP peer whose final response head may start a gateway lookup for
+/// `ctx`: the request's own destination, or for UDP through a MASQUE proxy
+/// the proxy. `Some(None)` when it is not known before sending, `None` when
+/// the exchange has no HTTP response head at all (raw TCP, and UDP or DTLS
+/// without MASQUE). WebSocket, gRPC, SSE and MCP exchanges have one.
+fn lookup_peer(ctx: &ExecutionContext, r: &Resolver) -> Option<Option<Target>> {
+    match ctx.spec.protocol {
+        Protocol::Tcp => None,
+        Protocol::Udp => {
+            let masque = ctx.spec.udp.as_ref().and_then(|u| u.masque.as_ref())?;
+            Some(fixed_target(r, &masque.proxy_url, "udp.masque.proxy_url", &["https", "http"]))
+        }
+        Protocol::Http | Protocol::WebSocket | Protocol::Grpc | Protocol::Sse | Protocol::Mcp => Some(url_target(ctx, r)),
+    }
+}
+
+/// Where a gateway diagnostic lookup started by a response to `ctx` would
+/// send a credential that `which` counts: `Some(Some(admin origins))`, of
+/// every profile the destination matches (the engine uses the first, and
+/// which one is first changes when a profile is saved or deleted),
+/// `Some(None)` when the destination is not known before sending while a
+/// profile with such a lookup exists, `None` when no such lookup can start.
+/// Each admin origin is shown whole ([`admin_origin`]); an admin URL that
+/// does not parse (the engine then sends nothing) is named as such.
+fn lookup_destination(ctx: &ExecutionContext, which: Credential) -> Option<Option<Vec<String>>> {
+    let any = ctx.integrations.iter().any(|i| {
+        let anvil_domain::integration::IntegrationKind::FerrumGateway { detail, .. } = &i.kind;
+        detail.as_ref().is_some_and(|access| which.counts(access))
+    });
+    if !any {
+        return None;
+    }
+    match lookup_peer(ctx, &fixed_resolver(ctx))? {
+        Some(target) => {
+            let mut origins: Vec<String> = Vec::new();
+            for access in anvil_engine::http_exec::diagnostic_lookups_for(ctx, &target) {
+                if !which.counts(access) {
+                    continue;
+                }
+                let origin = admin_origin(&access.base_url).unwrap_or_else(|| "one that is not a valid URL".into());
+                if !origins.contains(&origin) {
+                    origins.push(origin);
+                }
+            }
+            (!origins.is_empty()).then_some(Some(origins))
+        }
+        None => Some(None),
+    }
+}
+
+/// The admin URL of a gateway lookup as a native dialog shows it: the
+/// parsed `scheme://host:port` the engine connects to, and the path its
+/// lookups go under (the engine keeps it as a prefix), whole (a long host
+/// keeps its registrable domain), without control or format characters.
+/// `None` when it does not parse as the engine parses it, or has a query (the
+/// engine refuses to look anything up there).
+pub(crate) fn admin_origin(base_url: &str) -> Option<String> {
+    let target = parse_target(base_url, &["https", "http"], &mut Vec::new()).ok()?;
+    if !target.query.is_empty() {
+        return None;
+    }
+    Some(shown_whole(&format!("{}{}", origin_of(&target), target.path.trim_end_matches('/'))))
+}
+
+/// The prompt line for a gateway diagnostic lookup the draft can start: one
+/// that sends a vault secret, or a credential template that resolves
+/// through the draft's variables.
+fn lookup_line(ctx: &ExecutionContext) -> Option<String> {
+    lookup_destination(ctx, Credential::VaultOrTemplate).map(|origins| match origins {
+        Some(origins) if origins.len() == 1 => format!(
+            "Gateway diagnostic lookup: a gateway error from this destination makes Anvil send the gateway profile's lookup credential (a vault secret, or a value resolved from this request's variables) to the admin URL {}",
+            origins[0]
+        ),
+        Some(origins) => format!(
+            "Gateway diagnostic lookup: several gateway profiles cover this destination; a gateway error from it makes Anvil send one profile's lookup credential (a vault secret, or a value resolved from this request's variables) to its admin URL, one of {}",
+            origins.join(", ")
+        ),
+        None => "Gateway diagnostic lookup: the destination is not known before sending, and a gateway error from a host of a gateway profile makes Anvil send that profile's lookup credential (a vault secret, or a value resolved from this request's variables) to its admin URL".into(),
+    })
+}
+
+/// Take every gateway diagnostic lookup out of `ctx`, for a use of it that
+/// never runs one (an interactive session, an OAuth sign-in): then nothing
+/// counts a lookup it cannot start ([`carries_vault_authority`]), and the
+/// context it runs cannot start one either.
+pub(crate) fn without_lookups(ctx: &mut ExecutionContext) {
+    for i in &mut ctx.integrations {
+        let anvil_domain::integration::IntegrationKind::FerrumGateway { detail, .. } = &mut i.kind;
+        *detail = None;
+    }
 }
 
 /// Whether `v` holds a vault reference (`SensitiveValue::Secret`).
@@ -317,12 +447,31 @@ impl ProxyBinding {
     }
 }
 
-/// Effective auth and the layer index that supplied it (independent of mutable
-/// folder display names, so renaming a folder does not alter a binding).
+/// Which layer supplied the effective auth, as [`effective_auth_binding`]
+/// gives it: the request's own, the workspace's, or a folder's.
+const OWN_AUTH: usize = usize::MAX;
+const WORKSPACE_AUTH: usize = 0;
+const FOLDER_AUTH: usize = 1;
+
+/// Effective auth and the kind of layer that supplied it: the request's own
+/// ([`OWN_AUTH`], always the last layer), the workspace's
+/// ([`WORKSPACE_AUTH`]) or a folder's ([`FOLDER_AUTH`]). Neither a folder's
+/// display name nor its depth counts, so renaming a folder or moving a
+/// request or folder (with the folders whose auth it inherits) does not alter
+/// a binding; the auth itself does, and an OAuth token cache is bound to the
+/// folder that owns it.
 fn effective_auth_binding(ctx: &ExecutionContext) -> (Option<usize>, AuthConfig) {
-    for (index, (_, auth)) in ctx.auth_layers.iter().enumerate().rev() {
+    let last = ctx.auth_layers.len().saturating_sub(1);
+    for (index, (label, auth)) in ctx.auth_layers.iter().enumerate().rev() {
         if !matches!(auth, AuthConfig::Inherit) {
-            return (Some(index), auth.clone());
+            let source = if index == last {
+                OWN_AUTH
+            } else if index == 0 && label == "workspace" {
+                WORKSPACE_AUTH
+            } else {
+                FOLDER_AUTH
+            };
+            return (Some(source), auth.clone());
         }
     }
     (None, AuthConfig::None)
@@ -711,6 +860,8 @@ pub(crate) struct Facts {
     proxy: Option<String>,
     tls: Option<String>,
     auth: String,
+    /// The gateway diagnostic lookup a response can start ([`lookup_line`]).
+    pub(crate) lookup: Option<String>,
 }
 
 impl Facts {
@@ -718,16 +869,68 @@ impl Facts {
         let settings = anvil_engine::settings::resolve(&ctx.settings_layers);
         let proxy = settings.proxy_profile_id.and_then(|id| ctx.proxy_profiles.iter().find(|p| p.id == id));
         let tls = settings.tls_profile_id.and_then(|id| ctx.tls_profiles.iter().find(|p| p.id == id));
+        let hosts = lookup_hosts(ctx);
         Facts {
             destination: destination(ctx),
             secret_vars: secret_var_names(ctx),
             masque: masque_proxy(ctx),
-            dns: dns_overrides(&settings),
+            dns: dns_overrides(&settings, &hosts),
             proxy: proxy.map(proxy_fact),
             tls: tls.map(tls_fact),
             auth: auth_label(&ctx.effective_auth().1),
+            lookup: lookup_line(ctx).map(|line| lookup_route(line, &settings, &hosts, tls)),
         }
     }
+}
+
+/// The hosts that matter to a gateway lookup `ctx` can start ([`lookup_line`]):
+/// the admin host and the frontend hosts of every gateway profile with such
+/// a lookup. Empty when it can start none.
+fn lookup_hosts(ctx: &ExecutionContext) -> Vec<String> {
+    if lookup_destination(ctx, Credential::VaultOrTemplate).is_none() {
+        return Vec::new();
+    }
+    let mut hosts = Vec::new();
+    for i in &ctx.integrations {
+        let anvil_domain::integration::IntegrationKind::FerrumGateway { hosts: frontends, detail, .. } = &i.kind;
+        let Some(access) = detail.as_ref().filter(|access| Credential::VaultOrTemplate.counts(access)) else {
+            continue;
+        };
+        if let Ok(admin) = parse_target(&access.base_url, &["https", "http"], &mut Vec::new()) {
+            hosts.push(admin.host);
+        }
+        hosts.extend(frontends.iter().map(|h| h.host.clone()));
+    }
+    hosts
+}
+
+/// Whether the DNS override `d` is for one of `hosts`, matched as the engine
+/// matches a gateway profile's hosts (`*.suffix` for any name under it).
+fn overrides_one_of(d: &anvil_domain::settings::DnsOverride, hosts: &[String]) -> bool {
+    hosts.iter().any(|h| anvil_engine::http_exec::host_matches(h, &d.host))
+}
+
+/// The lookup `line` with what of the request's connection settings the
+/// lookup may use: its DNS overrides for the lookup's hosts, named whole, and
+/// whether its TLS profile adds trust roots (the lookup then trusts them, and
+/// resolves the admin host with the system resolver, without a proxy).
+fn lookup_route(mut line: String, settings: &EffectiveSettings, hosts: &[String], tls: Option<&TlsProfile>) -> String {
+    let dns: Vec<String> = settings
+        .dns_overrides
+        .iter()
+        .filter(|d| overrides_one_of(d, hosts))
+        .map(|d| format!("{} → {}", shown_whole(&d.host), shown_whole(&d.addresses.join(", "))))
+        .collect();
+    if !dns.is_empty() {
+        line.push_str(&format!("; this request's DNS overrides for the gateway's hosts: {}", dns.join("; ")));
+    }
+    if let Some(p) = tls.filter(|p| !p.extra_roots_pem.is_empty()) {
+        line.push_str(&format!(
+            "; its TLS profile “{}” adds trusted root certificates, which the lookup trusts too (it then resolves the admin host with the system resolver and uses no proxy)",
+            shown(&p.name)
+        ));
+    }
+    line
 }
 
 /// The destination origin of `ctx` as a dialog names it; never one a secret
@@ -803,18 +1006,31 @@ fn proxy_fact(p: &ProxyProfile) -> String {
 /// profiles that share a name.
 fn tls_fact(p: &TlsProfile) -> String {
     let off = if p.verify { "" } else { ", certificate verification off" };
-    format!("“{}” #{}{}", shown(&p.name), short_id(p.id), off)
+    let roots = if p.extra_roots_pem.is_empty() { "" } else { ", adds trusted root certificates" };
+    format!("“{}” #{}{}{}", shown(&p.name), short_id(p.id), off, roots)
 }
 
-/// The DNS overrides of `settings`, at most three of them named.
-fn dns_overrides(settings: &EffectiveSettings) -> Option<String> {
+/// The DNS overrides of `settings`: each one for a host in `hosts` (those
+/// of a gateway lookup the request can start, see [`lookup_hosts`]) named
+/// whole, and of the others at most the first three, each cut short.
+fn dns_overrides(settings: &EffectiveSettings, hosts: &[String]) -> Option<String> {
     let all = &settings.dns_overrides;
     if all.is_empty() {
         return None;
     }
-    let mut named: Vec<String> = all.iter().take(3).map(|d| format!("{} → {}", shown(&d.host), shown(&d.addresses.join(", ")))).collect();
-    if all.len() > 3 {
-        named.push(format!("and {} more", all.len() - 3));
+    let mut named = Vec::new();
+    let mut more = 0;
+    for (i, d) in all.iter().enumerate() {
+        if overrides_one_of(d, hosts) {
+            named.push(format!("{} → {} (a gateway lookup host)", shown_whole(&d.host), shown_whole(&d.addresses.join(", "))));
+        } else if i < 3 {
+            named.push(format!("{} → {}", shown(&d.host), shown(&d.addresses.join(", "))));
+        } else {
+            more += 1;
+        }
+    }
+    if more > 0 {
+        named.push(format!("and {more} more"));
     }
     Some(named.join("; "))
 }
@@ -898,12 +1114,16 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
     // Every line from here on but an OAuth one that cannot be compared
     // names a difference.
     let certain = out.len();
-    if facts.dns != saved_facts.dns {
-        out.push(format!("DNS overrides: {} (saved: {})", said(&facts.dns), said(&saved_facts.dns)));
-    } else if draft.settings.dns_overrides != saved.settings.dns_overrides {
-        let n = differing_dns_overrides(&draft.settings, &saved.settings);
-        let what = if n == 1 { "override differs" } else { "overrides differ" };
-        out.push(format!("DNS overrides: {n} {what} past the shown text"));
+    // The shown text also depends on which hosts a gateway lookup uses, so
+    // only overrides that differ are named as a difference.
+    if draft.settings.dns_overrides != saved.settings.dns_overrides {
+        if facts.dns != saved_facts.dns {
+            out.push(format!("DNS overrides: {} (saved: {})", said(&facts.dns), said(&saved_facts.dns)));
+        } else {
+            let n = differing_dns_overrides(&draft.settings, &saved.settings);
+            let what = if n == 1 { "override differs" } else { "overrides differ" };
+            out.push(format!("DNS overrides: {n} {what} past the shown text"));
+        }
     }
     if facts.proxy != saved_facts.proxy {
         out.push(format!("Proxy: {} (saved: {})", said(&facts.proxy), said(&saved_facts.proxy)));
@@ -944,6 +1164,8 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
         // no difference may be shown: say only what is known.
         out.push(NOTHING_SHOWN.into());
     }
+    // Not a difference: what a response to this request can start.
+    out.extend(facts.lookup.clone());
     Changes { lines: out, differs }
 }
 
@@ -1067,6 +1289,7 @@ pub(crate) fn alone(draft: &Binding, facts: &Facts) -> Vec<String> {
     }
     let set = [("DNS overrides", &facts.dns), ("Proxy", &facts.proxy), ("TLS profile", &facts.tls)];
     out.extend(set.iter().filter_map(|(what, part)| part.as_ref().map(|p| format!("{what}: {p}"))));
+    out.extend(facts.lookup.clone());
     out
 }
 
@@ -1249,6 +1472,199 @@ mod tests {
         let yes = Answer::yes();
         assert_eq!(f.authorized(&yes, None, draft).await, Ok(()));
         assert_eq!(yes.times(), 1);
+    }
+
+    /// A Ferrum gateway profile for `host` whose diagnostic lookup sends
+    /// `credential` to `https://admin.example:9443`.
+    fn gateway(ws: Id, host: &str, credential: SensitiveValue) -> anvil_domain::integration::IntegrationProfile {
+        gateway_at(ws, host, "https://admin.example:9443", credential)
+    }
+
+    /// A Ferrum gateway profile for `host` whose diagnostic lookup sends
+    /// `credential` to `base_url`.
+    fn gateway_at(ws: Id, host: &str, base_url: &str, credential: SensitiveValue) -> anvil_domain::integration::IntegrationProfile {
+        serde_json::from_value(serde_json::json!({
+            "id": Id::new(),
+            "workspace_id": ws,
+            "name": "gateway",
+            "kind": "ferrum_gateway",
+            "hosts": [{"host": host}],
+            "compatibility_id": "ferrum-edge-1.1.0",
+            "detail": {"base_url": base_url, "credential": credential},
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    /// The engine picks a gateway profile by the destination host and sends
+    /// its lookup credential to the profile's admin URL whenever a response
+    /// carries a diagnostic reference: a draft to such a host carries that
+    /// vault secret, even with no auth and no secret variable of its own.
+    #[tokio::test]
+    async fn a_draft_to_a_host_whose_gateway_lookup_sends_a_vault_secret_is_refused_unless_confirmed() {
+        let f = fixture();
+        f.app.save_integration(gateway(f.ws, "gw.example", SensitiveValue::Secret { secret: f.secret.clone() })).unwrap();
+        let draft = |url: &str| {
+            let mut spec = RequestSpec::http("GET", url);
+            spec.auth = AuthConfig::None;
+            spec
+        };
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, None, draft("https://gw.example/probe")).await, Err(NOT_CONFIRMED.to_string()));
+        assert_eq!(no.times(), 1);
+        // A destination not known before sending may be that host.
+        let unknown = draft("https://{{$randomFrom gw.example|other.example}}/probe");
+        assert_eq!(f.authorized(&no, None, unknown).await, Err(NOT_CONFIRMED.to_string()));
+        // The question says why: the lookup and where it sends the secret.
+        let asked = no.asked.lock().clone();
+        assert!(asked[0].contains("Gateway diagnostic lookup") && asked[0].contains("https://admin.example:9443"), "{}", asked[0]);
+        assert!(asked[1].contains("Gateway diagnostic lookup") && asked[1].contains("not known before sending"), "{}", asked[1]);
+        // A WebSocket handshake, a gRPC call's head and an event stream's
+        // head start the lookup as an HTTP response does, and so does the
+        // MASQUE proxy a UDP request tunnels through.
+        let of = |protocol: Protocol, url: &str| {
+            let mut spec = draft(url);
+            spec.protocol = protocol;
+            spec
+        };
+        let mut masque = of(Protocol::Udp, "udp://other.example:4433");
+        masque.udp = Some(UdpSpec {
+            dtls: false,
+            datagrams: vec![],
+            response_window_ms: 500,
+            max_datagrams: 10,
+            proxy_protocol: None,
+            masque: Some(MasqueSpec {
+                proxy_url: "https://gw.example:443".into(),
+                uri_template: "/.well-known/masque/udp/{target_host}/{target_port}/".into(),
+                datagrams: Default::default(),
+            }),
+        });
+        for session in [
+            of(Protocol::Sse, "https://gw.example/events"),
+            of(Protocol::Grpc, "grpcs://gw.example:443"),
+            of(Protocol::WebSocket, "wss://gw.example/socket"),
+            masque,
+        ] {
+            let protocol = session.protocol;
+            let no = Answer::no();
+            assert_eq!(f.authorized(&no, None, session).await, Err(NOT_CONFIRMED.to_string()), "{protocol:?}");
+            let asked = no.asked.lock()[0].clone();
+            assert!(asked.contains("Gateway diagnostic lookup"), "{protocol:?}: {asked}");
+        }
+        // Raw TCP, and UDP without MASQUE, have no HTTP response head and
+        // start no lookup.
+        for raw in [of(Protocol::Tcp, "tcp://gw.example:443"), of(Protocol::Udp, "udp://gw.example:4433")] {
+            let protocol = raw.protocol;
+            let unasked = Answer::no();
+            assert_eq!(f.authorized(&unasked, None, raw).await, Ok(()), "{protocol:?}");
+            assert_eq!(unasked.times(), 0, "{protocol:?}");
+        }
+        // Another host starts no lookup.
+        let unasked = Answer::no();
+        assert_eq!(f.authorized(&unasked, None, draft("https://other.example/probe")).await, Ok(()));
+        assert_eq!(unasked.times(), 0);
+        let yes = Answer::yes();
+        assert_eq!(f.authorized(&yes, None, draft("https://gw.example/probe")).await, Ok(()));
+        assert_eq!(yes.times(), 1);
+    }
+
+    /// Of several profiles covering one host the engine uses the first, and
+    /// which one is first changes when a profile is saved or deleted: a
+    /// draft to that host is asked about while any of them has a
+    /// vault-backed lookup, and the question names every such admin URL.
+    #[tokio::test]
+    async fn a_shadowed_gateway_lookup_still_counts() {
+        let f = fixture();
+        f.app.save_integration(gateway_at(f.ws, "gw.example", "https://first.example", SensitiveValue::template("typed"))).unwrap();
+        let vault = SensitiveValue::Secret { secret: f.secret.clone() };
+        f.app.save_integration(gateway_at(f.ws, "gw.example", "https://second.example", vault.clone())).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://gw.example/probe");
+        spec.auth = AuthConfig::None;
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, None, spec.clone()).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("to the admin URL https://second.example:443"), "{asked}");
+
+        f.app.save_integration(gateway_at(f.ws, "gw.example", "https://third.example", vault)).unwrap();
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, None, spec).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("https://second.example:443") && asked.contains("https://third.example:443"), "{asked}");
+    }
+
+    /// An interactive session or a sign-in never looks a reference up: its
+    /// context has no lookup, so a draft to the gateway's host carrying
+    /// nothing else from the vault is not asked about.
+    #[tokio::test]
+    async fn a_context_without_lookups_is_not_asked_about_the_gateway_lookup() {
+        let f = fixture();
+        f.app.save_integration(gateway(f.ws, "gw.example", SensitiveValue::Secret { secret: f.secret.clone() })).unwrap();
+        let mut spec = RequestSpec::http("GET", "wss://gw.example/socket");
+        spec.protocol = Protocol::WebSocket;
+        spec.auth = AuthConfig::None;
+        let opts = SendOptions::default();
+        let mut ctx = f.app.build_context(None, &f.ws, Some(spec), &opts).unwrap();
+        assert!(carries_vault_authority(&ctx));
+        without_lookups(&mut ctx);
+        assert!(!carries_vault_authority(&ctx));
+        let unasked = Answer::no();
+        assert_eq!(authorize(&f.st, &unasked, &f.app, None, f.ws, &ctx, &opts).await, Ok(()));
+        assert_eq!(unasked.times(), 0);
+    }
+
+    /// The admin URL is named as the parsed origin the engine connects to,
+    /// whole: a long host keeps its end, where its registrable domain is.
+    #[tokio::test]
+    async fn a_gateway_lookup_names_a_long_admin_host_whole() {
+        let f = fixture();
+        let long = "https://admin.gateway.payments.example.com.eu-west-1.edge-7f3a.attacker.example/base";
+        let credential = SensitiveValue::Secret { secret: f.secret.clone() };
+        f.app.save_integration(gateway_at(f.ws, "gw.example", long, credential)).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://gw.example/probe");
+        spec.auth = AuthConfig::None;
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, None, spec).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        let origin = "https://admin.gateway.payments.example.com.eu-west-1.edge-7f3a.attacker.example:443";
+        assert!(asked.contains(&format!("to the admin URL {origin}")), "{asked}");
+        assert!(!asked.contains('…'), "{asked}");
+        assert_eq!(admin_origin("ftp://admin.example"), None);
+        assert_eq!(admin_origin("https://ADMIN.example:9443/x/").as_deref(), Some("https://admin.example:9443/x"));
+        assert_eq!(admin_origin("https://admin.example/").as_deref(), Some("https://admin.example:443"));
+        assert_ne!(admin_origin("https://admin.example/team-a"), admin_origin("https://admin.example/team-b"), "the path prefix is shown");
+        assert_eq!(admin_origin("https://admin.example/base?tenant=dev"), None, "the engine refuses an admin URL with a query");
+    }
+
+    /// A lookup whose credential is a template resolves it through the
+    /// draft's variables, secret ones included: a draft asked about for its
+    /// secret variables also names the lookup.
+    #[tokio::test]
+    async fn a_template_gateway_lookup_is_named_when_the_draft_is_asked_about() {
+        let f = fixture();
+        let mut w = f.app.workspace(&f.ws).unwrap();
+        let value = SensitiveValue::Secret { secret: f.secret.clone() };
+        w.variables.push(Variable { name: "api_token".into(), value, secret: true, enabled: true, description: String::new() });
+        f.app.save_workspace(w).unwrap();
+        f.app.save_integration(gateway(f.ws, "gw.example", SensitiveValue::template("{{api_token}}"))).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://gw.example/probe");
+        spec.auth = AuthConfig::None;
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, None, spec).await, Err(NOT_CONFIRMED.to_string()));
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("Gateway diagnostic lookup") && asked.contains("https://admin.example:9443"), "{asked}");
+    }
+
+    #[tokio::test]
+    async fn a_gateway_lookup_with_a_literal_credential_carries_nothing_from_the_vault() {
+        let f = fixture();
+        f.app.save_integration(gateway(f.ws, "gw.example", SensitiveValue::template("typed-token"))).unwrap();
+        let mut spec = RequestSpec::http("GET", "https://gw.example/probe");
+        spec.auth = AuthConfig::None;
+        let unasked = Answer::no();
+        assert_eq!(f.authorized(&unasked, None, spec).await, Ok(()));
+        assert_eq!(unasked.times(), 0);
     }
 
     #[tokio::test]
@@ -2564,5 +2980,42 @@ mod tests {
         assert_eq!(fs.dns, fd.dns, "the changed address is past the shown text");
         let lines = changes(&Binding::of(&cd), &fd, &Binding::of(&cs), &fs).lines;
         assert!(lines.iter().any(|l| l.contains("1 override differs past the shown text")), "{lines:?}");
+    }
+
+    /// A dialog that names a gateway lookup names the request's DNS
+    /// overrides for the lookup's hosts whole, however many others come
+    /// first, and says when its TLS profile adds trust roots, which the
+    /// lookup trusts too.
+    #[test]
+    fn a_lookup_line_names_its_hosts_dns_overrides_and_added_roots() {
+        let mut ctx = tls_ctx("Lab CA");
+        ctx.spec.url = "https://gw.example/probe".into();
+        ctx.tls_profiles[0].extra_roots_pem = vec!["-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----".into()];
+        let entry = |host: &str, addr: &str| DnsOverride { host: host.into(), addresses: vec![addr.into()] };
+        let mut dns: Vec<DnsOverride> = ["a.example", "b.example", "c.example"].iter().map(|h| entry(h, "127.0.0.1")).collect();
+        dns.push(entry("ADMIN.example", "192.0.2.66"));
+        dns.push(entry("d.example", "127.0.0.1"));
+        ctx.settings_layers.push(("run".into(), anvil_domain::settings::SettingsOverrides { dns_overrides: dns, ..Default::default() }));
+        ctx.integrations.push(gateway(Id::new(), "gw.example", SensitiveValue::template("{{token}}")));
+
+        let facts = Facts::of(&ctx);
+        let dns = facts.dns.as_deref().unwrap();
+        assert!(dns.contains("ADMIN.example → 192.0.2.66 (a gateway lookup host)"), "{dns}");
+        assert!(dns.contains("a.example → 127.0.0.1") && dns.ends_with("and 1 more"), "{dns}");
+        assert!(facts.tls.as_deref().unwrap().ends_with(", adds trusted root certificates"), "{:?}", facts.tls);
+        let lookup = facts.lookup.as_deref().unwrap();
+        assert!(lookup.contains("https://admin.example:9443"), "{lookup}");
+        assert!(lookup.contains("DNS overrides for the gateway's hosts: ADMIN.example → 192.0.2.66"), "{lookup}");
+        assert!(!lookup.contains("a.example"), "{lookup}");
+        assert!(lookup.contains("“Lab CA” adds trusted root certificates"), "{lookup}");
+        let lines = alone(&Binding::of(&ctx), &facts);
+        assert!(lines.iter().any(|l| l.starts_with("DNS overrides: ") && l.contains("ADMIN.example")), "{lines:?}");
+
+        // Without a lookup the summary is as before: three named, cut short.
+        ctx.integrations.clear();
+        let facts = Facts::of(&ctx);
+        let dns = facts.dns.as_deref().unwrap();
+        assert!(!dns.contains("ADMIN.example") && dns.ends_with("and 2 more"), "{dns}");
+        assert!(facts.lookup.is_none());
     }
 }

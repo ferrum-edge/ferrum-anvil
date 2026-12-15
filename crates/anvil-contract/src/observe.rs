@@ -264,13 +264,22 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
         let req = e.get("request");
         let Some(method) = req.and_then(|r| r.get("method")).and_then(Value::as_str) else { continue };
         let Some(url) = req.and_then(|r| r.get("url")).and_then(Value::as_str) else { continue };
+        let from_url = query_names(url);
+        // Some exporters keep a name as encoded in the URL
+        // (`filter%5Bstate%5D`): it is decoded when the URL's own decoded
+        // names say so, and kept as written otherwise (#708).
+        let in_url: std::collections::HashSet<&str> = from_url.iter().map(String::as_str).collect();
+        let name = |n: &str| {
+            let decoded = percent_decode(n);
+            if decoded != n && in_url.contains(decoded.as_str()) && !in_url.contains(n) { decoded } else { n.to_string() }
+        };
         let mut query: Vec<String> = req
             .and_then(|r| r.get("queryString"))
             .and_then(Value::as_array)
-            .map(|q| q.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).map(str::to_string).collect())
+            .map(|q| q.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).map(name).collect())
             .unwrap_or_default();
         if query.is_empty() {
-            query = query_names(url);
+            query = from_url;
         }
         let post = req.and_then(|r| r.get("postData"));
         let request_bytes = req
