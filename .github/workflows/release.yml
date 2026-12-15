@@ -145,7 +145,7 @@ jobs:
           node: "false"
           # Release jobs neither restore nor save the Rust build cache.
           rust-cache: "false"
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny@0.20.2
       - name: cargo deny
@@ -289,7 +289,7 @@ jobs:
           echo "$LINUXDEPLOY_SHA256  $tools/linuxdeploy-download" | sha256sum --check --strict -
           mv "$tools/linuxdeploy-download" "$tools/$LINUXDEPLOY_CACHED"
           chmod 0755 "$tools/$LINUXDEPLOY_CACHED"
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-cyclonedx@0.5.9
 
