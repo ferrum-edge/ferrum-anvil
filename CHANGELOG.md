@@ -116,6 +116,14 @@ and the [security and support policy](SECURITY.md#supported-versions).
   formula) never installs updates in the app; its update dialog says
   "Managed by Homebrew — run `brew upgrade ferrum-edge/tap/ferrum-anvil-desktop`". Builds
   without the variable (the DMG and other release downloads) behave as before.
+- **`anvil load trust <workspace> <plan>`:** marks a reviewed load plan as
+  yours so `anvil load run` can start it. Imported plans arrive untrusted and
+  could only be trusted by saving them in the desktop app, so an imported plan
+  could not run from the CLI at all. The command shows the plan's
+  destinations, workload, duration and load unit with a review code, and
+  `--reviewed <code>` then trusts exactly that version (a plan changed since is
+  refused); nothing is sent. `anvil load run` on an untrusted plan now names
+  this command in its refusal (still exit 3, nothing sent). (#714)
 - **Microsoft Store package (MSIX):** A Store build of the desktop app,
   packaged as an unsigned x64 MSIX that the Microsoft Store signs after
   certification, so this channel needs no code-signing certificate. The new
@@ -200,6 +208,9 @@ and the [security and support policy](SECURITY.md#supported-versions).
   fails a step that stopped at a login as it already failed a refused
   redirect (#713).
 
+- The load preflight's maximum duration (the desktop's preflight table) no
+  longer adds the warm-up to the stages: the warm-up is the start of the
+  schedule, not extra time. (#714)
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
