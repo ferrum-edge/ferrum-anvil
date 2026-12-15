@@ -462,8 +462,8 @@ that differ only in variable names are one base path; 64 are kept at most.
 | `undeclared_content_type` | warn | the response's media type is not declared for its status (`type/*` and `*/*` count), or a body came without a `Content-Type` where the status declares content |
 | `response_schema_mismatch` | error | a complete JSON body does not validate against its schema, a body sent under a JSON media type is not valid JSON, or the body was empty where the media type the server named (or, without one, every media type the status declares) is JSON with a schema (not for `HEAD`, `1xx`, `204`, `205`, `304` or a successful `CONNECT`) |
 | `undeclared_request_content_type` | warn | a request body's media type is not declared (or the operation declares no body) |
-| `undeclared_query_parameter` | info | a query parameter is not declared (unless the operation has a 3.2 `querystring` parameter) |
-| `missing_required_parameter` | info | a required query or header parameter was not sent |
+| `undeclared_query_parameter` | info | a query parameter is not declared (unless the operation has a 3.2 `querystring` parameter). An object parameter's own keys count as declared: `filter[state]` for `style: deepObject`, and each declared property name or `patternProperties` match (any name, for an object that declares neither properties nor `patternProperties` and does not set `additionalProperties: false`, or one with an `additionalProperties` schema; a pattern the linear-time engine cannot compile matches no name) for `style: form` with `explode`; `allOf` / `anyOf` / `oneOf` parts count |
+| `missing_required_parameter` | info | a required query or header parameter was not sent (an exploded object parameter is sent when any of its keys is) |
 | `missing_response_header` | warn | a `required` response header was not returned |
 | `slower_than_declared` | error | the exchange took longer than the budget's `max_latency_ms` |
 | `response_larger_than_declared` | error | the body was larger than `max_response_bytes` |
@@ -570,7 +570,13 @@ A schema that names no properties (a free-form object or a map) or uses
 `patternProperties` gets no property suggestions. At most 50 properties are
 suggested per schema, 500 schema changes, 50 query parameters per operation
 and 2,000 suggestions in all; at most 500 undeclared endpoints, 50
-undeclared servers and 20,000 distinct differences are collected. Each cap
+undeclared servers and 20,000 distinct differences are collected. The
+exploded object query parameters of one operation are matched with at
+most 128 `patternProperties` patterns in all (each parameter's distinct
+patterns counted), and at most 256 distinct ones are compiled in one
+analysis; a parameter whose patterns would pass either is
+matched by its name only (its keys are reported as undeclared). A query
+name longer than 1 KiB is not looked up among such a parameter's keys. Each cap
 adds a note when it is reached; past the 20,000th difference, the counts of
 the differences already collected keep growing, but nothing new about them
 (suggestions, body walks) is gathered, so the report is partial. A suggestion's id is derived from the

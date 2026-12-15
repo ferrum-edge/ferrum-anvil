@@ -265,7 +265,7 @@ fn build_request(plan: &WsPlan, h2: bool, key: &str) -> Result<Request<Empty<Byt
     let mut set_default = |name: &str, value: &str| -> Result<(), String> {
         let n = HeaderName::from_bytes(name.as_bytes()).map_err(|e| e.to_string())?;
         if !headers.contains_key(&n) {
-            headers.insert(n, HeaderValue::from_str(value).map_err(|e| e.to_string())?);
+            headers.insert(n, HeaderValue::from_bytes(value.as_bytes()).map_err(|e| e.to_string())?);
         }
         Ok(())
     };

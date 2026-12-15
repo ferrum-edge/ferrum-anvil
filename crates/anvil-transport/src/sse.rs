@@ -488,7 +488,7 @@ fn request_headers(plan: &SsePlan, fields: &[(HeaderName, HeaderValue)], pseudo:
         headers.insert(http::header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     }
     if let Some(id) = last_event_id
-        && let Ok(v) = HeaderValue::from_str(id)
+        && let Ok(v) = HeaderValue::from_bytes(id.as_bytes())
     {
         headers.insert("last-event-id", v);
     }
@@ -970,7 +970,7 @@ pub async fn run(plan: &SsePlan, events: &EventCtx, cancel: &CancellationToken, 
         }
         // A configured Last-Event-ID is checked before anything is sent, so
         // an id that cannot be sent here came from the server.
-        if parser.last_event_id.as_deref().is_some_and(|id| HeaderValue::from_str(id).is_err()) {
+        if parser.last_event_id.as_deref().is_some_and(|id| HeaderValue::from_bytes(id.as_bytes()).is_err()) {
             facts.notes.push(INVALID_ID_NOTE.into());
             break;
         }

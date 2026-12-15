@@ -88,6 +88,13 @@ pub enum TemplateSyntax {
 /// Auth-scheme words that carry no secret next to a reference.
 const SCHEME_WORDS: &[&str] = &["bearer", "basic", "token", "digest", "apikey", "dpop", "hmac", "negotiate", "jwt"];
 
+/// Whether `word` is an auth-scheme word that carries no secret next to a
+/// reference (`Bearer {{token}}` is [`TemplateKind::References`]), ASCII
+/// case-insensitive.
+pub fn is_auth_scheme_word(word: &str) -> bool {
+    SCHEME_WORDS.iter().any(|w| w.eq_ignore_ascii_case(word))
+}
+
 /// Whether a `{{…}}` expression is a variable reference in `syntax`
 /// ([`TemplateSyntax`]).
 pub fn is_plain_reference_expr(expr: &str, syntax: TemplateSyntax) -> bool {

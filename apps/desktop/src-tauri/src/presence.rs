@@ -32,7 +32,6 @@ use anvil_app::App;
 use anvil_app::backup::KEPT_LOCK_NOTE;
 use anvil_app::cleanup::RemovedRevisions;
 use anvil_app::port::ImportReport;
-use anvil_app::workspace::Move;
 use anvil_domain::Id;
 use anvil_domain::settings::{AppSettings, LockPolicy};
 use anvil_domain::workspace::{Folder, RequestDefinition};
@@ -112,8 +111,27 @@ fn within(table: &[(char, char)], c: char) -> bool {
 /// spaces, and cut to [`SHOWN_NAME_CHARS`] characters. It cannot add lines to the dialog, reorder the backend's
 /// text around it, draw over it or push it out of view.
 pub(crate) fn shown(name: &str) -> String {
+    let mut out = visible(name);
+    if out.chars().count() > SHOWN_NAME_CHARS {
+        out = out.chars().take(SHOWN_NAME_CHARS - 1).collect::<String>() + "…";
+    }
+    if out.is_empty() { "(no name)".into() } else { out }
+}
+
+/// Like [`shown`], but never cut: for a destination (a parsed
+/// `scheme://host:port`), whose end is where its registrable domain is, so a
+/// cut could hide what the user agrees to.
+pub(crate) fn shown_whole(text: &str) -> String {
+    let out = visible(text);
+    if out.is_empty() { "(none)".into() } else { out }
+}
+
+/// `text` without control or format characters, with at most
+/// [`STACKED_MARKS`] combining marks in a row and whitespace collapsed to
+/// single spaces.
+fn visible(text: &str) -> String {
     let mut marks = 0;
-    let visible: String = name
+    let visible: String = text
         .chars()
         .filter(|c| !within(&INVISIBLE, *c))
         .filter(|c| {
@@ -122,11 +140,7 @@ pub(crate) fn shown(name: &str) -> String {
         })
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let mut out = visible.split_whitespace().collect::<Vec<_>>().join(" ");
-    if out.chars().count() > SHOWN_NAME_CHARS {
-        out = out.chars().take(SHOWN_NAME_CHARS - 1).collect::<String>() + "…";
-    }
-    if out.is_empty() { "(no name)".into() } else { out }
+    visible.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A question the backend asks the user in a native dialog. Its text comes
@@ -358,7 +372,7 @@ const OPENS: &str = "Its requests will also use the workspace's variables, activ
 
 /// The question for a move that takes `what` out of the imported collection
 /// `root`, which is not open to its workspace.
-fn leaving_import(what: String, root: &Folder) -> Prompt {
+pub(crate) fn leaving_import(what: String, root: &Folder) -> Prompt {
     let message = format!(
         "Move {what} out of the imported collection “{}”? {OPENS}\n\nOnly continue if you made this move yourself and trust what was imported.",
         shown(&root.name)
@@ -366,10 +380,10 @@ fn leaving_import(what: String, root: &Folder) -> Prompt {
     Prompt { title: "Move out of imported collection", message, ok: "Move" }
 }
 
-/// Move the request `request` to `folder` at `sort_key`. A move that takes
-/// it out of an imported collection not open to its workspace goes ahead
-/// only once the user confirmed it natively, as opening the collection
-/// does, and only out of the collection the user was asked about.
+/// Move the request `request` to `folder` at `sort_key`, asking natively
+/// first when the move takes it out of an imported collection not open to
+/// its workspace, or changes what it does with vault-backed authority (see
+/// [`crate::persistence_authority::move_request`]).
 pub(crate) async fn move_request(
     st: &DesktopState,
     presence: &impl Presence,
@@ -377,51 +391,18 @@ pub(crate) async fn move_request(
     folder: Option<Id>,
     sort_key: f64,
 ) -> R<RequestDefinition> {
-    let app = st.app()?;
-    let owner = app.clone();
-    let moved = anvil_app::off_runtime(move || owner.move_request_keeping_isolation(&request, folder, sort_key, None)).await.map_err(e)?;
-    let root = match moved {
-        Move::Moved(r) => return Ok(r),
-        Move::LeavesImport(root) => root,
-    };
-    let what = format!("the request “{}”", shown(&app.request(&request).map_err(e)?.name));
-    let seen = confirm(st, presence, leaving_import(what, &root)).await?;
-    let app = fenced(st, seen)?;
-    let moved = anvil_app::off_runtime(move || app.move_request_keeping_isolation(&request, folder, sort_key, Some(root.meta.id)))
-        .await
-        .map_err(e)?;
-    match moved {
-        Move::Moved(r) => Ok(r),
-        Move::LeavesImport(_) => Err(MOVED_MEANWHILE.into()),
-    }
+    crate::persistence_authority::move_request(st, presence, request, folder, sort_key).await
 }
 
 /// Move the folder `folder` under `parent` at `sort_key`, asking natively
-/// first as [`move_request`] does when that takes what it holds out of an
-/// imported collection not open to its workspace.
+/// first as [`move_request`] does, for everything in it.
 pub(crate) async fn move_folder(st: &DesktopState, presence: &impl Presence, folder: Id, parent: Option<Id>, sort_key: f64) -> R<Folder> {
-    let app = st.app()?;
-    let owner = app.clone();
-    let moved = anvil_app::off_runtime(move || owner.move_folder_keeping_isolation(&folder, parent, sort_key, None)).await.map_err(e)?;
-    let root = match moved {
-        Move::Moved(f) => return Ok(f),
-        Move::LeavesImport(root) => root,
-    };
-    let what = format!("the folder “{}” and everything in it", shown(&app.folder(&folder).map_err(e)?.name));
-    let seen = confirm(st, presence, leaving_import(what, &root)).await?;
-    let app = fenced(st, seen)?;
-    let moved = anvil_app::off_runtime(move || app.move_folder_keeping_isolation(&folder, parent, sort_key, Some(root.meta.id)))
-        .await
-        .map_err(e)?;
-    match moved {
-        Move::Moved(f) => Ok(f),
-        Move::LeavesImport(_) => Err(MOVED_MEANWHILE.into()),
-    }
+    crate::persistence_authority::move_folder(st, presence, folder, parent, sort_key).await
 }
 
 /// A confirmed move now leaves another imported collection than the one the
 /// user was asked about.
-const MOVED_MEANWHILE: &str = "the tree changed while you were asked; move it again";
+pub(crate) const MOVED_MEANWHILE: &str = "the tree changed while you were asked; move it again";
 
 /// Save the settings dialog's settings. A change that weakens the lock
 /// policy, or alters default connection settings for any saved request

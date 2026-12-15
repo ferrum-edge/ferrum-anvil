@@ -139,8 +139,13 @@ that only lockfile metadata changed.
 Build settings that keep the Rust lanes fast:
 
 - The Rust build cache is saved even when a job fails (`cache-on-failure`), so
-  a lane that keeps failing still starts warm. Release jobs opt out: a failed
-  release never writes the cache.
+  a lane that keeps failing still starts warm.
+- Release jobs (`release.yml`) and the Microsoft Store package build
+  (`microsoft-store-build.yml` `build`) use no Rust build cache at all
+  (`rust-cache: "false"`): they neither restore nor save one. A cache entry is
+  not verified against the source being built, so a binary that ships compiles
+  from the tagged source only. The npm cache stays: `npm ci` checks every
+  tarball against the lockfile's integrity hashes.
 - `ci.yml` builds the dev and test profiles with
   `debug = "line-tables-only"` (`CARGO_PROFILE_{DEV,TEST}_DEBUG`). Backtraces
   keep file and line, while link time and cache size drop.
@@ -241,11 +246,11 @@ artifact per OS and release.
 | Item | Version |
 | --- | --- |
 | actions/checkout | v7.0.1 `3d3c42e5aac5ba805825da76410c181273ba90b1` |
-| actions/setup-node | v7.1.0 `949feb2413d6458794dcd2491c4babbbce0c15c1` |
+| actions/setup-node | v7.2.0 `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` |
 | actions/upload-artifact | v7.0.2 `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
 | actions/download-artifact | v8.0.2 `9000827ccba6bdab643e8b6fd33ac0654aef8333` |
 | Swatinem/rust-cache | v2.9.3 `d1527c8f67ef9af357290475d4af4b0fab8f12e0` |
-| taiki-e/install-action | v2.90.11 `073e1fd0bc889c9aee68dbaaa927cde1b5653a83` |
+| taiki-e/install-action | v2.90.13 `b581dad4aab2de49d9f6c9a8dfadeeef765c8960` |
 | azure/login | v3.1.0 `a641126d1b8aa4d1fa005f4f92df94a3a4c4c906` (release workflow, Artifact Signing OIDC route only) |
 | Microsoft.ArtifactSigning.Client | 1.0.151, nuget.org SHA-512 pinned in `release.yml` (Artifact Signing routes only) |
 | actions/setup-java | v6.3.0 `d1374f8ac74474200d16ef8ecee22c7ae7a51880` (JMeter round trip only) |

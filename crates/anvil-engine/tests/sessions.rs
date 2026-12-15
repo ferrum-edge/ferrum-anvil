@@ -1905,3 +1905,101 @@ async fn forced_h3_tries_the_next_address_when_the_first_does_not_answer() {
     let o = run(&e, &c).await;
     assert!(last(&o).failure.is_none(), "{:?}", last(&o).failure);
 }
+
+/// A WebSocket bootstrap that contradicts the effective HTTP version policy
+/// is refused before any traffic (#688): forced HTTP/3 never touches TCP.
+#[tokio::test]
+async fn ws_bootstrap_that_contradicts_the_version_policy_is_refused_before_traffic() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = accepted.clone();
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let e = Engine::new();
+    for (scheme, bootstrap, version) in [
+        ("ws", WsBootstrap::Http1Upgrade, HttpVersionPolicy::Http3Only),
+        ("ws", WsBootstrap::Http1Upgrade, HttpVersionPolicy::Http2Only),
+        ("ws", WsBootstrap::Http1Upgrade, HttpVersionPolicy::H2c),
+        ("ws", WsBootstrap::Http2ExtendedConnect, HttpVersionPolicy::Http3Only),
+        ("ws", WsBootstrap::Http2ExtendedConnect, HttpVersionPolicy::Http1Only),
+        ("ws", WsBootstrap::Http2ExtendedConnect, HttpVersionPolicy::Http2Only),
+        ("wss", WsBootstrap::Http2ExtendedConnect, HttpVersionPolicy::H2c),
+        ("wss", WsBootstrap::Http3ExtendedConnect, HttpVersionPolicy::Http1Only),
+        ("wss", WsBootstrap::Http3ExtendedConnect, HttpVersionPolicy::Http2Only),
+        // HTTP/3 with ws:// is refused here, before auth could fetch a token.
+        ("ws", WsBootstrap::Http3ExtendedConnect, HttpVersionPolicy::Http3Only),
+    ] {
+        let mut s = spec(Protocol::WebSocket, &format!("{scheme}://127.0.0.1:{port}/ws"));
+        let mut w = ws_spec(vec![text("hi")]);
+        w.bootstrap = bootstrap;
+        s.websocket = Some(w);
+        let mut c = ctx(s);
+        run_layer(&mut c, SettingsOverrides { http_version: Some(version), ..fast() });
+        let o = run(&e, &c).await;
+        let f = last(&o).failure.as_ref().unwrap_or_else(|| panic!("{bootstrap:?} {version:?}: not refused"));
+        assert_eq!(
+            (f.kind, f.phase, f.field.as_deref()),
+            (FailureKind::UnsupportedCombination, Phase::Prepare, Some("websocket.bootstrap")),
+            "{bootstrap:?} {version:?}: {}",
+            f.message
+        );
+        assert!(f.message.contains("settings.http_version") || f.message.contains("needs TLS"), "{}", f.message);
+        assert_eq!(o.record.outcome.dispatch, DispatchState::NotDispatched, "{bootstrap:?} {version:?}");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!accepted.load(std::sync::atomic::Ordering::SeqCst), "no TCP connection was opened");
+}
+
+/// The version check comes before any credential is prepared: a Workload
+/// API JWT-SVID is not fetched (here the agent does not exist, and its error
+/// must not hide the refusal) (#688).
+#[cfg(unix)]
+#[tokio::test]
+async fn ws_version_conflict_is_refused_before_a_jwt_svid_is_fetched() {
+    use anvil_domain::workload::{JwtSvidConfig, JwtSvidSource};
+    init();
+    let e = Engine::new();
+    let mut s = spec(Protocol::WebSocket, "wss://127.0.0.1:9/ws");
+    s.websocket = Some(ws_spec(vec![text("hi")]));
+    s.auth = AuthConfig::JwtSvid {
+        config: JwtSvidConfig {
+            source: JwtSvidSource::WorkloadApi,
+            audiences: vec!["spiffe://anvil.test/gateway".into()],
+            endpoint: "unix:///nonexistent/anvil-ws-precheck-agent.sock".into(),
+            spiffe_id: None,
+            verify_with_bundles: false,
+            send_despite_failed_checks: false,
+            header_name: "X-Workload-Token".into(),
+            prefix: String::new(),
+        },
+    };
+    for url in ["wss://127.0.0.1:9/ws", "{{base}}/ws"] {
+        let mut s = s.clone();
+        s.url = url.into();
+        let mut c = ctx(s);
+        c.var_layers.push(anvil_engine::vars::VarLayer {
+            label: "run".into(),
+            vars: vec![anvil_engine::vars::VarEntry {
+                name: "base".into(),
+                value: "wss://127.0.0.1:9".into(),
+                secret: false,
+                literal: false,
+            }],
+        });
+        run_layer(&mut c, SettingsOverrides { http_version: Some(HttpVersionPolicy::Http3Only), ..fast() });
+        let o = run(&e, &c).await;
+        let f = last(&o).failure.as_ref().expect("refused");
+        assert_eq!(
+            (f.kind, f.field.as_deref()),
+            (FailureKind::UnsupportedCombination, Some("websocket.bootstrap")),
+            "{url}: {}",
+            f.message
+        );
+        assert_eq!(o.record.outcome.dispatch, DispatchState::NotDispatched);
+    }
+}

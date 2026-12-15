@@ -49,5 +49,5 @@ pub const ADAPTER_VERSION: &str = concat!("anvil-transport/", env!("CARGO_PKG_VE
 
 /// Install the process-wide rustls crypto provider (idempotent).
 pub fn init() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::CryptoProvider::clone(&tls::provider()).install_default();
 }
