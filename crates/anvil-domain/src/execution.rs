@@ -987,6 +987,23 @@ pub struct ExecutionRecord {
     pub findings: Vec<DiagnosticFinding>,
 }
 
+/// The finding of a request that stopped at an interactive login step
+/// (AUTH-017): the API it names was not reached.
+pub const LOGIN_STOP_FINDING: &str = "auth.browser_session_required";
+
+impl ExecutionRecord {
+    /// The exchange completed, but the request never reached the API it
+    /// names: Anvil did not follow a redirect (a `redirect_not_followed`
+    /// warning), or the chain stopped at an interactive login. The
+    /// application outcome is then `not_evaluated`, and neither a runner step
+    /// nor a load unit counts it as a success (#713).
+    pub fn api_not_reached(&self) -> bool {
+        self.outcome.application == ApplicationState::NotEvaluated
+            && (self.outcome.warnings.iter().any(|w| w.code == crate::outcome::WarningCode::RedirectNotFollowed)
+                || self.findings.iter().any(|f| f.code == LOGIN_STOP_FINDING))
+    }
+}
+
 /// The fields of an [`ExecutionRecord`] a history listing shows, decoded from
 /// the stored record without building the rest of it: serde skips the fields
 /// this does not name (attempts, headers, stream transcript, findings, ...).
