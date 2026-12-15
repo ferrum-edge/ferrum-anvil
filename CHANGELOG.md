@@ -59,6 +59,14 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `local.destination_refused`, naming the address and its range, with the
   field `url`; a refused redirect hop gets `local.redirect_destination_refused`.
   The record keeps `UnsupportedCombination` / `NotDispatched` (#697).
+- **Import redaction keeps the `Authorization` scheme:** A literal
+  `Authorization: Bearer <token>` (cURL, HAR, Postman, Insomnia) was
+  replaced whole by `{{secret_…}}`, so filling in the token as the report
+  asks sent it without `Bearer`. Only the credential after a known scheme
+  word (`Bearer`, `Basic`, `Token`, `Digest`, …) is now redacted
+  (`Bearer {{secret_…}}`); `Proxy-Authorization` likewise. Reimporting an
+  earlier import shows the new placeholder as a change (#696).
+
 - **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
   `| grep -q` and other readers that stop early made `anvil` panic with
   "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
