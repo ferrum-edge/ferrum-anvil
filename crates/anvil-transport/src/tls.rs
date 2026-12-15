@@ -71,9 +71,25 @@ impl TlsSettings {
     }
 }
 
+/// The rustls *ring* provider every Anvil TLS client uses (and `init` installs
+/// as the process default).
 pub fn provider() -> Arc<CryptoProvider> {
     static P: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    P.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider())).clone()
+    P.get_or_init(|| Arc::new(ring_provider())).clone()
+}
+
+/// rustls 0.23.48 deprecated `crypto::ring::default_provider` (ring has no
+/// post-quantum key exchange) and moved P-384 ahead of X25519 in its default
+/// group order. Anvil keeps the *ring* provider (moving to aws-lc-rs changes
+/// the ClientHello and is a separate decision) and keeps the order earlier
+/// releases sent: the first key share stays X25519, so neither the handshake
+/// a gateway sees nor its cost in a load run changes with a rustls patch.
+fn ring_provider() -> CryptoProvider {
+    use rustls::crypto::ring::kx_group;
+    #[allow(deprecated)]
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
+    provider
 }
 
 struct SystemRoots {
@@ -1037,6 +1053,7 @@ mod tests {
     /// its session tickets (rustls' default two in TLS 1.3; a TLS 1.2 session
     /// is set up by the handshake itself), and then it sends one byte.
     fn server(pki: &LabPki, version: &'static rustls::SupportedProtocolVersion) -> TlsAcceptor {
+        #[allow(deprecated)]
         let mut provider = rustls::crypto::ring::default_provider();
         provider.kx_groups = vec![rustls::crypto::ring::kx_group::SECP384R1];
         let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
@@ -1068,6 +1085,12 @@ mod tests {
         stream.read_exact(&mut byte).await.expect("the server's byte");
         served.await.expect("server task");
         (stream.get_ref().1.handshake_kind().expect("handshake kind"), obs.resumed)
+    }
+
+    #[test]
+    fn the_client_offers_x25519_then_p256_then_p384() {
+        let groups: Vec<NamedGroup> = provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups, [NamedGroup::X25519, NamedGroup::secp256r1, NamedGroup::secp384r1]);
     }
 
     #[tokio::test]

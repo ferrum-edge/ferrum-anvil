@@ -102,11 +102,11 @@ mod tests {
 
     #[test]
     fn strings_and_typed_values_decide_alike() {
-        // A UTF-8 value `HeaderValue::from_str` accepts but `to_str` refuses.
+        // A UTF-8 value `HeaderValue::from_bytes` accepts but `to_str` refuses.
         let fields = [("connection", "x-hop, café"), ("x-hop", "1"), ("x-kept", "é")];
         let by_text = kept(&fields);
         let typed: Vec<(HeaderName, HeaderValue)> =
-            fields.iter().map(|&(n, v)| (HeaderName::from_static(n), HeaderValue::from_str(v).unwrap())).collect();
+            fields.iter().map(|&(n, v)| (HeaderName::from_static(n), HeaderValue::from_bytes(v.as_bytes()).unwrap())).collect();
         let rule = ConnectionSpecific::of_fields(typed.iter().map(|(n, v)| (n, v)));
         let by_value: Vec<String> = typed
             .iter()

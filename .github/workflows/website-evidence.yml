@@ -47,13 +47,13 @@ on:
 permissions: {}
 
 env:
-  # Pin by full commit SHA, never a branch. 5acfcd4 is ferrumedge main after
-  # ferrum-edge/ferrumedge#148 (the 1.0.0 candidates section, with no Anvil
-  # row) and #147 (the compatibility matrix, security and 404 pages, and
-  # corrected licence and contracts facts); the Anvil pages still describe the
-  # published anvil-v0.1.9.
+  # Pin by full commit SHA, never a branch. b712578 is ferrumedge main after
+  # ferrum-edge/ferrumedge#194; its Anvil pages and fixtures describe the
+  # published anvil-v1.1.0 (#150 moved them to 1.0.0, #158 to 1.1.0). Move the
+  # pin before tagging a release whose website pages changed
+  # (docs/release.md, step 1).
   FERRUMEDGE_REPOSITORY: ferrum-edge/ferrumedge
-  FERRUMEDGE_SHA: 5acfcd4fdf1f415968104e276f859b04f346140d
+  FERRUMEDGE_SHA: b712578afda54d94981e9a51aaf5785f1c6dbce2
   TEST_COMMAND: node --test --test-reporter=tap "tests/**/*.test.js"
 
 jobs:
@@ -88,7 +88,7 @@ jobs:
         run: '[ "$(git rev-parse HEAD)" = "$FERRUMEDGE_SHA" ] || { echo "::error::HEAD $(git rev-parse HEAD) is not the pinned $FERRUMEDGE_SHA"; exit 1; }'
       # As the website's test.yml (node-version '22', no package cache), at the
       # exact Node 22 release the rest of this repository uses.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.3
           package-manager-cache: false
