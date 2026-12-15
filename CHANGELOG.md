@@ -119,6 +119,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   undeclared media type was not reported. A blank `mimeType` now counts as
   missing and the header decides (#707).
 
+- **Postman collection and folder `protocolProfileBehavior`:** Settings set
+  on the collection or a folder were ignored: `followRedirects: false`,
+  `maxRedirects` and `disableCookies` did not reach the requests under it, and
+  a `strictSSL: false` there was not listed in `inactive_settings`. They now
+  apply to every request below, key by key with the nearest level winning,
+  and each `strictSSL: false` is reported at its own pointer (#695).
 - **A redirect chain cut short is not an application success:** A chain
   stopped by the request's redirect limit (a redirect loop, or a chain
   longer than the limit), a redirect whose `Location` is not an http(s) URL
@@ -128,6 +134,7 @@ and the [security and support policy](SECURITY.md#supported-versions).
   carry the `redirect_not_followed` warning with the reason, the application
   outcome is `not_evaluated`, and `anvil run` fails the step, as for a
   redirect Anvil refuses to follow (#712).
+
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
