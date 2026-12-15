@@ -6,6 +6,47 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Security
+
+- **Gateway diagnostic lookups could send a vault secret to a renderer-chosen
+  URL without confirmation.** `integration_save` wrote any Ferrum gateway
+  profile the webview sent, so a compromised renderer could create (or
+  redirect) a profile whose diagnostic reference lookup sends a vault secret
+  to a server it controls. Saving a gateway profile now asks in the backend's
+  native dialog when its lookup would send a vault secret or a credential
+  template to a new or changed admin URL, for other frontend hosts, or for
+  another gateway namespace; the dialog names the admin URL (its full
+  `scheme://host:port` and path), the secret by its stored label, each host
+  whole and the namespace, and the save is re-checked under the persistence
+  lock. A vault-backed lookup whose admin URL is not a valid http or https URL
+  without a query is refused. A draft send, or a request being saved, whose
+  response can start the lookup (HTTP, MCP, WebSocket, gRPC, SSE, or UDP
+  through a MASQUE proxy, to a profile's host) now counts as carrying vault
+  authority, like auth or a secret variable, and its confirmation names the
+  lookup, its admin URL, the request's DNS overrides for the gateway's hosts
+  (each whole) and whether its TLS profile adds trust roots. Interactive
+  sessions and OAuth sign-ins, which never look a reference up, run without
+  the lookup and are not asked about it.
+  Workspace, folder, environment, TLS-profile, proxy-profile and app-default
+  saves, and now request and folder moves, ask when they alter a request to a
+  gateway profile's host, and a request whose origin does not resolve in some
+  reachable environment is asked about. A move that changes nothing a request
+  inherits is not asked about.
+  A lookup now starts only when the request was sent to a host of the same
+  gateway profile that answered: a request redirected into a gateway from
+  another origin (including `http://` to `https://` when the profile's host
+  binding pins one port) no longer starts one, and its record says why. A
+  scenario or load step whose run values (extracted, dataset or load-plan
+  variables) send it to another origin than its saved request, or give it
+  other connection settings, runs without the lookup, and its record says
+  why. A lookup whose request selects a TLS profile with trust roots of its
+  own still trusts those roots, but now resolves the admin host with the
+  system resolver and connects without the request's proxy: it no longer
+  uses the request's DNS overrides, custom resolver or proxy for the admin
+  host. Profiles saved before this release are not asked about again: after
+  upgrading, review the admin URL and the hosts of every Ferrum gateway
+  profile in each workspace.
+
 ### Changed
 
 - **`anvil spec-drift` fails closed when it could not check response bodies.**
@@ -52,10 +93,32 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **Destination-policy refusals are worded as such:** A request to a
+  reserved, documentation, multicast or transition address (`192.0.2.1`,
+  `224.0.0.1`, `2002::1`) was reported as "These settings cannot be
+  combined" with a fix-it step about `settings.redirects`. It now gets
+  `local.destination_refused`, naming the address and its range, with the
+  field `url`; a refused redirect hop gets `local.redirect_destination_refused`.
+  The record keeps `UnsupportedCombination` / `NotDispatched` (#697).
+- **Import redaction keeps the `Authorization` scheme:** A literal
+  `Authorization: Bearer <token>` (cURL, HAR, Postman, Insomnia) was
+  replaced whole by `{{secret_…}}`, so filling in the token as the report
+  asks sent it without `Bearer`. Only the credential after a known scheme
+  word (`Bearer`, `Basic`, `Token`, `Digest`, …) is now redacted
+  (`Bearer {{secret_…}}`); `Proxy-Authorization` likewise. Reimporting an
+  earlier import shows the new placeholder as a change (#696).
+
 - **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
   `| grep -q` and other readers that stop early made `anvil` panic with
   "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
   pipe now stops quietly and the command exits with its own status (#687).
+- **`anvil spec-drift` reads the `Content-Type` header behind a blank HAR
+  `mimeType`:** A HAR entry whose `postData.mimeType` was `""` (or, for either
+  side, only whitespace) hid its `Content-Type` header, so a JSON response
+  body was not checked against its schema and a request body of an
+  undeclared media type was not reported. A blank `mimeType` now counts as
+  missing and the header decides (#707).
+
 - `anvil load run --json/--html/--csv` checks that each report path can be
   written before it sends anything, and refuses an unwritable one (a missing
   directory, a directory, a read-only location) with exit 3, naming the option
@@ -75,11 +138,26 @@ and the [security and support policy](SECURITY.md#supported-versions).
   successful `CONNECT` excepted; a body cut short is unchecked, not empty).
   Both were skipped with no finding or note, so the report said "No drift"
   ([#686](https://github.com/ferrum-edge/ferrum-anvil/issues/686)).
+- **WebSocket and the HTTP version policy:** A WebSocket request ignored
+  `settings.http_version`: with forced HTTP/3 and the default bootstrap it
+  opened TCP and sent an HTTP/1.1 Upgrade. A bootstrap the effective policy
+  forbids (for example the HTTP/1.1 Upgrade under forced HTTP/3 or
+  HTTP/2-only) is now refused before traffic as `unsupported_combination`
+  (field `websocket.bootstrap`) (#688).
+
 - **An SSE stream stopped by `max_events` is an application success:** A
   `200` event stream that Anvil stopped on `max_events` (or the idle limit)
   reported application `not_evaluated`, while the same stream ended by the
   server reported `success`. Both now take the application state from the
   HTTP status, as documented; a canceled stream stays not evaluated (#689).
+- **`anvil spec-drift` reads exploded object query parameters:** A required
+  object parameter sent as `filter[state]=open` (`style: deepObject`) or as
+  `state=open` (`style: form`, `explode`) was reported as a missing
+  `filter` plus an undeclared `filter[state]` / `state`, and the suggested
+  patch added the key as a separate parameter. A key of a declared object
+  parameter now counts as that parameter, so an operation with a free-form
+  exploded object query parameter (`schema: {type: object}`, the default
+  `form` style) now reports no undeclared query parameters (#708).
 - **spec-drift strips the declared server base path first:** Under a server
   with a base path (`https://shop.example/v1`), a request for `/v1/orders`
   is now checked against `/orders`, as OpenAPI composes it, instead of a
@@ -89,6 +167,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   operation's own servers count (operation, then Path Item, then the
   description). A path taken whole is still matched when nothing fits a
   declared base path, and gateway prefixes and root servers work as before (#681).
+- **OpenAPI external references in responses:** An external `$ref` used
+  only by a response schema (or a webhook, or an unused component) was
+  missing from `report.external_refs`, and a reference shared by a request
+  and a response listed only the request location. The importer now scans the
+  whole document, so every external reference is listed with every location
+  (#694).
+
 - **A close or reset before the request was sent is worded as such:** When
   the peer closed or reset a connection before any of the request was
   written (`dispatch: not_dispatched`), the finding still said the request
@@ -97,6 +182,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `exchange.reset_before_request` ("the server cannot have processed this
   attempt"), and a broken pipe is no longer labelled "after the request was
   fully written" when no byte of it left (#691).
+- **Assertion comparison rules are documented.** `docs/runner.md` has a new
+  "How assertions compare" section: a JSONPath assertion compares the
+  selected node as text, so `equals 123` also passes for the string `"123"`
+  (use a JSON Schema assertion to check a type), and header and trailer
+  assertions read only the first value of a repeated field
+  ([#706](https://github.com/ferrum-edge/ferrum-anvil/issues/706)).
+
 - **spec-drift decodes the text beside a path parameter:** A path whose
   segment mixes percent-encoded text and a parameter
   (`/files/report%20{id}.json`) now matches the requests it describes, so
@@ -109,6 +201,16 @@ and the [security and support policy](SECURITY.md#supported-versions).
   3xx. Such a request now has `redirects.follow = false`; with `-L` it
   follows up to `--max-redirs` (curl's default, 50). Reimporting an earlier
   cURL import shows the change as a source-driven settings change (#693).
+
+### Security
+
+- **Release builds compile without a restored build cache.** Every
+  `release.yml` job and the Microsoft Store package build restored the shared
+  Rust build cache (`~/.cargo` and `target/`) before compiling, and a cache
+  entry is not verified against the source being built. They now neither
+  restore nor save one, so shipped binaries compile from the tagged source
+  only. No published release is known to be affected: the `anvil-v1.1.0`
+  build legs found no cache.
 
 ## [1.1.0] - 2026-12-07
 

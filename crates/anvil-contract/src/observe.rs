@@ -227,6 +227,16 @@ fn header_value<'a>(v: Option<&'a Value>, name: &str) -> Option<&'a str> {
         .and_then(|h| h.get("value").and_then(Value::as_str))
 }
 
+/// A HAR entry's media type: its `mimeType`, or the `Content-Type` header
+/// when the `mimeType` is missing, empty or only whitespace. Exporters write
+/// `""` when they did not record one; that is no claim about the body.
+fn media_type(mime_type: Option<&str>, header: Option<&str>) -> Option<String> {
+    fn nonblank(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|v| !v.is_empty())
+    }
+    nonblank(mime_type).or_else(|| nonblank(header)).map(str::to_string)
+}
+
 /// The exchanges of a HAR archive.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HarCapture {
@@ -254,13 +264,22 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
         let req = e.get("request");
         let Some(method) = req.and_then(|r| r.get("method")).and_then(Value::as_str) else { continue };
         let Some(url) = req.and_then(|r| r.get("url")).and_then(Value::as_str) else { continue };
+        let from_url = query_names(url);
+        // Some exporters keep a name as encoded in the URL
+        // (`filter%5Bstate%5D`): it is decoded when the URL's own decoded
+        // names say so, and kept as written otherwise (#708).
+        let in_url: std::collections::HashSet<&str> = from_url.iter().map(String::as_str).collect();
+        let name = |n: &str| {
+            let decoded = percent_decode(n);
+            if decoded != n && in_url.contains(decoded.as_str()) && !in_url.contains(n) { decoded } else { n.to_string() }
+        };
         let mut query: Vec<String> = req
             .and_then(|r| r.get("queryString"))
             .and_then(Value::as_array)
-            .map(|q| q.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).map(str::to_string).collect())
+            .map(|q| q.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).map(name).collect())
             .unwrap_or_default();
         if query.is_empty() {
-            query = query_names(url);
+            query = from_url;
         }
         let post = req.and_then(|r| r.get("postData"));
         let request_bytes = req
@@ -270,24 +289,20 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
             .map(|n| n as u64)
             .or_else(|| post.and_then(|p| p.get("text")).and_then(Value::as_str).map(|t| t.len() as u64))
             .unwrap_or(0);
-        let request_content_type = post
-            .and_then(|p| p.get("mimeType"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| header_value(req.and_then(|r| r.get("headers")), "content-type").map(str::to_string))
-            .filter(|c| !c.is_empty());
+        // A blank `mimeType` is no metadata: the header answers (#707).
+        let request_content_type = media_type(
+            post.and_then(|p| p.get("mimeType")).and_then(Value::as_str),
+            header_value(req.and_then(|r| r.get("headers")), "content-type"),
+        );
         let resp = e.get("response");
         let status = resp.and_then(|r| r.get("status")).and_then(Value::as_u64).filter(|s| (100..1000).contains(s));
         let response = status.map(|status| {
             let content = resp.and_then(|r| r.get("content"));
-            // An empty `mimeType` falls back to the header.
-            let ct = content
-                .and_then(|c| c.get("mimeType"))
-                .and_then(Value::as_str)
-                .filter(|c| !c.is_empty())
-                .map(str::to_string)
-                .or_else(|| header_value(resp.and_then(|r| r.get("headers")), "content-type").map(str::to_string))
-                .filter(|c| !c.is_empty());
+            // A blank `mimeType` falls back to the header (#707).
+            let ct = media_type(
+                content.and_then(|c| c.get("mimeType")).and_then(Value::as_str),
+                header_value(resp.and_then(|r| r.get("headers")), "content-type"),
+            );
             let text = content.and_then(|c| c.get("text")).and_then(Value::as_str);
             let size = content.and_then(|c| c.get("size")).and_then(Value::as_i64).filter(|n| *n >= 0).map(|n| n as u64);
             // (body, decoded length when known).

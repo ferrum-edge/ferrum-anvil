@@ -42,5 +42,8 @@ pub use tlsserver::{ClientAuth, TlsServerOptions};
 
 /// Install the rustls provider for fixture servers (idempotent).
 pub fn init() {
+    // Deprecated in rustls 0.23.48 (no post-quantum key exchange in *ring*);
+    // the fixtures keep *ring*, as Anvil's TLS clients do.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
