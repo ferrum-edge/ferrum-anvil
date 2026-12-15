@@ -335,6 +335,46 @@ pub enum LoadCmd {
     },
 }
 
+#[cfg(unix)]
+fn is_socket(m: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())
+}
+
+#[cfg(not(unix))]
+fn is_socket(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// Whether `path` can be written, checked before a load run sends anything
+/// (#715). Nothing is changed: an existing file is opened for writing without
+/// truncating it (as the report write will, so an append-only file fails
+/// here), and a file that does not exist is created only to find out, then
+/// removed. A socket is refused. A pipe or device is left to the write
+/// itself (opening it would signal its reader), and so is a dangling symlink
+/// (the write creates its target; probing through it would leave the wrong
+/// file behind).
+fn writable(path: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => Err(std::io::Error::other("it is a directory")),
+        // `create` too, as the write opens it: a kernel that refuses O_CREAT
+        // on another user's file in a sticky directory refuses it here.
+        Ok(m) if m.is_file() => std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path).map(drop),
+        Ok(m) if is_socket(&m) => Err(std::io::Error::other("it is a socket")),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(path).is_ok() {
+                return Ok(());
+            }
+            std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+            // A file that can be created but not removed again is refused:
+            // the check must not leave anything behind.
+            std::fs::remove_file(path).map_err(|e| std::io::Error::new(e.kind(), format!("a check file there could not be removed: {e}")))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// The code `anvil load trust` prints for what it showed: the stored plan,
 /// every request it sends as stored, and the summary lines, so a code
 /// reviewed for one version does not trust another (#714).
@@ -578,6 +618,16 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
                 );
                 return Ok(3);
             }
+            // A report file that cannot be written is refused now, before
+            // anything is sent, not after the whole load (#715).
+            for (option, path) in [("json", json), ("html", html), ("csv", csv)] {
+                if let Some(path) = path
+                    && let Err(e) = writable(path)
+                {
+                    eprintln!("refusing to start: --{option} {} cannot be written: {e}", t(&path.display().to_string()));
+                    return Ok(3);
+                }
+            }
             plan_authority.check()?;
             let (job, job_authority) = app.worker_job_with_authority(&p, true)?;
             let exe = std::env::current_exe()?;
@@ -619,14 +669,23 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             }
             let report = c.wait().await?;
             app.save_load_report(&report)?;
-            if let Some(f) = json {
-                std::fs::write(f, anvil_load::report::to_json(&report))?;
-            }
-            if let Some(f) = html {
-                std::fs::write(f, anvil_load::html::to_html(&report))?;
-            }
-            if let Some(f) = csv {
-                std::fs::write(f, anvil_load::report::summary_csv(&report))?;
+            // The report files first, each on its own: one that cannot be
+            // written now (the path stopped being writable during the run)
+            // does not keep the others from being written, and the run is
+            // not reported as never started (#715).
+            let mut write_errors: Vec<(&str, &PathBuf, std::io::Error)> = Vec::new();
+            type Output<'a> = (&'a str, &'a Option<PathBuf>, &'a dyn Fn() -> String);
+            let outputs: [Output<'_>; 3] = [
+                ("json", json, &|| anvil_load::report::to_json(&report)),
+                ("html", html, &|| anvil_load::html::to_html(&report)),
+                ("csv", csv, &|| anvil_load::report::summary_csv(&report)),
+            ];
+            for (option, path, text) in outputs {
+                if let Some(path) = path
+                    && let Err(e) = std::fs::write(path, text())
+                {
+                    write_errors.push((option, path, e));
+                }
             }
             let (k, u) = (&report.counts, &report.requests);
             println!(
@@ -661,6 +720,16 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             for n in &report.notes {
                 println!("  note: {}", t(n));
             }
+            // A report file that could not be written is reported after the
+            // summary, so it does not hide the result (#715).
+            for (option, path, e) in &write_errors {
+                eprintln!(
+                    "error: writing --{option} {}: {e}; the load report is saved in the workspace ({})",
+                    t(&path.display().to_string()),
+                    report.run_id
+                );
+            }
+            let write_failed = !write_errors.is_empty();
             // The CLI convention (`send`, `run`): an assertion failure wins
             // over every other failure. Decided per unit (send), not per
             // iteration: in a chain, step 1's failed assertion still counts
@@ -668,7 +737,7 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             let failed = u.transport_failures + u.timeouts + u.application_failures > 0;
             Ok(if u.assertion_failures > 0 {
                 2
-            } else if report.completion != RunCompletion::Completed || report.partial || failed {
+            } else if report.completion != RunCompletion::Completed || report.partial || failed || write_failed {
                 1
             } else {
                 0

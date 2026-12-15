@@ -211,6 +211,16 @@ and the [security and support policy](SECURITY.md#supported-versions).
 - The load preflight's maximum duration (the desktop's preflight table) no
   longer adds the warm-up to the stages: the warm-up is the start of the
   schedule, not extra time. (#714)
+
+- `anvil load run --json/--html/--csv` checks that each report path can be
+  written before it sends anything, and refuses an unwritable one (a missing
+  directory, a directory, a read-only location) with exit 3, naming the option
+  and the file. Before, the paths were only written after the whole load had
+  been sent; the first failure skipped the summary and the other files, gave
+  an error that did not name the file, and exited 3 ("could not start"). A
+  write that still fails after the run now comes after the summary, names the
+  file and the saved report's id, does not stop the other files, and exits 1.
+  (#715)
 - **`anvil spec-drift` no longer accepts a body without a media type, or an
   empty body, where the description declares JSON content.** A response body
   sent without a `Content-Type` header where the status declares content is
