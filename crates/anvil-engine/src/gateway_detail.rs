@@ -172,7 +172,7 @@ impl Lookup<'_> {
         };
         redactor.add_secret(&token);
         let bearer = Zeroizing::new(format!("Bearer {}", token.as_str()));
-        let Ok(mut authorization) = http::HeaderValue::from_str(&bearer) else {
+        let Ok(mut authorization) = http::HeaderValue::from_bytes(bearer.as_bytes()) else {
             return (endpoint, false, failed("the lookup credential is not a valid header value".into()));
         };
         authorization.set_sensitive(true);
