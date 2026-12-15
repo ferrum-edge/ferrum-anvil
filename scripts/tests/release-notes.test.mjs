@@ -448,17 +448,28 @@ test("version 1 evidence (releases up to 0.1.9, no platform_signing) still rende
 
 test("the vendored NSIS template is Tauri CLI's own, with only the uninstaller signing exit code checked", () => {
   // Upstream: crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi at
-  // tag @tauri-apps/cli-v2.12.6. Bumping @tauri-apps/cli fails this test until
+  // tag @tauri-apps/cli-v2.13.1. Bumping @tauri-apps/cli fails this test until
   // the template is refreshed from the new tag and the hash below updated.
   const lock = JSON.parse(readFileSync(join(root, "apps", "desktop", "package-lock.json"), "utf8"));
-  assert.equal(lock.packages["node_modules/@tauri-apps/cli"].version, "2.12.6", "refresh apps/desktop/src-tauri/windows/installer.nsi from the new Tauri CLI tag");
+  assert.equal(lock.packages["node_modules/@tauri-apps/cli"].version, "2.13.1", "refresh apps/desktop/src-tauri/windows/installer.nsi from the new Tauri CLI tag");
   const conf = JSON.parse(readFileSync(join(root, "apps", "desktop", "src-tauri", "tauri.conf.json"), "utf8"));
   assert.equal(conf.bundle.windows.nsis.template, "windows/installer.nsi");
   const vendored = readFileSync(join(root, "apps", "desktop", "src-tauri", "windows", "installer.nsi"), "utf8");
   const checked = "  !uninstfinalize '${UNINSTALLERSIGNCOMMAND}' = 0\n";
   assert.equal(vendored.split(checked).length, 2, "exactly one checked uninstaller signing hook");
   const upstream = vendored.replace(checked, "  !uninstfinalize '${UNINSTALLERSIGNCOMMAND}'\n");
-  assert.equal(createHash("sha256").update(upstream).digest("hex"), "d00089d3b1a2c4a30d7b6e098079100cb8f25e980f84d4515aca4597b95e967d");
+  assert.equal(createHash("sha256").update(upstream).digest("hex"), "e313b8af98f5359f0008aeff78138e3b29e905537d79a30f4c709eaccecf4c10");
+});
+
+test("Cargo.lock carries no glib below 0.20 (RUSTSEC-2024-0429), test-only graph included", () => {
+  // cargo deny checks the release graph only (deny.toml: the `e2e` feature is
+  // off), but Dependabot reads every package in Cargo.lock, including the E2E
+  // WebDriver plugin's. glib 0.20 is the first release with the fix (#233).
+  const lock = readFileSync(join(root, "Cargo.lock"), "utf8");
+  const versions = [...lock.matchAll(/^name = "glib"\nversion = "(\d+)\.(\d+)\.\d+"/gm)].map((m) => [Number(m[1]), Number(m[2])]);
+  assert.ok(versions.length > 0, "the desktop app's Linux stack has glib");
+  for (const [major, minor] of versions) assert.ok(major > 0 || minor >= 20, `glib ${major}.${minor} is affected by RUSTSEC-2024-0429`);
+  assert.doesNotMatch(readFileSync(join(root, "deny.toml"), "utf8"), /RUSTSEC-2024-0429"/, "the advisory is no longer ignored");
 });
 
 test("signing-route.sh: half-configured routes fail, precedence applies only to complete sets, values are never read", () => {

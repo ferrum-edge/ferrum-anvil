@@ -3,7 +3,9 @@ name = "anvil-desktop"
 description = "Ferrum Anvil desktop shell (Tauri 2). All network activity and secret handling happen in Rust; the webview only renders redacted results."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# Above the workspace's 1.90: tauri 2.13 needs Rust 1.92 and
+# tauri-plugin-dialog 2.9 / tauri-plugin-fs 2.8 need 1.94.
+rust-version = "1.94"
 license-file.workspace = true
 publish.workspace = true
 
@@ -12,7 +14,7 @@ name = "anvil_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.7.4", features = [] }
+tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
 anvil-domain.workspace = true
@@ -28,14 +30,18 @@ anvil-import.workspace = true
 anvil-contract.workspace = true
 anvil-runner.workspace = true
 anvil-identity.workspace = true
-tauri = { version = "2.12.5", features = [] }
-tauri-plugin-dialog = "2.7.3"
-tauri-plugin-opener = "2.5.3"
+tauri = { version = "2.13.1", features = [] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
 # Signed in-app updates (cmd_update). Its JS commands are not granted to the webview.
 tauri-plugin-updater = "2.14.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 semver = "1.0.28"
-tauri-plugin-wdio-webdriver = { version = "1.5.1", optional = true }
+# Test-only (`e2e` feature, banned from the release graph in deny.toml). Pinned
+# exactly: 2.0.0-next.1 is the first release built for Tauri 2.13's gtk 0.19 /
+# webkit2gtk 3 stack (1.x links webkit2gtk 2.0, which cannot share a graph with
+# it). Moves together with `@wdio/tauri-service` in apps/desktop/package.json.
+tauri-plugin-wdio-webdriver = { version = "=2.0.0-next.1", optional = true }
 serde.workspace = true
 url.workspace = true
 serde_json.workspace = true

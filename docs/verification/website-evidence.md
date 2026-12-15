@@ -9,7 +9,7 @@ that check it and its own scope.
 
 `.github/workflows/website-evidence.yml` does the following:
 - checks out `ferrum-edge/ferrumedge` at the pinned commit `FERRUMEDGE_SHA` and fails unless HEAD is that commit;
-- runs the website's own tests, `node --test --test-reporter=tap "tests/**/*.test.js"`, with Node 22.23.3 and
+- runs the website's own tests, `node --test --test-reporter=tap "tests/**/*.test.js"`, with Node 22.23.5 and
   `RUN_LIVE_ASSET_CHECKS` unset, so no live network asset checks run;
 - uploads `website-evidence.json`, which records the website SHA, the command, the counts, the exit code and the result.
 
