@@ -2,13 +2,13 @@
   "$schema": "https://github.com/ferrum-edge/ferrum-contracts/schemas/vocabulary-gateway-headers/v1.schema.json",
   "vocabulary": "gateway-headers",
   "version": 1,
-  "edge_release": "v1.0.1",
+  "edge_release": "v1.1.0",
   "description": "HTTP header names and prefixes with Ferrum Edge semantics: gateway assertions, diagnostic response headers, internal markers, mesh control headers, and admin API headers, including standard HTTP ETag and If-Match. Names and prefixes match case-insensitively. Availability records the first published Edge release that has the header (v0.9.4 is the first published release; tags v0.9.0 to v0.9.3, v0.9.6, v0.9.16 and v0.9.18 were never published). From Edge v0.9.15 the gateway writes its request assertions after it has resolved a client's Connection nominations at HTTP/1.1 and HTTP/3 ingress; the src/proxy/headers.rs provenance note gives the rule.",
   "provenance": [
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "src/proxy/headers.rs",
       "symbols": [
         "confine_connection_nominated_request_headers",
@@ -24,32 +24,32 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "docs/admin_api.md"
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "docs/error_classification.md"
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "docs/plugin_execution_order.md"
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "openapi.yaml"
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "docs/api_specs.md",
       "sections": [
         "x-ferrum-mcp"
@@ -57,8 +57,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "src/admin/preconditions.rs",
       "symbols": [
         "resource_etag",
@@ -68,8 +68,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "src/admin/conditional_snapshots.rs",
       "symbols": [
         "consumer_verification",
@@ -79,8 +79,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "docs/admin_backup_restore.md",
       "sections": [
         "Conditional snapshots and restore"
@@ -88,8 +88,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "src/admin/deployment_mutations.rs",
       "symbols": [
         "snapshot",
@@ -99,8 +99,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "docs/deployment_mutations.md"
     }
   ],
@@ -128,8 +128,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "is_consumer_assertion_header",
@@ -138,8 +138,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugins.md",
           "sections": [
             "grpc_web"
@@ -158,8 +158,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "strip_reserved_gateway_assertion_headers"
@@ -167,8 +167,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/mod.rs",
           "symbols": [
             "RequestContext::backend_consumer_username"
@@ -176,8 +176,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugin_execution_order.md",
           "sections": [
             "Finalized Request Egress",
@@ -186,8 +186,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugins.md",
           "sections": [
             "Consumer Identity Headers"
@@ -206,8 +206,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "strip_reserved_gateway_assertion_headers"
@@ -215,8 +215,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/mod.rs",
           "symbols": [
             "RequestContext::backend_consumer_custom_id"
@@ -224,8 +224,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugin_execution_order.md",
           "sections": [
             "Finalized Request Egress",
@@ -245,8 +245,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "is_consumer_assertion_header",
@@ -256,8 +256,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/mod.rs",
           "symbols": [
             "refresh_backend_gateway_assertion_headers"
@@ -265,8 +265,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/mod.rs",
           "symbols": [
             "RequestContext::backend_authenticated_identity"
@@ -274,8 +274,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "openapi.yaml",
           "symbols": [
             "components.schemas.JwksAuthConfig",
@@ -284,8 +284,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugins.md",
           "sections": [
             "Consumer Identity Headers"
@@ -304,8 +304,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "strip_reserved_gateway_assertion_headers",
@@ -314,8 +314,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugin_execution_order.md",
           "sections": [
             "Backend Request Trailers"
@@ -334,8 +334,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "is_forbidden_backend_request_trailer_name"
@@ -343,8 +343,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugin_execution_order.md",
           "sections": [
             "Backend Request Trailers"
@@ -352,8 +352,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugins.md",
           "sections": [
             "grpc_web"
@@ -372,8 +372,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "is_forbidden_backend_request_trailer_name",
@@ -382,8 +382,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugin_execution_order.md",
           "sections": [
             "Backend Request Trailers"
@@ -406,8 +406,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "X_GATEWAY_ERROR_HEADER",
@@ -416,8 +416,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/error_classification.md",
           "sections": [
             "HTTP observability vocabulary (X-Gateway-Error)"
@@ -431,7 +431,7 @@
       "surface": "proxy",
       "direction": "gateway_to_client",
       "role": "gateway_diagnostic",
-      "edge_behavior": "Gateway-owned diagnostic response header, present only when the load balancer routed through its all-unhealthy fallback. A backend copy is stripped. Not authenticated.",
+      "edge_behavior": "Gateway-owned diagnostic response header for a degraded initial target selection: the load balancer used its all-unhealthy fallback, or strict locality kept an unhealthy local target while a remote target was healthy. It stays when a retry is served by another target and can accompany a successful response; the ordinary HTTP response path (HTTP/1.1, HTTP/2, HTTP/3) adds it, while buffered native gRPC responses, WebSocket upgrades and gateway-local refusals after selection can omit it, and TCP/UDP streams have no response headers. A backend copy is stripped. Not authenticated.",
       "values": {
         "enum": [
           "degraded"
@@ -441,8 +441,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "X_GATEWAY_UPSTREAM_STATUS_HEADER",
@@ -451,8 +451,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/load_balancing.md",
           "sections": [
             "X-Gateway-Upstream-Status"
@@ -471,8 +471,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "BACKEND_REQUEST_STRIP_HEADER_NAMES"
@@ -491,8 +491,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/grpc_web.rs",
           "symbols": [
             "HEADER_GRPC_WEB_TRAILER_NAMES",
@@ -502,8 +502,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "is_backend_response_strip_header"
@@ -522,8 +522,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/grpc_web.rs",
           "symbols": [
             "HEADER_GRPC_WEB_TRAILER_NAMES",
@@ -533,8 +533,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "is_backend_response_strip_header"
@@ -553,8 +553,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/grpc_web.rs",
           "symbols": [
             "HEADER_GRPC_WEB_TRAILER_NAMES",
@@ -564,8 +564,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "is_backend_response_strip_header"
@@ -584,14 +584,14 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/modes/mesh/hbone.rs"
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/mesh.md",
           "sections": [
             "HBONE Protocol"
@@ -615,8 +615,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/modes/mesh/hbone.rs",
           "symbols": [
             "TUNNEL_REUSE_HEADER"
@@ -624,8 +624,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/mesh.md",
           "sections": [
             "HBONE Inner Application Connection Reuse"
@@ -649,8 +649,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "openapi.yaml",
           "symbols": [
             "components.parameters.XFerrumNamespace"
@@ -658,8 +658,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/admin_api.md"
         }
       ]
@@ -679,8 +679,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/admin/provisioning.rs",
           "symbols": [
             "PROVISIONED_BY_HEADER",
@@ -689,8 +689,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "openapi.yaml",
           "symbols": [
             "components.parameters.ProvisionedBy"
@@ -698,8 +698,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/admin_api.md",
           "sections": [
             "Resource labels and application attribution"
@@ -721,8 +721,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "openapi.yaml",
           "symbols": [
             "components.headers.X-Ferrum-Config-Cursor"
@@ -730,8 +730,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/admin_api.md"
         }
       ]
@@ -752,8 +752,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "openapi.yaml",
           "symbols": [
             "components.headers.X-Ferrum-Namespace-Unserved"
@@ -761,8 +761,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/admin_api.md"
         }
       ]
@@ -778,14 +778,14 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/notifications/channels/email.rs"
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/notifications.md",
           "sections": [
             "Email (SMTP)"
@@ -804,14 +804,14 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/notifications/channels/email.rs"
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/notifications.md",
           "sections": [
             "Email (SMTP)"
@@ -833,8 +833,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "X_FERRUM_DIAGNOSTIC_REF_HEADER",
@@ -843,8 +843,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/error_classification.md",
           "sections": [
             "Gateway diagnostic references"
@@ -866,8 +866,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/diagnostic_ref.rs",
           "symbols": [
             "DIAGNOSTIC_REF_OWNER_REPLICA_HEADER"
@@ -875,8 +875,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "openapi.yaml"
         }
       ]
@@ -892,8 +892,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "openapi.yaml",
           "symbols": [
             "components.headers.ResourceETag",
@@ -905,8 +905,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/admin/preconditions.rs",
           "symbols": [
             "resource_etag",
@@ -916,8 +916,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/admin/conditional_snapshots.rs",
           "symbols": [
             "namespace_tag",
@@ -926,8 +926,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/admin/deployment_mutations.rs",
           "symbols": [
             "snapshot",
@@ -937,8 +937,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/admin_api.md",
           "sections": [
             "Conditional managed TLS writes"
@@ -957,8 +957,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "openapi.yaml",
           "symbols": [
             "components.parameters.IfMatch",
@@ -970,8 +970,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/admin_api.md",
           "sections": [
             "Conditional writes (ETag / If-Match)",
@@ -980,8 +980,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/admin_backup_restore.md",
           "sections": [
             "Conditional snapshots and restore"
@@ -989,8 +989,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/admin/deployment_mutations.rs",
           "symbols": [
             "snapshot",
@@ -1012,32 +1012,32 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/hop_limit.rs"
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs"
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/mod.rs"
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/mod.rs"
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/routing.md"
         }
       ]
@@ -1053,8 +1053,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/mesh/spiffe_identity.rs",
           "symbols": [
             "FORWARDED_IDENTITY_HEADER",
@@ -1063,8 +1063,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/proxy/headers.rs",
           "symbols": [
             "is_forbidden_backend_request_trailer_name"
@@ -1072,8 +1072,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "openapi.yaml",
           "symbols": [
             "components.schemas.SpiffeIdentityConfig"
@@ -1081,8 +1081,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugins.md",
           "sections": [
             "spiffe_identity"
@@ -1101,8 +1101,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/mesh/ext_authz.rs",
           "symbols": [
             "SOURCE_PRINCIPAL_CHECK_HEADER",
@@ -1111,8 +1111,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugins.md",
           "sections": [
             "CUSTOM delegation"
@@ -1120,8 +1120,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/mesh.md",
           "sections": [
             "AuthorizationPolicy action: CUSTOM"
@@ -1140,8 +1140,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/mesh/ext_authz.rs",
           "symbols": [
             "SOURCE_NAMESPACE_CHECK_HEADER",
@@ -1150,8 +1150,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugins.md",
           "sections": [
             "CUSTOM delegation"
@@ -1159,8 +1159,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/mesh.md",
           "sections": [
             "AuthorizationPolicy action: CUSTOM"
@@ -1179,8 +1179,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/mesh/ext_authz.rs",
           "symbols": [
             "SOURCE_SERVICE_ACCOUNT_CHECK_HEADER",
@@ -1189,8 +1189,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugins.md",
           "sections": [
             "CUSTOM delegation"
@@ -1198,8 +1198,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/mesh.md",
           "sections": [
             "AuthorizationPolicy action: CUSTOM"
@@ -1218,8 +1218,8 @@
       "sources": [
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "src/plugins/mesh/ext_authz.rs",
           "symbols": [
             "REQUEST_PRINCIPAL_CHECK_HEADER",
@@ -1228,8 +1228,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/plugins.md",
           "sections": [
             "CUSTOM delegation"
@@ -1237,8 +1237,8 @@
         },
         {
           "repo": "ferrum-edge/ferrum-edge",
-          "ref": "v1.0.1",
-          "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+          "ref": "v1.1.0",
+          "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
           "path": "docs/mesh.md",
           "sections": [
             "AuthorizationPolicy action: CUSTOM"
@@ -1250,7 +1250,7 @@
   "main_branch_delta": {
     "repo": "ferrum-edge/ferrum-edge",
     "ref": "main",
-    "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
-    "summary": "No contract-visible changes beyond v1.0.1 (a2974b9f1594de32fec3722612f899946486a8ab) at Edge main a2974b9f1594de32fec3722612f899946486a8ab."
+    "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
+    "summary": "No contract-visible changes beyond v1.1.0 (2835498fa6b0f270ea3e1110553fed55e2fc3c0c) at Edge main 2835498fa6b0f270ea3e1110553fed55e2fc3c0c."
   }
 }

@@ -14,6 +14,7 @@ use anvil_domain::secret::{REDACTED, SecretRef, SensitiveValue};
 use anvil_domain::settings::SettingsOverrides;
 use anvil_domain::tls::{HostBinding, TlsProfile};
 use anvil_engine::context::{MemoryAttachments, MemorySecrets};
+use anvil_engine::gateway_detail::REDIRECT_LOOKUP_NOTE;
 use anvil_engine::{Engine, ExecutionContext, ExecutionOutput};
 use anvil_fixtures::http as fx;
 use anvil_transport::recorder::EventCtx;
@@ -348,6 +349,113 @@ async fn trust_011_lookups_stay_on_the_configured_path() {
     assert!(admin.heads().is_empty(), "nothing was sent");
     stays_public(&o);
     token_stays_in_the_lookup(&o, &f);
+}
+
+/// A lookup starts only when the request's own destination matches the same
+/// gateway profile as the origin of the final response: a request sent to an
+/// origin no profile covers, or a host of another profile, and redirected
+/// into the gateway starts none (the desktop judges a draft by its own
+/// destination), while a redirect between two hosts of one profile still
+/// does.
+#[tokio::test]
+async fn g01_a_redirect_into_a_gateway_starts_no_lookup() {
+    init();
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let elsewhere = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let e = Engine::new();
+    let secret = vault_ref();
+    let admin = Admin::start(200, vec![], record(REF, 502, "ferrum")).await;
+    let only_the_gateway = |c: &mut ExecutionContext| {
+        let IntegrationKind::FerrumGateway { hosts, .. } = &mut c.integrations[0].kind;
+        *hosts = vec![HostBinding { host: "127.0.0.1".into(), port: Some(f.addr.port()) }];
+    };
+    let to: String = url::form_urlencoded::byte_serialize(gateway_url(&f, REF).as_bytes()).collect();
+
+    // From an origin the profile does not cover into the gateway's 502.
+    let mut redirected = ctx(&elsewhere.url(&format!("/redirect?to={to}")), Some(access(&admin, None, &secret)), &secret);
+    only_the_gateway(&mut redirected);
+    let o = run(&e, &redirected).await;
+    assert_eq!(o.record.response.as_ref().map(|r| r.status), Some(502), "the redirect was followed");
+    assert!(!codes(&o).iter().any(|c| c.starts_with("ferrum.detail.")), "{:?}", codes(&o));
+    assert!(admin.heads().is_empty(), "no lookup after a redirect into the gateway");
+    assert!(o.record.prepared.inferred.iter().any(|n| n == REDIRECT_LOOKUP_NOTE), "{:?}", o.record.prepared.inferred);
+    token_stays_in_the_lookup(&o, &f);
+
+    // From another gateway profile's frontend, whose own lookup is never
+    // asked either (the 502 is not its response).
+    let other_admin = Admin::start(200, vec![], record(REF, 502, "ferrum")).await;
+    let mut across = redirected.clone();
+    let mut other = across.integrations[0].clone();
+    other.id = anvil_domain::Id::new();
+    other.name = "other gateway".into();
+    let IntegrationKind::FerrumGateway { hosts, detail, .. } = &mut other.kind;
+    *hosts = vec![HostBinding { host: "127.0.0.1".into(), port: Some(elsewhere.addr.port()) }];
+    *detail = Some(access(&other_admin, None, &secret));
+    across.integrations.push(other);
+    let o = run(&e, &across).await;
+    assert_eq!(o.record.response.as_ref().map(|r| r.status), Some(502));
+    assert!(!codes(&o).iter().any(|c| c.starts_with("ferrum.detail.")), "{:?}", codes(&o));
+    assert!(admin.heads().is_empty() && other_admin.heads().is_empty(), "no lookup across gateway profiles");
+    assert!(o.record.prepared.inferred.iter().any(|n| n == REDIRECT_LOOKUP_NOTE), "{:?}", o.record.prepared.inferred);
+
+    // Between two frontends of the same profile, the lookup runs as configured.
+    let mut same_profile = redirected.clone();
+    let IntegrationKind::FerrumGateway { hosts, .. } = &mut same_profile.integrations[0].kind;
+    hosts.push(HostBinding { host: "127.0.0.1".into(), port: Some(elsewhere.addr.port()) });
+    let o = run(&e, &same_profile).await;
+    assert_eq!(o.record.response.as_ref().map(|r| r.status), Some(502));
+    assert!(!admin.heads().is_empty(), "the lookup ran: {:?}", codes(&o));
+    assert!(!o.record.prepared.inferred.iter().any(|n| n == REDIRECT_LOOKUP_NOTE), "{:?}", o.record.prepared.inferred);
+}
+
+/// A request whose TLS profile adds the lab's root lends the lookup that root
+/// only, not its DNS override for the admin host: an admin listener the
+/// override points at, with a certificate under that root, is never asked.
+/// With the admin host as an address literal the same root still verifies
+/// the listener, and the lookup runs.
+#[tokio::test]
+async fn g01_a_lookup_trusting_the_requests_roots_takes_none_of_its_dns_overrides() {
+    init();
+    let pki = anvil_fixtures::pki::LabPki::generate();
+    let tls = anvil_fixtures::tlsserver::TlsServerOptions::new(pki.server.chain_with(&pki.ca), pki.server.key.clone());
+    let admin = fx::serve("127.0.0.1:0", Some(tls)).await.unwrap();
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let e = Engine::new();
+    let secret = vault_ref();
+    let port = admin.addr.port();
+    let lab = TlsProfile {
+        id: anvil_domain::Id::new(),
+        workspace_id: anvil_domain::Id::new(),
+        name: "lab".into(),
+        verify: true,
+        use_system_roots: true,
+        extra_roots_pem: vec![pki.ca.cert.clone()],
+        client_identity: None,
+        bindings: vec![],
+        min_version: Default::default(),
+        server_name_override: None,
+        server_spiffe: None,
+        created_at: anvil_domain::Timestamp::now(),
+        updated_at: anvil_domain::Timestamp::now(),
+    };
+    let with_admin = |base_url: String| {
+        let lookup = DiagnosticDetailAccess { base_url, credential: SensitiveValue::Secret { secret: secret.clone() }, namespace: None };
+        let mut c = ctx(&gateway_url(&f, REF), Some(lookup), &secret);
+        c.tls_profiles.push(lab.clone());
+        let dns = anvil_domain::settings::DnsOverride { host: "admin.anvil.test".into(), addresses: vec!["127.0.0.1".into()] };
+        c.settings_layers
+            .push(("run".into(), SettingsOverrides { tls_profile_id: Some(lab.id), dns_overrides: vec![dns], ..Default::default() }));
+        c
+    };
+
+    let o = run(&e, &with_admin(format!("https://admin.anvil.test:{port}"))).await;
+    assert!(codes(&o).contains(&"ferrum.detail.lookup_failed"), "{:?}", codes(&o));
+    assert_eq!(admin.log.count_requests(), 0, "the admin address the override names was never asked");
+    stays_public(&o);
+    token_stays_in_the_lookup(&o, &f);
+
+    let o = run(&e, &with_admin(format!("https://127.0.0.1:{port}"))).await;
+    assert!(admin.log.count_requests() > 0, "the request's own root still verifies the admin listener: {:?}", codes(&o));
 }
 
 /// An https lookup is always verified: the request's TLS profile bypasses

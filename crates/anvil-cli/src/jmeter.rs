@@ -128,6 +128,11 @@ pub fn export_jmx(
                     None => eprintln!("  - {} ({})", t(&r.message), r.code),
                 }
             }
+            if refused.reasons.iter().any(|r| r.code.starts_with("redirect_")) {
+                eprintln!(
+                    "hint: save the request with `anvil add … --no-follow-redirects` (or turn off following redirects in the desktop app) to export it"
+                );
+            }
             return Ok(3);
         }
     };

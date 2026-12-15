@@ -699,7 +699,24 @@ impl App {
         if !policy.enabled {
             return Ok(());
         }
-        let body = if policy.keep_response_bodies { Some(out.body.as_ref()) } else { None };
+        let scrubbed_body;
+        let body = if policy.keep_response_bodies {
+            let sensitive: Vec<String> = out
+                .extracted
+                .iter()
+                .filter(|(_, v, s)| *s && v.len() >= anvil_engine::redact::MIN_SECRET_LEN)
+                .map(|(_, v, _)| v.clone())
+                .collect();
+            if sensitive.is_empty() || out.body.is_empty() {
+                Some(out.body.as_ref())
+            } else {
+                let matcher = anvil_engine::redact::BodyMatcher::new(&sensitive);
+                scrubbed_body = matcher.scrub_retained_body(out);
+                scrubbed_body.as_deref()
+            }
+        } else {
+            None
+        };
         self.store.add_history(
             &out.record.id,
             out.record.workspace_id.as_ref(),

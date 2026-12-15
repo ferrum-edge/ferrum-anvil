@@ -106,7 +106,8 @@ fn v5_collection() {
     let in_folder: Vec<&str> = r.requests.iter().filter(|q| q.folder_id == Some(folder.meta.id)).map(|q| q.name.as_str()).collect();
     assert_eq!(in_folder, vec!["List tasks", "Create task"]);
     let list = &req(&r, "insomnia:req_list").spec;
-    assert!(is_secret_ref(&header(list, "Authorization").unwrap().value), "literal bearer header redacted");
+    let auth = &header(list, "Authorization").unwrap().value;
+    assert!(auth.strip_prefix("Bearer ").is_some_and(is_secret_ref), "literal bearer credential redacted, scheme kept (#696): {auth}");
     assert_eq!(list.settings.cookies, Some(false));
     assert_eq!(list.settings.redirects.map(|p| p.follow), Some(true));
     assert!(matches!(req(&r, "insomnia:req_create").spec.body, Body::Xml { .. }));

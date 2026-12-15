@@ -1,9 +1,11 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 #
-# Structural lint for the Ferrum Anvil gateway lab profiles (the supported ferrum-edge release,
-# v1.0.1). Pre-1.0 releases (0.9.x) are retired; the lists below cover the keys accepted by
-# v1.0.1 (including the v1.0.0 strict-config closure that removed passive health-check no-ops).
+# Structural lint for the Ferrum Anvil gateway lab profiles (the supported ferrum-edge releases,
+# v1.1.0 (the default pin) and v1.0.1). Pre-1.0 releases (0.9.x) are retired; the lists below cover
+# the keys accepted by v1.0.1 and v1.1.0 (including the v1.0.0 strict-config closure that removed
+# passive health-check no-ops). v1.1.0 adds and removes no operator config field or plugin config
+# key (its OpenAPI changes only descriptions; see docs/audit/gateway-1.1.0-delta.md).
 #
 # Why this exists: `ferrum-edge validate` rejects unknown keys on GatewayConfig, Proxy,
 # Consumer, PluginConfig and Upstream (serde deny_unknown_fields), and every plugin used here
@@ -55,7 +57,7 @@
 #
 # Edge v1.0.0 / v1.0.1 removes the passive health-check keys gateway_error_codes and
 # split_external_local_origin_errors and refuses unknown keys in every nested proxy and upstream
-# object. They are left out of PASSIVE so profiles keep loading on v1.0.1; no profile sets them.
+# object. They are left out of PASSIVE so profiles keep loading on v1.0.1 and v1.1.0; no profile sets them.
 #
 # Usage: ruby lab/gateway/lint-profiles.rb [profile.yaml ...]   (default: all *.yaml here)
 # Exit status 1 on any finding. `{{TOKEN}}` placeholders are tolerated.

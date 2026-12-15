@@ -263,6 +263,8 @@ pub struct SystemInfo {
     pub system_roots: usize,
     pub data_dir: String,
     pub platform: String,
+    /// How this installation is distributed and who updates it.
+    pub distribution: crate::distribution::Distribution,
 }
 
 #[tauri::command]
@@ -275,6 +277,7 @@ pub fn system_info(st: State<'_, DesktopState>) -> SystemInfo {
         system_roots: roots,
         data_dir: st.profiles.root.display().to_string(),
         platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+        distribution: crate::distribution::current(),
     }
 }
 
@@ -357,7 +360,9 @@ pub async fn folder_set_workspace_scope(st: State<'_, DesktopState>, window: Win
 
 /// A move that takes what the folder holds out of an imported collection not
 /// open to its workspace is made only once confirmed in a native dialog (see
-/// `crate::presence`), as opening the collection is.
+/// `crate::presence`), as opening the collection is; so is one that
+/// establishes or alters a request's vault-authority binding (see
+/// `crate::persistence_authority`).
 #[tauri::command]
 pub async fn folder_move(
     st: State<'_, DesktopState>,
@@ -410,7 +415,8 @@ pub async fn request_save(st: State<'_, DesktopState>, window: Window, request: 
 }
 
 /// Asked natively, as `folder_move` is, when the move takes the request out
-/// of an imported collection not open to its workspace.
+/// of an imported collection not open to its workspace, or establishes or
+/// alters its vault-authority binding.
 #[tauri::command]
 pub async fn request_move(
     st: State<'_, DesktopState>,
@@ -508,13 +514,19 @@ pub fn integrations_list(st: State<'_, DesktopState>, workspace_id: String) -> R
     st.app()?.integrations(&id(&workspace_id)?).map_err(e)
 }
 
+/// Saving a gateway profile whose diagnostic lookup would send a vault-backed
+/// credential to a new or changed admin URL requires native confirmation (see
+/// `crate::persistence_authority::save_integration`).
 #[tauri::command]
-pub fn integration_save(st: State<'_, DesktopState>, profile: IntegrationProfile) -> R<IntegrationProfile> {
-    st.app()?.save_integration(profile).map_err(e)
+pub async fn integration_save(st: State<'_, DesktopState>, window: Window, profile: IntegrationProfile) -> R<IntegrationProfile> {
+    crate::persistence_authority::save_integration(&st, &NativePresence(window), profile).await
 }
 
+/// Held under the persistence lock, so it cannot fall between the re-check
+/// and the write of a confirmed `integration_save` (which would recreate it).
 #[tauri::command]
 pub fn integration_delete(st: State<'_, DesktopState>, profile_id: String) -> R<()> {
+    let _guard = st.persistence.lock();
     st.app()?.delete_integration(&id(&profile_id)?).map_err(e)
 }
 

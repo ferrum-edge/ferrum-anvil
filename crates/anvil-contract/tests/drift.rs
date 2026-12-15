@@ -219,6 +219,435 @@ fn traffic_is_checked_the_same_way_in_every_dialect() {
     }
 }
 
+/// A blank or whitespace-only HAR `mimeType` is no metadata: the captured
+/// `Content-Type` header decides, for the response and for the request, the
+/// same as when `mimeType` is omitted or names the header's type (#707).
+#[test]
+fn a_blank_har_mime_type_falls_back_to_the_content_type_header() {
+    let doc = json!({"openapi": "3.1.0", "info": {"title": "Shop", "version": "1"}, "paths": {"/orders": {
+        "get": {"responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}},
+        "post": {"requestBody": {"content": {"application/json": {"schema": {"type": "object"}}}},
+                 "responses": {"200": {"description": "OK"}}}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    // The headers and payloads stay fixed; only the `mimeType` metadata varies.
+    let har = |response_mime: Option<&str>, request_mime: Option<&str>| {
+        let mut content = json!({"size": 3, "text": "\"x\""});
+        if let Some(m) = response_mime {
+            content["mimeType"] = json!(m);
+        }
+        let mut post = json!({"text": "abc"});
+        if let Some(m) = request_mime {
+            post["mimeType"] = json!(m);
+        }
+        json!({"log": {"version": "1.2", "entries": [
+            {"request": {"method": "GET", "url": "https://api.example.com/orders", "headers": []},
+             "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}], "content": content}},
+            {"request": {"method": "POST", "url": "https://api.example.com/orders", "bodySize": 3,
+                         "headers": [{"name": "Content-Type", "value": "text/plain"}], "postData": post},
+             "response": {"status": 200, "headers": [], "content": {"size": 0}}}
+        ]}})
+        .to_string()
+    };
+    for (response_mime, request_mime) in
+        [(Some(""), Some("")), (Some("  "), Some(" \t")), (None, None), (Some("application/json"), Some("text/plain"))]
+    {
+        let case = format!("mimeType {response_mime:?} / {request_mime:?}");
+        let obs = anvil_contract::observe::from_har(har(response_mime, request_mime).as_bytes()).unwrap().observations;
+        assert_eq!(obs[0].response.as_ref().unwrap().content_type.as_deref(), Some("application/json"), "{case}");
+        assert_eq!(obs[1].request_content_type.as_deref(), Some("text/plain"), "{case}");
+        let r = analyze(&spec, &obs, &DriftOptions::default());
+        let schema = r.findings.iter().find(|f| f.kind == DriftKind::ResponseSchemaMismatch);
+        assert!(schema.is_some(), "{case}: the JSON string body must break the object schema: {:#?}", r.findings);
+        let request = r.findings.iter().find(|f| f.kind == DriftKind::UndeclaredRequestContentType);
+        assert!(request.is_some_and(|f| f.message.contains("text/plain")), "{case}: {:#?}", r.findings);
+    }
+    // Neither metadata nor a header: no media type.
+    let bare = json!({"log": {"version": "1.2", "entries": [
+        {"request": {"method": "POST", "url": "https://api.example.com/orders", "headers": [], "postData": {"mimeType": " ", "text": "abc"}},
+         "response": {"status": 200, "headers": [{"name": "Content-Type", "value": ""}], "content": {"size": 3, "mimeType": "", "text": "abc"}}}
+    ]}});
+    let obs = anvil_contract::observe::from_har(bare.to_string().as_bytes()).unwrap().observations;
+    assert_eq!(obs[0].request_content_type, None);
+    assert_eq!(obs[0].response.as_ref().unwrap().content_type, None);
+}
+
+#[test]
+fn a_body_without_a_media_type_or_an_empty_body_breaks_declared_json_content() {
+    let at = |id: &str, o: Obs| -> Observation {
+        let mut o = o.0;
+        o.id = id.into();
+        o
+    };
+    let no_ct = |id: &str| {
+        let mut o = at(id, Obs::new(id, "GET", &format!("{API}/orders/7")).other(200, "x"));
+        let r = o.response.as_mut().unwrap();
+        r.content_type = None;
+        r.headers.retain(|h| h != "content-type");
+        o
+    };
+    for f in ["shop-3.1.yaml", "shop-3.0.yaml", "shop-3.2.yaml", "shop-2.0.json"] {
+        let spec = Spec::parse(fixture(f).as_bytes()).unwrap();
+        let r = analyze(&spec, &[no_ct("a")], &DriftOptions::default());
+        let missing = find(&r, DriftKind::UndeclaredContentType, "body without a Content-Type");
+        assert!(missing.message.contains("application/json"), "{f}: {}", missing.message);
+
+        let r = analyze(&spec, &[at("b", Obs::new("b", "GET", &format!("{API}/orders/7")).empty(200))], &DriftOptions::default());
+        find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
+
+        // A Content-Type that was sent but redacted is not missing; a HEAD
+        // response and a 204 carry no body by definition.
+        let mut redacted = no_ct("c");
+        redacted.response.as_mut().unwrap().headers.push("content-type".into());
+        let head = at("d", Obs::new("d", "HEAD", &format!("{API}/orders/7")).empty(200));
+        let lower_head = at("d2", Obs::new("d2", "head", &format!("{API}/orders/7")).empty(200));
+        let delete = at("e", Obs::new("e", "DELETE", &format!("{API}/orders/3")).empty(204));
+        let mut name_redacted = no_ct("f");
+        name_redacted.response.as_mut().unwrap().headers.push(format!("x-{}", anvil_domain::secret::REDACTED));
+        let r = analyze(&spec, &[redacted, head, lower_head, delete, name_redacted], &DriftOptions::default());
+        assert!(
+            !r.findings.iter().any(|x| x.message.contains("Content-Type") || x.message.contains("empty body")),
+            "{f}: {:#?}",
+            r.findings
+        );
+    }
+
+    // Statuses without content, against a `default` that declares JSON; and
+    // the media type the server named decides whether empty is allowed.
+    let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/x": {"get": {"responses": {
+        "default": {"description": "any", "content": {"application/json": {"schema": {"type": "object"}}}},
+        "200": {"description": "ok", "content": {
+            "application/json": {"schema": {"type": "object"}}, "text/plain": {"schema": {"type": "string"}}}}}}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let empty = |id: &str, status: u16, ct: Option<&str>| {
+        let mut o = at(id, Obs::new(id, "GET", "/x").empty(status));
+        o.response.as_mut().unwrap().content_type = ct.map(str::to_string);
+        o
+    };
+    let r = analyze(&spec, &[empty("204", 204, None), empty("205", 205, None), empty("304", 304, None)], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+    let r = analyze(&spec, &[empty("plain", 200, Some("text/plain"))], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+    let r = analyze(&spec, &[empty("json", 200, Some("application/json"))], &DriftOptions::default());
+    find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
+    let r = analyze(&spec, &[empty("unnamed", 200, None)], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "text/plain may be empty: {:#?}", r.findings);
+    let r = analyze(&spec, &[empty("default", 201, None)], &DriftOptions::default());
+    find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
+    // A body that decodes to nothing (an empty gzip stream has wire bytes) is
+    // empty; one cut short before any byte arrived is not.
+    let mut gz = empty("gz", 200, Some("application/json"));
+    gz.response.as_mut().unwrap().bytes = Some(20);
+    find(&analyze(&spec, &[gz], &DriftOptions::default()), DriftKind::ResponseSchemaMismatch, "had an empty body");
+    let mut cut = empty("cut", 200, Some("application/json"));
+    cut.response.as_mut().unwrap().body = ObservedBody::Unavailable("the response was cut short before its body".into());
+    let r = analyze(&spec, &[cut], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+    assert_eq!(r.unchecked_bodies, 1);
+
+    // No Content-Type and a body the capture neither kept nor sized: no
+    // evidence there was a body.
+    let mut no_size = empty("unsized", 200, None);
+    let resp = no_size.response.as_mut().unwrap();
+    resp.bytes = None;
+    resp.body = ObservedBody::Unavailable("the archive does not include the body".into());
+    let r = analyze(&spec, &[no_size], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("Content-Type")), "{:#?}", r.findings);
+
+    // A `$ref` to an unconstrained schema is unconstrained.
+    let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/x": {"get": {"responses": {
+        "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Any"}}}}}}}},
+        "components": {"schemas": {"Any": {}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let r = analyze(&spec, &[empty("any", 200, Some("application/json"))], &DriftOptions::default());
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+    // ... but keywords beside the `$ref` (3.1) still constrain.
+    let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": {"/x": {"get": {"responses": {
+        "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Any", "type": "object", "description": "d"}}}}}}}},
+        "components": {"schemas": {"Any": {}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let r = analyze(&spec, &[empty("typed", 200, Some("application/json"))], &DriftOptions::default());
+    find(&r, DriftKind::ResponseSchemaMismatch, "had an empty body");
+
+    // CONNECT's successful answer carries no content (3.2 additionalOperations).
+    let doc = json!({"openapi": "3.2.0", "info": {"title": "t", "version": "1"}, "paths": {"/x": {"additionalOperations": {"CONNECT": {"responses": {
+        "default": {"description": "any", "content": {"application/json": {"schema": {"type": "object"}}}}}}}}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let connect = at("connect", Obs::new("connect", "CONNECT", "/x").empty(200));
+    let r = analyze(&spec, &[connect], &DriftOptions::default());
+    assert_eq!(r.matched, 1, "{:#?}", r);
+    assert!(!r.findings.iter().any(|x| x.message.contains("empty body")), "{:#?}", r.findings);
+
+    // A HAR body exported as "" with a positive size was not kept: not empty.
+    let har = json!({"log": {"version": "1.2", "entries": [
+        {"startedDateTime": "2026-09-30T10:00:00Z", "time": 31,
+         "request": {"method": "GET", "url": "https://shop.example/x", "headers": []},
+         "response": {"status": 200, "headers": [], "content": {"size": 40, "mimeType": "application/json", "text": ""}}}
+    ]}});
+    let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
+    assert!(matches!(obs[0].response.as_ref().unwrap().body, ObservedBody::Unavailable(_)));
+}
+
+/// An object query parameter is sent under its keys when exploded:
+/// `filter[state]=open` for `deepObject`, `state=open` for `form` with
+/// `explode`, and under its own name otherwise (`filter=state,open`). Each
+/// is the declared parameter, not an undeclared one, and satisfies
+/// `required` (#708).
+#[test]
+fn exploded_object_query_parameters_are_their_declared_parameter() {
+    let spec_for = |param: Value| {
+        let doc = json!({"openapi": "3.1.0", "info": {"title": "Shop", "version": "1"}, "paths": {"/orders": {"get": {
+            "parameters": [param, {"name": "limit", "in": "query", "schema": {"type": "integer"}}],
+            "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}}}}});
+        Spec::parse(doc.to_string().as_bytes()).unwrap()
+    };
+    let object = json!({"type": "object", "properties": {"state": {"type": "string"}}});
+    let filter = |style: &str, explode: Option<bool>, schema: &Value| {
+        let mut p = json!({"name": "filter", "in": "query", "required": true, "style": style, "schema": schema});
+        if let Some(e) = explode {
+            p["explode"] = json!(e);
+        }
+        p
+    };
+    let deep = filter("deepObject", Some(true), &object);
+    let form = filter("form", Some(true), &object);
+    let form_default = filter("form", None, &object);
+    let flat = filter("form", Some(false), &object);
+    let mut by_ref = spec_for(filter("deepObject", Some(true), &json!({"$ref": "#/components/schemas/Filter"}))).root;
+    by_ref["components"] = json!({"schemas": {"Filter": object}});
+    let by_ref = Spec::parse(by_ref.to_string().as_bytes()).unwrap();
+    let call = |q: &str| Obs::new(q, "GET", &format!("https://api.example.com/orders?{q}")).json(200, json!({})).0;
+    let quiet = |spec: &Spec, q: &str| {
+        let r = analyze(spec, &[call(q)], &DriftOptions::default());
+        assert!(
+            !r.findings.iter().any(|f| matches!(f.kind, DriftKind::UndeclaredQueryParameter | DriftKind::MissingRequiredParameter)),
+            "{q}: {:#?}",
+            r.findings
+        );
+        assert!(!titles_of(&r).iter().any(|t| t.contains("query parameter")), "{q}: {:?}", titles_of(&r));
+    };
+    quiet(&spec_for(deep.clone()), "filter%5Bstate%5D=open");
+    quiet(&spec_for(deep.clone()), "filter[state]=open&limit=5");
+    quiet(&by_ref, "filter[state]=open");
+    quiet(&spec_for(form.clone()), "state=open");
+    quiet(&spec_for(form_default), "state=open&limit=5");
+    quiet(&spec_for(flat.clone()), "filter=state,open");
+    // A free-form exploded object takes any key, and so does one that
+    // declares what its other keys may be.
+    quiet(&spec_for(filter("form", Some(true), &json!({"type": "object"}))), "anything=1");
+    let open = json!({"type": "object", "properties": {"state": {"type": "string"}}, "additionalProperties": {"type": "string"}});
+    quiet(&spec_for(filter("form", Some(true), &open)), "region=west");
+    // An object declared in `allOf` parts.
+    let mut parts = spec_for(filter("form", Some(true), &json!({"allOf": [{"$ref": "#/components/schemas/Filter"}]}))).root;
+    parts["components"] = json!({"schemas": {"Filter": object}});
+    let parts = Spec::parse(parts.to_string().as_bytes()).unwrap();
+    quiet(&parts, "state=open");
+    let mut deep_parts = spec_for(filter("deepObject", None, &json!({"allOf": [{"$ref": "#/components/schemas/Filter"}]}))).root;
+    deep_parts["components"] = json!({"schemas": {"Filter": object}});
+    quiet(&Spec::parse(deep_parts.to_string().as_bytes()).unwrap(), "filter[state]=open");
+    // ... or one of several alternatives, nested.
+    let mut alternatives =
+        spec_for(filter("form", Some(true), &json!({"anyOf": [{"allOf": [{"$ref": "#/components/schemas/Filter"}]}, {"type": "null"}]})))
+            .root;
+    alternatives["components"] = json!({"schemas": {"Filter": object}});
+    quiet(&Spec::parse(alternatives.to_string().as_bytes()).unwrap(), "state=open");
+    // Keys a declared pattern admits, and only those when others are closed.
+    let patterned = json!({"type": "object", "patternProperties": {"^filter_": {"type": "string"}}, "additionalProperties": false});
+    quiet(&spec_for(filter("form", Some(true), &patterned)), "filter_state=open");
+    let r = analyze(&spec_for(filter("form", Some(true), &patterned)), &[call("debug=true")], &DriftOptions::default());
+    find(&r, DriftKind::MissingRequiredParameter, "parameter `filter`");
+    find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
+    // Keywords beside a `$ref` count, and an object known only by its
+    // `additionalProperties` is an object.
+    let mut siblings =
+        spec_for(filter("form", Some(true), &json!({"$ref": "#/components/schemas/Filter", "properties": {"region": {"type": "string"}}})))
+            .root;
+    siblings["components"] = json!({"schemas": {"Filter": object}});
+    quiet(&Spec::parse(siblings.to_string().as_bytes()).unwrap(), "region=west&state=open");
+    quiet(&spec_for(filter("deepObject", None, &json!({"additionalProperties": {"type": "string"}}))), "filter[state]=open");
+    // ... composition beside a `$ref` too.
+    let mut composed = spec_for(filter(
+        "form",
+        Some(true),
+        &json!({"$ref": "#/components/schemas/Filter", "allOf": [{"properties": {"region": {"type": "string"}}}]}),
+    ))
+    .root;
+    composed["components"] = json!({"schemas": {"Filter": object}});
+    quiet(&Spec::parse(composed.to_string().as_bytes()).unwrap(), "region=west&state=open");
+    // A part reached both at the depth limit and nearer the root is read
+    // where it is nearest, whichever comes first in the document.
+    let region = json!({"$ref": "#/components/schemas/Region"});
+    let chain = json!({"allOf": [{"allOf": [{"allOf": [region]}]}]});
+    // ... and a part referenced 15 times takes one place among the parts.
+    for members in [json!([region, chain]), json!([chain, region]), json!(vec![region.clone(); 15])] {
+        let mut nested = spec_for(filter("form", Some(true), &json!({"allOf": members}))).root;
+        nested["components"] = json!({"schemas": {"Region": {"allOf": [{"properties": {"region": {"type": "string"}}}]}}});
+        quiet(&Spec::parse(nested.to_string().as_bytes()).unwrap(), "region=west");
+    }
+    // A `description` beside a `$ref` takes no place among the parts.
+    let mut members = vec![json!({}); 14];
+    members.push(json!({"properties": {"state": {"type": "string"}}, "additionalProperties": false}));
+    let mut wide =
+        spec_for(filter("form", Some(true), &json!({"$ref": "#/components/schemas/Wide", "description": "Which orders to list"}))).root;
+    wide["components"] = json!({"schemas": {"Wide": {"type": "object", "allOf": members}}});
+    let wide = Spec::parse(wide.to_string().as_bytes()).unwrap();
+    quiet(&wide, "state=open");
+    let r = analyze(&wide, &[call("state=open&debug=true")], &DriftOptions::default());
+    find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
+    // A part that forbids other keys does, whatever another part allows.
+    let closed_part = json!({"allOf": [{"type": "object", "additionalProperties": {"type": "string"}},
+        {"properties": {"state": {"type": "string"}}, "additionalProperties": false}]});
+    quiet(&spec_for(filter("form", Some(true), &closed_part)), "state=open");
+    let r = analyze(&spec_for(filter("form", Some(true), &closed_part)), &[call("debug=true")], &DriftOptions::default());
+    find(&r, DriftKind::MissingRequiredParameter, "parameter `filter`");
+    find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
+    // A pattern the regex engine cannot compile admits no key.
+    let lookahead = json!({"type": "object", "patternProperties": {"^filter_(?!internal$).*": {}}, "additionalProperties": false});
+    let r = analyze(&spec_for(filter("form", Some(true), &lookahead)), &[call("debug=true")], &DriftOptions::default());
+    find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
+    // ... also when other keys are not forbidden: the object declares its
+    // keys by pattern, so it is not free-form.
+    let lookahead_open = json!({"type": "object", "patternProperties": {"^filter_(?!internal$).*": {}}});
+    let r = analyze(&spec_for(filter("form", Some(true), &lookahead_open)), &[call("debug=true")], &DriftOptions::default());
+    find(&r, DriftKind::UndeclaredQueryParameter, "`debug`");
+    // An ordinary Unicode class compiles, as it does in schema validation.
+    let word = json!({"type": "object", "patternProperties": {"^\\w+$": {}}});
+    quiet(&spec_for(filter("form", Some(true), &word)), "state_1=open");
+    let r = analyze(&spec_for(filter("form", Some(true), &word)), &[call("a-b=1")], &DriftOptions::default());
+    find(&r, DriftKind::UndeclaredQueryParameter, "`a-b`");
+    // 3.0 ignores keywords beside a `$ref`.
+    let mut legacy =
+        spec_for(filter("form", Some(true), &json!({"$ref": "#/components/schemas/Filter", "properties": {"region": {"type": "string"}}})))
+            .root;
+    legacy["openapi"] = json!("3.0.3");
+    legacy["components"] = json!({"schemas": {"Filter": object}});
+    let legacy = Spec::parse(legacy.to_string().as_bytes()).unwrap();
+    quiet(&legacy, "state=open");
+    let r = analyze(&legacy, &[call("region=west&state=open")], &DriftOptions::default());
+    find(&r, DriftKind::UndeclaredQueryParameter, "`region`");
+    // A HAR that keeps the name as encoded in the URL.
+    let har = json!({"log": {"version": "1.2", "entries": [
+        {"request": {"method": "GET", "url": "https://api.example.com/orders?filter%5Bstate%5D=open", "headers": [],
+                     "queryString": [{"name": "filter%5Bstate%5D", "value": "open"}]},
+         "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}],
+                      "content": {"size": 2, "mimeType": "application/json", "text": "{}"}}}
+    ]}});
+    let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
+    assert_eq!(obs[0].query, ["filter[state]"]);
+    // A name the HAR already decoded is not decoded again.
+    let decoded = json!({"log": {"version": "1.2", "entries": [
+        {"request": {"method": "GET", "url": "https://api.example.com/orders?rate%2520code=1", "headers": [],
+                     "queryString": [{"name": "rate%20code", "value": "1"}]},
+         "response": {"status": 200, "headers": [], "content": {"size": 0}}}
+    ]}});
+    let once = anvil_contract::observe::from_har(decoded.to_string().as_bytes()).unwrap().observations;
+    assert_eq!(once[0].query, ["rate%20code"]);
+    let r = analyze(&spec_for(deep.clone()), &obs, &DriftOptions::default());
+    assert!(
+        !r.findings.iter().any(|f| matches!(f.kind, DriftKind::UndeclaredQueryParameter | DriftKind::MissingRequiredParameter)),
+        "{:#?}",
+        r.findings
+    );
+
+    // A genuinely absent object is still missing; an unrelated key is still
+    // undeclared, and so is a key that is not the object's.
+    for (spec, q, undeclared) in [
+        (spec_for(deep.clone()), "limit=5", None),
+        (spec_for(deep.clone()), "other=1", Some("other")),
+        (spec_for(deep.clone()), "filter[]=1", Some("filter[]")),
+        (spec_for(form.clone()), "status=open", Some("status")),
+        (spec_for(flat), "state=open", Some("state")),
+        // A closed free-form object has no keys; another parameter's name is
+        // never a free-form object's key.
+        (spec_for(filter("form", Some(true), &json!({"type": "object", "additionalProperties": false}))), "anything=1", Some("anything")),
+        (spec_for(filter("form", Some(true), &json!({"type": "object"}))), "limit=5", None),
+    ] {
+        let r = analyze(&spec, &[call(q)], &DriftOptions::default());
+        find(&r, DriftKind::MissingRequiredParameter, "parameter `filter`");
+        match undeclared {
+            Some(name) => {
+                find(&r, DriftKind::UndeclaredQueryParameter, &format!("`{name}`"));
+            }
+            None => assert!(!r.findings.iter().any(|f| f.kind == DriftKind::UndeclaredQueryParameter), "{q}: {:#?}", r.findings),
+        }
+    }
+}
+
+/// The `patternProperties` patterns an exploded object query parameter is
+/// matched with are bounded: a schema read through many parts is read
+/// once, at most 128 patterns are read for an operation's query
+/// parameters (each one's distinct patterns counted) and 256 compiled per
+/// analysis (each once, however many
+/// parameters share it).
+/// Past a bound, the parameter is matched by its name only, with a note
+/// (#708).
+#[test]
+fn query_object_patterns_are_bounded() {
+    let patterns = |prefix: &str, n: usize| -> Value {
+        let map: serde_json::Map<String, Value> = (0..n).map(|i| (format!("^{prefix}{i}_"), json!({}))).collect();
+        json!({"type": "object", "patternProperties": map, "additionalProperties": false})
+    };
+    let op = |schema: Value| {
+        json!({"get": {"parameters": [{"name": "filter", "in": "query", "style": "form", "explode": true, "schema": schema}],
+            "responses": {"200": {"description": "OK"}}}})
+    };
+    let fits = json!({"$ref": "#/components/schemas/Fits"});
+    let mut paths = serde_json::Map::new();
+    // 128 patterns, through a part repeated 15 times.
+    paths.insert("/fits".into(), op(json!({"allOf": vec![fits.clone(); 15]})));
+    // The same 128 in 50 more operations: compiled once.
+    for i in 0..50 {
+        paths.insert(format!("/shared{i}"), op(fits.clone()));
+    }
+    // One more than a parameter may have.
+    paths.insert("/many".into(), op(patterns("m", 129)));
+    // 128 more each: the second would pass 256 in all.
+    paths.insert("/own0".into(), op(patterns("oa", 128)));
+    paths.insert("/own1".into(), op(patterns("ob", 128)));
+    // Two parameters of one operation, 100 each: the second would pass 128.
+    paths.insert(
+        "/two".into(),
+        json!({"get": {"parameters": [
+            {"name": "filter", "in": "query", "style": "form", "explode": true, "schema": patterns("pa", 100)},
+            {"name": "sort", "in": "query", "style": "form", "explode": true, "schema": patterns("pb", 100)}],
+            "responses": {"200": {"description": "OK"}}}}),
+    );
+    let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": paths,
+        "components": {"schemas": {"Fits": patterns("f", 128)}}});
+    let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+    let call = |path: &str, q: &str| Obs::new(path, "GET", &format!("https://api.example.com{path}?{q}")).json(200, json!({})).0;
+    let undeclared = |r: &DriftReport| -> Vec<String> {
+        r.findings.iter().filter(|f| f.kind == DriftKind::UndeclaredQueryParameter).map(|f| f.message.clone()).collect()
+    };
+    let spent = |r: &DriftReport| r.notes.iter().any(|n| n.contains("matched by their names only"));
+    let all_reported = |r: &DriftReport| !r.notes.iter().any(|n| n.contains("look like values"));
+
+    let mut shared = vec![call("/fits", "f0_x=1&f127_y=2")];
+    shared.extend((0..50).map(|i| call(&format!("/shared{i}"), "f64_z=1")));
+    let r = analyze(&spec, &shared, &DriftOptions::default());
+    assert!(undeclared(&r).is_empty(), "{:#?}", r.findings);
+    assert!(!spent(&r), "{:#?}", r.notes);
+
+    let start = std::time::Instant::now();
+    let mut all = shared;
+    all.push(call("/many", "m0_x=1"));
+    all.push(call("/own0", "oa127_z=1"));
+    all.push(call("/own1", "ob0_z=1"));
+    let r = analyze(&spec, &all, &DriftOptions::default());
+    assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
+    assert!(spent(&r), "{:#?}", r.notes);
+    assert!(all_reported(&r), "{:#?}", r.notes);
+    let found = undeclared(&r);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    find(&r, DriftKind::UndeclaredQueryParameter, "`m0_x`");
+    find(&r, DriftKind::UndeclaredQueryParameter, "`ob0_z`");
+
+    let r = analyze(&spec, &[call("/two", "pa5_x=1&pb5_x=1")], &DriftOptions::default());
+    assert!(spent(&r) && all_reported(&r), "{:#?}", r.notes);
+    let found = undeclared(&r);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("`pa5_x`") || found[0].contains("`pb5_x`"), "{found:#?}");
+}
+
 #[test]
 fn applying_the_suggestions_resolves_the_drift_they_cover() {
     for f in ["shop-3.1.yaml", "shop-3.0.yaml", "shop-3.2.yaml", "shop-2.0.json"] {
@@ -544,6 +973,146 @@ fn wide_recursive_schemas_are_refused_before_body_validation() {
     assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
     assert!(r.notes.iter().any(|n| n.contains("work limit") && n.contains("not checked")), "{:#?}", r.notes);
     assert!(!r.findings.iter().any(|f| f.kind == DriftKind::ResponseSchemaMismatch));
+    assert_eq!(r.unchecked_bodies, 20, "every skipped body is counted");
+}
+
+/// A one-operation 3.0 description whose 200 response is `schema`.
+fn pet_spec(schema: Value) -> Spec {
+    let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/pets/{id}": {"get": {
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": schema}}}}}}},
+        "components": {"schemas": {"Pet": {"type": "object", "required": ["id", "name"],
+            "properties": {"id": {"type": "integer"}, "name": {"type": "string"}}}}}});
+    Spec::parse(doc.to_string().as_bytes()).unwrap()
+}
+
+fn unavailable(why: &str) -> Observation {
+    let mut o = Obs::new("u", "GET", "/pets/1").json(200, json!({})).0;
+    o.response.as_mut().unwrap().body = ObservedBody::Unavailable(why.into());
+    o
+}
+
+#[test]
+fn bodies_that_could_not_be_checked_are_counted() {
+    let invalid = || Obs::new("1", "GET", "/pets/1").json(200, json!({"id": "not-an-int", "name": 42})).0;
+
+    // Checked: the mismatch is found and nothing is left unchecked.
+    let r = analyze(&pet_spec(json!({"$ref": "#/components/schemas/Pet"})), &[invalid()], &DriftOptions::default());
+    assert!(r.findings.iter().any(|f| f.kind == DriftKind::ResponseSchemaMismatch), "{:#?}", r.findings);
+    assert_eq!(r.unchecked_bodies, 0);
+
+    // A schema in another file cannot be compiled: the body is not checked,
+    // and the report says so in a field, not only in a note.
+    let r = analyze(&pet_spec(json!({"$ref": "./pet.yaml"})), &[invalid(), invalid()], &DriftOptions::default());
+    assert!(r.findings.is_empty(), "{:#?}", r.findings);
+    assert_eq!(r.unchecked_bodies, 2, "{:#?}", r.notes);
+
+    // A body that was not kept (history set to keep none) or not captured.
+    let schema = || pet_spec(json!({"$ref": "#/components/schemas/Pet"}));
+    let r = analyze(&schema(), &[unavailable("history keeps no response bodies")], &DriftOptions::default());
+    assert_eq!(r.unchecked_bodies, 1);
+    assert!(r.notes.iter().any(|n| n.contains("history keeps no response bodies")), "{:#?}", r.notes);
+    // Nor with its media type unknown (redacted, or not recorded).
+    let mut o = unavailable("response media type or content coding was redacted");
+    o.response.as_mut().unwrap().content_type = None;
+    assert_eq!(analyze(&schema(), &[o], &DriftOptions::default()).unchecked_bodies, 1);
+
+    // A response without a schema has nothing to check the body against.
+    let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/pets/{id}": {"get": {
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "ok", "content": {"application/json": {}}}}}}}});
+    let r = analyze(
+        &Spec::parse(doc.to_string().as_bytes()).unwrap(),
+        &[unavailable("history keeps no response bodies")],
+        &DriftOptions::default(),
+    );
+    assert_eq!(r.unchecked_bodies, 0);
+}
+
+#[test]
+fn unavailable_non_json_bodies_with_schemas_are_not_counted_unchecked() {
+    let spec_for = |media_type: &str, schema: Value| {
+        let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/pets/{id}": {"get": {
+            "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+            "responses": {"200": {"description": "ok", "content": {media_type: {"schema": schema}}}}}}}});
+        Spec::parse(doc.to_string().as_bytes()).unwrap()
+    };
+    let obs_for = |ct: Option<&str>| {
+        let mut o = unavailable("history keeps no response bodies");
+        o.response.as_mut().unwrap().content_type = ct.map(str::to_string);
+        o
+    };
+
+    // Non-JSON media types are never schema-checked by drift, so an
+    // unavailable body must not increment `unchecked_bodies` or emit the note.
+    for ct in ["text/plain", "application/xml"] {
+        let spec = spec_for(ct, json!({"type": "string"}));
+        let r = analyze(&spec, &[obs_for(Some(ct))], &DriftOptions::default());
+        assert_eq!(r.unchecked_bodies, 0, "{ct}: {:#?}", r.notes);
+        assert!(r.notes.is_empty(), "{ct}: {:#?}", r.notes);
+        // Same when Content-Type is missing/redacted and the response only
+        // declares a non-JSON media type.
+        let r = analyze(&spec, &[obs_for(None)], &DriftOptions::default());
+        assert_eq!(r.unchecked_bodies, 0, "{ct} (no ct): {:#?}", r.notes);
+    }
+
+    // By contrast, an unavailable JSON (or `*/*`) body with a schema is counted.
+    for ct in ["application/json", "*/*"] {
+        let spec = spec_for(ct, json!({"type": "string"}));
+        let r = analyze(&spec, &[obs_for(Some("application/json"))], &DriftOptions::default());
+        assert_eq!(r.unchecked_bodies, 1, "{ct}: {:#?}", r.notes);
+        assert!(r.notes.iter().any(|n| n.contains("history keeps no response bodies")), "{ct}: {:#?}", r.notes);
+        let r = analyze(&spec, &[obs_for(None)], &DriftOptions::default());
+        assert_eq!(r.unchecked_bodies, 1, "{ct} (no ct): {:#?}", r.notes);
+    }
+}
+
+#[test]
+fn a_body_sent_as_json_that_is_not_json_is_a_schema_mismatch() {
+    let spec = pet_spec(json!({"$ref": "#/components/schemas/Pet"}));
+    let r = analyze(&spec, &[unavailable(anvil_contract::observe::BODY_NOT_JSON)], &DriftOptions::default());
+    let f = find(&r, DriftKind::ResponseSchemaMismatch, "not valid JSON");
+    assert_eq!(f.severity, anvil_contract::ruleset::Severity::Error);
+    assert_eq!(r.unchecked_bodies, 0, "invalid traffic is a finding, not a limit of the analysis");
+    // As read from a HAR capture.
+    let har = json!({"log": {"entries": [{"request": {"method": "GET", "url": "http://127.0.0.1:9/pets/1", "headers": []},
+        "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}],
+            "content": {"size": 28, "mimeType": "application/json", "text": "<html>502 Bad Gateway</html>"}}}]}});
+    let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
+    let r = analyze(&spec, &obs, &DriftOptions::default());
+    find(&r, DriftKind::ResponseSchemaMismatch, "not valid JSON");
+
+    // Valid JSON nested deeper than the parser goes is a limit, not invalid.
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    let mut b = anvil_contract::observe::BodyBudget::default();
+    let mut o = unavailable("x");
+    o.response.as_mut().unwrap().body = anvil_contract::observe::body_of(Some("application/json"), deep.as_bytes(), true, &mut b);
+    let r = analyze(&spec, &[o], &DriftOptions::default());
+    assert!(r.findings.is_empty(), "{:#?}", r.findings);
+    assert_eq!(r.unchecked_bodies, 1);
+}
+
+#[test]
+fn a_har_body_the_archive_sized_but_did_not_keep_is_unchecked() {
+    let spec = pet_spec(json!({"$ref": "#/components/schemas/Pet"}));
+    for (encoding, text) in [(json!(null), ""), (json!("base64"), ""), (json!("base64"), "\n")] {
+        let har = json!({"log": {"entries": [{"request": {"method": "GET", "url": "http://127.0.0.1:9/pets/1", "headers": []},
+            "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}],
+                "content": {"size": 120, "mimeType": "application/json", "text": text, "encoding": encoding}}}]}});
+        let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
+        let r = analyze(&spec, &obs, &DriftOptions::default());
+        assert_eq!(r.unchecked_bodies, 1, "{encoding}: {:#?}", r.notes);
+    }
+    // An empty `mimeType` falls back to the Content-Type header.
+    let har = json!({"log": {"entries": [{"request": {"method": "GET", "url": "http://127.0.0.1:9/pets/1", "headers": []},
+        "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}],
+            "content": {"size": 6, "mimeType": "", "text": "<html>"}}}]}});
+    let obs = anvil_contract::observe::from_har(har.to_string().as_bytes()).unwrap().observations;
+    find(&analyze(&spec, &obs, &DriftOptions::default()), DriftKind::ResponseSchemaMismatch, "not valid JSON");
+    // A number serde_json cannot represent is a limit, not invalid JSON.
+    let mut b = anvil_contract::observe::BodyBudget::default();
+    let body = anvil_contract::observe::body_of(Some("application/json"), br#"{"id":1e400,"name":"x"}"#, true, &mut b);
+    assert!(matches!(&body, ObservedBody::Unavailable(why) if why != anvil_contract::observe::BODY_NOT_JSON), "{body:?}");
 }
 
 #[test]

@@ -13,6 +13,10 @@ pub const MAX_BODIES_PARSED: usize = 32 * 1024 * 1024;
 /// one analysis: a body of `[0,0,…]` is two bytes per value, and a value
 /// takes far more memory than that.
 pub const MAX_BODY_VALUES: usize = 1_000_000;
+/// Why [`ObservedBody::Unavailable`] holds a body sent under a JSON media type
+/// that does not parse as JSON. Drift reports it as invalid traffic, not as a
+/// limit of the analysis.
+pub const BODY_NOT_JSON: &str = "the body is not valid JSON";
 /// HAR entries read at most.
 pub const MAX_HAR_ENTRIES: usize = 10_000;
 /// Largest HAR file read.
@@ -109,7 +113,8 @@ pub fn is_json(ct: &str) -> bool {
 /// Parse a response body for checks: JSON when the media type says so, the
 /// body is small enough and the analysis' budget is not spent.
 pub fn body_of(content_type: Option<&str>, bytes: &[u8], complete: bool, budget: &mut BodyBudget) -> ObservedBody {
-    if bytes.is_empty() {
+    // An empty prefix of a body cut short is not an empty body.
+    if bytes.is_empty() && complete {
         return ObservedBody::Empty;
     }
     if !content_type.is_some_and(is_json) {
@@ -137,7 +142,16 @@ pub fn body_of(content_type: Option<&str>, bytes: &[u8], complete: bool, budget:
             budget.values_left -= n;
             ObservedBody::Json(v)
         }
-        Err(_) => ObservedBody::Unavailable("the body is not valid JSON".into()),
+        // serde_json refuses some valid JSON: nested deeper than it parses,
+        // or a number it cannot represent (`1e400`). A limit of the analysis,
+        // not invalid traffic.
+        Err(e) if e.to_string().contains("recursion limit") => {
+            ObservedBody::Unavailable("the body nests deeper than the analysis parses".into())
+        }
+        Err(e) if e.to_string().contains("number out of range") => {
+            ObservedBody::Unavailable("the body has a number the analysis cannot represent".into())
+        }
+        Err(_) => ObservedBody::Unavailable(BODY_NOT_JSON.into()),
     }
 }
 
@@ -213,6 +227,16 @@ fn header_value<'a>(v: Option<&'a Value>, name: &str) -> Option<&'a str> {
         .and_then(|h| h.get("value").and_then(Value::as_str))
 }
 
+/// A HAR entry's media type: its `mimeType`, or the `Content-Type` header
+/// when the `mimeType` is missing, empty or only whitespace. Exporters write
+/// `""` when they did not record one; that is no claim about the body.
+fn media_type(mime_type: Option<&str>, header: Option<&str>) -> Option<String> {
+    fn nonblank(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|v| !v.is_empty())
+    }
+    nonblank(mime_type).or_else(|| nonblank(header)).map(str::to_string)
+}
+
 /// The exchanges of a HAR archive.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HarCapture {
@@ -240,13 +264,22 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
         let req = e.get("request");
         let Some(method) = req.and_then(|r| r.get("method")).and_then(Value::as_str) else { continue };
         let Some(url) = req.and_then(|r| r.get("url")).and_then(Value::as_str) else { continue };
+        let from_url = query_names(url);
+        // Some exporters keep a name as encoded in the URL
+        // (`filter%5Bstate%5D`): it is decoded when the URL's own decoded
+        // names say so, and kept as written otherwise (#708).
+        let in_url: std::collections::HashSet<&str> = from_url.iter().map(String::as_str).collect();
+        let name = |n: &str| {
+            let decoded = percent_decode(n);
+            if decoded != n && in_url.contains(decoded.as_str()) && !in_url.contains(n) { decoded } else { n.to_string() }
+        };
         let mut query: Vec<String> = req
             .and_then(|r| r.get("queryString"))
             .and_then(Value::as_array)
-            .map(|q| q.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).map(str::to_string).collect())
+            .map(|q| q.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).map(name).collect())
             .unwrap_or_default();
         if query.is_empty() {
-            query = query_names(url);
+            query = from_url;
         }
         let post = req.and_then(|r| r.get("postData"));
         let request_bytes = req
@@ -256,26 +289,28 @@ pub fn from_har(bytes: &[u8]) -> Result<HarCapture, String> {
             .map(|n| n as u64)
             .or_else(|| post.and_then(|p| p.get("text")).and_then(Value::as_str).map(|t| t.len() as u64))
             .unwrap_or(0);
-        let request_content_type = post
-            .and_then(|p| p.get("mimeType"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| header_value(req.and_then(|r| r.get("headers")), "content-type").map(str::to_string))
-            .filter(|c| !c.is_empty());
+        // A blank `mimeType` is no metadata: the header answers (#707).
+        let request_content_type = media_type(
+            post.and_then(|p| p.get("mimeType")).and_then(Value::as_str),
+            header_value(req.and_then(|r| r.get("headers")), "content-type"),
+        );
         let resp = e.get("response");
         let status = resp.and_then(|r| r.get("status")).and_then(Value::as_u64).filter(|s| (100..1000).contains(s));
         let response = status.map(|status| {
             let content = resp.and_then(|r| r.get("content"));
-            let ct = content
-                .and_then(|c| c.get("mimeType"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| header_value(resp.and_then(|r| r.get("headers")), "content-type").map(str::to_string))
-                .filter(|c| !c.is_empty());
+            // A blank `mimeType` falls back to the header (#707).
+            let ct = media_type(
+                content.and_then(|c| c.get("mimeType")).and_then(Value::as_str),
+                header_value(resp.and_then(|r| r.get("headers")), "content-type"),
+            );
             let text = content.and_then(|c| c.get("text")).and_then(Value::as_str);
             let size = content.and_then(|c| c.get("size")).and_then(Value::as_i64).filter(|n| *n >= 0).map(|n| n as u64);
             // (body, decoded length when known).
             let (body, raw_len) = match (text, content.and_then(|c| c.get("encoding")).and_then(Value::as_str)) {
+                // An empty text for a body the archive sized was not kept.
+                (Some(t), _) if t.trim().is_empty() && size.is_some_and(|n| n > 0) => {
+                    (ObservedBody::Unavailable("the archive does not include the body".into()), None)
+                }
                 (Some(t), Some("base64")) => {
                     let t = t.trim();
                     // Sized before decoding: a large body is never copied.
@@ -366,6 +401,7 @@ mod tests {
         assert!(matches!(body_of(Some("application/json"), b"{\"a\":", true, b), ObservedBody::Unavailable(_)));
         assert!(matches!(body_of(Some("application/json"), b"{}", false, b), ObservedBody::Unavailable(_)));
         assert_eq!(body_of(Some("application/json"), b"", true, b), ObservedBody::Empty);
+        assert!(matches!(body_of(Some("application/json"), b"", false, b), ObservedBody::Unavailable(_)));
     }
 
     #[test]

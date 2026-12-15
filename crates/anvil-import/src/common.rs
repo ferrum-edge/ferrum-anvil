@@ -30,8 +30,18 @@ use serde_json::Value;
 /// in the output. At that point every such name came from the source,
 /// however the import derived it.
 pub fn literal_name(b: &mut Builder, kind: &'static str, field: &str, suffix: Option<&'static str>, literal: &str) -> String {
+    literal_name_bound(b, kind, field, suffix, &[literal])
+}
+
+/// [`literal_name`] bound to several parts (`binding`) in place of one
+/// literal: `HMAC(key, kind | field | part…)`, length-prefixed, so it never
+/// equals a name bound to one literal. An `Authorization` credential is bound
+/// to its scheme and itself (#696).
+fn literal_name_bound(b: &mut Builder, kind: &'static str, field: &str, suffix: Option<&'static str>, binding: &[&str]) -> String {
     let field = field.to_ascii_lowercase();
-    let mac = hex::encode(crate::util::hmac_sha256(&b.credential_key, &hmac_input(&[kind, &field, literal])));
+    let mut input = vec![kind, field.as_str()];
+    input.extend_from_slice(binding);
+    let mac = hex::encode(crate::util::hmac_sha256(&b.credential_key, &hmac_input(&input)));
     if let Some(token) = b.literal_names.get(&mac) {
         return token.clone();
     }
@@ -289,11 +299,25 @@ fn credential_placeholder(
     pointer: &str,
     label: &str,
 ) -> String {
+    credential_placeholder_bound(b, value, &[value], literal, (kind, field, suffix), pointer, label)
+}
+
+/// [`credential_placeholder`] with the placeholder bound to `binding`
+/// ([`literal_name_bound`]) instead of `value`.
+fn credential_placeholder_bound(
+    b: &mut Builder,
+    value: &str,
+    binding: &[&str],
+    literal: bool,
+    (kind, field, suffix): (&'static str, &str, Option<&'static str>),
+    pointer: &str,
+    label: &str,
+) -> String {
     let t = value.trim();
     if t.is_empty() || !literal || b.opts.include_credentials {
         return value.to_string();
     }
-    let var = literal_name(b, kind, field, suffix, value);
+    let var = literal_name_bound(b, kind, field, suffix, binding);
     let placeholder = format!("{{{{{var}}}}}");
     b.report.redacted(pointer, label, &placeholder);
     b.report.require_var(&var, true, "the credential was redacted on import", pointer);
@@ -334,7 +358,52 @@ pub fn maybe_redact(b: &mut Builder, name: &str, value: &str, pointer: &str, wha
     if !is_credential_name(name) || value.trim().is_empty() {
         return (value.to_string(), false);
     }
+    // An `Authorization: Bearer <token>` header keeps its scheme word, as
+    // written, and only the credential becomes the placeholder
+    // (`Bearer {{secret_…}}`), so filling in the credential, as the report
+    // asks, sends what the source sent (#696). The placeholder is bound to
+    // the scheme and the credential ([`literal_name_bound`]), so `Bearer x`
+    // and `Basic x` get different ones, and it is never the name of a
+    // whole-value placeholder, so a variable filled for an earlier import's
+    // `Bearer x` is not reused for `x`. Whether there is a literal is decided
+    // on the whole value, as for any header (`Bearer {{t}}` is kept;
+    // `Bearer token{{t}}` is not). Headers only: a query or form field named
+    // `Authorization` is redacted whole.
+    if what == "header"
+        && let Some((prefix, scheme, credential)) = auth_scheme_split(name, value)
+    {
+        let literal = has_literal_secret(value.trim(), b.template_syntax);
+        let scheme = scheme.to_ascii_lowercase();
+        let redacted = credential_placeholder_bound(
+            b,
+            credential,
+            &[&scheme, credential],
+            literal,
+            ("secret", name, None),
+            pointer,
+            &format!("{what} {name}"),
+        );
+        return (format!("{prefix}{redacted}"), true);
+    }
     (credential_text(b, value, name, pointer, &format!("{what} {name}")), true)
+}
+
+/// An `Authorization` / `Proxy-Authorization` value split into the text up
+/// to its credential (a known auth-scheme word,
+/// [`anvil_domain::secret::is_auth_scheme_word`], and the spaces after it,
+/// as written), the scheme word, and the credential (RFC 9110 §11.4:
+/// `scheme SP credentials`). `None` for another field, an unknown scheme, or
+/// a value without a credential.
+fn auth_scheme_split<'v>(name: &str, value: &'v str) -> Option<(&'v str, &'v str, &'v str)> {
+    let name = name.trim();
+    if !name.eq_ignore_ascii_case("authorization") && !name.eq_ignore_ascii_case("proxy-authorization") {
+        return None;
+    }
+    let start = value.len() - value.trim_start().len();
+    let (scheme, rest) = value[start..].split_once(' ')?;
+    let credential = rest.trim_start_matches(' ');
+    let prefix = &value[..value.len() - credential.len()];
+    (anvil_domain::secret::is_auth_scheme_word(scheme) && !credential.trim().is_empty()).then_some((prefix, scheme, credential))
 }
 
 /// [`maybe_redact`] for a path parameter's value. A valueless parameter

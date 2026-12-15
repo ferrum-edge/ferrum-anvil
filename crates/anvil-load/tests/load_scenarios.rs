@@ -1161,3 +1161,133 @@ async fn a_signal_during_the_graceful_drain_shortens_it_to_the_cancel_window() {
         assert_eq!(r.completion, late_completion(signal), "{signal:?}: {:?}", r.notes);
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sensitive_extractions_are_redacted_in_load_failure_examples_and_propagate_redaction_names() {
+    use anvil_domain::assertions::{Assertion, AssertionKind, Comparison, Extraction, ExtractionSource};
+    use anvil_domain::secret::REDACTED;
+
+    let _g = serial().await;
+    let issued_secret = "load-extracted-secret-8n3v";
+    let header_secret = "step2-named-header-secret-5w2k";
+
+    // Dedicated loopback server so neither secret ever appears in the request URL.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else { return };
+            tokio::spawn(async move {
+                let mut req = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&req);
+                let response = if head.starts_with("GET /step1 ") {
+                    let body = format!(r#"{{"tok":"{issued_secret}"}}"#);
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else {
+                    let body = format!(r#"{{"echo":"{issued_secret}"}}"#);
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nx-issued-dyn: {header_secret}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = s.write_all(response.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    // Step 1: extracts `x-issued-dyn` as sensitive and fails a JsonPath assertion quoting it.
+    let mut s1 = RequestSpec::http("GET", &format!("http://127.0.0.1:{port}/step1"));
+    s1.extractions.push(Extraction {
+        variable: "x-issued-dyn".into(),
+        source: ExtractionSource::JsonPath { path: "$.tok".into() },
+        sensitive: true,
+    });
+    s1.assertions.push(Assertion {
+        enabled: true,
+        label: "check step1".into(),
+        kind: AssertionKind::JsonPath { path: "$.tok".into(), comparison: Comparison::Equals, value: "wrong".into() },
+    });
+
+    // Step 2: does NOT reference `{{x-issued-dyn}}` in the request, but receives
+    // a response header named `x-issued-dyn` (which must be redacted via propagated
+    // `ctx.redaction_names`) and echoes `issued_secret` in another field.
+    let mut s2 = RequestSpec::http("GET", &format!("http://127.0.0.1:{port}/step2"));
+    s2.assertions.push(Assertion {
+        enabled: true,
+        label: "check step2 header".into(),
+        kind: AssertionKind::Header { name: "x-issued-dyn".into(), comparison: Comparison::Equals, value: "wrong".into() },
+    });
+    s2.assertions.push(Assertion {
+        enabled: true,
+        label: "check step2 echo".into(),
+        kind: AssertionKind::JsonPath { path: "$.echo".into(), comparison: Comparison::Equals, value: "wrong".into() },
+    });
+
+    let (id1, id2) = (Id::new(), Id::new());
+    let p = plan(Workload::Iterations { iterations: 2, concurrency: 1 }, vec![id1, id2]);
+    let job = LoadJob {
+        requests: [(id1, ExecutionContext::standalone(s1)), (id2, ExecutionContext::standalone(s2))].into_iter().collect(),
+        dataset: None,
+    };
+    let report = LoadRun::prepare(p, job, opts()).expect("valid plan").execute(CancellationToken::new(), None).await;
+    assert_balanced(&report);
+    assert!(!report.failure_categories.is_empty(), "expected failing assertions to produce failure examples");
+
+    let json = serde_json::to_string(&report).unwrap();
+    let html = anvil_load::html::to_html(&report);
+    for (kind, text) in [("json", &json), ("html", &html)] {
+        assert!(!text.contains(issued_secret), "{kind} leaked step-1 sensitive extraction: {text}");
+        assert!(!text.contains(header_secret), "{kind} leaked step-2 value under propagated redaction name: {text}");
+        assert!(text.contains(REDACTED), "{kind} should retain redacted marker: {text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oversized_sensitive_extraction_in_load_fails_closed_and_is_not_forwarded() {
+    use anvil_domain::assertions::{Extraction, ExtractionSource};
+    use anvil_domain::request::{Body, KeyValue};
+
+    let _g = serial().await;
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let huge = "v".repeat(anvil_engine::MAX_SENSITIVE_EXTRACTION_BYTES + 1);
+
+    let mut s1 = RequestSpec::http("POST", &f.url("/echo"));
+    s1.body = Body::Raw { text: huge, content_type: Some("text/plain".into()) };
+    s1.extractions.push(Extraction {
+        variable: "huge_secret".into(),
+        source: ExtractionSource::JsonPath { path: "$.body".into() },
+        sensitive: true,
+    });
+
+    let mut s2 = RequestSpec::http("GET", &f.url("/count/after-oversized"));
+    s2.headers.push(KeyValue::new("X-Token", "{{huge_secret}}"));
+
+    let (id1, id2) = (Id::new(), Id::new());
+    let p = plan(Workload::Iterations { iterations: 2, concurrency: 1 }, vec![id1, id2]);
+    let job = LoadJob {
+        requests: [(id1, ExecutionContext::standalone(s1)), (id2, ExecutionContext::standalone(s2))].into_iter().collect(),
+        dataset: None,
+    };
+    let report = LoadRun::prepare(p, job, opts()).expect("valid plan").execute(CancellationToken::new(), None).await;
+    assert_balanced(&report);
+    assert_eq!(report.counts.transport_failures, 2, "oversized sensitive extraction must fail closed");
+    assert_eq!(f.state.counters.lock().get("after-oversized"), None, "step 2 must not receive or run after oversized extraction");
+    let json = serde_json::to_string(&report).unwrap();
+    let html = anvil_load::html::to_html(&report);
+    for (kind, text) in [("json", &json), ("html", &html)] {
+        assert!(!text.contains(&"v".repeat(1024)), "{kind} leaked oversized secret");
+        assert!(text.contains("64 KiB"), "{kind} should explain the 64 KiB refusal");
+    }
+}

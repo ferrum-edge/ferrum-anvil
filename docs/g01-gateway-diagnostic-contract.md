@@ -108,8 +108,13 @@ Implemented (see [diagnostics.md](diagnostics.md#gateway-diagnostic-references-g
   bypasses or overrides) or plain `http` to a loopback address literal;
   anything else is refused before sending. The lookup is bounded at 2 s to
   connect and 5 s in all, retries once when the record has no detail yet,
-  and never follows a redirect. An untrusted destination's reference is
-  never looked up, and a malformed one is reported, not looked up.
+  and never follows a redirect. A request redirected into the gateway from
+  an origin that does not match the same profile (host bindings are matched
+  with their ports) starts no lookup. A request whose TLS profile adds trust
+  roots lends the lookup those roots only: it then resolves the admin host
+  with the system resolver and uses no proxy. An untrusted destination's
+  reference is never looked up, and a malformed one is reported, not looked
+  up.
 - The header alone is never evidence. The record is used only when it is a
   complete, valid `ferrum.diagnostic_ref.v1` body (with an error class from
   the pinned vocabulary, or it is capped at `likely`) that binds to this

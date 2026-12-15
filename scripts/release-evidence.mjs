@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { UNSIGNED, signingSummary } from "./release-notes.mjs";
+import { REQUIRED_RUNS, UNSIGNED, missingRequiredRuns, signingSummary } from "./release-notes.mjs";
 import { builtPubkey, checkSignedVersion, decodePublicKey, platformSetProblems, unpairedSignatures, updaterArtifacts, verifyUpdaterSignature } from "./updater-manifest.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -246,6 +246,18 @@ writeFileSync(join(dist, "SHA256SUMS"), sums.join("\n") + "\n");
 
 const env = process.env;
 const runs = arg("--test-runs") && existsSync(arg("--test-runs")) ? readJson(arg("--test-runs")) : null;
+// A tagged release needs a successful CI, Desktop E2E and Lab run on its
+// commit (#700); a dry run only records what is missing.
+const missingRuns = missingRequiredRuns(runs);
+if (arg("--tag")) {
+  if (!runs) problems.push("tests: no test-run listing for the release commit");
+  else
+    for (const wf of missingRuns)
+      problems.push(
+        `tests: no successful ${wf} run on the release commit (dispatch it on the tag: ` +
+          `gh workflow run ${wf === "Lab" ? "lab.yml" : wf === "CI" ? "ci.yml" : "e2e.yml"} --ref ${arg("--tag")}, then re-run the failed jobs)`,
+      );
+}
 let signingStatus;
 try {
   signingStatus = signingSummary(targets);
@@ -284,6 +296,21 @@ const evidence = {
   signing: signingStatus.signing,
   platform_signing: signingStatus.platform_signing,
   updater: updaterEvidence,
+  // Each channel's signing is its own: the Microsoft Store's signature on the
+  // MSIX never counts for these installers, and nothing here records it.
+  distribution_channels: {
+    "github-releases": {
+      in_this_release: true,
+      windows: "MSI and NSIS installers; their Authenticode status is platform_signing.windows",
+      updates: "signed in-app updater (see updater)",
+    },
+    "microsoft-store": {
+      in_this_release: false,
+      package: "MSIX, built and validated by .github/workflows/microsoft-store-build.yml and submitted by .github/workflows/microsoft-store-publish.yml; their msstore-evidence.json records it (docs/microsoft-store.md)",
+      signing: "not recorded here: the Microsoft Store signs the MSIX after certification; that signature does not cover the GitHub release installers",
+      updates: "the Microsoft Store (the Store build has no in-app updater)",
+    },
+  },
   targets,
   shared_artifacts: shared,
   checksums: { file: "SHA256SUMS", algorithm: "sha256" },
@@ -300,6 +327,8 @@ const evidence = {
   tests: runs
     ? {
         note: "GitHub Actions runs for this commit at release time (CI, desktop E2E, lab). Check each conclusion; a skipped or missing run is not a pass.",
+        required: REQUIRED_RUNS,
+        missing: missingRuns,
         runs,
       }
     : { note: "no test-run listing supplied" },

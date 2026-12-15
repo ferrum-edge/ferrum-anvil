@@ -502,6 +502,40 @@ fn shadowed_profiles(ctx: &ExecutionContext, target: &Target) -> Option<String> 
     Some(format!("several Ferrum gateway profiles match {at}: {used} is used and {ignored} ignored; remove the profile you do not want"))
 }
 
+/// Every diagnostic reference lookup a response to a request sent to
+/// `target` may start: those of all the Ferrum gateway profiles `target`
+/// matches. Only the first match is used, but which profile is first changes
+/// when a profile is saved or deleted, so a judgement that must hold until
+/// then counts them all. A lookup sends its profile's credential to its
+/// admin URL. A request sent elsewhere never starts one, even when it is
+/// redirected to `target`.
+pub fn diagnostic_lookups_for<'a>(ctx: &'a ExecutionContext, target: &Target) -> Vec<&'a DiagnosticDetailAccess> {
+    ctx.integrations
+        .iter()
+        .filter(|i| profile_matches(i, target))
+        .filter_map(|i| {
+            let IntegrationKind::FerrumGateway { detail, .. } = &i.kind;
+            detail.as_ref()
+        })
+        .collect()
+}
+
+/// The diagnostic reference lookup a final response from `last` starts for a
+/// request first sent to `first`: that of the profile `last` matches, only
+/// when `first` matches that same profile. Whoever decides whether a request
+/// may start a lookup (the desktop's confirmation of a webview draft) judges
+/// it by the request's own destination, so a redirect from an origin no
+/// profile covers into a gateway, or from one gateway into another, must not
+/// start one there.
+pub(crate) fn detail_access_after<'a>(ctx: &'a ExecutionContext, first: &Target, last: &Target) -> Option<&'a DiagnosticDetailAccess> {
+    let profile = profile_for(ctx, last)?;
+    if !profile_for(ctx, first).is_some_and(|p| std::ptr::eq(p, profile)) {
+        return None;
+    }
+    let IntegrationKind::FerrumGateway { detail, .. } = &profile.kind;
+    detail.as_ref()
+}
+
 /// The diagnostic reference lookup of the profile that `target` matches, if
 /// that profile configures one.
 pub(crate) fn detail_access_for<'a>(ctx: &'a ExecutionContext, target: &Target) -> Option<&'a DiagnosticDetailAccess> {
@@ -958,6 +992,9 @@ pub(crate) async fn execute_viewing(
     };
     let destination = anvil_transport::destination::DestinationPolicy::default();
     let original_origin = current.target.origin();
+    // The request's own destination: a gateway lookup starts only when it
+    // matches the same profile as the origin of the final response.
+    let first_target = current.target.clone();
     // The hop behind `last`: its origin decides the Ferrum attribution of the
     // final response, and the record's TLS and proxy summary describe it.
     let mut last_hop = current.hop();
@@ -1413,9 +1450,11 @@ pub(crate) async fn execute_viewing(
         }
     }
     // G01: the gateway's own record of the final response, when the profile
-    // its origin matches configures a lookup. Never for an untrusted
-    // destination, and never from the response header alone.
-    let gateway_detail = match (&trust, detail_access_for(ctx, &last_hop.target), last.response.as_ref()) {
+    // its origin matches configures a lookup and the request was sent to that
+    // same profile's frontend in the first place. Never for an untrusted
+    // destination, never after a redirect from another origin into a
+    // gateway, and never from the response header alone.
+    let gateway_detail = match (&trust, detail_access_after(ctx, &first_target, &last_hop.target), last.response.as_ref()) {
         (FerrumTrust::Trusted { .. }, Some(access), Some(response)) if !cancel.is_cancelled() => {
             let lookup = crate::gateway_detail::Lookup { engine, epoch, ctx, settings: &prep.settings, resolver: &resolver };
             Some(lookup.run(access, response, &last.observation, &mut redactor, &cancel).await)
@@ -1423,6 +1462,18 @@ pub(crate) async fn execute_viewing(
         _ => None,
     };
     let mut inferred = prep.inferred.clone();
+    // Say why a reference on a gateway's response was not looked up when
+    // only the redirect into that gateway stopped it.
+    if gateway_detail.is_none()
+        && matches!(trust, FerrumTrust::Trusted { .. })
+        && detail_access_for(ctx, &last_hop.target).is_some()
+        && detail_access_after(ctx, &first_target, &last_hop.target).is_none()
+        && last.response.as_ref().is_some_and(|r| {
+            !matches!(anvil_diagnostics::gateway_detail::response_ref(r), anvil_diagnostics::gateway_detail::ResponseRef::Absent)
+        })
+    {
+        inferred.push(crate::gateway_detail::REDIRECT_LOOKUP_NOTE.to_string());
+    }
     inferred.extend(shadowed_profiles(ctx, &last_hop.target));
     inferred.extend(ctx.notes.iter().cloned());
     let used_secrets = resolver.used_secrets.lock().clone();
@@ -1472,7 +1523,23 @@ pub(crate) async fn execute_viewing(
         gateway_detail,
     };
     let mut output = record::assemble(assembly);
+    let mut learned_sensitive = false;
+    let mut new_secrets = Vec::new();
+    for (name, value, sensitive) in &output.extracted {
+        if *sensitive {
+            redactor.add_name(name);
+            new_secrets.push(value.clone());
+            learned_sensitive = true;
+        }
+    }
+    if learned_sensitive {
+        redactor.add_secrets(new_secrets);
+        if let Some(k) = keep {
+            *k.lock() = Some(redactor.clone());
+        }
+    }
     if store_cookies
+        && output.refused_sensitive_extractions.is_empty()
         && !output.extracted.iter().any(|(_, value, sensitive)| *sensitive && value.len() > crate::MAX_SENSITIVE_EXTRACTION_BYTES)
         && let Some(response) = &final_cookie_response
         && engine.store_cookies(epoch, &isolation, &last_hop.target, response, &redactor)

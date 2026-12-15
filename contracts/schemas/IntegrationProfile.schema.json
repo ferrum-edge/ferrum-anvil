@@ -45,7 +45,7 @@
           }
         },
         "compatibility_id": {
-          "description": "Compatibility catalog id, e.g. `ferrum-edge-1.0.1`.",
+          "description": "Compatibility catalog id, e.g. `ferrum-edge-1.1.0`.",
           "type": "string"
         },
         "require_verified_tls": {

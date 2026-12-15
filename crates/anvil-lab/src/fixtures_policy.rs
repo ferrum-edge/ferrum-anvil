@@ -184,6 +184,27 @@ pub(crate) async fn wait_for_op_log(read_lines: impl FnMut() -> Vec<String>) -> 
     poll_op_log(read_lines, |lines| !lines.is_empty(), OP_LOG_WAIT, OP_LOG_INTERVAL).await
 }
 
+/// Whether a transaction line records `response_status_code` = `status`.
+fn logged_status(lines: &[String], status: u16) -> bool {
+    lines
+        .iter()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .any(|v| v.get("response_status_code").and_then(serde_json::Value::as_u64) == Some(u64::from(status)))
+}
+
+/// Wait (bounded) until a transaction line records `status` and a line
+/// mentions each of `needles`. A runtime WARN for the proxy can precede its
+/// transaction line, so "any line" is not enough (#701).
+pub(crate) async fn wait_for_op_status(read_lines: impl FnMut() -> Vec<String>, status: u16, needles: &[&str]) -> Vec<String> {
+    poll_op_log(
+        read_lines,
+        |lines| logged_status(lines, status) && needles.iter().all(|n| lines.iter().any(|l| l.contains(n))),
+        OP_LOG_WAIT,
+        OP_LOG_INTERVAL,
+    )
+    .await
+}
+
 /// Whether a `proxy_id` transaction line records an `error_class` in `allowed`.
 fn logged_class_matches(lines: &[String], proxy_id: &str, allowed: &[&str]) -> bool {
     lines
@@ -236,7 +257,7 @@ pub async fn op_log_field(gw: &Gateway, from: usize, proxy_id: &str, pointer: &s
 
 #[cfg(test)]
 mod op_log_tests {
-    use super::{poll_op_log, wait_for_op_class, wait_for_op_field, wait_for_op_log};
+    use super::{poll_op_log, wait_for_op_class, wait_for_op_field, wait_for_op_log, wait_for_op_status};
     use std::time::Duration;
 
     #[tokio::test]
@@ -250,6 +271,38 @@ mod op_log_tests {
 
         assert_eq!(reads, 2);
         assert_eq!(lines, vec!["transaction".to_owned()]);
+    }
+
+    /// A refused CONNECT-UDP: the gateway's WARN for the proxy comes first,
+    /// its transaction line with the status a moment later (#701).
+    #[tokio::test]
+    async fn waits_for_the_transaction_line_with_the_status_not_the_first_line() {
+        let warn = r#"{"level":"WARN","fields":{"message":"Rejected HTTP/3 CONNECT-UDP","proxy_id":"p","reason":"connect_udp_target_not_allowed"}}"#;
+        let txn = r#"{"http_method":"CONNECT","proxy_id":"p","response_status_code":403}"#;
+        let mut reads = 0;
+        let lines = wait_for_op_status(
+            || {
+                reads += 1;
+                if reads < 3 { vec![warn.to_owned()] } else { vec![warn.to_owned(), txn.to_owned()] }
+            },
+            403,
+            &["connect_udp_target_not_allowed"],
+        )
+        .await;
+        assert_eq!(reads, 3, "returned once the transaction line appeared, not at the WARN");
+        assert_eq!(lines, vec![warn.to_owned(), txn.to_owned()]);
+        // The status alone is not enough while a needle is still missing.
+        let mut reads = 0;
+        let lines = wait_for_op_status(
+            || {
+                reads += 1;
+                if reads < 2 { vec![txn.to_owned()] } else { vec![txn.to_owned(), warn.to_owned()] }
+            },
+            403,
+            &["connect_udp_target_not_allowed"],
+        )
+        .await;
+        assert_eq!((reads, lines.len()), (2, 2));
     }
 
     #[tokio::test]

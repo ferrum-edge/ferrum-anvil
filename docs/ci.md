@@ -18,14 +18,16 @@ pass.
 | Workflow | Trigger | Runs on | What it proves |
 | --- | --- | --- | --- |
 | `ci.yml` | every PR, push to `main`, manual | Ubuntu 26.04, macOS 15, Windows 2025 (Rust); Ubuntu (the rest) | Formatting, clippy `-D warnings`, workspace tests, both desktop feature sets compile, the OS credential store round trip, renderer tests and build, contracts and the diagnostic catalog in sync, supply-chain policy, no secrets |
-| `lab.yml` | PRs touching `crates/`, `lab/`, `catalog/`, Cargo files, `vendor/`, the workflow or the setup action (all profiles; core profile on macOS); nightly and manual (all profiles by default) | Ubuntu 26.04, macOS 15 | Failure-matrix scenarios against the real, checksum-pinned Ferrum Edge release binary, with and without a trusted Ferrum profile |
+| `lab.yml` | PRs touching `crates/`, `lab/`, `catalog/`, Cargo files, `vendor/`, the workflow or the setup action (all profiles; core profile on macOS); Tuesday and Friday schedule, and manual (all profiles by default) | Ubuntu 26.04, macOS 15 | Failure-matrix scenarios against the real, checksum-pinned Ferrum Edge release binary, with and without a trusted Ferrum profile |
 | `e2e.yml` | PRs touching the desktop app, crates, catalog, `lab/` or the release check; push to `main`; manual | macOS 15, Windows 2025, Ubuntu 26.04 (under Xvfb) | The native app, built with the test-only `e2e` feature, works end to end through the real Rust engine (and, on macOS and Linux, through the core lab gateway), and the release check rejects that build |
 | `release.yml` | tag `anvil-v*`; manual (dry run by default; set `dry_run: false` from a tag to publish a release) | macOS 15 (arm64 + x86_64 cross), Ubuntu 26.04, Windows 2025 | Installers and CLI binaries without test hooks, checksums, SBOMs, license report, release evidence, and (for tagged non-dry-run runs) a **published** GitHub release, then the `ferrum-anvil-*` crates on crates.io (preflight dry-runs that publish on every run). See [release.md](release.md) |
 | `release-smoke.yml` | manual (`gh workflow run release-smoke.yml -f tag=anvil-vX.Y.Z`, required after automated `GITHUB_TOKEN` publishing); manual UI release publication (`release: published`); PRs touching the workflow or `scripts/release-smoke/` | macOS 15 (arm64), macOS 15 Intel, Windows 2025 (NSIS, MSI), Ubuntu 26.04 (`.deb`, AppImage), Fedora 44 container (`.rpm`) | The published, unsigned packages install natively on fresh runners, the installed app launches with its window and webview, and the release CLI imports the example and makes a loopback call (REL-001). See [release.md](release.md#clean-install-smoke-rel-001) |
 | `bundle-resources.yml` | PRs touching `crates/anvil-portability/**`, `crates/anvil-app/src/port.rs`, `crates/anvil-app/tests/bundle_import.rs` or the workflow itself; manual | Ubuntu 26.04, macOS 15 | Peak-memory regression ceilings for bundle preview/import against the policy and two baselines. See [bundle-resource-policy.md](security/bundle-resource-policy.md#hosted-qualification) |
 | `website-evidence.yml` | every release run (called from `release.yml`, tagged or dry run, beside the build; gates tagged release publishing); manual; PRs and pushes to `main` that change the workflow (e.g. the pin) | Ubuntu 26.04 | The website's JavaScript tests, including its Anvil navigation, download and capability tests (`node --test "tests/**/*.test.js"`, as its own `test.yml` runs them, no live network checks) pass at the pinned `ferrum-edge/ferrumedge` commit; uploads `website-evidence.json` (website SHA, command, counts, Anvil release tag). Failure-matrix REL-006, REL-007, REL-008 |
 | `edge-main-drift.yml` | weekly; manual; PRs touching the workflow or `contracts_adoption.rs` | Ubuntu 26.04 | Early warning, not a required check: Edge `main`'s tokens and error classes (its `src/retry.rs`) and the contract parity tests against the vocabularies, schemas and every fixture on ferrum-contracts `main`, against Anvil. A finding or a check that could not run opens or updates one `edge-main-drift` issue. See [ferrum-contracts.md](ferrum-contracts.md#checking-against-edge-main) |
-| `updater-e2e.yml` | PRs touching the update command (`cmd_update.rs`, `cmd_update/`), the plugin and command registration (`src-tauri/src/lib.rs`), `tauri.conf.json`, the NSIS template (`src-tauri/windows/installer.nsi`), the desktop `Cargo.toml`, `apps/desktop/e2e/updater/`, the E2E helpers and driver config (`e2e/helpers.ts`, `wdio.conf.ts`), `scripts/updater-manifest.mjs` or its tests, or the workflow; push to `main` (same paths); weekly; manual | Ubuntu 26.04 (AppImage, under Xvfb), macOS 15 (.app), Windows 2025 (NSIS install, MSI install) | REL-003 on built bundles: the E2E-instrumented bundle, built with a test updater key and a loopback HTTPS endpoint (test CA in the system trust store), refuses an endpoint whose certificate is not trusted and an update signed by another key, with a corrupted signature or altered after signing through its real `update_install` command, with the bundle, its reported version and the persistent profile files (SQLite's `-shm` aside) unchanged during each refusal, and installs a validly signed one, from manifests shaped like the newest published `latest.json`, whose shape and owner-key signatures it checks. Also runs `scripts/tests/updater-manifest.test.mjs`. See [release.md](release.md#signed-update-refusal-e2e-rel-003) |
+| `updater-e2e.yml` | PRs touching the update command (`cmd_update.rs`, `cmd_update/`), the plugin and command registration (`src-tauri/src/lib.rs`), `tauri.conf.json`, the NSIS template (`src-tauri/windows/installer.nsi`), the desktop `Cargo.toml`, `apps/desktop/e2e/updater/`, the E2E helpers and driver config (`e2e/helpers.ts`, `wdio.conf.ts`), `scripts/updater-manifest.mjs` or its tests, or the workflow; push to `main` (same paths); weekly (Wednesday); manual | Ubuntu 26.04 (AppImage, under Xvfb), macOS 15 (.app), Windows 2025 (NSIS install, MSI install) | REL-003 on built bundles: the E2E-instrumented bundle, built with a test updater key and a loopback HTTPS endpoint (test CA in the system trust store), refuses an endpoint whose certificate is not trusted and an update signed by another key, with a corrupted signature or altered after signing through its real `update_install` command, with the bundle, its reported version and the persistent profile files (SQLite's `-shm` aside) unchanged during each refusal, and installs a validly signed one, from manifests shaped like the newest published `latest.json`, whose shape and owner-key signatures it checks. Also runs `scripts/tests/updater-manifest.test.mjs`. See [release.md](release.md#signed-update-refusal-e2e-rel-003) |
+| `microsoft-store-build.yml` | tag `anvil-v*`; manual; PRs touching `packaging/windows/msix/`, the channel code (`build.rs`, `distribution.rs`, `cmd_update.rs`), the Tauri configs, `scripts/tests/msix.test.mjs` or the workflow | Ubuntu 26.04 (identity), Windows 2025 (build, validate) | The Microsoft Store MSIX: the Store-channel build (no in-app updater) without test hooks, packed unsigned with the resolved identity (production only for a tag with the `MSSTORE_*` variables set), validated statically (identity, version, contents, imports), then installed with an ephemeral development signature, launched from its package identity, upgraded in place with its data kept, uninstalled and reinstalled; uploads `msstore-package` and `msstore-evidence`. Holds no credential. See [microsoft-store.md](microsoft-store.md) |
+| `microsoft-store-publish.yml` | manual only, from a release tag (`action`: `status` or `submit`) | Ubuntu 26.04 (verify), Windows 2025 (submit) | Submits a package from a successful `microsoft-store-build.yml` run of the tag's commit to Partner Center after checking its digest, identity, version and submission history; the submit job runs in the protected `microsoft-store` environment and executes nothing the build produced. See [microsoft-store.md](microsoft-store.md#automated-updates-phase-b) |
 | `jmeter.yml` | PRs and pushes to `main` touching `crates/anvil-jmeter/`, `crates/anvil-load/`, the native engine it compares with (`anvil-engine`, `anvil-transport`, `anvil-auth`, `anvil-domain`), the fixtures, `Cargo.lock` or the workflow; weekly; manual | Ubuntu 26.04 | LOAD-012 with a real Apache JMeter: downloads the pinned JMeter release, verifies its SHA-512, and runs `crates/anvil-jmeter/tests/jmeter_roundtrip.rs` (`--ignored`): exported plans run with `jmeter -n` against the loopback fixture server, and their CSV and XML result files import with the counts the fixture received and the native engine measures. Also shows that JMeter accepts an untrusted certificate (why strict TLS plans are refused) and that a plan without its secret properties stops before any traffic. See [load.md](load.md#jmeter-adapter-load-012) |
 | `perf.yml` | PRs touching `.github/workflows/perf.yml` or `scripts/perf/**`; weekly (Monday); manual | macOS 15, Ubuntu 26.04 (under Xvfb), Windows 2025 (two independent runners each) | Release-profile desktop cold-start (`ui_ready`) and webview helper resident memory (plus Windows private bytes) across six launches per runner, summarized with runner-to-runner spread and missing-lane rows in the `perf-summary` artifact and step summary (non-gating). See [performance.md](performance.md) |
 | `xmldsig-interop.yml` | PRs and pushes to `main` touching `crates/anvil-auth/`, `crates/anvil-domain/src/auth.rs`, Cargo files, the workflow or the setup action; manual | Ubuntu 26.04 | WS-Security XML signatures against independent implementations: Anvil's exclusive canonicalization equals libxml2's (`xmllint --exc-c14n`, and lxml's exclusive C14N per element subtree, with and without comments and InclusiveNamespaces prefix lists), and envelopes Anvil signs with OpenSSL-made RSA-2048/3072 and P-256 keys verify with `xmlsec1`, which refuses them once the Body or Timestamp changes (`crates/anvil-auth/tests/xmldsig_interop.rs`, ignored in the workspace run). Path-filtered, so not a required check; when it runs on a PR it must pass. See [wsse-signing.md](wsse-signing.md) |
@@ -33,16 +35,19 @@ pass.
 The `ci.yml` jobs are the required checks enforced on `main` by the "Main
 required checks" ruleset. `e2e.yml` only runs for PRs that touch its paths, so
 the ruleset cannot require it; when it runs, it must pass before merging. The
-nightly lab run does not replace either.
+scheduled lab run does not replace either.
 
 `lab.yml` is path-filtered too, so the ruleset cannot require it either; when
 it runs on a PR, it must pass before merging. A pull request's Ubuntu lab job
 runs every profile against the default pin (about 11 to 12 minutes, inside the
 time the Rust jobs already take), and its macOS job runs the core profile. The
-nightly run repeats it on both systems (the Lab supports one release at a time: the default pin in `lab/gateway/RELEASE.lock`). Before this,
+scheduled run (Tuesday and Friday) runs every profile on both systems against
+the default pin in `lab/gateway/RELEASE.lock` only. Other supported pins
+(`lab/gateway/releases/*.lock`, currently `v1.0.1`) are exercised only when
+the workflow is dispatched with that `release`. Before this,
 pull requests ran only the core profile, so a dependency bump that broke the
 `tls` profile's DTLS mTLS scenario (PROTO-022) merged green and failed every
-nightly job afterwards. A failing scenario is read from the job's uploaded
+scheduled job afterwards. A failing scenario is read from the job's uploaded
 `lab-results-*` artifact before anything is re-run; re-run a job only for a
 failure shown to be unrelated to the change, and open an issue for a scenario
 that fails that way more than once. The DTLS 1.3 mutual-TLS handshake
@@ -134,8 +139,13 @@ that only lockfile metadata changed.
 Build settings that keep the Rust lanes fast:
 
 - The Rust build cache is saved even when a job fails (`cache-on-failure`), so
-  a lane that keeps failing still starts warm. Release jobs opt out: a failed
-  release never writes the cache.
+  a lane that keeps failing still starts warm.
+- Release jobs (`release.yml`) and the Microsoft Store package build
+  (`microsoft-store-build.yml` `build`) use no Rust build cache at all
+  (`rust-cache: "false"`): they neither restore nor save one. A cache entry is
+  not verified against the source being built, so a binary that ships compiles
+  from the tagged source only. The npm cache stays: `npm ci` checks every
+  tarball against the lockfile's integrity hashes.
 - `ci.yml` builds the dev and test profiles with
   `debug = "line-tables-only"` (`CARGO_PROFILE_{DEV,TEST}_DEBUG`). Backtraces
   keep file and line, while link time and cache size drop.
@@ -225,7 +235,7 @@ It refuses to keep a binary whose SHA-256 differs from its lock:
 
 Each lock pins macOS (arm64, x86_64), Linux (x86_64, arm64) and Windows
 (x86_64) assets. The workflow passes the release in `ANVIL_LAB_RELEASE`: pull
-requests and the nightly run use the default pin, and a manual run
+requests and the scheduled run use the default pin, and a manual run
 takes a `release` input. `anvil-lab verify` prints the gateway's identity and
 `anvil-lab` re-verifies the checksum before every run. Results in
 `results/lab/**` (and the gateway logs under `lab/.run/`) are uploaded as one
@@ -240,18 +250,19 @@ artifact per OS and release.
 | actions/upload-artifact | v7.0.2 `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
 | actions/download-artifact | v8.0.2 `9000827ccba6bdab643e8b6fd33ac0654aef8333` |
 | Swatinem/rust-cache | v2.9.3 `d1527c8f67ef9af357290475d4af4b0fab8f12e0` |
-| taiki-e/install-action | v2.90.8 `fe3acb53a98b62c772db35de75ce0e4595e7ca8c` |
+| taiki-e/install-action | v2.90.11 `073e1fd0bc889c9aee68dbaaa927cde1b5653a83` |
 | azure/login | v3.1.0 `a641126d1b8aa4d1fa005f4f92df94a3a4c4c906` (release workflow, Artifact Signing OIDC route only) |
 | Microsoft.ArtifactSigning.Client | 1.0.151, nuget.org SHA-512 pinned in `release.yml` (Artifact Signing routes only) |
-| actions/setup-java | v6.2.0 `77dd5b2ce225ea11469928ac317850245a74ae78` (JMeter round trip only) |
+| actions/setup-java | v6.3.0 `d1374f8ac74474200d16ef8ecee22c7ae7a51880` (JMeter round trip only) |
 | Java (Temurin) | 21.0.13+9 (JMeter round trip only) |
 | Apache JMeter | 5.6.3 (`jmeter.yml`; `apache-jmeter-5.6.3.tgz` from archive.apache.org, SHA-512 `5978a1a3…e689083` as Apache publishes it) |
+| Microsoft Store Developer CLI | v0.4.4 (`MSStoreCLI-win-x64.zip`, SHA-256 `d288a324…6017f1447`, Microsoft Authenticode signature checked; `microsoft-store-publish.yml` only) |
 | Node.js | 22.23.3 |
 | npm | 11.21.3 (`packageManager` in `apps/desktop/package.json`, installed by `.github/actions/pinned-npm`) |
 | cargo-deny / cargo-cyclonedx | 0.20.2 / 0.5.9 |
 | gitleaks | 8.30.1 (linux x64 SHA-256 `551f6fc8…f2470eb`) |
 | @cyclonedx/cyclonedx-npm | 6.0.1 (release workflow, via `npx`) |
-| WebdriverIO / @wdio/tauri-service | 9.33.1 / 1.5.1 (direct `devDependencies` in `apps/desktop/package.json`, locked in `package-lock.json`; `@wdio/cli` and `@wdio/mocha-framework` 10.1.0 bring a nested WebdriverIO 10.1.0, see [release.md](release.md)) |
+| WebdriverIO / @wdio/tauri-service | 9.33.1 / 1.5.1 (direct `devDependencies` in `apps/desktop/package.json`, locked in `package-lock.json`; `@wdio/cli` and `@wdio/mocha-framework` 10.2.0 bring a nested WebdriverIO 10.2.0, see [release.md](release.md)) |
 | Rust | `stable` from `rust-toolchain.toml` (not pinned; the exact `rustc` of each release build is recorded in its `build-info.json` and `release-evidence.json`) |
 
 ## Not yet exercised

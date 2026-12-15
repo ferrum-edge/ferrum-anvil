@@ -25,7 +25,11 @@ use base64::Engine as _;
 /// Shorter values (and shorter forms of what a secret decodes to) are not
 /// exact-value scrubbed: they would shred ordinary text. Name-based
 /// redaction still applies to them.
-const MIN_SECRET_LEN: usize = 4;
+pub const MIN_SECRET_LEN: usize = 4;
+
+/// Bound on secret matches scrubbed from one retained response body; a body
+/// with more is withheld whole rather than scanned on.
+const MAX_BODY_MATCHES: usize = 1 << 20;
 
 /// Bound work for many overlapping secrets in a repetitive value. Past this
 /// budget the entire value is withheld, never a partly scrubbed prefix.
@@ -306,6 +310,26 @@ impl Redactor {
         if s.len() >= MIN_SECRET_LEN && !self.secrets.iter().any(|x| x == s) {
             self.secrets.push(s.to_string());
             self.reindex();
+        }
+    }
+
+    /// Add multiple secret values and rebuild matchers once.
+    pub fn add_secrets<I: IntoIterator<Item = String>>(&mut self, secrets: I) {
+        let before = self.secrets.len();
+        for s in secrets {
+            if s.len() >= MIN_SECRET_LEN && !self.secrets.iter().any(|x| x == &s) {
+                self.secrets.push(s);
+            }
+        }
+        if self.secrets.len() != before {
+            self.reindex();
+        }
+    }
+
+    /// Mark an additional header, parameter or field name as sensitive.
+    pub fn add_name(&mut self, name: &str) {
+        if !self.extra_names.iter().any(|x| x.eq_ignore_ascii_case(name)) {
+            self.extra_names.push(name.to_string());
         }
     }
 
@@ -726,7 +750,13 @@ impl Redactor {
         let status = r.response.as_ref().map(|resp| resp.status);
         for w in &mut r.outcome.warnings {
             w.message = match r.outcome.redirect_refusal {
-                Some(refusal) if w.code == anvil_domain::outcome::WarningCode::RedirectNotFollowed => refusal.warning(status),
+                Some(refusal) if w.code == anvil_domain::outcome::WarningCode::RedirectNotFollowed => {
+                    if status.is_none() && r.outcome.transport == anvil_domain::outcome::TransportState::Failed {
+                        crate::record::refused_redirect_discarded(Some(refusal))
+                    } else {
+                        refusal.warning(status)
+                    }
+                }
                 _ => self.metadata_text(&w.message),
             };
         }
@@ -737,6 +767,15 @@ impl Redactor {
             a.label = self.metadata_text(&a.label);
             a.message = self.metadata_text(&a.message);
             scrub(&mut a.actual);
+        }
+        if let Some(st) = &mut r.stream {
+            // Hex previews too: the redactor knows secrets' hex forms.
+            for m in &mut st.messages {
+                m.preview = self.text(&m.preview);
+                for s in [&mut m.event_id, &mut m.event_type].into_iter().flatten() {
+                    *s = self.text(s);
+                }
+            }
         }
     }
 
@@ -1240,6 +1279,173 @@ fn replace_each_once(text: &str, pairs: &[(String, String)]) -> String {
     out
 }
 
+/// Finds sensitive values in a captured response body: one automaton over all
+/// of them, so a body is read once however many values are tracked.
+#[derive(Clone, Default)]
+pub struct BodyMatcher {
+    inner: BodyMatcherInner,
+}
+
+#[derive(Clone, Default)]
+enum BodyMatcherInner {
+    #[default]
+    Empty,
+    Automaton(AhoCorasick),
+    /// The values, when no automaton could be built for them: each is searched
+    /// for in turn.
+    Values(Vec<Vec<u8>>),
+}
+
+impl BodyMatcher {
+    pub fn new<'a>(values: impl IntoIterator<Item = &'a String>) -> Self {
+        let values: Vec<&[u8]> = values.into_iter().filter(|v| v.len() >= MIN_SECRET_LEN).map(|v| v.as_bytes()).collect();
+        if values.is_empty() {
+            return BodyMatcher { inner: BodyMatcherInner::Empty };
+        }
+        let inner =
+            match AhoCorasickBuilder::new().kind(Some(AhoCorasickKind::ContiguousNFA)).match_kind(MatchKind::Standard).build(&values) {
+                Ok(automaton) => BodyMatcherInner::Automaton(automaton),
+                Err(_) => BodyMatcherInner::Values(values.into_iter().map(<[u8]>::to_vec).collect()),
+            };
+        BodyMatcher { inner }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        matches!(self.inner, BodyMatcherInner::Empty)
+    }
+
+    pub fn is_match(&self, hay: &[u8]) -> bool {
+        match &self.inner {
+            BodyMatcherInner::Empty => false,
+            BodyMatcherInner::Automaton(a) => a.is_match(hay),
+            BodyMatcherInner::Values(values) => values.iter().any(|v| hay.windows(v.len()).any(|w| w == v.as_slice())),
+        }
+    }
+
+    /// The spans of `hay` any value covers, in order, overlapping matches
+    /// merged into one; `None` past [`MAX_BODY_MATCHES`] matches.
+    pub fn spans(&self, hay: &[u8]) -> Option<Vec<std::ops::Range<usize>>> {
+        let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut add = |found: std::ops::Range<usize>| {
+            let mut start = found.start;
+            while spans.last().is_some_and(|last| last.end > start) {
+                if let Some(last) = spans.pop() {
+                    start = start.min(last.start);
+                }
+            }
+            spans.push(start..found.end);
+        };
+        match &self.inner {
+            BodyMatcherInner::Empty => {}
+            BodyMatcherInner::Automaton(a) => {
+                for (index, m) in a.find_overlapping_iter(hay).enumerate() {
+                    if index == MAX_BODY_MATCHES {
+                        return None;
+                    }
+                    add(m.range());
+                }
+            }
+            BodyMatcherInner::Values(values) => {
+                let mut found: Vec<std::ops::Range<usize>> = Vec::new();
+                for v in values {
+                    for at in (0..=hay.len().saturating_sub(v.len())).filter(|&at| hay[at..].starts_with(v)) {
+                        if found.len() == MAX_BODY_MATCHES {
+                            return None;
+                        }
+                        found.push(at..at + v.len());
+                    }
+                }
+                found.sort_by_key(|r| (r.end, r.start));
+                found.into_iter().for_each(&mut add);
+            }
+        }
+        Some(spans)
+    }
+
+    /// Scrub tracked sensitive values from `out.body` in place before it is
+    /// persisted in history. A content-encoded body cannot be scrubbed in
+    /// place: it is kept only when decoded completely and neither decoded nor
+    /// raw bytes match a tracked value. Otherwise both raw and decoded bodies
+    /// are cleared and an explanation note is returned.
+    pub fn scrub_body(&self, out: &mut crate::ExecutionOutput) -> Option<String> {
+        if self.is_empty() || out.body.is_empty() {
+            return None;
+        }
+        let capture = out.record.response.as_ref().map(|r| &r.body);
+        let coded = out.decoded_body.is_some()
+            || out.response_metadata.as_ref().map_or_else(
+                || capture.is_some_and(|b| has_content_coding(b.content_encoding.as_deref())),
+                crate::ResponseMetadata::has_content_coding,
+            );
+        if coded {
+            let complete = capture.and_then(|b| b.decoding) == Some(anvil_domain::execution::ContentDecoding::Complete);
+            let reason = match out.decoded_body.as_ref().filter(|_| complete) {
+                None => Some("it was not fully decoded, so it could not be checked for sensitive run values"),
+                Some(d) if self.is_match(d) || self.is_match(&out.body) => Some("it contained a sensitive run value"),
+                Some(_) => None,
+            };
+            let reason = reason?;
+            out.body = bytes::Bytes::new();
+            out.decoded_body = None;
+            return Some(format!("A content-encoded response body was not kept in history: {reason}."));
+        }
+        match self.spans(&out.body) {
+            Some(spans) => {
+                if !spans.is_empty() {
+                    out.body = bytes::Bytes::from(replace_body_spans(&out.body, &spans));
+                }
+            }
+            None => out.body = bytes::Bytes::from_static(REDACTED.as_bytes()),
+        }
+        None
+    }
+
+    /// Return a scrubbed copy of `out.body` suitable for history retention,
+    /// without mutating `out`. Returns `None` if a content-encoded body had to
+    /// be withheld.
+    pub fn scrub_retained_body(&self, out: &crate::ExecutionOutput) -> Option<bytes::Bytes> {
+        if self.is_empty() || out.body.is_empty() {
+            return Some(out.body.clone());
+        }
+        let capture = out.record.response.as_ref().map(|r| &r.body);
+        let coded = out.decoded_body.is_some()
+            || out.response_metadata.as_ref().map_or_else(
+                || capture.is_some_and(|b| has_content_coding(b.content_encoding.as_deref())),
+                crate::ResponseMetadata::has_content_coding,
+            );
+        if coded {
+            let complete = capture.and_then(|b| b.decoding) == Some(anvil_domain::execution::ContentDecoding::Complete);
+            return match out.decoded_body.as_ref().filter(|_| complete) {
+                Some(d) if !self.is_match(d) && !self.is_match(&out.body) => Some(out.body.clone()),
+                _ => None,
+            };
+        }
+        match self.spans(&out.body) {
+            Some(spans) if spans.is_empty() => Some(out.body.clone()),
+            Some(spans) => Some(bytes::Bytes::from(replace_body_spans(&out.body, &spans))),
+            None => Some(bytes::Bytes::from_static(REDACTED.as_bytes())),
+        }
+    }
+}
+
+fn replace_body_spans(hay: &[u8], spans: &[std::ops::Range<usize>]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(hay.len());
+    let mut at = 0;
+    for span in spans {
+        out.extend_from_slice(&hay[at..span.start]);
+        out.extend_from_slice(REDACTED.as_bytes());
+        at = span.end;
+    }
+    out.extend_from_slice(&hay[at..]);
+    out
+}
+
+/// True when a `Content-Encoding` value names any coding other than
+/// `identity`, including ones Anvil cannot decode (e.g. `none`).
+pub fn has_content_coding(ce: Option<&str>) -> bool {
+    ce.is_some_and(|ce| ce.split(',').map(str::trim).any(|c| !c.is_empty() && !c.eq_ignore_ascii_case("identity")))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1599,5 +1805,42 @@ mod tests {
         // Redaction keeps its own rules.
         assert!(!is_sensitive_name("X-Master-Key", &[]));
         assert!(!is_sensitive_name(long, &[]));
+    }
+
+    #[test]
+    fn body_spans_cover_every_value_and_merge_overlaps() {
+        let values: Vec<String> = ["tok-1", "abcd", "bcde", "aaaa"].into_iter().map(String::from).collect();
+        let matchers = [
+            BodyMatcher::new(&values),
+            BodyMatcher { inner: BodyMatcherInner::Values(values.iter().map(|v| v.as_bytes().to_vec()).collect()) },
+        ];
+        for m in &matchers {
+            let scrub = |hay: &[u8]| String::from_utf8(replace_body_spans(hay, &m.spans(hay).unwrap())).unwrap();
+            assert_eq!(scrub(b"a-tok-1-b-tok-1"), format!("a-{REDACTED}-b-{REDACTED}"));
+            // Overlapping values are covered whole, not one with a residue.
+            assert_eq!(scrub(b"<abcde>"), format!("<{REDACTED}>"));
+            assert_eq!(scrub(b"xaaaaaay"), format!("x{REDACTED}y"));
+            assert_eq!(scrub(b"nothing here"), "nothing here");
+            assert!(m.is_match(b"..bcde..") && !m.is_match(b"bcd"));
+        }
+        assert!(!BodyMatcher::new(&Vec::<String>::new()).is_match(b"anything"));
+        assert_eq!(BodyMatcher::default().spans(b"anything"), Some(vec![]));
+    }
+
+    #[test]
+    fn a_body_with_too_many_matches_is_withheld_whole() {
+        let values = vec!["xxxx".to_string()];
+        let hay = vec![b'x'; MAX_BODY_MATCHES + 4];
+        assert_eq!(BodyMatcher::new(&values).spans(&hay), None);
+    }
+
+    #[test]
+    fn content_coding_detection() {
+        for ce in [Some("gzip"), Some("identity, br"), Some("none"), Some(" GZIP ")] {
+            assert!(has_content_coding(ce), "{ce:?}");
+        }
+        for ce in [None, Some(""), Some("identity"), Some(" Identity , ")] {
+            assert!(!has_content_coding(ce), "{ce:?}");
+        }
     }
 }
