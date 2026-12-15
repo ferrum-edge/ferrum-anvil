@@ -108,6 +108,18 @@ and the [security and support policy](SECURITY.md#supported-versions).
   body sent under a JSON media type that is not valid JSON (an HTML error
   page from a proxy, say) is now a `response_schema_mismatch` error instead
   of a note ([#685](https://github.com/ferrum-edge/ferrum-anvil/issues/685)).
+- **Smaller desktop app and CLI.** Release builds compile each crate as one
+  codegen unit (`codegen-units = 1`, thin LTO kept). The macOS arm64
+  `anvil-desktop` binary measured 54.7 MiB instead of 62.8 MiB and its `.dmg`
+  25.5 MiB instead of 27.3 MiB on the same source. Where the size since
+  September comes from (product code and embedded Ferrum Edge catalogs, not
+  debug info or the toolchain) is in `docs/performance.md`
+  ([#744](https://github.com/ferrum-edge/ferrum-anvil/issues/744)).
+- **The release workflow fails a macOS build over its size budget.** Each
+  macOS `.dmg` (32 MiB) and the raw `anvil-desktop` binary (64 MiB) are
+  checked against `scripts/release/size-budget.json`, the ceilings
+  `docs/performance.md` documents; raising one is a reviewed change to both
+  ([#744](https://github.com/ferrum-edge/ferrum-anvil/issues/744)).
 
 ### Added
 

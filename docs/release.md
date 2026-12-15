@@ -152,7 +152,11 @@ Each build job (bundle-windows and check-windows for Windows):
    load workers by re-launching themselves.
 3. `scripts/release-check.sh` (check-windows for Windows) over every installer, the macOS updater archive
    (if any), the CLI archive and the raw app binary, with the runtime probe on native targets (Linux under Xvfb). Any
-   failure stops the release.
+   failure stops the release. On macOS, `scripts/release/check-size.py` then
+   compares the `.dmg` and the raw `anvil-desktop` binary with the ceilings in
+   `scripts/release/size-budget.json` (the budget table in
+   [performance.md](performance.md#size-check-at-release)); a file over its
+   ceiling, or a missing `.dmg`, fails the build job.
 4. Signature verification (see [Signing](#signing-and-what-unsigned-means)) and
    `build-info.json` (target, OS/arch, runner, `rustc`/`cargo`/Node/Tauri CLI
    versions, signing status).
