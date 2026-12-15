@@ -1,5 +1,54 @@
 # Upgrade guide
 
+## Unreleased
+
+### More native confirmations in the desktop app
+
+The desktop app asks in its own native dialog before more actions that would
+send a saved request's credentials or vault secrets somewhere else, or with
+other connection settings, than today:
+
+- saving a new environment whose variables would change where, or with what,
+  such a request connects, compared with what it uses today with the active
+  environment and with no environment;
+- saving a workspace or folder variable that only the active environment
+  hides today, when such a request uses it;
+- saving or creating a single request: the question now lists the
+  destination it would reach under every environment it can be sent with,
+  not only the active environment's;
+- importing a spec or collection into an existing workspace when one of its
+  environments would change where such a request connects (an import into a
+  new workspace is not asked about);
+- starting a collection run or a load run whose dataset columns, or values
+  its steps extract from responses, are named like a variable that decides
+  where such a request connects (its scheme, host, port, Host header, proxy
+  or TLS settings). A run whose values only fill paths, queries, ordinary
+  headers or bodies is not asked about, and the command-line runner does not
+  ask.
+
+Each question lists every new or changed destination it covers once, with
+the number of requests going there; saved requests that keep their
+destinations (for example under a timeout, an app default, or a shared TLS or
+proxy profile change) are counted in one line, not listed. The question also
+names each distinct change to how any of those requests connects (proxy, DNS
+overrides, DNS resolver, TLS profile including a server name override, and
+forwarding credentials on a redirect to another origin). A change or import
+that would send such authority to more than 12 new or changed destinations,
+or change how requests connect in more than 24 different ways, is refused;
+make it where it reaches fewer requests, for example on a folder rather than
+the whole workspace. A change, or an unsaved request, that would use such
+authority with a proxy address, DNS override, custom resolver or server name
+override past the limit the confirmation shows (a host name past 253
+characters, an address past 64, a proxy address past 261, or more than 16
+addresses) is refused too, also when the change only reaches a request that
+inherits that value; shorten or remove the setting. A saved value past
+those limits is named as too long to show, so it can still be shortened or
+removed. A run whose values could redirect requests to more than 12
+destinations is refused too; run fewer requests at once, or rename the
+dataset column or extracted value.
+Declining a question, or the profile locking while it is open, changes
+nothing and sends nothing.
+
 ## 1.1.0
 
 `1.1.0` reads every `1.0.0` profile, bundle and backup as it is. A few

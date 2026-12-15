@@ -900,6 +900,13 @@ impl ObservationHandle {
         self.slot.clone()
     }
 
+    /// Forget what an earlier handshake on this handle recorded (a QUIC
+    /// try of another address that did not complete, #690), so the evidence
+    /// describes the next handshake only.
+    pub(crate) fn reset(&self) {
+        *self.slot.lock() = SlotHandle::default();
+    }
+
     /// Whether the verifier saw a certificate on this connection (a full
     /// handshake; a resumed TLS 1.3 session sends none).
     pub(crate) fn certificate_seen(&self) -> bool {

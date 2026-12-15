@@ -474,6 +474,56 @@ impl App {
     /// it is never serialized into a detached worker. `acknowledged` must
     /// come from an explicit user confirmation of the preflight.
     pub fn worker_job_with_authority(&self, p: &LoadPlan, acknowledged: bool) -> Result<(WorkerJob, crate::exec::AppContextAuthority)> {
+        self.worker_job_and_job(p, acknowledged).map(|(worker, authority, _)| (worker, authority))
+    }
+
+    /// [`App::worker_job_with_authority`], with what the run can put over the
+    /// saved requests it sends ([`crate::runner::RunValues`]): each request the
+    /// worker runs (the chain, or the weighted mix's entries with a weight
+    /// when there is a mix) with the frozen context the job holds for it and
+    /// the values extracted before it (none in a mix, which sends one request
+    /// per iteration), and the dataset's columns.
+    pub fn worker_job_with_run_values(
+        &self,
+        p: &LoadPlan,
+        acknowledged: bool,
+    ) -> Result<(WorkerJob, crate::exec::AppContextAuthority, crate::runner::RunValues)> {
+        let (worker, authority, job) = self.worker_job_and_job(p, acknowledged)?;
+        let ids: Vec<Id> =
+            if p.mix.is_empty() { p.chain.clone() } else { p.mix.iter().filter(|m| m.weight > 0).map(|m| m.request_id).collect() };
+        let names: Vec<String> = ids.iter().map(|id| self.request(id).map(|r| r.name).unwrap_or_else(|_| id.to_string())).collect();
+        let sent: Vec<(Id, &str, &anvil_engine::ExecutionContext)> =
+            ids.iter().zip(&names).filter_map(|(id, name)| Some((*id, name.as_str(), job.requests.get(id)?))).collect();
+        let mut steps = if p.mix.is_empty() {
+            crate::runner::RunValueStep::in_order(&sent)
+        } else {
+            // One request per iteration: nothing extracted is ever in place.
+            let mut steps: Vec<crate::runner::RunValueStep> = Vec::new();
+            for &(request_id, name, context) in &sent {
+                if !steps.iter().any(|step| step.request_id == request_id) {
+                    steps.push(crate::runner::RunValueStep {
+                        request_id,
+                        name: name.to_string(),
+                        context: context.clone(),
+                        extracted: Vec::new(),
+                    });
+                }
+            }
+            steps
+        };
+        // The worker sends with no gateway lookup credential
+        // (`WorkerJob::from_load_job` drops them): check what it sends.
+        for step in &mut steps {
+            for integration in &mut step.context.integrations {
+                let anvil_domain::integration::IntegrationKind::FerrumGateway { detail, .. } = &mut integration.kind;
+                *detail = None;
+            }
+        }
+        let dataset_columns = job.dataset.as_ref().map(|d| d.columns.clone()).unwrap_or_default();
+        Ok((worker, authority, crate::runner::RunValues { workspace_id: p.workspace_id, steps, dataset_columns }))
+    }
+
+    fn worker_job_and_job(&self, p: &LoadPlan, acknowledged: bool) -> Result<(WorkerJob, crate::exec::AppContextAuthority, LoadJob)> {
         if !acknowledged {
             return Err(AppError::Invalid("a load run needs explicit confirmation of its destination and planned load".into()));
         }
@@ -484,7 +534,7 @@ impl App {
         let options = RunOptions { acknowledged, ..RunOptions::default() };
         let worker = WorkerJob::from_load_job(p, &job, options).map_err(|e| AppError::Invalid(e.to_string()))?;
         authority.check()?;
-        Ok((worker, authority))
+        Ok((worker, authority, job))
     }
 
     /// Save a report into its plan's workspace. Refused once that workspace

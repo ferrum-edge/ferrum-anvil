@@ -1045,6 +1045,11 @@ pub(crate) async fn execute_viewing(
                         return record::local_failure_with(ctx, &resolver, started_at, f, workload);
                     }
                     prep.inferred.push(format!("the follow-up attempt to {} was not sent: {}", current.target.authority, f.message));
+                    // A redirect hop that could not be prepared was not
+                    // followed: the response is the redirect (#712).
+                    if matches!(reason, AttemptReason::Redirect { .. }) {
+                        redirect_not_followed = Some(RedirectRefusal::HopNotPrepared);
+                    }
                     break;
                 }
             }
@@ -1068,6 +1073,9 @@ pub(crate) async fn execute_viewing(
                     return record::local_failure_with(ctx, &resolver, started_at, f, workload);
                 }
                 prep.inferred.push(format!("the follow-up attempt to {} was not sent: {}", current.target.authority, f.message));
+                if matches!(reason, AttemptReason::Redirect { .. }) {
+                    redirect_not_followed = Some(RedirectRefusal::HopNotPrepared);
+                }
                 break;
             }
         };
@@ -1183,11 +1191,26 @@ pub(crate) async fn execute_viewing(
         {
             if let Some(loc) = resp.header_values("location").first().map(|s| s.to_string()) {
                 if redirects >= prep.settings.redirects.max {
+                    // A loop, or a chain longer than the limit: the API was
+                    // not reached, and the outcome says so (#712).
+                    prep.inferred
+                        .push(format!("redirect not followed: the limit of {} redirect(s) was reached", prep.settings.redirects.max));
+                    redirect_not_followed = Some(RedirectRefusal::LimitReached);
                     last = Some(out);
                     break;
                 }
                 let base = url::Url::parse(&current.target.url()).ok();
-                let next = base.and_then(|b| b.join(&loc).ok()).map(|u| u.to_string()).unwrap_or(loc.clone());
+                let joined = base.map(|b| b.join(&loc));
+                // A `Location` with another scheme (`ftp:`, `tel:`), or one
+                // that is not a URL at all, is never read as a host name
+                // (#712).
+                if joined.as_ref().is_some_and(|u| !u.as_ref().is_ok_and(|u| matches!(u.scheme(), "http" | "https"))) {
+                    prep.inferred.push(format!("redirect not followed: {}", RedirectRefusal::UnfollowableTarget.cause()));
+                    redirect_not_followed = Some(RedirectRefusal::UnfollowableTarget);
+                    last = Some(out);
+                    break;
+                }
+                let next = joined.and_then(Result::ok).map(|u| u.to_string()).unwrap_or(loc.clone());
                 let mut inf = vec![];
                 match prepare::parse_target(&next, &["https", "http"], &mut inf) {
                     Ok(t) => {
@@ -1314,6 +1337,9 @@ pub(crate) async fn execute_viewing(
                         continue;
                     }
                     Err(_) => {
+                        // An `ftp:` or otherwise unusable `Location` (#712).
+                        prep.inferred.push(format!("redirect not followed: {}", RedirectRefusal::UnfollowableTarget.cause()));
+                        redirect_not_followed = Some(RedirectRefusal::UnfollowableTarget);
                         last = Some(out);
                         break;
                     }

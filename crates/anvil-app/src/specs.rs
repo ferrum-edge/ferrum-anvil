@@ -189,6 +189,30 @@ pub struct PreparedSpecImport {
     result: ImportResult,
 }
 
+impl PreparedSpecImport {
+    /// The existing workspace this import lands in and the environments it
+    /// writes there, as [`App::apply_prepared_spec_import`] writes them;
+    /// `None` for an import into a new workspace. A saved request of that
+    /// workspace outside a sealed import root can be sent with any of them.
+    pub fn added_environments(&self) -> Option<(Id, Vec<Environment>)> {
+        match &self.target {
+            SpecTarget::NewWorkspace => None,
+            SpecTarget::Workspace { workspace_id } => {
+                let mut environments = self.result.environments.clone();
+                for e in &mut environments {
+                    rehome_environment(e, *workspace_id);
+                }
+                Some((*workspace_id, environments))
+            }
+        }
+    }
+
+    /// The name the import's root folder gets in an existing workspace.
+    pub fn title(&self) -> String {
+        import_title(&self.result, &self.file_name)
+    }
+}
+
 pub struct PreparedSpecReimport {
     bytes: Vec<u8>,
     file_name: String,
@@ -202,6 +226,84 @@ struct Stored {
     requests: Vec<RequestDefinition>,
     /// The import's scoped configuration as stored now.
     scope: ImportedScope,
+}
+
+/// What applying a reimport writes besides its source record, worked out
+/// from the [`Reimport`] before the write transaction.
+struct Writes {
+    next: Vec<RequestDefinition>,
+    scope: ImportedScope,
+    scope_changed: bool,
+    baseline: BTreeMap<String, String>,
+    new_folders: Vec<Folder>,
+    changed_folders: Vec<Folder>,
+    deleted: Vec<Id>,
+    environments: Vec<Environment>,
+    deleted_environments: Vec<Id>,
+}
+
+/// What applying a prepared reimport would write to its workspace
+/// ([`App::spec_reimport_outcome`]), without writing it: so a caller can
+/// compare what the import's saved requests resolve before and after.
+#[derive(Debug, Clone)]
+pub struct ReimportOutcome {
+    pub workspace_id: Id,
+    /// The import's root folder; `None` for an import that is its own workspace.
+    pub root_folder_id: Option<Id>,
+    /// Folders added or changed, as written.
+    pub folders: Vec<Folder>,
+    /// Requests added or changed, as written.
+    pub requests: Vec<RequestDefinition>,
+    pub deleted_requests: Vec<Id>,
+    /// Environments added or changed, as written.
+    pub environments: Vec<Environment>,
+    pub deleted_environments: Vec<Id>,
+    scope: ImportedScope,
+    scope_changed: bool,
+}
+
+impl ReimportOutcome {
+    /// `w`, the import's workspace, as the reimport leaves it.
+    pub fn apply_to_workspace(&self, w: &mut Workspace) {
+        reimported_workspace(w, self.root_folder_id, &self.scope, self.scope_changed, &self.deleted_environments);
+    }
+
+    /// `f`, the import's root folder, as the reimport leaves it.
+    pub fn apply_to_root(&self, f: &mut Folder) {
+        reimported_root(f, &self.scope, self.scope_changed, &self.deleted_environments);
+    }
+}
+
+/// What a reimport writes to the import's workspace `w`: the scope of an
+/// import that is its own workspace (`root` is `None`), and no deleted
+/// environment active any more, as when the user deletes it.
+fn reimported_workspace(w: &mut Workspace, root: Option<Id>, scope: &ImportedScope, scope_changed: bool, deleted_environments: &[Id]) {
+    if root.is_none() && scope_changed {
+        w.description = scope.description.clone();
+        w.settings = scope.settings.clone();
+        w.variables = scope.variables.clone();
+        w.auth = scope.auth.clone();
+    }
+    if w.active_environment_id.is_some_and(|a| deleted_environments.contains(&a)) {
+        w.active_environment_id = None;
+    }
+}
+
+/// What a reimport writes to the import's root folder `f`: its scope, and
+/// the import's own environments.
+fn reimported_root(f: &mut Folder, scope: &ImportedScope, scope_changed: bool, deleted_environments: &[Id]) {
+    if scope_changed {
+        f.description = scope.description.clone();
+        f.settings = scope.settings.clone();
+        f.variables = scope.variables.clone();
+        f.auth = scope.auth.clone();
+    }
+    f.import_environment_ids.retain(|e| !deleted_environments.contains(e));
+    for e in &scope.environments {
+        if !f.import_environment_ids.contains(&e.meta.id) {
+            f.import_environment_ids.push(e.meta.id);
+        }
+    }
 }
 
 fn run(bytes: &[u8], opts: &ImportOptions) -> Result<ImportResult> {
@@ -293,7 +395,7 @@ impl App {
             SpecTarget::NewWorkspace => None,
             SpecTarget::Workspace { workspace_id } => {
                 self.workspace(workspace_id)?;
-                let title = r.source.title.clone().unwrap_or_else(|| file_name.to_string());
+                let title = import_title(&r, file_name);
                 let environments = r.environments.iter().map(|e| e.meta.id).collect();
                 let root = root_folder(&r.workspace, *workspace_id, &title, environments);
                 rehome(&mut r, *workspace_id, root.meta.id);
@@ -476,6 +578,44 @@ impl App {
         self.apply_reimport(reimport, &bytes, &file_name, approval)
     }
 
+    /// A reimport of `bytes` (read from `file_name`) prepared without a
+    /// review, for a revision Anvil made itself (`App::prepare_drift_reimport`).
+    pub(crate) fn prepare_spec_reimport(&self, import_id: &Id, bytes: Vec<u8>, file_name: String) -> Result<PreparedSpecReimport> {
+        let reimport = self.reimport(import_id, &bytes)?;
+        Ok(PreparedSpecReimport { bytes, file_name, reimport })
+    }
+
+    /// What [`App::apply_prepared_spec_reimport`] would write for `prepared`
+    /// with `approval`, without writing anything. The write itself is
+    /// refused when what `prepared` was compared with changed meanwhile, so
+    /// a write that happens writes this.
+    pub fn spec_reimport_outcome(&self, prepared: &PreparedSpecReimport, approval: &ReimportApproval) -> Result<ReimportOutcome> {
+        let r = &prepared.reimport;
+        let w = self.reimport_writes(r, approval, anvil_domain::Timestamp::now())?;
+        let requests = w
+            .next
+            .into_iter()
+            .map(|mut q| {
+                q.workspace_id = r.rec.workspace_id;
+                if q.folder_id.is_none() {
+                    q.folder_id = r.rec.root_folder_id;
+                }
+                q
+            })
+            .collect();
+        Ok(ReimportOutcome {
+            workspace_id: r.rec.workspace_id,
+            root_folder_id: r.rec.root_folder_id,
+            folders: w.new_folders.into_iter().chain(w.changed_folders).collect(),
+            requests,
+            deleted_requests: w.deleted,
+            environments: w.environments,
+            deleted_environments: w.deleted_environments,
+            scope: w.scope,
+            scope_changed: w.scope_changed,
+        })
+    }
+
     /// Apply a reimport of `bytes`, read from `file_name`. User edits
     /// (renames included) are overwritten and removed operations,
     /// variables and environments deleted only when listed in `approval`.
@@ -489,14 +629,12 @@ impl App {
         self.apply_reimport(r, bytes, file_name, approval)
     }
 
-    /// Write `r`, a reimport of `bytes` read from `file_name`, with
-    /// `approval`. It is refused, and nothing is written, when what `r` was
-    /// compared with changed before the write transaction began.
-    fn apply_reimport(&self, r: Reimport, bytes: &[u8], file_name: &str, approval: &ReimportApproval) -> Result<usize> {
-        let Reimport { rec, ids, previous, current, generated, result, fresh, plan } = r;
-        let next = plan.apply(&previous, approval);
-        let scope = plan.apply_scope(&current, &fresh, approval);
-        let baseline = plan.next_generated_scope(&fresh, &result.requests, generated.as_ref(), approval);
+    /// What applying `r` with `approval` writes ([`Writes`]), stamped `now`.
+    fn reimport_writes(&self, r: &Reimport, approval: &ReimportApproval, now: anvil_domain::Timestamp) -> Result<Writes> {
+        let Reimport { rec, previous, current, generated, result, fresh, plan, .. } = r;
+        let next = plan.apply(previous, approval);
+        let scope = plan.apply_scope(current, fresh, approval);
+        let baseline = plan.next_generated_scope(fresh, &result.requests, generated.as_ref(), approval);
         let existing_folders: Vec<Id> = self.folders(&rec.workspace_id)?.iter().map(|f| f.meta.id).collect();
         let new_folders: Vec<Folder> = plan
             .added_folders
@@ -513,7 +651,6 @@ impl App {
             .collect();
         let keep: Vec<Id> = next.iter().map(|q| q.meta.id).collect();
         let deleted: Vec<Id> = previous.iter().map(|q| q.meta.id).filter(|id| !keep.contains(id)).collect();
-        let now = anvil_domain::Timestamp::now();
         let environments: Vec<Environment> = scope
             .environments
             .iter()
@@ -541,6 +678,17 @@ impl App {
             || scope.settings != current.settings
             || scope.variables != current.variables
             || scope.auth != current.auth;
+        Ok(Writes { next, scope, scope_changed, baseline, new_folders, changed_folders, deleted, environments, deleted_environments })
+    }
+
+    /// Write `r`, a reimport of `bytes` read from `file_name`, with
+    /// `approval`. It is refused, and nothing is written, when what `r` was
+    /// compared with changed before the write transaction began.
+    fn apply_reimport(&self, r: Reimport, bytes: &[u8], file_name: &str, approval: &ReimportApproval) -> Result<usize> {
+        let now = anvil_domain::Timestamp::now();
+        let Writes { next, scope, scope_changed, baseline, new_folders, changed_folders, deleted, environments, deleted_environments } =
+            self.reimport_writes(&r, approval, now)?;
+        let Reimport { rec, ids, previous, current, result, .. } = r;
         // Kept for a manual restore only, unless the reimport is refused; see
         // `App::import_approved`.
         self.checkpointed("before-spec-reimport", |s| {
@@ -619,17 +767,7 @@ impl App {
             }
             if let Some(mut w) = s.get::<Workspace>(kind::WORKSPACE, &rec.workspace_id)? {
                 let before = w.clone();
-                if rec.root_folder_id.is_none() && scope_changed {
-                    w.description = scope.description.clone();
-                    w.settings = scope.settings.clone();
-                    w.variables = scope.variables.clone();
-                    w.auth = scope.auth.clone();
-                }
-                // A deleted environment is not the active one any more, as
-                // when the user deletes it.
-                if w.active_environment_id.is_some_and(|a| deleted_environments.contains(&a)) {
-                    w.active_environment_id = None;
-                }
+                reimported_workspace(&mut w, rec.root_folder_id, &scope, scope_changed, &deleted_environments);
                 if w != before {
                     w.meta.updated_at = now;
                     s.put(kind::WORKSPACE, &w.meta.id, None, None, 0.0, &w)?;
@@ -639,18 +777,7 @@ impl App {
                 && let Some(mut f) = s.get::<Folder>(kind::FOLDER, &id)?
             {
                 let before = f.clone();
-                if scope_changed {
-                    f.description = scope.description.clone();
-                    f.settings = scope.settings.clone();
-                    f.variables = scope.variables.clone();
-                    f.auth = scope.auth.clone();
-                }
-                f.import_environment_ids.retain(|e| !deleted_environments.contains(e));
-                for e in &scope.environments {
-                    if !f.import_environment_ids.contains(&e.meta.id) {
-                        f.import_environment_ids.push(e.meta.id);
-                    }
-                }
+                reimported_root(&mut f, &scope, scope_changed, &deleted_environments);
                 if f != before {
                     f.meta.updated_at = now;
                     s.put(kind::FOLDER, &f.meta.id, Some(&f.workspace_id), f.parent_id.as_ref(), f.sort_key, &f)?;
@@ -812,8 +939,18 @@ fn rehome(r: &mut ImportResult, workspace_id: Id, root: Id) {
         }
     }
     for e in &mut r.environments {
-        e.workspace_id = workspace_id;
+        rehome_environment(e, workspace_id);
     }
+}
+
+/// An imported environment as it is written into `workspace_id`.
+fn rehome_environment(e: &mut Environment, workspace_id: Id) {
+    e.workspace_id = workspace_id;
+}
+
+/// The name of an import's root folder: the source's title, else its file name.
+fn import_title(r: &ImportResult, file_name: &str) -> String {
+    r.source.title.clone().unwrap_or_else(|| file_name.to_string())
 }
 
 /// The kind of the first stored object an import would overwrite, if any.

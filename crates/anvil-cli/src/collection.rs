@@ -207,6 +207,7 @@ pub async fn run_collection(app: &App, a: &RunArgs) -> Result<i32> {
         seed: None,
         events,
         run_id: None,
+        check_run_values: None,
     };
     let report = match (&a.scenario, &a.folder) {
         (Some(s), _) => {

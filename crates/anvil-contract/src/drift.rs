@@ -1298,7 +1298,9 @@ impl<'a> State<'a> {
                     self.note(format!("required {} parameter presence not checked: some names were redacted", p.location));
                     continue;
                 }
-                let key: Rc<str> = format!("required|{}|{}", p.pointer, p.name).into();
+                // Keyed by the operation called too: a parameter of a Path
+                // Item is declared once for each of its operations (#709).
+                let key: Rc<str> = format!("required|{}|{}|{label}", p.pointer, p.name).into();
                 let message = || format!("{label} was called without the required {} parameter `{}`", p.location, p.name);
                 self.finding(&key, DriftKind::MissingRequiredParameter, o, || (message(), Some(label.clone()), Some(p.pointer.clone())));
             }
@@ -1384,7 +1386,10 @@ impl<'a> State<'a> {
                     self.note("required response header presence not checked: some names were redacted");
                     continue;
                 }
-                let key: Rc<str> = format!("header|{hptr}").into();
+                // One response object can serve several operations and
+                // statuses (a shared component, a `2XX` range): the finding is
+                // the operation's and the status's that showed it (#709).
+                let key: Rc<str> = format!("header|{hptr}|{label}|{code}").into();
                 let message = || format!("The {code} response of {label} did not include the required header `{name}`");
                 self.finding(&key, DriftKind::MissingResponseHeader, o, || (message(), Some(label.clone()), Some(hptr.clone())));
             }
@@ -1419,7 +1424,7 @@ impl<'a> State<'a> {
                     && r.content_type.is_none()
                     && !r.headers.iter().any(|h| h.eq_ignore_ascii_case("content-type") || redacted_name(h))
                 {
-                    let key: Rc<str> = format!("ctype|{}|(none)", resp.pointer).into();
+                    let key: Rc<str> = format!("ctype|{}|(none)|{label}|{code}", resp.pointer).into();
                     let message =
                         || format!("The {code} response of {label} had a body without a Content-Type; the description declares {}", list());
                     self.finding(&key, DriftKind::UndeclaredContentType, o, || {
@@ -1434,7 +1439,7 @@ impl<'a> State<'a> {
                     None => resp.media.iter().all(|m| needs_json_value(self.spec, m)),
                 }
             {
-                let key: Rc<str> = format!("empty|{}", resp.pointer).into();
+                let key: Rc<str> = format!("empty|{}|{label}|{code}", resp.pointer).into();
                 let message = || format!("The {code} response of {label} had an empty body; the description declares {}", list());
                 // Past the cap on distinct differences it is not recorded.
                 if !self
@@ -1451,12 +1456,13 @@ impl<'a> State<'a> {
             } else {
                 resp.media.iter().map(|m| m.media_type.clone()).collect::<Vec<_>>().join(", ")
             };
-            let key: Rc<str> = format!("ctype|{}|{ct}", resp.pointer).into();
+            let key: Rc<str> = format!("ctype|{}|{ct}|{label}|{code}", resp.pointer).into();
             let message = || format!("The {code} response of {label} was {ct}; the description declares {list}");
             if !self.finding(&key, DriftKind::UndeclaredContentType, o, || (message(), Some(label.clone()), Some(resp.pointer.clone()))) {
                 return;
             }
-            self.link(&key, &key);
+            // The suggestion documents the media type once on the response.
+            self.link(&key, &format!("ctype|{}|{ct}", resp.pointer));
             let entry =
                 self.ops[i].new_media.entry((resp.code.clone(), ct.clone())).or_insert_with(|| (resp.pointer.clone(), Shape::default()));
             if let ObservedBody::Json(v) = &r.body {
@@ -1470,7 +1476,7 @@ impl<'a> State<'a> {
             // say): the traffic breaks the description, whatever the schema.
             ObservedBody::Unavailable(why) if why == BODY_NOT_JSON => {
                 let pointer = if media.schema.is_some() { media.schema_pointer.clone() } else { media.pointer.clone() };
-                let key: Rc<str> = format!("notjson|{}", media.pointer).into();
+                let key: Rc<str> = format!("notjson|{}|{label}|{code}", media.pointer).into();
                 let message = || format!("The {code} response of {label} was sent as {ct} but its body is not valid JSON");
                 // Past the cap on distinct differences it is not recorded.
                 if !self.finding(&key, DriftKind::ResponseSchemaMismatch, o, || (message(), Some(label.clone()), Some(pointer))) {
@@ -1548,7 +1554,7 @@ impl<'a> State<'a> {
         }
         for (place, what, category) in &messages {
             let m = format!("{place} {what}");
-            let key: Rc<str> = format!("schema|{}|{m}", media.schema_pointer).into();
+            let key: Rc<str> = format!("schema|{}|{m}|{label}|{code}", media.schema_pointer).into();
             let message = || format!("The {code} response of {label} does not match its schema: {m}");
             let details = || (message(), Some(label.clone()), Some(media.schema_pointer.clone()));
             // Past the cap on distinct differences it is not recorded.
