@@ -3710,7 +3710,7 @@ mod tests {
         for i in 0..n {
             let mut spec = RequestSpec::http("GET", "https://api.example/v1");
             spec.auth = bearer(&f.secret);
-            spec.headers.push(KeyValue::new("Host", &format!("{{{{h{i}}}}}")));
+            spec.headers.push(KeyValue::new("Host", format!("{{{{h{i}}}}}")));
             f.app.create_request(&f.ws, None, &format!("call {i}"), spec).unwrap();
         }
 
