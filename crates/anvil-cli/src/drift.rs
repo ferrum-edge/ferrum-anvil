@@ -4,7 +4,8 @@
 //! Two sources: a HAR capture (`--har`, with the spec file; no profile
 //! needed) or the history of an imported spec's collection (`--import`,
 //! opens the profile). Exit codes: 0 no finding at or above `--fail-on` ·
-//! 2 findings at or above it · 3 local error.
+//! 2 findings at or above it · 3 local error, or response bodies that could
+//! not be checked against their schema (unless `--allow-incomplete`).
 
 use crate::lint::FailOn;
 use anvil_app::App;
@@ -60,6 +61,11 @@ pub struct SpecDriftArgs {
     /// Exit with 2 when a finding is at least this severe.
     #[arg(long, value_enum, default_value = "error")]
     fail_on: FailOn,
+    /// Accept a report with response bodies that could not be checked
+    /// against their schema (see `unchecked_bodies` and the notes) instead of
+    /// exiting with 3.
+    #[arg(long)]
+    allow_incomplete: bool,
 }
 
 impl SpecDriftArgs {
@@ -121,6 +127,15 @@ fn finish(a: &SpecDriftArgs, spec: &Spec, report: &DriftReport, name: &str) -> R
         Format::Json => println!("{}", anvil_contract::json_safe(&serde_json::to_string_pretty(report)?)),
         Format::Text => print!("{}", text(report, name, &chosen)),
     }
+    if report.unchecked_bodies > 0 && !a.allow_incomplete {
+        eprintln!(
+            "error: {} response {} could not be checked against {} schema (see the notes); pass --allow-incomplete to accept that",
+            report.unchecked_bodies,
+            bodies(report.unchecked_bodies),
+            if report.unchecked_bodies == 1 { "its" } else { "their" }
+        );
+        return Ok(3);
+    }
     let threshold = a.fail_on.threshold();
     Ok(if threshold.is_some_and(|t| report.findings.iter().any(|f| f.severity >= t)) { 2 } else { 0 })
 }
@@ -134,8 +149,20 @@ fn text(r: &DriftReport, name: &str, chosen: &[String]) -> String {
         "{name} — {title} ({}) · {} exchange(s), {} matched, {} without response, {} ignored\n\n",
         r.spec.dialect, r.observations, r.matched, r.without_response, r.ignored
     ));
-    if r.findings.is_empty() {
+    if r.findings.is_empty() && r.unchecked_bodies == 0 {
         s.push_str("No drift: every exchange matches the description.\n\n");
+    } else if r.findings.is_empty() {
+        s.push_str(&format!(
+            "No drift found, but {} response {} could not be checked against the description (see the notes).\n\n",
+            r.unchecked_bodies,
+            bodies(r.unchecked_bodies)
+        ));
+    } else if r.unchecked_bodies > 0 {
+        s.push_str(&format!(
+            "{} response {} could not be checked against the description (see the notes).\n\n",
+            r.unchecked_bodies,
+            bodies(r.unchecked_bodies)
+        ));
     }
     for f in &r.findings {
         s.push_str(&format!("{:<5} ×{:<3} {}\n", f.severity.label(), f.count, t(&f.message)));
@@ -173,4 +200,8 @@ fn text(r: &DriftReport, name: &str, chosen: &[String]) -> String {
         s.push_str(&format!("note: {}\n", t(n)));
     }
     s
+}
+
+fn bodies(n: usize) -> &'static str {
+    if n == 1 { "body" } else { "bodies" }
 }

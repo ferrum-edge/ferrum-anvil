@@ -1565,7 +1565,11 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
         </label>
         <Providers />
       </section>
-      <UpdateSettings enabled={s.check_for_updates} onChange={(check_for_updates) => setS({ ...s, check_for_updates })} />
+      <UpdateSettings
+        enabled={s.check_for_updates}
+        managedBy={info?.distribution?.updates_managed_by ?? null}
+        onChange={(check_for_updates) => setS({ ...s, check_for_updates })}
+      />
       {info && (
         <section className="settings-section">
           <h3>About</h3>
@@ -1576,6 +1580,7 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
               <tr><td className="k">Diagnostic catalog</td><td className="v">{info.catalog}</td></tr>
               <tr><td className="k">System trust anchors</td><td className="v">{info.system_roots}</td></tr>
               <tr><td className="k">Platform</td><td className="v">{info.platform}</td></tr>
+              <tr><td className="k">Distribution</td><td className="v">{distributionLabel(info.distribution)}</td></tr>
               <tr><td className="k">Data directory</td><td className="v mono">{info.data_dir}</td></tr>
             </tbody>
           </table>
@@ -1585,6 +1590,19 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
       {err && <div className="bad-box">{err}</div>}
     </Modal>
   );
+}
+
+/** The About row: how this copy was distributed and who updates it. */
+export function distributionLabel(d: SystemInfo["distribution"]): string {
+  if (!d) return "Standalone";
+  const channel = { standalone: "Standalone", "microsoft-store": "Microsoft Store", homebrew: "Homebrew" }[d.channel] ?? d.channel;
+  const updates =
+    d.updates_managed_by === null
+      ? "updates in the app"
+      : d.updates_managed_by === "windows-package"
+        ? "Windows package; updated the way it was installed"
+        : `updated by ${d.updates_managed_by === "microsoft-store" ? "the Microsoft Store" : "Homebrew"}`;
+  return `${channel} (${updates})`;
 }
 
 const cleanupSummary = (r: StorageCleanup) =>

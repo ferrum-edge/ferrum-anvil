@@ -37,6 +37,13 @@ content-addressed attachment keyed by `ImportedSource::sha256`, and saves.
   variables, cached OAuth tokens) are replaced by `{{placeholder}}` variables
   and listed in `report.redactions`, unless `ImportOptions::include_credentials`
   is set (kept values are then marked sensitive).
+- An `Authorization` or `Proxy-Authorization` header whose value starts with
+  an auth scheme word (`Bearer`, `Basic`, `Token`, `Digest`, `ApiKey`, `DPoP`,
+  `HMAC`, `Negotiate`, `JWT`) and a space keeps the word as written: only the
+  credential after it is redacted, so `Bearer abc123` becomes
+  `Bearer {{secret_…}}` and the placeholder stands for the token alone (one
+  placeholder per scheme and credential). Any other value, and a query or
+  form field named `Authorization`, is redacted whole.
 - A value that is only plain variable references plus an auth scheme word
   (`Bearer {{token}}`) is not a literal secret and is kept. What counts as a
   reference follows the source (`anvil_domain::secret::classify_template_value`):
@@ -822,6 +829,15 @@ explicitly: `swagger-2.0`, `openapi-3.0`, `openapi-3.1`, `openapi-3.2`. Any
 other version (for example 3.3 or 4.0) is refused with
 `ImportError::UnsupportedDialect`; 3.2 is never treated as 3.1.
 
+**External references.** The whole document is scanned for external `$ref`s
+and Example `externalValue`s, so `report.external_refs` lists every one with
+every location, including those that no generated request reaches (a
+response schema, a webhook, an unused component). A `$ref` key inside
+literal data (`example`, `default`, `enum`, `const`, an Example's `value`,
+Swagger 2.0 `examples`, a Link's `requestBody` and `parameters`, `x-`
+extensions) is data and is not listed. A `$ref`
+longer than 2,048 bytes is not listed but warned about (`ref_too_long`).
+
 **Structure.** `info.title`/`version`/`summary`/`description` → workspace.
 Each server becomes an environment with `baseUrl` and the server variables
 (defaults as values, enums and descriptions in the variable description).
@@ -1039,8 +1055,11 @@ only the first command of a pipeline/list is imported. `$VAR`/`${VAR}` become
 follows curl (data → POST, `-G` → GET with data in the query, `-I` → HEAD),
 also when the data is read from a file that is not imported (`-d @f`,
 `--json @f`, `--data-urlencode name@f`).
-A missing scheme defaults to `http://` (reported). `--max-redirs -1`
-(unlimited) follows up to 255 redirects (reported). Literal data keeps its
+A missing scheme defaults to `http://` (reported). Redirects are followed
+only with `-L`/`--location`/`--location-trusted`, as curl does; without them
+the imported request has `redirects.follow = false`, so it answers with the
+3xx. With `-L` it follows up to `--max-redirs` (curl's default, 50).
+`--max-redirs -1` (unlimited) follows up to 255 redirects (reported). Literal data keeps its
 bytes, line breaks included (curl strips CR/LF only from `@file` data);
 `--form-string` values are literal (no `;type=` metadata, no file reads).
 SOAP requests (`SOAPAction` + XML, or `application/soap+xml`) become SOAP

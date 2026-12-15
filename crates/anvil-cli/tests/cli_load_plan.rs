@@ -156,3 +156,20 @@ fn abort_failure_pct_rejects_out_of_range_and_overflow_values() {
         assert!(!load_plans(data, &ws).iter().any(|p| p.name == plan_name), "rejected --abort-failure-pct {invalid} must not save a plan");
     }
 }
+
+/// `load create --help` names every load unit a plan can measure, the same
+/// labels `load create` prints ("load unit: MCP sessions"), so a supported
+/// protocol never reads as refused (#705).
+#[test]
+fn load_create_help_names_every_load_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = anvil(dir.path(), &["load", "create", "--help"]);
+    assert!(o.status.success(), "{}", text(&o));
+    // clap wraps the help at the terminal width; compare word sequences.
+    let help = text(&o).split_whitespace().collect::<Vec<_>>().join(" ");
+    for unit in
+        ["HTTP requests", "unary gRPC calls", "gRPC or SSE streams", "WebSocket sessions", "TCP or UDP/DTLS exchanges", "MCP sessions"]
+    {
+        assert!(help.contains(unit), "`load create --help` must name {unit:?}: {help}");
+    }
+}

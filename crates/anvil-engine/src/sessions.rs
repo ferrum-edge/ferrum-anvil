@@ -1953,6 +1953,10 @@ async fn run_prepared(
             trust = FerrumTrust::NotConfigured;
         }
     }
+    // Only a send that may look a reference up carries the context
+    // builder's notes about lookups (as an HTTP record does); an interactive
+    // session never looks one up.
+    let lookup_notes = lookup.is_some();
     // G01: the gateway's own record of the final response (a gRPC or
     // gRPC-Web call's HTTP head, a WebSocket handshake refusal), exactly as
     // for an HTTP request: only for a trusted gateway profile that configures
@@ -1977,6 +1981,13 @@ async fn run_prepared(
         inferred.push(crate::SECRET_COOKIE_NAME_NOTE.into());
     }
     inferred.extend(out.facts.notes.iter().cloned());
+    if lookup_notes {
+        for note in &ctx.notes {
+            if !inferred.contains(note) {
+                inferred.push(note.clone());
+            }
+        }
+    }
     if let Some(d) = &out.facts.grpc_status_details {
         inferred.push(format!("grpc-status-details-bin: {d}"));
     }

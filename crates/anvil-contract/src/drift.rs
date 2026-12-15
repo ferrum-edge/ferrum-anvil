@@ -37,7 +37,7 @@ use crate::locate::ptr;
 use crate::model::{
     Direction, METHODS, Media, OperationRef, Param, RequestBody, Response, body_of, parameters, responses, schema_types, swagger_media,
 };
-use crate::observe::{Observation, ObservedBody, count_values, essence, is_json, split_url};
+use crate::observe::{BODY_NOT_JSON, Observation, ObservedBody, count_values, essence, is_json, split_url};
 use crate::patch::{self, PatchOp};
 use crate::route::{Route, Router};
 use crate::ruleset::Severity;
@@ -49,7 +49,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 /// The extension an operation, path item or document declares its budget in.
@@ -282,6 +282,14 @@ pub struct DriftReport {
     pub suggestions: Vec<Suggestion>,
     /// Limits of the analysis (bodies not available, and why).
     pub notes: Vec<String>,
+    /// Responses with a body and a declared schema whose body was not
+    /// checked against that schema (not captured, too large, a schema that
+    /// could not be compiled, past a work limit, an operation the analysis
+    /// could not resolve: the notes say why). When it
+    /// is not zero, the absence of findings does not mean the traffic
+    /// matches the description.
+    #[serde(default)]
+    pub unchecked_bodies: usize,
 }
 
 /// A description revised with chosen suggestions.
@@ -445,6 +453,8 @@ struct State<'a> {
     /// Undeclared properties suggested per object schema.
     per_schema: HashMap<String, usize>,
     notes: BTreeMap<String, usize>,
+    /// See [`DriftReport::unchecked_bodies`].
+    unchecked_bodies: usize,
     matched: usize,
     without_response: usize,
     ignored: usize,
@@ -457,6 +467,8 @@ struct State<'a> {
     /// category, resolved once at the end: (operation, status, place,
     /// category, suggestion key).
     pending_links: BTreeSet<(String, String, String, String, String)>,
+    /// Query-object `patternProperties` patterns compiled so far.
+    query_patterns: QueryPatterns,
 }
 
 /// What an operation declares, resolved once for every call to it.
@@ -466,6 +478,196 @@ struct Declared<'a> {
     resps: Vec<Response<'a>>,
     /// The required headers of each of `resps`: name and pointer.
     required_headers: Vec<Vec<(&'a str, String)>>,
+    /// How each of `params` is written in a query string; `None` for one
+    /// written under its own name only.
+    query_wire: Vec<Option<QueryWire>>,
+}
+
+/// How an object-valued query parameter appears in a URL besides its own
+/// name (OpenAPI 3 `style`/`explode`, #708): `deepObject` as `name[key]=…`,
+/// `form` with `explode` (the default for `form`) as one `key=…` per
+/// property. `form` without `explode` (`name=k,v`) and every other parameter
+/// use the parameter's name.
+#[derive(Debug, Clone)]
+enum QueryWire {
+    /// `name[key]`.
+    DeepObject,
+    /// One query key per declared property, or matching a declared
+    /// `patternProperties` pattern; `any`: other keys too (neither
+    /// properties nor patterns declared and additional ones not forbidden,
+    /// or `additionalProperties` declared).
+    Exploded { keys: HashSet<String>, patterns: Vec<Rc<regex::Regex>>, any: bool },
+}
+
+/// Composition parts (`allOf`, `anyOf`, `oneOf`, nested) read for a query
+/// object's keys, and how deep.
+const MAX_QUERY_SCHEMA_PARTS: usize = 16;
+const MAX_QUERY_SCHEMA_DEPTH: usize = 4;
+/// `patternProperties` patterns read for the query parameters of one
+/// operation, each parameter's distinct ones counted (as many as one schema
+/// validator accepts; each is run on each query name of each call), and
+/// distinct ones compiled in one analysis. Past either, a parameter is
+/// matched by its name only, with a note.
+const MAX_QUERY_PATTERNS: usize = schema::MAX_DISTINCT_PATTERNS;
+/// Each compiled pattern keeps automata of up to 128 KiB (and a search
+/// cache of as much), as in schema validation.
+const MAX_QUERY_PATTERNS_TOTAL: usize = 256;
+/// A longer query name is not looked up among an object's declared keys
+/// and patterns (each lookup reads all of it); it is reported as undeclared
+/// if its name would be reported at all.
+const MAX_QUERY_KEY_BYTES: usize = 1024;
+/// Keywords that say which keys an object has, or where to find them.
+const QUERY_KEY_KEYWORDS: [&str; 7] = ["type", "properties", "patternProperties", "additionalProperties", "allOf", "anyOf", "oneOf"];
+/// The note for a parameter past [`MAX_QUERY_PATTERNS`] or
+/// [`MAX_QUERY_PATTERNS_TOTAL`].
+const QUERY_PATTERNS_SPENT: &str = "query object parameters with too many `patternProperties` patterns were matched by their names only";
+
+/// Query-object patterns compiled in one analysis, each once however many
+/// parameters name it (`None`: it does not compile), at most
+/// [`MAX_QUERY_PATTERNS_TOTAL`]. Compiled like the patterns of schemas
+/// ([`schema::linear_patterns`]): linear-time and size-limited.
+#[derive(Default)]
+struct QueryPatterns {
+    compiled: HashMap<String, Option<Rc<regex::Regex>>>,
+    /// A parameter was matched by name only for its patterns.
+    spent: bool,
+}
+
+/// [`QueryWire`] of `p`, its schema references charged to `meter` and its
+/// distinct patterns to `left` (what the operation's earlier parameters
+/// left of [`MAX_QUERY_PATTERNS`]). The schema and the parts it is composed
+/// of (an object declared in parts, or one of several alternatives) say
+/// whether it is an object and which keys it has.
+fn query_wire(spec: &Spec, p: &Param<'_>, meter: &mut Meter, compiled: &mut QueryPatterns, left: &mut usize) -> Option<QueryWire> {
+    if p.location != "query" {
+        return None;
+    }
+    let style = p.value.get("style").and_then(Value::as_str).unwrap_or("form");
+    let explode = p.value.get("explode").and_then(Value::as_bool).unwrap_or(style == "form");
+    if style != "deepObject" && !(style == "form" && explode) {
+        return None;
+    }
+    // Keywords beside a `$ref` constrain in 3.1 and later; 2.0 and 3.0
+    // ignore them, as schema validation does.
+    let siblings = !matches!(spec.dialect, Dialect::Swagger20 | Dialect::OpenApi30);
+    let raw = p.value.get("schema")?;
+    let root = spec.resolve_within(raw, &ptr(&p.pointer, "schema"), meter)?;
+    let mut parts: Vec<&Value> = vec![];
+    // Each schema is queued once, however many parts reference it, and
+    // breadth first: where it is nearest the root.
+    let mut seen: HashSet<*const Value> = HashSet::from([std::ptr::from_ref(root.0)]);
+    let mut queue = VecDeque::from([(root.0, root.1, 0)]);
+    // Keywords beside a `$ref` take a part only when they say which keys
+    // the object has (not a `description` alone).
+    let shapes = |s: &Value| s.as_object().is_some_and(|m| QUERY_KEY_KEYWORDS.iter().any(|k| m.contains_key(*k)));
+    if siblings && !std::ptr::eq(root.0, raw) && shapes(raw) {
+        seen.insert(std::ptr::from_ref(raw));
+        queue.push_back((raw, ptr(&p.pointer, "schema"), 0));
+    }
+    while let Some((schema, at, depth)) = queue.pop_front() {
+        parts.push(schema);
+        if depth >= MAX_QUERY_SCHEMA_DEPTH {
+            continue;
+        }
+        for keyword in ["allOf", "anyOf", "oneOf"] {
+            let Some(list) = schema.get(keyword).and_then(Value::as_array) else { continue };
+            let base = ptr(&at, keyword);
+            for (n, member) in list.iter().enumerate() {
+                if parts.len() + queue.len() >= MAX_QUERY_SCHEMA_PARTS {
+                    break;
+                }
+                let at = ptr(&base, &n.to_string());
+                let (v, target) = spec.resolve_within(member, &at, meter)?;
+                if siblings && !std::ptr::eq(v, member) && shapes(member) && seen.insert(std::ptr::from_ref(member)) {
+                    queue.push_back((member, at, depth + 1));
+                }
+                if seen.insert(std::ptr::from_ref(v)) {
+                    queue.push_back((v, target, depth + 1));
+                }
+            }
+        }
+    }
+    let types: Vec<Vec<String>> = parts.iter().map(|s| schema_types(s).1).collect();
+    let props = || parts.iter().filter_map(|s| s.get("properties").and_then(Value::as_object));
+    let object = if types.iter().all(Vec::is_empty) {
+        parts
+            .iter()
+            .any(|s| ["properties", "additionalProperties", "patternProperties"].iter().any(|k| s.get(*k).is_some_and(Value::is_object)))
+    } else {
+        types.iter().any(|t| t.iter().any(|t| t == "object"))
+    };
+    if !object {
+        return None;
+    }
+    if style == "deepObject" {
+        return Some(QueryWire::DeepObject);
+    }
+    let mut keys = HashSet::new();
+    for k in props().flat_map(|m| m.keys()) {
+        if !meter.charge(64 + k.len()) {
+            return None;
+        }
+        keys.insert(k.clone());
+    }
+    // The distinct patterns, at most what is `left` of the operation's
+    // `MAX_QUERY_PATTERNS`, and at most `MAX_QUERY_PATTERNS_TOTAL` compiled
+    // in all; past either, the parameter is matched by its name only (its
+    // keys are reported).
+    let mut distinct: Vec<&str> = vec![];
+    let mut fresh = 0;
+    for pattern in parts.iter().filter_map(|s| s.get("patternProperties").and_then(Value::as_object)).flat_map(|m| m.keys()) {
+        if distinct.contains(&pattern.as_str()) {
+            continue;
+        }
+        if distinct.len() >= *left {
+            compiled.spent = true;
+            return None;
+        }
+        if !meter.charge(64 + pattern.len()) {
+            return None;
+        }
+        distinct.push(pattern);
+        fresh += usize::from(!compiled.compiled.contains_key(pattern.as_str()));
+    }
+    if compiled.compiled.len() + fresh > MAX_QUERY_PATTERNS_TOTAL {
+        compiled.spent = true;
+        return None;
+    }
+    *left -= distinct.len();
+    let mut patterns = vec![];
+    for pattern in &distinct {
+        let re = compiled
+            .compiled
+            .entry((*pattern).to_string())
+            .or_insert_with(|| regex::RegexBuilder::new(pattern).size_limit(1 << 17).dfa_size_limit(1 << 17).build().ok().map(Rc::new));
+        // A pattern this engine cannot compile admits no key: the drift
+        // is reported rather than hidden.
+        if let Some(re) = re {
+            patterns.push(Rc::clone(re));
+        }
+    }
+    // Other keys, unless a part forbids them: an object that declares
+    // neither properties nor patterns (whether or not these compile), or
+    // one that declares what they may be.
+    let closed = parts.iter().any(|s| s.get("additionalProperties") == Some(&Value::Bool(false)));
+    let any = !closed
+        && ((keys.is_empty() && distinct.is_empty())
+            || parts.iter().any(|s| s.get("additionalProperties").is_some_and(|a| a != &Value::Bool(false))));
+    Some(QueryWire::Exploded { keys, patterns, any })
+}
+
+/// Whether query name `q` is (part of) parameter `p` written as `wire`.
+fn query_carries(p: &Param<'_>, wire: Option<&QueryWire>, q: &str) -> bool {
+    q == p.name
+        || match wire {
+            Some(QueryWire::DeepObject) => {
+                q.strip_prefix(p.name.as_str()).is_some_and(|r| r.len() > 2 && r.starts_with('[') && r.ends_with(']'))
+            }
+            Some(QueryWire::Exploded { keys, patterns, any }) => {
+                *any || (q.len() <= MAX_QUERY_KEY_BYTES && (keys.contains(q) || patterns.iter().any(|re| re.is_match(q))))
+            }
+            None => false,
+        }
 }
 
 /// Compare observations with the description.
@@ -520,6 +722,28 @@ fn declared_response(resps: &[Response<'_>], code: &str) -> Option<usize> {
         .or_else(|| resps.iter().position(|r| r.code == "default"))
 }
 
+/// Whether `m` is a JSON media type with a schema that constrains its value,
+/// which an empty body (no JSON value at all) cannot satisfy. A media type
+/// that is not JSON, or has no schema or an empty one, may be empty.
+fn needs_json_value(spec: &Spec, m: &Media<'_>) -> bool {
+    is_json(&m.media_type)
+        && m.schema.is_some_and(|s| {
+            // Through a `$ref` to its target (an unresolvable one counts as
+            // constraining), unless keywords beside it constrain already.
+            const ANNOTATIONS: [&str; 10] =
+                ["$ref", "$comment", "title", "description", "default", "example", "examples", "deprecated", "readOnly", "writeOnly"];
+            if s.as_object().is_some_and(|o| o.contains_key("$ref") && o.keys().any(|k| !ANNOTATIONS.contains(&k.as_str()))) {
+                return true;
+            }
+            let s = spec.resolve(s, &m.schema_pointer).map_or(s, |(v, _)| v);
+            match s {
+                Value::Object(o) => !o.is_empty(),
+                Value::Bool(b) => !b,
+                _ => true,
+            }
+        })
+}
+
 /// The declared media type `ct` falls under.
 fn media_for<'a, 'b>(media: &'b [Media<'a>], ct: &str) -> Option<&'b Media<'a>> {
     let e = essence(ct);
@@ -529,6 +753,18 @@ fn media_for<'a, 'b>(media: &'b [Media<'a>], ct: &str) -> Option<&'b Media<'a>> 
         .find(|m| essence(&m.media_type) == e)
         .or_else(|| media.iter().find(|m| essence(&m.media_type) == format!("{main}/*")))
         .or_else(|| media.iter().find(|m| essence(&m.media_type) == "*/*"))
+}
+
+/// Whether a declared media type can match a JSON body that drift checks.
+fn declared_media_can_be_json(media_type: &str) -> bool {
+    let e = essence(media_type);
+    is_json(&e) || matches!(e.as_str(), "*/*" | "application/*" | "text/*")
+}
+
+/// Whether an observed `ct` matched against a declared `media_type` is checked
+/// as JSON.
+fn is_checked_json(ct: &str, media_type: &str) -> bool {
+    is_json(ct) || is_json(media_type) || essence(media_type) == "*/*"
 }
 
 fn budget(spec: &Spec, op: &OperationRef<'_>) -> Budget {
@@ -741,6 +977,7 @@ impl<'a> State<'a> {
             walk_steps: 0,
             per_schema: HashMap::new(),
             notes: BTreeMap::new(),
+            unchecked_bodies: 0,
             matched: 0,
             without_response: 0,
             ignored: 0,
@@ -748,6 +985,7 @@ impl<'a> State<'a> {
             to: None,
             schema_places: HashMap::new(),
             pending_links: BTreeSet::new(),
+            query_patterns: QueryPatterns::default(),
         }
     }
 
@@ -965,7 +1203,14 @@ impl<'a> State<'a> {
         let body = body_of(spec, &op, &params, meter);
         let resps = responses(spec, &op, meter);
         let headers = resps.iter().map(|r| required_headers(spec, r, meter)).collect();
-        let found = (!meter.exhausted()).then(|| Rc::new(Declared { params, body, resps, required_headers: headers }));
+        let compiled = &mut self.query_patterns;
+        let mut left = MAX_QUERY_PATTERNS;
+        let wires = params.iter().map(|p| query_wire(spec, p, meter, compiled, &mut left)).collect();
+        let spent = std::mem::take(&mut compiled.spent);
+        let found = (!meter.exhausted()).then(|| Rc::new(Declared { params, body, resps, required_headers: headers, query_wire: wires }));
+        if spent {
+            self.note(QUERY_PATTERNS_SPENT);
+        }
         self.declared.insert(object, found.clone());
         found
     }
@@ -992,15 +1237,33 @@ impl<'a> State<'a> {
         }
         let Some(lists) = self.lists(i) else {
             self.note("the description is too large to compare completely; some calls to declared operations were not checked");
+            // Its responses may declare a schema its body was never checked against.
+            if o.response.as_ref().is_some_and(|r| !matches!(r.body, ObservedBody::Empty) && r.bytes != Some(0)) {
+                self.unchecked_bodies += 1;
+            }
             return;
         };
 
         // Parameters.
         let params = &lists.params;
+        let wires = &lists.query_wire;
+        // A query name belongs to a declared parameter written under that
+        // name, or as part of an exploded object parameter (#708). A
+        // parameter's own name is never taken as a free-form object's key.
+        let own_names: HashSet<&str> = params.iter().filter(|p| p.location == "query").map(|p| p.name.as_str()).collect();
+        // Whether each observed name is some parameter's own name, looked
+        // up once per name.
+        let own: Vec<bool> = o.query.iter().map(|q| own_names.contains(q.as_str())).collect();
+        let carries = |k: usize, n: usize| {
+            let (p, q) = (&params[k], o.query[n].as_str());
+            p.location == "query"
+                && query_carries(p, wires[k].as_ref(), q)
+                && (q == p.name || !matches!(wires[k], Some(QueryWire::Exploded { any: true, .. })) || !own[n])
+        };
         let has_querystring = params.iter().any(|p| p.location == "querystring");
         if !has_querystring {
-            for q in &o.query {
-                if !params.iter().any(|p| p.location == "query" && &p.name == q) {
+            for (n, q) in o.query.iter().enumerate() {
+                if !(0..params.len()).any(|k| carries(k, n)) {
                     if !safe_name(q) {
                         self.note("undeclared query parameters whose names look like values were not reported");
                         continue;
@@ -1019,9 +1282,9 @@ impl<'a> State<'a> {
                 }
             }
         }
-        for p in params.iter().filter(|p| p.value.get("required").and_then(Value::as_bool) == Some(true)) {
+        for (k, p) in params.iter().enumerate().filter(|(_, p)| p.value.get("required").and_then(Value::as_bool) == Some(true)) {
             let present = match p.location.as_str() {
-                "query" => o.query.iter().any(|q| q == &p.name),
+                "query" => (0..o.query.len()).any(|n| carries(k, n)),
                 "header" => o.request_headers.iter().any(|h| h.eq_ignore_ascii_case(&p.name)),
                 _ => true,
             };
@@ -1129,6 +1392,56 @@ impl<'a> State<'a> {
         let Some(ct) = ct else {
             if let ObservedBody::Unavailable(why) = &r.body {
                 self.note(format!("response bodies not checked: {why}"));
+                // Its media type is unknown (not recorded, or redacted), so
+                // it may be one with a schema that went unchecked.
+                if resp.media.iter().any(|m| m.schema.is_some() && declared_media_can_be_json(&m.media_type)) {
+                    self.unchecked_bodies += 1;
+                }
+            }
+            // Declared content, but the response had none, or had a body
+            // without a media type: neither can be checked against the
+            // description, and both break it.
+            // Responses HTTP forbids content in.
+            let bodiless = o.method.eq_ignore_ascii_case("HEAD")
+                || r.status < 200
+                || matches!(r.status, 204 | 205 | 304)
+                || (o.method.eq_ignore_ascii_case("CONNECT") && (200..300).contains(&r.status));
+            if resp.media.is_empty() || bodiless {
+                return;
+            }
+            let list = || resp.media.iter().map(|m| m.media_type.clone()).collect::<Vec<_>>().join(", ");
+            if has_body {
+                // A Content-Type that was sent but redacted is not missing, nor
+                // is one whose header name may itself have been redacted.
+                // A body the capture neither kept nor sized may not exist.
+                let evidenced = r.bytes.is_some_and(|n| n > 0) || !matches!(r.body, ObservedBody::Unavailable(_));
+                if evidenced
+                    && r.content_type.is_none()
+                    && !r.headers.iter().any(|h| h.eq_ignore_ascii_case("content-type") || redacted_name(h))
+                {
+                    let key: Rc<str> = format!("ctype|{}|(none)", resp.pointer).into();
+                    let message =
+                        || format!("The {code} response of {label} had a body without a Content-Type; the description declares {}", list());
+                    self.finding(&key, DriftKind::UndeclaredContentType, o, || {
+                        (message(), Some(label.clone()), Some(resp.pointer.clone()))
+                    });
+                }
+            } else if matches!(r.body, ObservedBody::Empty)
+                // The media type the server named, if it named one it
+                // declares; otherwise every declared one must need a value.
+                && match r.content_type.as_deref().and_then(|c| media_for(&resp.media, c)) {
+                    Some(m) => needs_json_value(self.spec, m),
+                    None => resp.media.iter().all(|m| needs_json_value(self.spec, m)),
+                }
+            {
+                let key: Rc<str> = format!("empty|{}", resp.pointer).into();
+                let message = || format!("The {code} response of {label} had an empty body; the description declares {}", list());
+                // Past the cap on distinct differences it is not recorded.
+                if !self
+                    .finding(&key, DriftKind::ResponseSchemaMismatch, o, || (message(), Some(label.clone()), Some(resp.pointer.clone())))
+                {
+                    self.unchecked_bodies += 1;
+                }
             }
             return;
         };
@@ -1153,14 +1466,29 @@ impl<'a> State<'a> {
         };
         let body = match &r.body {
             ObservedBody::Json(v) => v,
+            // Sent as JSON but not JSON (an HTML error page from a proxy,
+            // say): the traffic breaks the description, whatever the schema.
+            ObservedBody::Unavailable(why) if why == BODY_NOT_JSON => {
+                let pointer = if media.schema.is_some() { media.schema_pointer.clone() } else { media.pointer.clone() };
+                let key: Rc<str> = format!("notjson|{}", media.pointer).into();
+                let message = || format!("The {code} response of {label} was sent as {ct} but its body is not valid JSON");
+                // Past the cap on distinct differences it is not recorded.
+                if !self.finding(&key, DriftKind::ResponseSchemaMismatch, o, || (message(), Some(label.clone()), Some(pointer))) {
+                    self.unchecked_bodies += 1;
+                }
+                return;
+            }
             ObservedBody::Unavailable(why) => {
-                self.note(format!("response bodies not checked: {why}"));
+                if media.schema.is_some() && is_checked_json(&ct, &media.media_type) {
+                    self.note(format!("response bodies not checked: {why}"));
+                    self.unchecked_bodies += 1;
+                }
                 return;
             }
             _ => return,
         };
         let Some(schema) = media.schema else { return };
-        if !is_json(&ct) && !is_json(&media.media_type) && media.media_type != "*/*" {
+        if !is_checked_json(&ct, &media.media_type) {
             return;
         }
         // Media types whose schema is only a `$ref` to the same target share
@@ -1186,10 +1514,14 @@ impl<'a> State<'a> {
             };
             self.validators.insert(vkey.clone(), v);
         }
-        let Some(checked) = self.validators.get(&vkey).and_then(Option::as_ref) else { return };
+        let Some(checked) = self.validators.get(&vkey).and_then(Option::as_ref) else {
+            self.unchecked_bodies += 1;
+            return;
+        };
         let mode = checked.plan.mode(body);
         if mode == schema::CheckMode::Skip {
             self.note("some response bodies exceed the supported schema-validation work limit and were not checked");
+            self.unchecked_bodies += 1;
             return;
         }
         let mut generic = false;
@@ -1206,12 +1538,12 @@ impl<'a> State<'a> {
         if generic {
             self.note("some response schema differences are reported without details to bound error collection");
         }
-        if self.findings_full() {
-            return;
-        }
         if messages.is_empty() {
-            // Still record required-property presence for relaxations.
-            self.walk(schema, &media.schema_pointer, body, "", 0, &label, &code, false);
+            // Still record required-property presence for relaxations, unless
+            // no more distinct differences are recorded.
+            if !self.findings_full() {
+                self.walk(schema, &media.schema_pointer, body, "", 0, &label, &code, false);
+            }
             return;
         }
         for (place, what, category) in &messages {
@@ -1219,12 +1551,16 @@ impl<'a> State<'a> {
             let key: Rc<str> = format!("schema|{}|{m}", media.schema_pointer).into();
             let message = || format!("The {code} response of {label} does not match its schema: {m}");
             let details = || (message(), Some(label.clone()), Some(media.schema_pointer.clone()));
+            // Past the cap on distinct differences it is not recorded.
             if !self.finding(&key, DriftKind::ResponseSchemaMismatch, o, details) {
+                self.unchecked_bodies += 1;
                 return;
             }
             self.schema_places.entry((label.clone(), code.clone(), place.clone(), category.clone())).or_default().insert(key);
         }
-        self.walk(schema, &media.schema_pointer, body, "", 0, &label, &code, true);
+        if !self.findings_full() {
+            self.walk(schema, &media.schema_pointer, body, "", 0, &label, &code, true);
+        }
     }
 
     /// Count `n` steps of walking bodies and their schemas; false once the
@@ -2122,6 +2458,7 @@ impl<'a> State<'a> {
             undeclared,
             suggestions,
             notes: self.notes.into_iter().map(|(n, c)| format!("{n} ({c}×)")).collect(),
+            unchecked_bodies: self.unchecked_bodies,
         }
     }
 }
@@ -2689,5 +3026,57 @@ mod tests {
             spec.walks.load(std::sync::atomic::Ordering::Relaxed)
         };
         assert_eq!(walks(&["POST"]), walks(&["POST", "PUT", "DELETE", "PATCH", "TRACE"]));
+    }
+
+    #[test]
+    fn schema_mismatch_dropped_at_findings_cap_is_counted_unchecked() {
+        let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"},
+            "paths": {"/pets": {"get": {"responses": {"200": {"description": "ok",
+                "content": {"application/json": {"schema": {"type": "object", "required": ["id"],
+                    "properties": {"id": {"type": "integer"}}}}}}}}}}});
+        let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+        let mut st = State::new(&spec, &DriftOptions::default());
+        for i in 0..MAX_FINDING_KEYS {
+            st.findings.insert(
+                format!("filler|{i}").into(),
+                FindingAcc { kind: Some(DriftKind::DeprecatedOperationCalled), count: 1, ..FindingAcc::default() },
+            );
+        }
+        assert!(st.findings_full());
+        let call = |id: &str, body: ObservedBody| Observation {
+            id: id.into(),
+            at: None,
+            method: "GET".into(),
+            url: "/pets".into(),
+            operation_hint: None,
+            request_content_type: None,
+            request_bytes: 0,
+            query: vec![],
+            request_headers: vec![],
+            response: Some(crate::observe::ObservedResponse {
+                status: 200,
+                content_type: Some("application/json".into()),
+                headers: vec![],
+                bytes: Some(20),
+                body,
+            }),
+            latency_ms: None,
+        };
+        // A valid body still passes validation and is not counted unchecked.
+        st.observe(&call("ok", ObservedBody::Json(json!({"id": 1}))));
+        assert_eq!(st.unchecked_bodies, 0);
+        // An invalid body whose mismatch cannot be recorded because the
+        // findings cap is full must be counted unchecked (matching BODY_NOT_JSON).
+        st.observe(&call("bad", ObservedBody::Json(json!({"id": "wrong"}))));
+        assert_eq!(st.unchecked_bodies, 1);
+        assert!(st.notes.keys().any(|n| n.contains("distinct differences were collected")), "{:?}", st.notes);
+        // Same for BODY_NOT_JSON at the cap.
+        st.observe(&call("notjson", ObservedBody::Unavailable(BODY_NOT_JSON.into())));
+        assert_eq!(st.unchecked_bodies, 2);
+        // Same for an empty body under a declared JSON schema at the cap.
+        let mut empty = call("empty", ObservedBody::Empty);
+        empty.response.as_mut().unwrap().bytes = Some(0);
+        st.observe(&empty);
+        assert_eq!(st.unchecked_bodies, 3);
     }
 }

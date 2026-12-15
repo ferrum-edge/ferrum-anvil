@@ -427,10 +427,19 @@ anvil spec-drift openapi.yaml --har traffic.har --revised openapi.revised.yaml -
 
 Each exchange is matched to an operation: its path, after a server's base
 path (`servers[*].url` at every level, Swagger `basePath`; server variables
-match any segment), against the path templates. Among matching templates,
-the one with the most literal segments wins (`/pets/mine` over
+match any segment), against the path templates. A template reached through
+a base path that its operation's servers declare (the operation's, else its
+Path Item's, else the description's; a description without servers has one
+at `/`) wins over one that is not: under the single server
+`https://shop.example/v1`, a request for `/v1/orders` is `/orders`, not a
+path key `/v1/orders` (that one is `/v1/v1/orders`). The path taken whole
+is still matched when no template fits a declared base path. Then, among
+matching templates, the one with the most literal segments wins (`/pets/mine` over
 `/pets/{id}`, and `/files/{name}.json` over `/files/{name}`), then the
-longest base path, then the operation the request was imported from. Empty
+longest base path, then the operation the request was imported from. Paths
+are compared percent-decoded, the text beside a parameter included
+(`/files/report%20{id}.json` matches `/files/report%201.json`); a `+` stays
+a plus and an encoded brace (`%7B`) is text, not a parameter. Empty
 segments are ignored while matching, so `/items/` reaches a lone `/items`;
 when the description also declares a path that differs from the chosen one
 only in empty segments (`/items` and `/items/`, `/a/b` and `/a//b`), the
@@ -450,11 +459,11 @@ that differ only in variable names are one base path; 64 are kept at most.
 | `undeclared_path` | warn | the path matches no template (reported generalized: `/users/123` → `/users/{userId}`; see below) |
 | `undeclared_method` | warn | the path is declared, the method is not |
 | `undeclared_status` | warn | the status has no response, `4XX`-style range or `default` |
-| `undeclared_content_type` | warn | the response's media type is not declared for its status (`type/*` and `*/*` count) |
-| `response_schema_mismatch` | error | a complete JSON body does not validate against its schema |
+| `undeclared_content_type` | warn | the response's media type is not declared for its status (`type/*` and `*/*` count), or a body came without a `Content-Type` where the status declares content |
+| `response_schema_mismatch` | error | a complete JSON body does not validate against its schema, a body sent under a JSON media type is not valid JSON, or the body was empty where the media type the server named (or, without one, every media type the status declares) is JSON with a schema (not for `HEAD`, `1xx`, `204`, `205`, `304` or a successful `CONNECT`) |
 | `undeclared_request_content_type` | warn | a request body's media type is not declared (or the operation declares no body) |
-| `undeclared_query_parameter` | info | a query parameter is not declared (unless the operation has a 3.2 `querystring` parameter) |
-| `missing_required_parameter` | info | a required query or header parameter was not sent |
+| `undeclared_query_parameter` | info | a query parameter is not declared (unless the operation has a 3.2 `querystring` parameter). An object parameter's own keys count as declared: `filter[state]` for `style: deepObject`, and each declared property name or `patternProperties` match (any name, for an object that declares neither properties nor `patternProperties` and does not set `additionalProperties: false`, or one with an `additionalProperties` schema; a pattern the linear-time engine cannot compile matches no name) for `style: form` with `explode`; `allOf` / `anyOf` / `oneOf` parts count |
+| `missing_required_parameter` | info | a required query or header parameter was not sent (an exploded object parameter is sent when any of its keys is) |
 | `missing_response_header` | warn | a `required` response header was not returned |
 | `slower_than_declared` | error | the exchange took longer than the budget's `max_latency_ms` |
 | `response_larger_than_declared` | error | the body was larger than `max_response_bytes` |
@@ -471,7 +480,11 @@ maps (`additionalProperties`, `patternProperties`) are `*`, and undeclared
 keys that look like data (see below) are not named. A body is checked only
 when it was captured completely, decoded, is JSON and at most 1 MiB, and
 while the analysis has parsed less than 32 MiB of bodies in all; otherwise a
-note says why (history set to keep no response bodies, say). Schema
+note says why (history set to keep no response bodies, say), and the body is
+counted in `unchecked_bodies`, as is a body whose schema could not be
+compiled (a `$ref` to another file, an unsupported feature) or that is past
+the validation-work limit. A body sent as JSON that does not parse is not a
+limit of the analysis but a `response_schema_mismatch`. Schema
 compiles have budgets the size of the linter's (members and items, and
 bytes of names and strings), counted for the analysis on its own; a schema
 refused for its size gets a note of its own. The analysis also has work
@@ -557,7 +570,13 @@ A schema that names no properties (a free-form object or a map) or uses
 `patternProperties` gets no property suggestions. At most 50 properties are
 suggested per schema, 500 schema changes, 50 query parameters per operation
 and 2,000 suggestions in all; at most 500 undeclared endpoints, 50
-undeclared servers and 20,000 distinct differences are collected. Each cap
+undeclared servers and 20,000 distinct differences are collected. The
+exploded object query parameters of one operation are matched with at
+most 128 `patternProperties` patterns in all (each parameter's distinct
+patterns counted), and at most 256 distinct ones are compiled in one
+analysis; a parameter whose patterns would pass either is
+matched by its name only (its keys are reported as undeclared). A query
+name longer than 1 KiB is not looked up among such a parameter's keys. Each cap
 adds a note when it is reached; past the 20,000th difference, the counts of
 the differences already collected keep growing, but nothing new about them
 (suggestions, body walks) is gathered, so the report is partial. A suggestion's id is derived from the
@@ -629,6 +648,10 @@ belongs to an OpenAPI import, with the differences of that one send.
 writes the revision (`--revised`) and the JSON Patch (`--patch`) with the
 recommended suggestions or all of them (`--apply all`), and exits with `2`
 when a finding reaches `--fail-on` (default `error`), `3` on a local error.
+It also exits with `3` when response bodies could not be checked against
+their schema (`unchecked_bodies` above zero; the text report then does not
+claim "No drift"), unless `--allow-incomplete` is passed, as `lint-spec`
+does with an incomplete report.
 With `--har` it needs no profile; with `--import` it opens the profile and
 reads its history. Text output escapes control characters from the spec
 and the traffic and breaks workflow-command introducers (`::`, `##[`), as

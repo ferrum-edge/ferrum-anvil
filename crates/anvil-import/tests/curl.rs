@@ -659,3 +659,86 @@ fn double_dash_ends_option_parsing_and_cluster_expansion() {
     assert_eq!(header(&r.requests[0].spec, "X-After").unwrap().value, "yes");
     assert_eq!(r.requests[0].spec.url, "https://api.example.com/v1");
 }
+
+/// A literal `Authorization` / `Proxy-Authorization` credential after a known
+/// scheme word is redacted without the scheme: the request keeps
+/// `Bearer {{secret_…}}`, so filling in the token, as the report asks, sends
+/// `Bearer <token>` (#696). A value without a known scheme is redacted whole.
+#[test]
+fn authorization_redaction_keeps_the_scheme_word() {
+    // Credential-looking values are built at run time so the secret scan
+    // (.gitleaks.toml) does not read these fixtures as leaks.
+    let tok = ["example", "token", "123"].join("-");
+    let proxy = ["tok", "123"].join("-");
+    let same = ["same", "123"].join("-");
+    let basic_cred = ["dXNlcjpw", "YXNz"].concat();
+    for (cmd, name, scheme) in [
+        (format!("curl -H 'Authorization: Bearer {tok}' https://api.example.com/me"), "Authorization", Some("Bearer")),
+        (format!("curl -H 'authorization: bearer   {tok}' https://api.example.com/me"), "authorization", Some("bearer")),
+        (format!("curl -H 'Authorization: Basic {basic_cred}' https://api.example.com/me"), "Authorization", Some("Basic")),
+        (format!("curl -H 'Proxy-Authorization: Token {proxy}' https://api.example.com/me"), "Proxy-Authorization", Some("Token")),
+        (format!("curl -H 'Authorization: {tok}' https://api.example.com/me"), "Authorization", None),
+        (
+            "curl -H 'Authorization: AWS4-HMAC-SHA256 Credential=AKID/x, Signature=abc' https://api.example.com/me".to_string(),
+            "Authorization",
+            None,
+        ),
+    ] {
+        let r = curl(&cmd);
+        let h = header(&r.requests[0].spec, name).unwrap();
+        assert!(h.sensitive, "{cmd}");
+        let placeholder = match scheme {
+            Some(scheme) => {
+                h.value.strip_prefix(&format!("{scheme} ")).map(str::trim_start).unwrap_or_else(|| panic!("{cmd}: {}", h.value))
+            }
+            None => h.value.as_str(),
+        };
+        assert!(is_secret_ref(placeholder), "{cmd}: {}", h.value);
+        let var = &placeholder[2..placeholder.len() - 2];
+        let required = r.report.required_variables.iter().find(|v| v.name == var).unwrap_or_else(|| panic!("{cmd}: {var}"));
+        assert!(required.secret, "{cmd}");
+        let json = serde_json::to_string(&r.requests).unwrap();
+        assert!(!json.contains(&tok) && !json.contains(&basic_cred) && !json.contains(&proxy), "{cmd}");
+    }
+    // The same credential under different schemes gets different
+    // placeholders, so each can be filled in on its own.
+    let bearer = curl(&format!("curl -H 'Authorization: Bearer {same}' https://api.example.com/a"));
+    let basic = curl(&format!("curl -H 'Authorization: Basic {same}' https://api.example.com/a"));
+    let cred = |r: &ImportResult| header(&r.requests[0].spec, "Authorization").unwrap().value.split_once(' ').unwrap().1.to_string();
+    assert_ne!(cred(&bearer), cred(&basic));
+    // Spacing after the scheme is kept as written.
+    let r = curl(&format!("curl -H 'Authorization: Bearer   {same}' https://api.example.com/a"));
+    assert!(header(&r.requests[0].spec, "Authorization").unwrap().value.strip_prefix("Bearer   ").is_some_and(is_secret_ref));
+    // Only headers: a query parameter named Authorization is redacted whole.
+    let r = curl("curl 'https://api.example.com/a?Authorization=Token%20%20abc'");
+    assert!(is_secret_ref(&param(&r.requests[0].spec, "Authorization").unwrap().value), "{:?}", r.requests[0].spec.params);
+    // Literal text mixed with a reference after the scheme is a literal.
+    let r = curl("curl -H 'Authorization: Bearer token{{suffix}}' https://api.example.com/me");
+    let v = &header(&r.requests[0].spec, "Authorization").unwrap().value;
+    assert!(v.strip_prefix("Bearer ").is_some_and(is_secret_ref), "{v}");
+    // A reference after the scheme is not a literal and is kept as written.
+    let r = curl("curl -H 'Authorization: Bearer {{token}}' https://api.example.com/me");
+    assert_eq!(header(&r.requests[0].spec, "Authorization").unwrap().value, "Bearer {{token}}");
+    // With include_credentials the literal is kept exactly.
+    let keep = ImportOptions { include_credentials: true, ..opts() };
+    let r = import(format!("curl -H 'Authorization: Bearer  {tok}' https://api.example.com/me").as_bytes(), &keep).unwrap();
+    assert_eq!(header(&r.requests[0].spec, "Authorization").unwrap().value, format!("Bearer  {tok}"));
+}
+
+/// curl follows redirects only with `-L`/`--location`: without it the 3xx is
+/// the answer. The import says so explicitly instead of inheriting Anvil's
+/// follow-by-default policy (#693).
+#[test]
+fn without_location_redirects_are_not_followed() {
+    for cmd in ["curl https://example.com/old", "curl --max-redirs 3 https://example.com/old"] {
+        let r = curl(cmd);
+        let redirects = r.requests[0].spec.settings.redirects.expect(cmd);
+        assert!(!redirects.follow, "{cmd}");
+        assert!(!redirects.forward_credentials_cross_origin, "{cmd}");
+    }
+    for cmd in ["curl -L https://example.com/old", "curl --location https://example.com/old", "curl -sSL https://example.com/old"] {
+        let redirects = curl(cmd).requests[0].spec.settings.redirects.expect(cmd);
+        assert!(redirects.follow, "{cmd}");
+        assert_eq!(redirects.max, 50, "curl's default limit: {cmd}");
+    }
+}

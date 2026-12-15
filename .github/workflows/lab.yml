@@ -4,10 +4,10 @@
 # Anvil's engine with and without the destination declared as a trusted
 # Ferrum profile.
 #   PR (engine/diagnostics/lab changes): default pin; all profiles, core only on macOS
-#   nightly:                             all profiles, default pin (the only supported release)
+#   scheduled (Tue, Fri):                all profiles, default pin only (other supported pins: dispatch)
 #   manual:                              chosen profile and release
 # PRs run every profile (except on macOS, to spare its runners) so a change
-# that breaks a non-core scenario shows on the PR, not first in the nightly
+# that breaks a non-core scenario shows on the PR, not first in the scheduled
 # run: a dependency bump that broke DTLS mTLS (PROTO-022 in `tls`) once merged
 # green on core alone. Lab is not a required check (it is path-filtered); when
 # it runs on a PR it must pass before merging (docs/ci.md).
@@ -25,7 +25,11 @@ on:
       - ".github/workflows/lab.yml"
       - ".github/actions/setup/**"
   schedule:
-    - cron: "23 4 * * *"
+    # Tuesday and Friday. Inputs are pinned (checksum-verified gateway binary)
+    # and PRs already run every profile on Linux, so the schedule mainly adds
+    # the macOS all-profile pass after merge. Dispatch it on main before a
+    # release (docs/release.md).
+    - cron: "23 4 * * 2,5"
   workflow_dispatch:
     inputs:
       profile:
@@ -56,7 +60,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-26.04, macos-15]
-        # "" = the default pin (RELEASE.lock, v1.1.0). Nightly runs it alone;
+        # "" = the default pin (RELEASE.lock, v1.1.0). Scheduled runs use it alone;
         # the other supported release (v1.0.1, lab/gateway/releases/) runs on
         # demand with the release input. Pre-1.0 releases (0.9.x) are retired
         # (docs/lab/README.md).
