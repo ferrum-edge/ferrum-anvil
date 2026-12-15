@@ -228,7 +228,14 @@ the report `aborted_by_rule` and partial.
 Every run requires `RunOptions.acknowledged = true`: the UI's explicit start
 after showing the destination, the planned rate, concurrency and duration,
 and the ownership reminder (`--i-am-authorized` in the CLI). Imported plans
-are never auto-started.
+are never auto-started: an imported plan runs only after it is reviewed and
+marked as yours, by saving it in the desktop app or with `anvil load trust`.
+`anvil load trust <workspace> <plan>` shows the plan's destinations, workload,
+duration, how many requests each iteration sends and its load unit, and
+prints a review code; `anvil load trust <workspace> <plan> --reviewed <code>`
+then marks exactly that version trusted. A plan, or a request it sends,
+changed after the code was printed gets a new code, and the old one is
+refused.
 
 The preflight names, next to each target, the proxy its traffic reaches
 first: a MASQUE proxy, or the selected proxy profile of any kind (HTTP,
@@ -600,6 +607,7 @@ anvil load create <workspace> <name> --request <request>... (--vus N | --rate R 
           [--abort-failure-pct PCT] [--fresh]
 anvil load check <workspace> <plan>       # the plan's load unit, or why it is refused
 anvil load preflight <workspace> <plan>   # destinations and planned load; nothing is sent
+anvil load trust <workspace> <plan> [--reviewed <code>]   # review an (imported) plan, then mark it as yours so it can run; nothing is sent
 anvil load run <workspace> <plan> --i-am-authorized [--json FILE] [--html FILE] [--csv FILE]
 anvil load list <workspace>
 anvil load reports <workspace>
