@@ -24,23 +24,25 @@ ARCH = {"aarch64-apple-darwin": "aarch64", "x86_64-apple-darwin": "x64"}
 
 def ceiling_mismatch(stated, ceilings):
     """Why the budget table's ceiling cell `stated` disagrees with `ceilings`
-    ({target: MiB}), or None. The cell states either one ceiling for every
-    target as its leading "<n> MiB", or each target's as "<n> MiB <arch>"
-    (each arch once, and then every target's must match)."""
-    per_arch = re.findall(r"(?<![\d.])(\d+(?:\.\d+)?) MiB (aarch64|x64)\b", stated)
-    if per_arch:
-        got = {}
-        for n, arch in per_arch:
-            if arch in got:
-                return f"{stated!r} states {arch} twice"
-            got[arch] = float(n)
-        want = {ARCH[t]: float(c) for t, c in ceilings.items()}
-        return None if got == want else f"{stated!r} states {got}, the budget is {want}"
-    m = re.match(r"(\d+(?:\.\d+)?) MiB\b", stated)
-    if not m:
-        return f"{stated!r} states no ceiling"
-    wrong = {t: c for t, c in ceilings.items() if float(c) != float(m.group(1))}
-    return f"{stated!r} states {m.group(1)} MiB for every target, the budget has {wrong}" if wrong else None
+    ({target: MiB}), or None. Only the text before a parenthetical note is
+    the current ceiling (the note may give earlier ones). It is either one
+    ceiling for every target, "<n> MiB", or each target's,
+    "<n> MiB aarch64, <n> MiB x64" (each arch once)."""
+    current = stated.split(" (", 1)[0].strip()
+    num = r"\d+(?:\.\d+)?"
+    if re.fullmatch(rf"{num} MiB", current):
+        shared = float(current.split()[0])
+        wrong = {t: c for t, c in ceilings.items() if float(c) != shared}
+        return f"{stated!r} states {current} for every target, the budget has {wrong}" if wrong else None
+    if not re.fullmatch(rf"{num} MiB (?:aarch64|x64)(?:, {num} MiB (?:aarch64|x64))*", current):
+        return f"{stated!r} does not start with a ceiling (\"<n> MiB\" or \"<n> MiB aarch64, <n> MiB x64\")"
+    got = {}
+    for n, arch in re.findall(rf"({num}) MiB (aarch64|x64)", current):
+        if arch in got:
+            return f"{stated!r} states {arch} twice"
+        got[arch] = float(n)
+    want = {ARCH[t]: float(c) for t, c in ceilings.items()}
+    return None if got == want else f"{stated!r} states {got}, the budget is {want}"
 
 
 def run(*args):
@@ -173,6 +175,12 @@ class CeilingMismatchTest(unittest.TestCase):
         self.assertIsNotNone(ceiling_mismatch("64 MiB aarch64", self.budget(64, 70)))
         self.assertIsNotNone(ceiling_mismatch("64 MiB aarch64, 70 MiB x64, 72 MiB x64", self.budget(64, 70)))
 
+    def test_only_the_leading_text_is_the_current_ceiling(self):
+        # Earlier ceilings in the note are history, not the limit.
+        self.assertIsNotNone(ceiling_mismatch("60 MiB (64 MiB aarch64, 70 MiB x64 until 2026-12-15)", self.budget(64, 70)))
+        self.assertIsNotNone(ceiling_mismatch("about 64 MiB aarch64, 70 MiB x64", self.budget(64, 70)))
+        self.assertIsNone(ceiling_mismatch("64 MiB aarch64, 70 MiB x64 (60 MiB until 2026-12-15)", self.budget(64, 70)))
+
     def test_numbers_are_matched_whole(self):
         self.assertIsNotNone(ceiling_mismatch("164 MiB aarch64, 70 MiB x64", self.budget(64, 70)))
         self.assertIsNotNone(ceiling_mismatch("64.5 MiB aarch64, 70 MiB x64", self.budget(64, 70)))
@@ -185,6 +193,18 @@ class ShippedBudgetTest(unittest.TestCase):
     def setUp(self):
         self.targets = json.loads(BUDGET.read_text())["targets"]
         self.doc = PERF_DOC.read_text()
+
+    def test_the_checker_accepts_the_shipped_budget(self):
+        # Loaded the way the release step loads it (the default --budget), so
+        # a unit or shape the checker refuses fails here, not at release.
+        self.assertEqual(json.loads(BUDGET.read_text())["unit"], "MiB")
+        with tempfile.TemporaryDirectory() as tmp:
+            dmg, binary = Path(tmp) / "a.dmg", Path(tmp) / "anvil-desktop"
+            dmg.write_bytes(b"x")
+            binary.write_bytes(b"x")
+            for target in self.targets:
+                p = run("--target", target, "--binary", binary, dmg)
+                self.assertEqual(p.returncode, 0, f"{target}: {p.stderr}")
 
     def test_both_macos_targets_have_both_ceilings(self):
         # The release build matrix bundles a .dmg for each of these.
