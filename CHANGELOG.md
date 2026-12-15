@@ -6,6 +6,47 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Security
+
+- **Gateway diagnostic lookups could send a vault secret to a renderer-chosen
+  URL without confirmation.** `integration_save` wrote any Ferrum gateway
+  profile the webview sent, so a compromised renderer could create (or
+  redirect) a profile whose diagnostic reference lookup sends a vault secret
+  to a server it controls. Saving a gateway profile now asks in the backend's
+  native dialog when its lookup would send a vault secret or a credential
+  template to a new or changed admin URL, for other frontend hosts, or for
+  another gateway namespace; the dialog names the admin URL (its full
+  `scheme://host:port` and path), the secret by its stored label, each host
+  whole and the namespace, and the save is re-checked under the persistence
+  lock. A vault-backed lookup whose admin URL is not a valid http or https URL
+  without a query is refused. A draft send, or a request being saved, whose
+  response can start the lookup (HTTP, MCP, WebSocket, gRPC, SSE, or UDP
+  through a MASQUE proxy, to a profile's host) now counts as carrying vault
+  authority, like auth or a secret variable, and its confirmation names the
+  lookup, its admin URL, the request's DNS overrides for the gateway's hosts
+  (each whole) and whether its TLS profile adds trust roots. Interactive
+  sessions and OAuth sign-ins, which never look a reference up, run without
+  the lookup and are not asked about it.
+  Workspace, folder, environment, TLS-profile, proxy-profile and app-default
+  saves, and now request and folder moves, ask when they alter a request to a
+  gateway profile's host, and a request whose origin does not resolve in some
+  reachable environment is asked about. A move that changes nothing a request
+  inherits is not asked about.
+  A lookup now starts only when the request was sent to a host of the same
+  gateway profile that answered: a request redirected into a gateway from
+  another origin (including `http://` to `https://` when the profile's host
+  binding pins one port) no longer starts one, and its record says why. A
+  scenario or load step whose run values (extracted, dataset or load-plan
+  variables) send it to another origin than its saved request, or give it
+  other connection settings, runs without the lookup, and its record says
+  why. A lookup whose request selects a TLS profile with trust roots of its
+  own still trusts those roots, but now resolves the admin host with the
+  system resolver and connects without the request's proxy: it no longer
+  uses the request's DNS overrides, custom resolver or proxy for the admin
+  host. Profiles saved before this release are not asked about again: after
+  upgrading, review the admin URL and the hosts of every Ferrum gateway
+  profile in each workspace.
+
 ### Changed
 
 - **`anvil spec-drift` fails closed when it could not check response bodies.**
