@@ -4,10 +4,3 @@
 # pull request, the PR's own commits; on main, main's. Pull requests are squash-merged, so
 # a fingerprint for a commit of a PR is dead once it merges: remove it then. Prefer the
 # allowlisted tok-SENSITIVE- canary prefix (.gitleaks.toml) or a value built at run time.
-
-# #696 PR commits: fake Authorization fixture values in an earlier revision of the
-# curl.rs scheme-word test (now built at run time). Dead once the PR is squash-merged: remove then.
-6e136c0f51e49be523911368af3a19fb13b04578:crates/anvil-import/tests/curl.rs:curl-auth-header:695
-f6865f60bd7a8743d8e63bdd1f936a16ecd8a43a:crates/anvil-import/tests/curl.rs:curl-auth-header:670
-f6865f60bd7a8743d8e63bdd1f936a16ecd8a43a:crates/anvil-import/tests/curl.rs:curl-auth-header:671
-f6865f60bd7a8743d8e63bdd1f936a16ecd8a43a:crates/anvil-import/tests/curl.rs:curl-auth-header:673
