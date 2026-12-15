@@ -814,7 +814,7 @@ pub(crate) fn sse_request(
     let last_event_id = spec.last_event_id.as_ref().map(|v| r.resolve(v, "sse.last_event_id")).transpose()?;
     // Refused rather than left out of the handshake (the message never holds
     // the value, which may come from a secret).
-    if last_event_id.as_deref().is_some_and(|id| HeaderValue::from_str(id).is_err()) {
+    if last_event_id.as_deref().is_some_and(|id| HeaderValue::from_bytes(id.as_bytes()).is_err()) {
         return Err(local(
             FailureKind::InvalidHeader,
             "sse.last_event_id resolves to a value that is not a valid Last-Event-ID header value (it holds a line break or control character); the request was not sent",
@@ -1114,7 +1114,7 @@ pub(crate) fn grpc_call(
                 &format!("grpc.metadata[{i}].name"),
             ));
         }
-        if HeaderValue::from_str(&v).is_err() {
+        if HeaderValue::from_bytes(v.as_bytes()).is_err() {
             return Err(local(
                 FailureKind::InvalidHeader,
                 format!("the value of '{n}' is not a valid metadata value"),

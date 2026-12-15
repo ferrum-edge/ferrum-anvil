@@ -460,7 +460,7 @@ fn helper_expr(helper: &str) -> Result<String, (String, bool, bool)> {
             if choices.is_empty() {
                 return Err(("a {{$randomFrom}} dynamic helper has no choices, so Anvil refuses every send".into(), true, true));
             }
-            let header_unsafe = choices.iter().any(|c| http::HeaderValue::from_str(c).is_err());
+            let header_unsafe = choices.iter().any(|c| http::HeaderValue::from_bytes(c.as_bytes()).is_err());
             return Err(("{{$randomFrom}} has no JMeter core function that picks from literal choices".into(), false, header_unsafe));
         }
         _ => return Err(("an unknown dynamic helper is used, which Anvil refuses on every send".into(), true, false)),
@@ -677,7 +677,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                         let s = row.get(ci).and_then(|c| c.as_deref()).unwrap_or("");
                         mins[ci] = mins[ci].min(s.len());
                         maxes[ci] = maxes[ci].max(s.len());
-                        if ok[ci] && http::HeaderValue::from_str(s).is_err() {
+                        if ok[ci] && http::HeaderValue::from_bytes(s.as_bytes()).is_err() {
                             ok[ci] = false;
                         }
                     }
@@ -3707,7 +3707,9 @@ impl<'a, 'ctx> SecretWalker<'a, 'ctx> {
     }
 
     fn check_header_lit(&self, s: &str) -> Result<(), Reason> {
-        if matches!(self.mode, SecretWalkMode::RequestField { check_header: true, .. }) && http::HeaderValue::from_str(s).is_err() {
+        if matches!(self.mode, SecretWalkMode::RequestField { check_header: true, .. })
+            && http::HeaderValue::from_bytes(s.as_bytes()).is_err()
+        {
             return Err(self.fail_prepare());
         }
         Ok(())

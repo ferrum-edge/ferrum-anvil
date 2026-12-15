@@ -359,7 +359,7 @@ fn hbone_connect_headers(
                 field,
             ));
         }
-        let v = http::HeaderValue::from_str(value)
+        let v = http::HeaderValue::from_bytes(value.as_bytes())
             .map_err(|_| proxy_invalid(format!("the value of HBONE CONNECT header '{name}' is not a valid header value"), field))?;
         out.push((n, v));
         Ok(())
@@ -655,7 +655,7 @@ pub(crate) fn auth_header_problem(applied: &anvil_auth::Applied) -> Option<Strin
         if http::HeaderName::from_bytes(n.as_bytes()).is_err() {
             return Some(format!("the auth profile {label} would send a header named {shown:?}, which is not a valid header name"));
         }
-        if http::HeaderValue::from_str(v).is_err() {
+        if http::HeaderValue::from_bytes(v.as_bytes()).is_err() {
             return Some(format!(
                 "the auth profile {label} produced a value for the {shown} header that is not a valid header value (it holds a line break or control character, for example pasted with the credential)"
             ));
@@ -706,7 +706,7 @@ pub(crate) fn check_auth_headers(applied: &anvil_auth::Applied) -> Result<(), Tr
 pub(crate) fn wire_headers(headers: &[(String, String)]) -> Result<Vec<(http::HeaderName, http::HeaderValue)>, TransportFailure> {
     let mut out = Vec::with_capacity(headers.len());
     for (n, v) in headers {
-        let why = match (http::HeaderName::from_bytes(n.as_bytes()), http::HeaderValue::from_str(v)) {
+        let why = match (http::HeaderName::from_bytes(n.as_bytes()), http::HeaderValue::from_bytes(v.as_bytes())) {
             (Ok(name), Ok(value)) => {
                 out.push((name, value));
                 continue;
@@ -747,7 +747,7 @@ pub(crate) fn add_jar_cookies(engine: &Engine, isolation: &str, target: &Target,
         if sent.iter().any(|s| s == name) {
             continue;
         }
-        if http::HeaderValue::from_str(pair).is_err() {
+        if http::HeaderValue::from_bytes(pair.as_bytes()).is_err() {
             notes.push(format!("stored cookie '{name}' not sent: its value is not a valid header value"));
             continue;
         }
