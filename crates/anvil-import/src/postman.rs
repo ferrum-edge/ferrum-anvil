@@ -22,7 +22,7 @@ use anvil_domain::request::{Body, KeyValue, MultipartContent, MultipartPart, Req
 use anvil_domain::secret::SensitiveValue;
 use anvil_domain::settings::SettingsOverrides;
 use anvil_domain::workspace::Variable;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 const MAX_FOLDER_DEPTH: usize = 64;
 
@@ -55,8 +55,9 @@ pub(crate) fn import_collection(root: &Value, dialect: Dialect, b: &mut Builder)
         None => AuthConfig::None,
     };
     events(b, root.get("event"), "/event", ScriptOwner::Collection);
+    let inherited = inherit_behavior(b, &Map::new(), root.get("protocolProfileBehavior"), "/protocolProfileBehavior");
     if let Some(items) = root.get("item").and_then(Value::as_array) {
-        walk_items(b, items, "/item", None, 0);
+        walk_items(b, items, "/item", None, &inherited, 0);
     } else {
         return Err(ImportError::Invalid { dialect, pointer: "/item".into(), message: "collection has no `item` array".into() });
     }
@@ -78,7 +79,10 @@ fn reserve_variable_keys(b: &mut Builder, node: &Value, depth: usize) {
     }
 }
 
-fn walk_items(b: &mut Builder, items: &[Value], base: &str, parent: Option<Id>, depth: usize) {
+/// `inherited` is the `protocolProfileBehavior` the collection and the
+/// enclosing folders set, merged key by key (the nearest wins): Postman
+/// applies it to every request under them (#695).
+fn walk_items(b: &mut Builder, items: &[Value], base: &str, parent: Option<Id>, inherited: &Map<String, Value>, depth: usize) {
     for (i, it) in items.iter().enumerate() {
         let at = format!("{base}/{i}");
         let name = str_of(it, "name").unwrap_or("").to_string();
@@ -103,19 +107,20 @@ fn walk_items(b: &mut Builder, items: &[Value], base: &str, parent: Option<Id>, 
                 }
             }
             events(b, it.get("event"), &ptr(&at, "event"), ScriptOwner::Folder);
-            walk_items(b, children, &ptr(&at, "item"), Some(fid), depth + 1);
+            let inherited = inherit_behavior(b, inherited, it.get("protocolProfileBehavior"), &ptr(&at, "protocolProfileBehavior"));
+            walk_items(b, children, &ptr(&at, "item"), Some(fid), &inherited, depth + 1);
         } else if it.get("request").is_some() {
             if !b.admit(&at) {
                 continue;
             }
-            request(b, it, &at, parent, &name);
+            request(b, it, &at, parent, inherited, &name);
         } else {
             b.report.warn("empty_item", &at, "item has neither `request` nor `item`; skipped");
         }
     }
 }
 
-fn request(b: &mut Builder, it: &Value, at: &str, folder: Option<Id>, name: &str) {
+fn request(b: &mut Builder, it: &Value, at: &str, folder: Option<Id>, inherited: &Map<String, Value>, name: &str) {
     // An empty id is no id: the item is known by its position.
     let key = str_of(it, "id").filter(|id| !id.is_empty()).map(|id| format!("postman:{id}")).unwrap_or_else(|| format!("postman:{at}"));
     let rptr = ptr(at, "request");
@@ -155,7 +160,8 @@ fn request(b: &mut Builder, it: &Value, at: &str, folder: Option<Id>, name: &str
             );
         }
     }
-    spec.settings = behavior(b, it.get("protocolProfileBehavior"), &ptr(at, "protocolProfileBehavior"));
+    let merged = inherit_behavior(b, inherited, it.get("protocolProfileBehavior"), &ptr(at, "protocolProfileBehavior"));
+    spec.settings = behavior(&merged);
     events(b, it.get("event"), &ptr(at, "event"), ScriptOwner::Request);
     if let Some(r) = it.get("response").and_then(Value::as_array).filter(|r| !r.is_empty()) {
         b.report.unsupported(
@@ -168,11 +174,13 @@ fn request(b: &mut Builder, it: &Value, at: &str, folder: Option<Id>, name: &str
     r.description = desc;
 }
 
-/// `protocolProfileBehavior` → settings. TLS-verification bypass is never
-/// applied (DATA-008).
-fn behavior(b: &mut Builder, v: Option<&Value>, at: &str) -> SettingsOverrides {
-    let mut s = SettingsOverrides::default();
-    let Some(m) = v.and_then(Value::as_object) else { return s };
+/// `inherited` with the settings of the `protocolProfileBehavior` object `v`
+/// (at `at`) that map ([`behavior`]) merged over it key by key. Each key of `v` is reported once, at its own
+/// pointer: a TLS-verification bypass or credential forwarding is listed as
+/// inactive and never applied (DATA-008), an unknown key as unsupported.
+fn inherit_behavior(b: &mut Builder, inherited: &Map<String, Value>, v: Option<&Value>, at: &str) -> Map<String, Value> {
+    let mut merged = inherited.clone();
+    let Some(m) = v.and_then(Value::as_object) else { return merged };
     for (k, val) in m {
         let p = ptr(at, k);
         match (k.as_str(), val) {
@@ -182,29 +190,40 @@ fn behavior(b: &mut Builder, v: Option<&Value>, at: &str) -> SettingsOverrides {
                 "false",
                 "TLS certificate verification bypass is never imported as an active setting; use an explicit TLS profile if you really need it",
             ),
-            ("strictSSL", _) => {}
-            ("followRedirects", Value::Bool(f)) => {
-                let mut r = s.redirects.unwrap_or_default();
-                r.follow = *f;
-                s.redirects = Some(r);
-            }
-            ("maxRedirects", Value::Number(n)) => {
-                let mut r = s.redirects.unwrap_or_default();
-                r.max = n.as_u64().unwrap_or(10).min(255) as u8;
-                s.redirects = Some(r);
-            }
             ("followAuthorizationHeader", Value::Bool(true)) => b.report.inactive(
                 &p,
                 "redirects.forward_credentials_cross_origin",
                 "true",
                 "forwarding credentials across redirects is never imported as an active setting",
             ),
-            ("disableCookies", Value::Bool(d)) => s.cookies = Some(!*d),
-            ("disableBodyPruning" | "followOriginalHttpMethod" | "followAuthorizationHeader", _) => {}
+            ("strictSSL" | "disableBodyPruning" | "followOriginalHttpMethod" | "followAuthorizationHeader", _)
+            | ("followRedirects" | "disableCookies", Value::Bool(_))
+            | ("maxRedirects", Value::Number(_)) => {}
             // The key is not echoed (it can be anything, a credential
             // included); the pointer locates it.
             _ => b.report.unsupported("request_setting", &p, "this Postman setting is not imported"),
         }
+        // Only the settings that map are carried down (scalars), so an
+        // unknown or large value is not copied into every request below.
+        if matches!((k.as_str(), val), ("followRedirects" | "disableCookies", Value::Bool(_)) | ("maxRedirects", Value::Number(_))) {
+            merged.insert(k.clone(), val.clone());
+        }
+    }
+    merged
+}
+
+/// A request's effective `protocolProfileBehavior` ([`inherit_behavior`]) →
+/// settings. TLS-verification bypass is never applied (DATA-008).
+fn behavior(m: &Map<String, Value>) -> SettingsOverrides {
+    let mut s = SettingsOverrides::default();
+    if let Some(Value::Bool(f)) = m.get("followRedirects") {
+        s.redirects.get_or_insert_with(Default::default).follow = *f;
+    }
+    if let Some(Value::Number(n)) = m.get("maxRedirects") {
+        s.redirects.get_or_insert_with(Default::default).max = n.as_u64().unwrap_or(10).min(255) as u8;
+    }
+    if let Some(Value::Bool(d)) = m.get("disableCookies") {
+        s.cookies = Some(!*d);
     }
     s
 }

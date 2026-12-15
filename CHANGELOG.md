@@ -32,14 +32,63 @@ and the [security and support policy](SECURITY.md#supported-versions).
   gateway profile's host, and a request whose origin does not resolve in some
   reachable environment is asked about. A move that changes nothing a request
   inherits is not asked about.
+  Deleting the active environment, isolating an imported collection from its
+  workspace again, importing a spec or collection into an existing workspace
+  (whose environments the workspace's own requests can be sent with), and
+  applying a spec or drift reimport now ask the same way
+  when they change where, or with what, a saved request that carries vault
+  authority connects (for example a reimport whose new server URL would
+  receive auth the user kept on the collection). Deleting any other
+  environment, an import into a new workspace or whose environments define
+  nothing such a request uses, and a reimport that only adds operations going
+  where the collection's requests already go, are not asked about. Every save is also
+  checked as each request resolves with no environment, which an environment
+  that defines none of its variables resolves too, so a workspace or folder
+  variable that the active environment shadows is asked about when such a
+  request uses it; saving a new environment asks when its own variables would
+  send such a request elsewhere, or with something else, than it goes today
+  with the active environment or with none. These questions list every new
+  or changed destination the change would send such authority to, each once
+  with the number of requests going there, and count in one line the saved
+  requests that keep their destinations (a timeout, an app default or a
+  shared TLS or proxy profile change only how they connect). They also name
+  each distinct change to how any affected request connects (its proxy, DNS
+  overrides, DNS resolver, TLS profile, including a server name (SNI)
+  override, and whether credentials follow a redirect to another origin), not
+  just one request's, with proxy addresses and DNS overrides named whole and
+  the overrides for the hosts a request resolves (its own, its proxy's, its
+  MASQUE proxy's and its OAuth endpoints') listed first, also when only those
+  hosts change. A change that would reach more than 12 new or changed
+  destinations, or change how requests connect in more than 24 different
+  ways, is refused, to be made where it reaches fewer requests, such as on a
+  folder, and so is one that would use such authority with a proxy address,
+  DNS override, resolver or server name past the limit the confirmation
+  shows (a host name past 253 characters, an address past 64, a proxy address
+  past 261, more than 16 addresses), whether the change sets that value or
+  only reaches a request that inherits it. Saving or creating a single
+  request asks the same way: its question lists the destination the request
+  would send such authority to under every environment it can be sent with,
+  each with the environments that send it there, not only the active
+  environment's, and the same limits apply.
+  In the desktop app, a collection run or a load run now asks in the same
+  native dialog, before it sends anything, when a value the run supplies (a
+  dataset column, or a value a step extracts from a response) is named like a
+  variable that decides where, or with what, a saved request that carries
+  vault authority connects; the dialog groups those requests by where they go
+  today and names the run values that can change it. A run whose values reach
+  only paths, queries, ordinary headers or bodies is not asked about (unless
+  such a request sees more than 64 run values, or the run's check has used up
+  its budget of 4,096 bindings, which is asked about without the check), and
+  the command-line runner is unchanged.
   A lookup now starts only when the request was sent to a host of the same
   gateway profile that answered: a request redirected into a gateway from
   another origin (including `http://` to `https://` when the profile's host
   binding pins one port) no longer starts one, and its record says why. A
   scenario or load step whose run values (extracted, dataset or load-plan
   variables) send it to another origin than its saved request, or give it
-  other connection settings, runs without the lookup, and its record says
-  why. A lookup whose request selects a TLS profile with trust roots of its
+  other connection settings, runs without the lookup, its record says why,
+  and the run's report carries one note saying that lookups were not run for
+  some steps. A lookup whose request selects a TLS profile with trust roots of its
   own still trusts those roots, but now resolves the admin host with the
   system resolver and connects without the request's proxy: it no longer
   uses the request's DNS overrides, custom resolver or proxy for the admin
@@ -115,6 +164,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   word (`Bearer`, `Basic`, `Token`, `Digest`, …) is now redacted
   (`Bearer {{secret_…}}`); `Proxy-Authorization` likewise. Reimporting an
   earlier import shows the new placeholder as a change (#696).
+- **`anvil spec-drift` names the operation and status that showed a
+  difference:** A finding about a declaration several operations or statuses
+  share (a Path Item parameter, a `components.responses` entry, a `2XX`
+  range) was reported once, under the first operation and status seen, with
+  the calls of all of them counted together. Each operation and status now
+  gets its own finding and count; a suggested patch for the shared
+  declaration is still made once (#709).
 
 - **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
   `| grep -q` and other readers that stop early made `anvil` panic with
@@ -126,6 +182,22 @@ and the [security and support policy](SECURITY.md#supported-versions).
   body was not checked against its schema and a request body of an
   undeclared media type was not reported. A blank `mimeType` now counts as
   missing and the header decides (#707).
+
+- **Postman collection and folder `protocolProfileBehavior`:** Settings set
+  on the collection or a folder were ignored: `followRedirects: false`,
+  `maxRedirects` and `disableCookies` did not reach the requests under it, and
+  a `strictSSL: false` there was not listed in `inactive_settings`. They now
+  apply to every request below, key by key with the nearest level winning,
+  and each `strictSSL: false` is reported at its own pointer (#695).
+- **A redirect chain cut short is not an application success:** A chain
+  stopped by the request's redirect limit (a redirect loop, or a chain
+  longer than the limit), a redirect whose `Location` is not an http(s) URL
+  (`ftp://…`), and a redirect hop whose auth or headers could not be prepared
+  kept the last `3xx` as an application success, and `anvil run` passed the
+  step, although the API was never reached. They now
+  carry the `redirect_not_followed` warning with the reason, the application
+  outcome is `not_evaluated`, and `anvil run` fails the step, as for a
+  redirect Anvil refuses to follow (#712).
 
 - The load preflight's maximum duration (the desktop's preflight table) no
   longer adds the warm-up to the stages: the warm-up is the start of the
@@ -160,6 +232,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   parameter now counts as that parameter, so an operation with a free-form
   exploded object query parameter (`schema: {type: object}`, the default
   `form` style) now reports no undeclared query parameters (#708).
+- **HTTP/3 tries every resolved address:** QUIC dialled only the first
+  resolved address, so forced HTTP/3 to `https://localhost:…` spent the whole
+  handshake budget on `::1` against a server listening on IPv4 only and
+  reported that the QUIC listener did not answer. The addresses are now tried
+  in order, each silent one with a share of the budget; the tries are listed
+  in `connect_attempts` (#690).
 - **spec-drift strips the declared server base path first:** Under a server
   with a base path (`https://shop.example/v1`), a request for `/v1/orders`
   is now checked against `/orders`, as OpenAPI composes it, instead of a

@@ -153,6 +153,9 @@ pub(crate) struct ResumptionContext {
     pub(crate) store: Arc<TicketStore>,
     /// QUIC address-validation tokens from this context's connections.
     pub(crate) quic_tokens: Arc<quinn::TokenMemoryCache>,
+    /// The address whose QUIC handshake last completed, tried first next
+    /// time (its tickets came from there).
+    pub(crate) answered: Arc<Mutex<Option<std::net::SocketAddr>>>,
     gate: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -172,6 +175,7 @@ impl ResumptionContext {
             resolver,
             store: Arc::new(TicketStore::default()),
             quic_tokens: Arc::new(quinn::TokenMemoryCache::default()),
+            answered: Arc::new(Mutex::new(None)),
             gate: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -240,7 +244,7 @@ impl TicketStore {
         *self.taken.lock()
     }
 
-    fn reset_take(&self) {
+    pub(crate) fn reset_take(&self) {
         *self.taken.lock() = None;
     }
 }

@@ -389,6 +389,20 @@ switch either wins before writes or follows the committed transaction.
 Reimport's transaction rechecks the entire stored baseline, including
 full provenance, before writing.
 
+The review of a reimport happens in the app window, so the desktop does not
+rely on it alone: it also compares what the reimport would write (request
+URLs and specs, folders, the import's variables, auth and settings, its
+environments and which one is active) with what is stored, under the
+persistence lock. When that changes where, or with what, a saved request that
+carries vault-backed authority connects (a new server URL for requests whose
+auth the user kept, for example), `spec_reimport_apply` and
+`drift_reimport_apply` apply it only once the user confirmed it in the
+backend's own dialog; the apply after the answer is fenced by the lock epoch
+it was asked in and refused when the comparison came out different meanwhile.
+A reimport that changes nothing such a request resolves, or only adds
+operations that go where the collection's requests already go, is applied
+without a question.
+
 There is no retained preview cache, opaque token pool or approval-byte store
 to expire or evict. Approvals are stateless: an unchanged new import can be
 repeated within the same valid scope, creating another independent copy.
@@ -411,6 +425,19 @@ workspace-level scope: description, settings, variables and auth (an
 explicit `none` when the source has no auth). Imported environments are added
 to the destination workspace and listed on the import root
 (`import_environment_ids`).
+
+The destination's own requests can be sent with any environment of their
+workspace, the imported ones included. So in the desktop, `spec_import` into
+an existing workspace compares, under the persistence lock, what each saved
+request that carries vault-backed authority resolves with each imported
+environment against what it resolves today with the active environment and
+with none. When an imported environment would change where, or with what,
+such a request connects (a `baseUrl` the request also uses, for example), the
+import is applied only once the user confirmed it in the backend's own
+dialog, fenced by the lock epoch it was asked in and refused when the
+comparison came out different meanwhile. An import into a new workspace, or
+one whose environments define nothing such a request uses, is applied
+without a question.
 
 The import root is a boundary. A request under it resolves only the imported
 collection's own scope (`App::build_context`):
@@ -464,7 +491,10 @@ tab; ordinary folders have none. It shows whether the collection is isolated
 (the default) or opened, what its requests always resolve and what they
 resolve only once opened, and why an imported `{{token}}` defined only by the
 workspace stays unresolved. **Open to workspace…** asks for confirmation
-first; **Isolate again** takes effect at once. The change is saved
+first; **Isolate again** takes effect at once, unless it would change where,
+or with what, a request that carries vault-backed authority connects (a
+variable of the import root that the active environment shadowed, say): the
+backend then asks in its own dialog first. The change is saved
 immediately, apart from the dialog's **Save**, and a refused change (for
 example, a locked profile) is shown in the tab and leaves the scope as it was.
 
@@ -999,7 +1029,9 @@ GraphQL), auth (noauth, inherit, basic, bearer, apikey header/query, OAuth 2
 client credentials and authorization code (as PKCE); both v2.0 object and
 v2.1 array parameter forms), collection/folder variables, environment and
 globals exports. `protocolProfileBehavior.followRedirects`/`maxRedirects`/
-`disableCookies` map to settings. Native dynamic variables (`$guid`,
+`disableCookies` map to settings; set on the collection or a folder, they
+apply to every request under it, key by key, the nearest level winning (each
+request carries the result). Native dynamic variables (`$guid`,
 `$randomUUID`, `$timestamp`, `$isoTimestamp`, `$randomInt`) are kept;
 the faker family (`$randomAlphaNumeric`, …) is reported per location.
 

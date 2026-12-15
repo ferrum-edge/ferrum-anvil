@@ -17,11 +17,83 @@ use anvil_domain::workspace::{Dataset, DatasetFormat, Meta, Scenario, ScenarioSt
 use anvil_engine::{ExecutionContext, ExecutionOutput};
 use anvil_runner::{ProvidedStep, RunDataset, RunEventSink, RunOptions, RunPlan, StepError, StepProvider};
 use anvil_storage::kind;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 /// Saved run reports kept per workspace (oldest removed first).
 pub const MAX_RUN_REPORTS: usize = 100;
+
+/// One request a run sends: its id, its name, the frozen context the run
+/// sends it with (before the run's own values are layered over it), and the
+/// names of the values extracted by steps that run before it in the same
+/// iteration and import scope (at any of its positions).
+#[derive(Clone)]
+pub struct RunValueStep {
+    pub request_id: Id,
+    pub name: String,
+    pub context: ExecutionContext,
+    pub extracted: Vec<String>,
+}
+
+/// Most run-value names a caller checks a step against one by one. A step
+/// that sees more is asked about without that check, so
+/// [`RunValueStep::in_order`] copies at most one name past it into each step.
+pub const MAX_RUN_VALUE_NAMES: usize = 64;
+
+impl RunValueStep {
+    /// The steps of a run that sends `sent` in this order in each iteration
+    /// (each with its id, name and context), each request once, in the order
+    /// first sent. A value one step extracts is visible to the later steps
+    /// of its iteration in the same import scope, so a request sent more
+    /// than once sees what was extracted before its last position. Each
+    /// step holds at most [`MAX_RUN_VALUE_NAMES`] + 1 of those names, so a
+    /// long run does not copy a growing set into every step; a step that
+    /// holds more than [`MAX_RUN_VALUE_NAMES`] sees at least that many.
+    pub fn in_order(sent: &[(Id, &str, &ExecutionContext)]) -> Vec<RunValueStep> {
+        // The names extracted so far in the iteration, per import scope.
+        let mut so_far: HashMap<Option<Id>, BTreeSet<&str>> = HashMap::new();
+        let mut out: Vec<RunValueStep> = Vec::new();
+        let mut index: HashMap<Id, usize> = HashMap::new();
+        for &(request_id, name, context) in sent {
+            let extracted: Vec<String> = so_far
+                .get(&context.scope)
+                .map(|names| names.iter().take(MAX_RUN_VALUE_NAMES + 1).map(|n| n.to_string()).collect())
+                .unwrap_or_default();
+            match index.get(&request_id) {
+                Some(&i) => out[i].extracted = extracted,
+                None => {
+                    index.insert(request_id, out.len());
+                    out.push(RunValueStep { request_id, name: name.to_string(), context: context.clone(), extracted });
+                }
+            }
+            so_far.entry(context.scope).or_default().extend(context.spec.extractions.iter().map(|x| x.variable.as_str()));
+        }
+        out
+    }
+}
+
+/// What a run can put over the saved requests it sends, for a caller that
+/// checks it before anything is sent ([`RunSettings::check_run_values`]):
+/// each request the run sends, with the values extracted before it, and the
+/// columns of the run's dataset, each a variable of every step outside a
+/// sealed import root.
+#[derive(Clone)]
+pub struct RunValues {
+    pub workspace_id: Id,
+    pub steps: Vec<RunValueStep>,
+    pub dataset_columns: Vec<String>,
+}
+
+/// What a [`RunValuesCheck`] returns.
+pub type RunValuesFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+
+/// A caller's check of [`RunValues`] before a run sends anything (the
+/// desktop's native confirmation). An error stops the run before its first
+/// send, and the run fails with it.
+pub type RunValuesCheck = Arc<dyn Fn(RunValues) -> RunValuesFuture + Send + Sync>;
 
 /// Caller choices for a collection run.
 #[derive(Clone)]
@@ -46,6 +118,11 @@ pub struct RunSettings {
     pub events: Option<RunEventSink>,
     /// Pre-assigned run id (correlate live events with the saved report).
     pub run_id: Option<Id>,
+    /// Checked with the frozen requests and dataset columns of the run once
+    /// they are prepared, before anything is sent. The contexts it is given
+    /// are the ones the run sends; each send checks that what they were
+    /// built from is unchanged.
+    pub check_run_values: Option<RunValuesCheck>,
 }
 
 impl Default for RunSettings {
@@ -62,6 +139,7 @@ impl Default for RunSettings {
             seed: None,
             events: None,
             run_id: None,
+            check_run_values: None,
         }
     }
 }
@@ -113,6 +191,28 @@ async fn prepare<T: Send + 'static>(cancel: &CancellationToken, f: impl FnOnce()
         () = cancel.cancelled() => Err(AppError::Canceled),
         r = crate::off_runtime(f) => r,
     }
+}
+
+/// The [`RunValues`] of `plan`, whose requests are prepared as `steps`: each
+/// enabled step that can be sent, in the order of each iteration (extracted
+/// values never cross iterations). A plan over the runner's step limit, which
+/// the runner refuses anyway, is refused here first.
+fn run_values(plan: &RunPlan, steps: &Steps) -> Result<RunValues> {
+    if plan.steps.len() > anvil_runner::MAX_STEPS {
+        return Err(AppError::Invalid(format!("'{}' has {} steps; the limit is {}", plan.name, plan.steps.len(), anvil_runner::MAX_STEPS)));
+    }
+    let sent: Vec<(Id, &str, &ExecutionContext)> = plan
+        .steps
+        .iter()
+        .filter(|step| step.enabled)
+        .filter_map(|step| match steps.get(&step.request_id) {
+            Some(Ok((name, context))) => Some((step.request_id, name.as_str(), context)),
+            _ => None,
+        })
+        .collect();
+    let steps = RunValueStep::in_order(&sent);
+    let dataset_columns = plan.dataset.as_ref().map(|d| d.columns.clone()).unwrap_or_default();
+    Ok(RunValues { workspace_id: plan.workspace_id, steps, dataset_columns })
 }
 
 impl App {
@@ -242,7 +342,8 @@ impl App {
         source_authority: Option<crate::exec::AppContextAuthority>,
     ) -> Result<RunReport> {
         let (app, environment, seed) = (self.shared(), settings.environment, settings.seed);
-        let (plan, mut steps, notes) = prepare(&cancel, move || {
+        let checked_values = settings.check_run_values.is_some();
+        let (plan, mut steps, notes, values) = prepare(&cancel, move || {
             if let Some(proof) = &source_authority {
                 proof.check()?;
             }
@@ -253,9 +354,19 @@ impl App {
                     crate::exec::guard_context(ctx, proof);
                 }
             }
-            Ok((plan, steps, notes))
+            let values = if checked_values { Some(run_values(&plan, &steps)?) } else { None };
+            Ok((plan, steps, notes, values))
         })
         .await?;
+        if let (Some(check), Some(values)) = (&settings.check_run_values, values) {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(AppError::Canceled),
+                checked = check(values) => checked?,
+            }
+        }
+        // Also after a check that asked the user: a change to what the
+        // contexts were built from meanwhile refuses the run here.
         for (_, ctx) in steps.values_mut().filter_map(|built| built.as_mut().ok()) {
             ctx.secrets.validate_context().map_err(AppError::Invalid)?;
         }
