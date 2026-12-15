@@ -19,6 +19,28 @@ CHECK = ROOT / "scripts" / "release" / "check-size.py"
 BUDGET = ROOT / "scripts" / "release" / "size-budget.json"
 PERF_DOC = ROOT / "docs" / "performance.md"
 MIB = 1024 * 1024
+ARCH = {"aarch64-apple-darwin": "aarch64", "x86_64-apple-darwin": "x64"}
+
+
+def ceiling_mismatch(stated, ceilings):
+    """Why the budget table's ceiling cell `stated` disagrees with `ceilings`
+    ({target: MiB}), or None. The cell states either one ceiling for every
+    target as its leading "<n> MiB", or each target's as "<n> MiB <arch>"
+    (each arch once, and then every target's must match)."""
+    per_arch = re.findall(r"(?<![\d.])(\d+(?:\.\d+)?) MiB (aarch64|x64)\b", stated)
+    if per_arch:
+        got = {}
+        for n, arch in per_arch:
+            if arch in got:
+                return f"{stated!r} states {arch} twice"
+            got[arch] = float(n)
+        want = {ARCH[t]: float(c) for t, c in ceilings.items()}
+        return None if got == want else f"{stated!r} states {got}, the budget is {want}"
+    m = re.match(r"(\d+(?:\.\d+)?) MiB\b", stated)
+    if not m:
+        return f"{stated!r} states no ceiling"
+    wrong = {t: c for t, c in ceilings.items() if float(c) != float(m.group(1))}
+    return f"{stated!r} states {m.group(1)} MiB for every target, the budget has {wrong}" if wrong else None
 
 
 def run(*args):
@@ -126,6 +148,37 @@ class SizeCheckTest(unittest.TestCase):
                 self.assertIn(needle, p.stderr)
 
 
+class CeilingMismatchTest(unittest.TestCase):
+    """The doc/budget agreement rule itself, on made-up cells and budgets."""
+
+    BOTH = ("aarch64-apple-darwin", "x86_64-apple-darwin")
+
+    def budget(self, arm, x64):
+        return dict(zip(self.BOTH, (arm, x64)))
+
+    def test_agreeing_cells_pass(self):
+        self.assertIsNone(ceiling_mismatch("32 MiB (20 MiB until 2026-12-14)", self.budget(32, 32)))
+        self.assertIsNone(ceiling_mismatch("64 MiB aarch64, 70 MiB x64 (from #744)", self.budget(64, 70)))
+        self.assertIsNone(ceiling_mismatch("64 MiB aarch64, 64 MiB x64", self.budget(64, 64)))
+
+    def test_a_shared_ceiling_must_match_every_target(self):
+        self.assertIsNotNone(ceiling_mismatch("64 MiB (from #744)", self.budget(64, 70)))
+        self.assertIsNotNone(ceiling_mismatch("32 MiB (20 MiB until 2026-12-14)", self.budget(20, 20)))
+
+    def test_per_target_cells_must_match_even_when_the_budget_is_shared(self):
+        # The budget file lowered to one value while the doc still names two.
+        self.assertIsNotNone(ceiling_mismatch("64 MiB aarch64, 70 MiB x64 (from #744)", self.budget(64, 64)))
+
+    def test_per_target_cells_must_name_every_target_once(self):
+        self.assertIsNotNone(ceiling_mismatch("64 MiB aarch64", self.budget(64, 70)))
+        self.assertIsNotNone(ceiling_mismatch("64 MiB aarch64, 70 MiB x64, 72 MiB x64", self.budget(64, 70)))
+
+    def test_numbers_are_matched_whole(self):
+        self.assertIsNotNone(ceiling_mismatch("164 MiB aarch64, 70 MiB x64", self.budget(64, 70)))
+        self.assertIsNotNone(ceiling_mismatch("64.5 MiB aarch64, 70 MiB x64", self.budget(64, 70)))
+        self.assertIsNotNone(ceiling_mismatch("no ceiling yet", self.budget(64, 70)))
+
+
 class ShippedBudgetTest(unittest.TestCase):
     """The budget the release workflow uses agrees with docs/performance.md."""
 
@@ -145,19 +198,10 @@ class ShippedBudgetTest(unittest.TestCase):
         return rows[0]
 
     def test_docs_state_the_enforced_ceilings(self):
-        # One ceiling for every target: the cell starts with it. Otherwise the
-        # cell names each target's ceiling as "<n> MiB <arch>".
-        arch = {"aarch64-apple-darwin": "aarch64", "x86_64-apple-darwin": "x64"}
         for kind, cell in [("dmg", "`.dmg` download size"), ("desktop_binary", "`anvil-desktop` binary")]:
             stated = [c.strip() for c in self.budget_row(cell).strip("|").split("|")][1]
             ceilings = {target: limits[kind] for target, limits in self.targets.items()}
-            if len(set(ceilings.values())) == 1:
-                ceiling = next(iter(ceilings.values()))
-                self.assertTrue(re.fullmatch(rf"{ceiling:g} MiB( .*)?", stated), f"{cell}: doc says {stated!r}, budget is {ceiling} MiB")
-            else:
-                for target, ceiling in ceilings.items():
-                    self.assertRegex(stated, rf"(?<![\d.]){ceiling:g} MiB {arch[target]}\b", f"{cell}: budget for {target} is {ceiling} MiB")
-                self.assertEqual(len(re.findall(r"\d+(?:\.\d+)? MiB (?:aarch64|x64)", stated)), len(ceilings), f"{cell}: {stated!r}")
+            self.assertIsNone(ceiling_mismatch(stated, ceilings), cell)
 
     def test_the_release_workflow_runs_the_check_on_macos(self):
         wf = (ROOT / ".github" / "workflows" / "release.yml").read_text()
