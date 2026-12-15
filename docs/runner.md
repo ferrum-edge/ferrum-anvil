@@ -68,6 +68,22 @@ gets neither the dataset row nor values extracted by steps outside that
 root, and values it extracts are handed only to later steps under the same
 root (`ExecutionContext::scope`).
 
+Because run-local layers win, a dataset column or an extracted value named
+like a variable of a request's scheme, host or port (directly or through
+another variable), its Host header or another connection setting changes
+where that request goes with its saved auth. The desktop app checks this
+before a run sends anything: when such a name can change where, or with
+what, a request that carries vault authority (auth, a secret variable, a
+gateway lookup) connects, it asks in its own native dialog, which groups the
+requests by where they go today and names the dataset columns and extracted
+values that can change it. A run whose values only fill paths, queries,
+ordinary headers or bodies is not asked about, unless a request that carries
+vault authority sees more than 64 run values: that request is asked about
+without the check. The check of one run works out at most 4,096 bindings;
+past that, each remaining request that carries vault authority and sees a
+run value is asked about without the check. The command-line runner does not
+ask.
+
 An unresolved variable fails preparation (`unresolved_variable`, nothing
 sent), for example when an earlier extraction matched nothing. The step then
 fails on the transport dimension, and its record says which variable and

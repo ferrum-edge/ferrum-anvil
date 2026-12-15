@@ -39,7 +39,7 @@ use anvil_domain::auth::{AuthConfig, KeyLocation};
 use anvil_domain::proxy_protocol::DatagramAuthSpec;
 use anvil_domain::request::{Protocol, RequestSpec, WsBootstrap};
 use anvil_domain::secret::SensitiveValue;
-use anvil_domain::settings::{EffectiveSettings, HttpVersionPolicy};
+use anvil_domain::settings::{EffectiveSettings, HttpVersionPolicy, ResolverMode};
 use anvil_domain::tls::{
     ClientIdentity, HboneOptions, HostBinding, ProxyKind, ProxyProfile, ServerSpiffeIdentity, TlsMinVersion, TlsProfile,
 };
@@ -601,6 +601,9 @@ pub(crate) struct Binding {
     dynamic_vars: Vec<(String, RedactedSecret)>,
 }
 
+/// See [`Binding::match_key`].
+pub(crate) type MatchKey = (Option<String>, Option<String>, Option<String>, Option<String>, [Option<bool>; 3], Option<usize>);
+
 /// Where a request's authority comes from, as the dialog words it. It changes
 /// nothing the request does beyond [`Binding::authority`], so it never makes
 /// two bindings differ: a confirmation's fingerprint compares what is sent.
@@ -675,6 +678,12 @@ impl anvil_engine::context::SecretResolver for ReadAlready {
 }
 
 impl Binding {
+    /// Where it connects (`scheme://host:port`), when known before sending.
+    /// Two bindings that match one another always have the same.
+    pub(crate) fn origin(&self) -> Option<&str> {
+        self.origin.as_deref()
+    }
+
     pub(crate) fn of(ctx: &ExecutionContext) -> Binding {
         let r = fixed_resolver(ctx);
         let target = url_target(ctx, &r);
@@ -832,6 +841,48 @@ impl Binding {
             && secret_vars_subset(&self.secret_vars, &saved.secret_vars)
     }
 
+    /// The parts [`Binding::matches_under_scope_mutation`] requires to be
+    /// equal that can be hashed: two bindings that match have the same key,
+    /// so a caller comparing many bindings compares only those that share it.
+    pub(crate) fn match_key(&self) -> MatchKey {
+        (
+            self.origin.clone(),
+            self.authority.clone(),
+            self.masked_origin.clone(),
+            self.masked_authority.clone(),
+            self.transport,
+            self.auth.0,
+        )
+    }
+
+    /// Whether its origin, Host authority, MASQUE route and OAuth endpoints
+    /// are each known before sending.
+    pub(crate) fn destination_known(&self) -> bool {
+        self.origin.is_some() && self.authority.is_some() && self.masque.is_some() && self.oauth_endpoints_known()
+    }
+
+    /// Whether `self` and `other` address what they carry alike: the same
+    /// origin, Host authority, MASQUE route and OAuth endpoints, known or
+    /// not, and the same masked target.
+    pub(crate) fn same_destination(&self, other: &Binding) -> bool {
+        self.origin == other.origin
+            && self.authority == other.authority
+            && self.masque == other.masque
+            && self.oauth_endpoints == other.oauth_endpoints
+            && self.masked_origin == other.masked_origin
+            && self.masked_authority == other.masked_authority
+            && self.masked_masque == other.masked_masque
+            && self.masked_oauth == other.masked_oauth
+    }
+
+    /// Whether `self` is known to address what it carries where `before` did
+    /// ([`Binding::destination_known`] and [`Binding::same_destination`]).
+    /// Connection settings (timeouts, TLS, proxy, DNS, auth) may still
+    /// differ; a destination not known before sending never counts as kept.
+    pub(crate) fn keeps_destination_of(&self, before: &Binding) -> bool {
+        self.destination_known() && self.same_destination(before)
+    }
+
     /// Whether a scope or profile mutation (workspace, folder, environment,
     /// TLS profile, proxy profile or app defaults) left an already-saved
     /// request's binding unchanged. Unlike [`Binding::matches`], an unrelated
@@ -857,11 +908,20 @@ pub(crate) struct Facts {
     secret_vars: Vec<String>,
     masque: String,
     dns: Option<String>,
+    /// The part of [`Facts::dns`] for the hosts the request resolves to
+    /// connect ([`resolved_overrides`]), on its own: [`changes`] names it
+    /// when those hosts change though the overrides do not.
+    resolved_dns: Option<String>,
     proxy: Option<String>,
     tls: Option<String>,
+    /// The TLS profile of the proxy, if it has one.
+    proxy_tls: Option<String>,
     auth: String,
     /// The gateway diagnostic lookup a response can start ([`lookup_line`]).
     pub(crate) lookup: Option<String>,
+    /// The connection setting past the limit a dialog shows that it would
+    /// name ([`unshowable`]), in words; `None` when there is none.
+    pub(crate) unshowable: Option<String>,
 }
 
 impl Facts {
@@ -869,16 +929,22 @@ impl Facts {
         let settings = anvil_engine::settings::resolve(&ctx.settings_layers);
         let proxy = settings.proxy_profile_id.and_then(|id| ctx.proxy_profiles.iter().find(|p| p.id == id));
         let tls = settings.tls_profile_id.and_then(|id| ctx.tls_profiles.iter().find(|p| p.id == id));
+        let proxy_tls = proxy.and_then(|p| p.tls_profile_id).and_then(|id| ctx.tls_profiles.iter().find(|t| t.id == id));
         let hosts = lookup_hosts(ctx);
+        let resolved = resolved_hosts(ctx, proxy);
+        let resolved_dns = resolved_overrides(&settings.dns_overrides, &resolved);
         Facts {
             destination: destination(ctx),
             secret_vars: secret_var_names(ctx),
             masque: masque_proxy(ctx),
-            dns: dns_overrides(&settings, &hosts),
+            dns: dns_overrides(&settings, &hosts, &resolved),
+            resolved_dns: (!resolved_dns.is_empty()).then(|| resolved_dns.join("; ")),
             proxy: proxy.map(proxy_fact),
             tls: tls.map(tls_fact),
+            proxy_tls: proxy_tls.map(tls_fact),
             auth: auth_label(&ctx.effective_auth().1),
             lookup: lookup_line(ctx).map(|line| lookup_route(line, &settings, &hosts, tls)),
+            unshowable: unshowable(&settings, proxy, [tls, proxy_tls]),
         }
     }
 }
@@ -915,12 +981,7 @@ fn overrides_one_of(d: &anvil_domain::settings::DnsOverride, hosts: &[String]) -
 /// whether its TLS profile adds trust roots (the lookup then trusts them, and
 /// resolves the admin host with the system resolver, without a proxy).
 fn lookup_route(mut line: String, settings: &EffectiveSettings, hosts: &[String], tls: Option<&TlsProfile>) -> String {
-    let dns: Vec<String> = settings
-        .dns_overrides
-        .iter()
-        .filter(|d| overrides_one_of(d, hosts))
-        .map(|d| format!("{} → {}", shown_whole(&d.host), shown_whole(&d.addresses.join(", "))))
-        .collect();
+    let dns: Vec<String> = settings.dns_overrides.iter().filter(|d| overrides_one_of(d, hosts)).map(override_fact).collect();
     if !dns.is_empty() {
         line.push_str(&format!("; this request's DNS overrides for the gateway's hosts: {}", dns.join("; ")));
     }
@@ -944,6 +1005,72 @@ fn destination(ctx: &ExecutionContext) -> String {
         return format!("{UNKNOWN} (it changes from one send to the next, or does not resolve)");
     };
     unless_secret(&r, origin_of(&target))
+}
+
+/// A host a request resolves to connect, with what it is to the request.
+type ResolvedHost = (String, &'static str);
+
+/// The hosts `ctx` resolves through its DNS settings to connect, each with
+/// what it is to the request: its URL's host (which a request through
+/// `proxy` resolves itself when the proxy's exceptions take it), the host
+/// of `proxy` (which a proxied request resolves instead), its MASQUE
+/// proxy's and its OAuth endpoints'. Each only when known before sending,
+/// not an IP address (which no DNS override applies to) and not built from
+/// a secret value. A DNS override for any of them is named first and whole
+/// ([`dns_overrides`]).
+fn resolved_hosts(ctx: &ExecutionContext, proxy: Option<&ProxyProfile>) -> Vec<ResolvedHost> {
+    let mut out = Vec::new();
+    if !has_no_url(&ctx.spec.url) {
+        out.extend(named_host(ctx, |r| url_target(ctx, r)).map(|host| (host, "this request's host")));
+    }
+    if let Some(p) = proxy
+        && let Ok((host, _)) = anvil_transport::net::parse_proxy_address(&p.address)
+        && host.parse::<std::net::IpAddr>().is_err()
+    {
+        out.push((host, "the proxy's host"));
+    }
+    let masque = ctx.spec.udp.as_ref().and_then(|u| u.masque.as_ref()).filter(|_| ctx.spec.protocol == Protocol::Udp);
+    if let Some(m) = masque {
+        let target = |r: &Resolver| fixed_target(r, &m.proxy_url, "udp.masque.proxy_url", &["https", "http"]);
+        out.extend(named_host(ctx, target).map(|host| (host, "the MASQUE proxy's host")));
+    }
+    let mut urls = Vec::new();
+    oauth_urls(&ctx.effective_auth().1, &mut urls);
+    for (url, field) in &urls {
+        let target = |r: &Resolver| fixed_target(r, url, field, &["https", "http"]);
+        out.extend(named_host(ctx, target).map(|host| (host, "an OAuth endpoint's host")));
+    }
+    out
+}
+
+/// The host of the target `target` works out with a resolver of its own
+/// for `ctx`, unless it is an IP address or a secret value reaches it.
+fn named_host(ctx: &ExecutionContext, target: impl FnOnce(&Resolver) -> Option<Target>) -> Option<String> {
+    let r = fixed_resolver(ctx);
+    let host = target(&r)?.host;
+    let lower = host.to_ascii_lowercase();
+    let secret = r.used_secrets.lock().iter().any(|s| !s.is_empty() && lower.contains(&s.to_ascii_lowercase()));
+    (!secret && host.parse::<std::net::IpAddr>().is_err()).then_some(host)
+}
+
+/// The OAuth token and authorization endpoint URLs `auth` sets, each with
+/// its field.
+fn oauth_urls(auth: &AuthConfig, out: &mut Vec<(String, &'static str)>) {
+    match auth {
+        AuthConfig::OAuth2 { config } => {
+            for (url, field) in [(&config.token_url, "auth.token_url"), (&config.authorization_url, "auth.authorization_url")] {
+                if !url.trim().is_empty() {
+                    out.push((url.clone(), field));
+                }
+            }
+        }
+        AuthConfig::Multi { profiles } => {
+            for p in profiles {
+                oauth_urls(p, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether `url` is blank, or the scheme-only placeholder a new request
@@ -996,35 +1123,136 @@ fn short_id(id: Id) -> String {
     hex.chars().skip(hex.len().saturating_sub(8)).collect()
 }
 
+/// The longest host name DNS resolves (RFC 1035).
+const MAX_HOST_CHARS: usize = 253;
+/// The longest IP address, with a port, that a DNS override or a custom
+/// resolver can use: `[`, an IPv6 address (45), `%`, a zone index (10),
+/// `]:` and a port (5).
+const MAX_ADDRESS_CHARS: usize = 64;
+/// The longest proxy address that can work: `[`, a host name, `]:` and a
+/// port.
+const MAX_PROXY_ADDRESS_CHARS: usize = MAX_HOST_CHARS + 8;
+/// The most addresses one DNS override, or servers one custom resolver,
+/// a dialog names.
+const MAX_ADDRESSES: usize = 16;
+/// How a dialog names a value past these bounds, on the side it does not
+/// confirm (a saved request's, or what a change replaces).
+const TOO_LONG: &str = "too long to show";
+
+fn too_long(text: &str, max: usize) -> bool {
+    text.chars().count() > max
+}
+
+/// Whether the DNS override `d` is past the limit a dialog shows: a host
+/// past [`MAX_HOST_CHARS`], more than [`MAX_ADDRESSES`] addresses or an
+/// address past [`MAX_ADDRESS_CHARS`].
+fn override_too_long(d: &anvil_domain::settings::DnsOverride) -> bool {
+    too_long(&d.host, MAX_HOST_CHARS) || d.addresses.len() > MAX_ADDRESSES || d.addresses.iter().any(|a| too_long(a, MAX_ADDRESS_CHARS))
+}
+
+/// Whether the custom resolver servers `servers` are more or longer than a
+/// dialog shows.
+fn servers_too_long(servers: &[String]) -> bool {
+    servers.len() > MAX_ADDRESSES || servers.iter().any(|s| too_long(s, MAX_ADDRESS_CHARS))
+}
+
+fn proxy_too_long(p: &ProxyProfile) -> bool {
+    too_long(&p.address, MAX_PROXY_ADDRESS_CHARS)
+}
+
+fn sni_too_long(p: &TlsProfile) -> bool {
+    p.server_name_override.as_deref().is_some_and(|name| too_long(name.trim(), MAX_HOST_CHARS))
+}
+
+/// The connection setting of `settings`, `proxy` or the TLS profiles `tls`
+/// that a dialog names whole and that is past the limit it shows, in words;
+/// `None` when there is none. A confirmation that would name such a value
+/// is refused instead ([`unshowable_refusal`]), so no line of it is cut
+/// short or grows without bound.
+fn unshowable(settings: &EffectiveSettings, proxy: Option<&ProxyProfile>, tls: [Option<&TlsProfile>; 2]) -> Option<String> {
+    if let Some(d) = settings.dns_overrides.iter().find(|d| override_too_long(d)) {
+        return Some(format!("the DNS override for “{}”", shown(&d.host)));
+    }
+    if matches!(&settings.resolver, ResolverMode::Custom { nameservers } if servers_too_long(nameservers)) {
+        return Some("the servers of the custom DNS resolver".into());
+    }
+    if let Some(p) = proxy.filter(|p| proxy_too_long(p)) {
+        return Some(format!("the address of the proxy “{}”", shown(&p.name)));
+    }
+    if let Some(p) = tls.into_iter().flatten().find(|p| sni_too_long(p)) {
+        return Some(format!("the server name (SNI) override of the TLS profile “{}”", shown(&p.name)));
+    }
+    None
+}
+
+/// The refusal of a confirmation that would name `what`
+/// ([`Facts::unshowable`]): `subject` names what is refused, `outcome`
+/// what came of it.
+pub(crate) fn unshowable_refusal(subject: &str, what: &str, outcome: &str) -> String {
+    format!(
+        "{subject} would use credentials or secret values with a connection setting past the limit the confirmation shows, {what}; {outcome}. The confirmation shows a host name of at most {MAX_HOST_CHARS} characters, an IP address with its port of at most {MAX_ADDRESS_CHARS}, a proxy address of at most {MAX_PROXY_ADDRESS_CHARS}, and at most {MAX_ADDRESSES} addresses for a DNS override or servers for a custom resolver."
+    )
+}
+
 /// The proxy profile `p` as a dialog names it. The id suffix distinguishes
-/// profiles that share a name.
+/// profiles that share a name. The address is named whole: cut short, a
+/// long host name could read as a trusted one.
 fn proxy_fact(p: &ProxyProfile) -> String {
-    format!("“{}” #{} ({} proxy {})", shown(&p.name), short_id(p.id), proxy_kind(p.kind), shown(&p.address))
+    let address = if proxy_too_long(p) { format!("with an address {TOO_LONG}") } else { shown_whole(&p.address) };
+    format!("“{}” #{} ({} proxy {address})", shown(&p.name), short_id(p.id), proxy_kind(p.kind))
+}
+
+/// The DNS resolver of `mode` as a dialog names it, its servers whole.
+fn resolver_fact(mode: &ResolverMode) -> String {
+    match mode {
+        ResolverMode::System => "the system resolver".into(),
+        ResolverMode::Custom { nameservers } if servers_too_long(nameservers) => format!("DNS servers {TOO_LONG}"),
+        ResolverMode::Custom { nameservers } => format!("the DNS servers {}", shown_whole(&nameservers.join(", "))),
+    }
+}
+
+/// The DNS override `d` as a dialog names it, whole.
+fn override_fact(d: &anvil_domain::settings::DnsOverride) -> String {
+    if override_too_long(d) {
+        return format!("an override {TOO_LONG}");
+    }
+    format!("{} → {}", shown_whole(&d.host), shown_whole(&d.addresses.join(", ")))
 }
 
 /// The TLS profile `p` as a dialog names it. The id suffix distinguishes
-/// profiles that share a name.
+/// profiles that share a name. A server name (SNI) override is named whole:
+/// the handshake then asks for that server's certificate, not the URL
+/// host's.
 fn tls_fact(p: &TlsProfile) -> String {
+    let sni = match p.server_name_override.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        Some(_) if sni_too_long(p) => format!(", server name (SNI) override {TOO_LONG}"),
+        Some(name) => format!(", server name (SNI) override “{}”", shown_whole(name)),
+        None => String::new(),
+    };
     let off = if p.verify { "" } else { ", certificate verification off" };
     let roots = if p.extra_roots_pem.is_empty() { "" } else { ", adds trusted root certificates" };
-    format!("“{}” #{}{}{}", shown(&p.name), short_id(p.id), off, roots)
+    format!("“{}” #{}{}{}{}", shown(&p.name), short_id(p.id), sni, off, roots)
 }
 
-/// The DNS overrides of `settings`: each one for a host in `hosts` (those
-/// of a gateway lookup the request can start, see [`lookup_hosts`]) named
-/// whole, and of the others at most the first three, each cut short.
-fn dns_overrides(settings: &EffectiveSettings, hosts: &[String]) -> Option<String> {
+/// The DNS overrides of `settings`, each named whole: first those for a
+/// host in `resolved`, which the request resolves to connect
+/// ([`resolved_hosts`]), with what each host is to it, then each one for a
+/// host in `hosts` (those of a gateway lookup the request can start, see
+/// [`lookup_hosts`]), and of the others at most the first three.
+fn dns_overrides(settings: &EffectiveSettings, hosts: &[String], resolved: &[ResolvedHost]) -> Option<String> {
     let all = &settings.dns_overrides;
     if all.is_empty() {
         return None;
     }
-    let mut named = Vec::new();
+    let mut named = resolved_overrides(all, resolved);
+    let mut listed = 0;
     let mut more = 0;
-    for (i, d) in all.iter().enumerate() {
+    for d in all.iter().filter(|&d| roles_of(d, resolved).is_empty()) {
         if overrides_one_of(d, hosts) {
-            named.push(format!("{} → {} (a gateway lookup host)", shown_whole(&d.host), shown_whole(&d.addresses.join(", "))));
-        } else if i < 3 {
-            named.push(format!("{} → {}", shown(&d.host), shown(&d.addresses.join(", "))));
+            named.push(format!("{} (a gateway lookup host)", override_fact(d)));
+        } else if listed < 3 {
+            listed += 1;
+            named.push(override_fact(d));
         } else {
             more += 1;
         }
@@ -1035,9 +1263,36 @@ fn dns_overrides(settings: &EffectiveSettings, hosts: &[String]) -> Option<Strin
     Some(named.join("; "))
 }
 
+/// What the host of the DNS override `d` is to the request, by the hosts
+/// `resolved` it resolves to connect, each once; empty when it is none of
+/// them.
+fn roles_of(d: &anvil_domain::settings::DnsOverride, resolved: &[ResolvedHost]) -> Vec<&'static str> {
+    let mut roles = Vec::new();
+    for (host, role) in resolved {
+        if d.host.eq_ignore_ascii_case(host) && !roles.contains(role) {
+            roles.push(*role);
+        }
+    }
+    roles
+}
+
+/// Each DNS override of `all` for a host in `resolved`, named whole with
+/// what that host is to the request, in list order.
+fn resolved_overrides(all: &[anvil_domain::settings::DnsOverride], resolved: &[ResolvedHost]) -> Vec<String> {
+    let mut named = Vec::new();
+    for d in all {
+        let roles = roles_of(d, resolved);
+        if !roles.is_empty() {
+            named.push(format!("{} ({})", override_fact(d), roles.join(" and ")));
+        }
+    }
+    named
+}
+
 /// DNS overrides that `draft` sets differently from `saved`, comparing every
-/// entry in full. The dialog names at most the first three, each cut short by
-/// [`shown`], so a difference can hide in the text it shows or past the third.
+/// entry in full. The dialog names at most three besides those for a host
+/// the request resolves and a gateway lookup's ([`dns_overrides`]), so a
+/// difference can hide past the third.
 fn differing_dns_overrides(draft: &EffectiveSettings, saved: &EffectiveSettings) -> usize {
     let n = draft.dns_overrides.len().max(saved.dns_overrides.len());
     (0..n).filter(|&i| draft.dns_overrides.get(i) != saved.dns_overrides.get(i)).count()
@@ -1068,11 +1323,32 @@ fn masque_origin(b: &Binding) -> Option<Option<&str>> {
     b.masque.as_ref().map(|route| route.as_ref().map(|(origin, _)| origin.as_str()))
 }
 
-/// The connection settings of `s` besides its DNS overrides, proxy and TLS
-/// profile, which a dialog names on their own.
+/// The connection settings of `s` besides its DNS overrides, DNS resolver,
+/// proxy, TLS profile and forwarding of credentials on a cross-origin
+/// redirect, which a dialog names on their own (the layer a resolver comes
+/// from included).
 fn others(s: &EffectiveSettings) -> EffectiveSettings {
-    EffectiveSettings { dns_overrides: Vec::new(), proxy_profile_id: None, tls_profile_id: None, ..s.clone() }
+    let mut rest = EffectiveSettings {
+        dns_overrides: Vec::new(),
+        resolver: ResolverMode::System,
+        proxy_profile_id: None,
+        tls_profile_id: None,
+        ..s.clone()
+    };
+    rest.redirects.forward_credentials_cross_origin = false;
+    rest.sources.retain(|source| source.field != "resolver");
+    rest
 }
+
+/// Whether `s` forwards credentials when a redirect leads to another origin.
+fn forwards_cross_origin(s: &EffectiveSettings) -> bool {
+    s.redirects.forward_credentials_cross_origin
+}
+
+/// The line for a request that forwards its credentials when a redirect
+/// leads to another origin: that origin then receives them.
+const FORWARDS_CROSS_ORIGIN: &str =
+    "Redirects: credentials are forwarded when a redirect leads to another origin, which then receives them";
 
 /// The lines [`changes`] gives, and whether any of them establishes a
 /// difference: when none does, each says only that something cannot be
@@ -1111,9 +1387,10 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
             format!("MASQUE proxy: {now} (saved: {was})")
         });
     }
-    // Every line from here on but an OAuth one that cannot be compared
-    // names a difference.
+    // Every line from here on but an OAuth one that cannot be compared,
+    // and the line at `moved_hosts`, names a difference.
     let certain = out.len();
+    let mut moved_hosts = None;
     // The shown text also depends on which hosts a gateway lookup uses, so
     // only overrides that differ are named as a difference.
     if draft.settings.dns_overrides != saved.settings.dns_overrides {
@@ -1124,6 +1401,23 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
             let what = if n == 1 { "override differs" } else { "overrides differ" };
             out.push(format!("DNS overrides: {n} {what} past the shown text"));
         }
+    } else if facts.resolved_dns.is_some() && facts.resolved_dns != saved_facts.resolved_dns {
+        // The same overrides, but a host the request resolves changed (its
+        // URL's, its proxy's, its MASQUE proxy's or an OAuth endpoint's), and
+        // an override applies to the new one: name it, though it may have
+        // counted only in "and N more" before. Not itself a difference: the
+        // line for the host that changed says that, and a host not known
+        // before sending on one side moves it too.
+        moved_hosts = Some(out.len());
+        out.push(format!(
+            "DNS overrides for this request's hosts: {} (saved: {})",
+            said(&facts.resolved_dns),
+            said(&saved_facts.resolved_dns)
+        ));
+    }
+    // Another resolver answers for every host no override covers.
+    if draft.settings.resolver != saved.settings.resolver {
+        out.push(format!("DNS resolver: {} (saved: {})", resolver_fact(&draft.settings.resolver), resolver_fact(&saved.settings.resolver)));
     }
     if facts.proxy != saved_facts.proxy {
         out.push(format!("Proxy: {} (saved: {})", said(&facts.proxy), said(&saved_facts.proxy)));
@@ -1134,8 +1428,13 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
         out.push(format!("TLS profile: {} (saved: {})", said(&facts.tls), said(&saved_facts.tls)));
     } else if draft.tls != saved.tls {
         out.push(format!("TLS profile: {} has changed settings", said(&facts.tls)));
+    }
+    // The proxy's own TLS profile, named on its own: one profile can be a
+    // request's and its proxy's, and one change can reach either.
+    if facts.proxy_tls != saved_facts.proxy_tls {
+        out.push(format!("Proxy TLS profile: {} (saved: {})", said(&facts.proxy_tls), said(&saved_facts.proxy_tls)));
     } else if draft.proxy_tls != saved.proxy_tls {
-        out.push(format!("Proxy TLS profile: {} has changed settings", said(&facts.proxy)));
+        out.push(format!("Proxy TLS profile: {} of the proxy {} has changed settings", said(&facts.proxy_tls), said(&facts.proxy)));
     }
     if draft.transport != saved.transport {
         out.push("TLS: the protocol's own choice of TLS or cleartext differs".into());
@@ -1154,10 +1453,19 @@ pub(crate) fn changes(draft: &Binding, facts: &Facts, saved: &Binding, saved_fac
     if !secret_vars_subset(&draft.secret_vars, &saved.secret_vars) {
         out.push("Secret variables: different secret variables are in scope".into());
     }
+    match (forwards_cross_origin(&draft.settings), forwards_cross_origin(&saved.settings)) {
+        (true, false) => out.push(format!("{FORWARDS_CROSS_ORIGIN} (saved: not forwarded)")),
+        (false, true) => out.push("Redirects: credentials are no longer forwarded when a redirect leads to another origin".into()),
+        _ => {}
+    }
     if others(&draft.settings) != others(&saved.settings) {
         out.push("Other connection settings (redirects, timeouts, retries and the like) differ".into());
     }
-    differs |= out[certain..].iter().any(|line| line != UNKNOWN_OAUTH && line != SAVED_UNKNOWN_OAUTH);
+    differs |= out
+        .iter()
+        .enumerate()
+        .skip(certain)
+        .any(|(i, line)| Some(i) != moved_hosts && line != UNKNOWN_OAUTH && line != SAVED_UNKNOWN_OAUTH);
     if out.is_empty() {
         // The comparison is conservative (a value set per send, or a header
         // the protocol does not send, is taken as possibly different), so
@@ -1287,8 +1595,15 @@ pub(crate) fn alone(draft: &Binding, facts: &Facts) -> Vec<String> {
     if draft.masque != Some(None) {
         out.push(format!("MASQUE proxy: {}", facts.masque));
     }
-    let set = [("DNS overrides", &facts.dns), ("Proxy", &facts.proxy), ("TLS profile", &facts.tls)];
+    let set =
+        [("DNS overrides", &facts.dns), ("Proxy", &facts.proxy), ("TLS profile", &facts.tls), ("Proxy TLS profile", &facts.proxy_tls)];
     out.extend(set.iter().filter_map(|(what, part)| part.as_ref().map(|p| format!("{what}: {p}"))));
+    if draft.settings.resolver != ResolverMode::System {
+        out.push(format!("DNS resolver: {}", resolver_fact(&draft.settings.resolver)));
+    }
+    if forwards_cross_origin(&draft.settings) {
+        out.push(FORWARDS_CROSS_ORIGIN.into());
+    }
     out.extend(facts.lookup.clone());
     out
 }
@@ -1365,6 +1680,11 @@ pub(crate) async fn authorize(
             }
             None => (alone(&binding, &facts), None),
         };
+        // Only the draft's settings are confirmed: a saved request's
+        // setting past the bounds is named as too long to show.
+        if let Some(what) = &facts.unshowable {
+            return Err(anvil_app::AppError::Invalid(unshowable_refusal("This request", what, "it was not used")));
+        }
         Ok(Some((shown(&owner.workspace(&ws)?.name), facts.destination, compared, lines, facts.secret_vars)))
     })
     .await
@@ -1740,7 +2060,7 @@ mod tests {
         let value = SensitiveValue::Secret { secret: f.secret.clone() };
         header.auth = AuthConfig::ApiKey { name: "X-Token".into(), value, location: Default::default() };
         let differs = [
-            (dns, "DNS overrides: shop.example → 127.0.0.1 (saved: none)"),
+            (dns, "DNS overrides: shop.example → 127.0.0.1 (this request's host) (saved: none)"),
             (header, "Auth: an API key in the header “X-Token” (saved: bearer)"),
         ];
         for (draft, line) in differs {
@@ -2725,6 +3045,32 @@ mod tests {
         assert!(!asked.contains('\u{202E}') && !asked.contains(&"x".repeat(100)), "{asked}");
     }
 
+    /// A draft whose connection settings hold a value past the limit the
+    /// confirmation shows is refused without a question, which could not
+    /// show it whole. A saved request's such value is named as too long to
+    /// show, so a draft can still remove it.
+    #[tokio::test]
+    async fn a_draft_setting_past_the_shown_limit_is_refused_unasked() {
+        let f = fixture();
+        let long = DnsOverride { host: format!("{}.example", "x".repeat(250)), addresses: vec!["127.0.0.1".into()] };
+        let mut spec = RequestSpec::http("GET", "https://shop.example/v1");
+        spec.auth = bearer(&f.secret);
+        spec.settings.dns_overrides.push(long);
+        let no = Answer::no();
+        let refused = f.authorized(&no, None, spec.clone()).await.unwrap_err();
+        assert_eq!(no.times(), 0, "nothing is asked");
+        assert!(refused.contains("past the limit the confirmation shows, the DNS override for “"), "{refused}");
+        assert!(refused.contains("it was not used") && refused.contains("a host name of at most 253 characters"), "{refused}");
+
+        let rid = f.app.create_request(&f.ws, None, "saved", spec.clone()).unwrap().meta.id;
+        spec.settings.dns_overrides.clear();
+        let no = Answer::no();
+        assert_eq!(f.authorized(&no, Some(rid), spec).await, Err(NOT_CONFIRMED.to_string()));
+        assert_eq!(no.times(), 1);
+        let asked = no.asked.lock()[0].clone();
+        assert!(asked.contains("\n• DNS overrides: none (saved: an override too long to show)\n"), "{asked}");
+    }
+
     #[tokio::test]
     async fn a_masque_proxy_built_from_a_secret_value_is_not_named() {
         let f = fixture();
@@ -2965,21 +3311,265 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("1 override differs past the shown text")), "{lines:?}");
     }
 
+    /// A DNS override is named whole, however long its host or address
+    /// list: cut short, a long host could read as a trusted one, and an
+    /// address changed past the cut would not show.
     #[test]
-    fn a_dns_override_hidden_by_truncation_is_reported() {
-        // The shown summary cuts each address list to 64 characters; the last
-        // address differs only past that cut, so both summaries read alike.
+    fn a_long_dns_override_is_named_whole() {
         let addresses = |last: &str| ["192.168.100.101", "192.168.100.102", "192.168.100.103", last].map(String::from).to_vec();
+        let host = format!("api.example.{}.other.example", "x".repeat(60));
         let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
         saved.auth = AuthConfig::None;
-        saved.settings.dns_overrides.push(DnsOverride { host: "api.example".into(), addresses: addresses("192.168.100.104") });
+        saved.settings.dns_overrides.push(DnsOverride { host: host.clone(), addresses: addresses("192.168.100.104") });
         let mut draft = saved.clone();
         draft.settings.dns_overrides[0].addresses = addresses("192.168.100.199");
         let (cs, cd) = (ExecutionContext::standalone(saved), ExecutionContext::standalone(draft));
         let (fs, fd) = (Facts::of(&cs), Facts::of(&cd));
-        assert_eq!(fs.dns, fd.dns, "the changed address is past the shown text");
+        let now = format!("{host} → 192.168.100.101, 192.168.100.102, 192.168.100.103, 192.168.100.199");
+        let was = format!("{host} → 192.168.100.101, 192.168.100.102, 192.168.100.103, 192.168.100.104");
+        assert_eq!(fd.dns.as_deref(), Some(now.as_str()));
+        assert_eq!(fs.dns.as_deref(), Some(was.as_str()));
         let lines = changes(&Binding::of(&cd), &fd, &Binding::of(&cs), &fs).lines;
-        assert!(lines.iter().any(|l| l.contains("1 override differs past the shown text")), "{lines:?}");
+        assert!(lines.contains(&format!("DNS overrides: {now} (saved: {was})")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("past the shown text")), "{lines:?}");
+    }
+
+    /// A DNS override for the host the request's URL connects to is named
+    /// first and whole, never folded into "and N more", even behind three
+    /// others; one for another host past the third still is.
+    #[test]
+    fn a_dns_override_for_the_requests_own_host_is_named_first() {
+        let entry = |host: &str, addr: &str| DnsOverride { host: host.into(), addresses: vec![addr.into()] };
+        let mut saved = RequestSpec::http("GET", "https://shop.example/v1");
+        saved.auth = AuthConfig::None;
+        for host in ["a", "b", "c", "d"] {
+            saved.settings.dns_overrides.push(entry(&format!("{host}.example"), "127.0.0.1"));
+        }
+        saved.settings.dns_overrides.push(entry("SHOP.example", "127.0.0.1"));
+        let mut draft = saved.clone();
+        draft.settings.dns_overrides[4] = entry("SHOP.example", "10.0.0.1");
+        let (cs, cd) = (ExecutionContext::standalone(saved), ExecutionContext::standalone(draft));
+        let (fs, fd) = (Facts::of(&cs), Facts::of(&cd));
+        let dns = fd.dns.as_deref().unwrap();
+        assert!(dns.starts_with("SHOP.example → 10.0.0.1 (this request's host); a.example → 127.0.0.1; "), "{dns}");
+        assert!(dns.ends_with("c.example → 127.0.0.1; and 1 more"), "{dns}");
+        let lines = changes(&Binding::of(&cd), &fd, &Binding::of(&cs), &fs).lines;
+        assert!(lines.iter().any(|l| l.starts_with("DNS overrides: SHOP.example → 10.0.0.1 (this request's host); ")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("(saved: SHOP.example → 127.0.0.1 (this request's host); ")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("past the shown text")), "{lines:?}");
+        assert!(alone(&Binding::of(&cd), &fd).iter().any(|l| l.starts_with("DNS overrides: SHOP.example → 10.0.0.1")));
+    }
+
+    /// An HTTP proxy profile “Corp” at `address`.
+    fn corp_proxy(address: &str) -> ProxyProfile {
+        let now = anvil_domain::Timestamp::now();
+        ProxyProfile {
+            id: Id::new(),
+            workspace_id: Id::new(),
+            name: "Corp".into(),
+            kind: ProxyKind::Http,
+            address: address.into(),
+            username: None,
+            password: None,
+            no_proxy: String::new(),
+            tls_profile_id: None,
+            hbone: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    /// A standalone context of `spec` sent through `proxy`.
+    fn through(mut spec: RequestSpec, proxy: &ProxyProfile) -> ExecutionContext {
+        spec.settings.proxy_profile_id = Some(anvil_domain::settings::ProxySelection::Profile { id: proxy.id });
+        let mut ctx = ExecutionContext::standalone(spec);
+        ctx.proxy_profiles.push(proxy.clone());
+        ctx
+    }
+
+    /// On a request through a proxy, a DNS override for the proxy's host is
+    /// named first and whole, as is one for an OAuth endpoint's host or a
+    /// MASQUE proxy's: each is a host the request resolves to connect, so
+    /// none is folded into "and N more", or into "N overrides differ", behind
+    /// three others.
+    #[test]
+    fn dns_overrides_for_every_host_a_request_resolves_are_named_first() {
+        use anvil_domain::auth::{OAuth2Config, OAuthClientAuth, OAuthGrant};
+        let entry = |host: &str, addr: &str| DnsOverride { host: host.into(), addresses: vec![addr.into()] };
+        let proxy = corp_proxy("corp.example:8080");
+        let mut saved = RequestSpec::http("GET", "http://shop.example/v1");
+        saved.auth = AuthConfig::OAuth2 {
+            config: OAuth2Config {
+                grant: OAuthGrant::ClientCredentials,
+                token_url: "https://issuer.example/token".into(),
+                authorization_url: String::new(),
+                client_id: "client".into(),
+                client_secret: SensitiveValue::Template { value: "s".into() },
+                scope: String::new(),
+                audience: String::new(),
+                client_auth: OAuthClientAuth::RequestBody,
+                token_cache_id: None,
+                refresh_skew_secs: 30,
+            },
+        };
+        for host in ["a", "b", "c", "d"] {
+            saved.settings.dns_overrides.push(entry(&format!("{host}.example"), "127.0.0.1"));
+        }
+        saved.settings.dns_overrides.push(entry("corp.example", "192.0.2.80"));
+        saved.settings.dns_overrides.push(entry("ISSUER.example", "192.0.2.81"));
+        let mut draft = saved.clone();
+        draft.settings.dns_overrides[4] = entry("corp.example", "192.0.2.99");
+        let (cs, cd) = (through(saved, &proxy), through(draft, &proxy));
+        let (fs, fd) = (Facts::of(&cs), Facts::of(&cd));
+        let named = |proxy_address: &str| {
+            format!(
+                "corp.example → {proxy_address} (the proxy's host); ISSUER.example → 192.0.2.81 (an OAuth endpoint's host); a.example → 127.0.0.1; b.example → 127.0.0.1; c.example → 127.0.0.1; and 1 more"
+            )
+        };
+        assert_eq!(fd.dns.as_deref(), Some(named("192.0.2.99").as_str()));
+        let lines = changes(&Binding::of(&cd), &fd, &Binding::of(&cs), &fs).lines;
+        assert!(lines.contains(&format!("DNS overrides: {} (saved: {})", named("192.0.2.99"), named("192.0.2.80"))), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("past the shown text")), "{lines:?}");
+        assert!(alone(&Binding::of(&cd), &fd).contains(&format!("DNS overrides: {}", named("192.0.2.99"))));
+
+        // A MASQUE proxy's host, the same way.
+        let mut udp = RequestSpec::http("GET", "udp://shop.example:4433");
+        udp.protocol = Protocol::Udp;
+        udp.auth = AuthConfig::None;
+        udp.udp = Some(UdpSpec {
+            dtls: false,
+            datagrams: vec![],
+            response_window_ms: 500,
+            max_datagrams: 10,
+            proxy_protocol: None,
+            masque: Some(MasqueSpec {
+                proxy_url: "https://relay.example:443".into(),
+                uri_template: "/.well-known/masque/udp/{target_host}/{target_port}/".into(),
+                datagrams: Default::default(),
+            }),
+        });
+        for host in ["a", "b", "c"] {
+            udp.settings.dns_overrides.push(entry(&format!("{host}.example"), "127.0.0.1"));
+        }
+        udp.settings.dns_overrides.push(entry("relay.example", "192.0.2.82"));
+        let dns = Facts::of(&ExecutionContext::standalone(udp)).dns.unwrap();
+        assert_eq!(
+            dns,
+            "relay.example → 192.0.2.82 (the MASQUE proxy's host); a.example → 127.0.0.1; b.example → 127.0.0.1; c.example → 127.0.0.1"
+        );
+    }
+
+    /// When the DNS overrides stay the same but a host the request resolves
+    /// changes (here its proxy), the overrides for the new host are named on
+    /// a line of their own, even one that was counted only in "and N more"
+    /// before; that line alone does not claim a difference.
+    #[test]
+    fn a_dns_override_for_a_new_proxy_host_is_named_though_the_overrides_are_unchanged() {
+        let entry = |host: &str, addr: &str| DnsOverride { host: host.into(), addresses: vec![addr.into()] };
+        let mut spec = RequestSpec::http("GET", "http://shop.example/v1");
+        spec.auth = AuthConfig::None;
+        for host in ["a", "b", "c", "d"] {
+            spec.settings.dns_overrides.push(entry(&format!("{host}.example"), "127.0.0.1"));
+        }
+        spec.settings.dns_overrides.push(entry("corp2.example", "203.0.113.9"));
+        let named = "DNS overrides for this request's hosts: corp2.example → 203.0.113.9 (the proxy's host) (saved: none)";
+
+        // Another proxy profile, and the same profile with a new address.
+        let corp = corp_proxy("corp.example:8080");
+        let mut moved = corp.clone();
+        moved.address = "corp2.example:8080".into();
+        for now in [corp_proxy("corp2.example:8080"), moved] {
+            let (cs, cd) = (through(spec.clone(), &corp), through(spec.clone(), &now));
+            let (fs, fd) = (Facts::of(&cs), Facts::of(&cd));
+            assert_eq!(fs.dns.as_deref(), Some("a.example → 127.0.0.1; b.example → 127.0.0.1; c.example → 127.0.0.1; and 2 more"));
+            assert!(fd.dns.as_deref().unwrap().starts_with("corp2.example → 203.0.113.9 (the proxy's host); "), "{:?}", fd.dns);
+            let Changes { lines, differs } = changes(&Binding::of(&cd), &fd, &Binding::of(&cs), &fs);
+            assert!(lines.contains(&named.to_string()), "{lines:?}");
+            assert!(lines.iter().any(|l| l.starts_with("Proxy: ")), "{lines:?}");
+            assert!(!lines.iter().any(|l| l.starts_with("DNS overrides: ")), "{lines:?}");
+            assert!(differs, "the proxy line names the difference");
+            // Back to the first proxy, no override applies to the new host.
+            let back = changes(&Binding::of(&cs), &fs, &Binding::of(&cd), &fd).lines;
+            assert!(!back.iter().any(|l| l.starts_with("DNS overrides")), "{back:?}");
+        }
+    }
+
+    /// A dialog names a proxy address, DNS override, resolver server or
+    /// server name (SNI) override only within the limit it shows: a host
+    /// name of at most 253 characters, an address with its port of at most
+    /// 64, a proxy address of at most 261, at most 16 addresses or servers.
+    /// Past that the setting is reported, so the confirmation is refused,
+    /// and named as too long to show, never cut short or whole.
+    #[test]
+    fn a_connection_setting_is_shown_only_within_the_limit() {
+        let at = |n: usize| format!("{}.example", "x".repeat(n - ".example".len()));
+        let mut spec = RequestSpec::http("GET", "https://shop.example/v1");
+        spec.auth = AuthConfig::None;
+        let facts = |spec: &RequestSpec| Facts::of(&ExecutionContext::standalone(spec.clone()));
+
+        let mut within = spec.clone();
+        let addresses = vec![String::from("192.0.2.1"); MAX_ADDRESSES];
+        within.settings.dns_overrides.push(DnsOverride { host: at(MAX_HOST_CHARS), addresses });
+        within.settings.resolver = Some(ResolverMode::Custom { nameservers: vec![String::from("192.0.2.53:53"); MAX_ADDRESSES] });
+        let f = facts(&within);
+        assert_eq!(f.unshowable, None);
+        assert!(f.dns.as_deref().unwrap().starts_with(&format!("{} → 192.0.2.1, ", at(MAX_HOST_CHARS))), "{:?}", f.dns);
+
+        let overrides = [
+            DnsOverride { host: at(MAX_HOST_CHARS + 1), addresses: vec!["192.0.2.1".into()] },
+            DnsOverride { host: "far.example".into(), addresses: vec![String::from("192.0.2.1"); MAX_ADDRESSES + 1] },
+            DnsOverride { host: "far.example".into(), addresses: vec!["1".repeat(MAX_ADDRESS_CHARS + 1)] },
+        ];
+        for d in overrides {
+            let mut past = spec.clone();
+            past.settings.dns_overrides.push(d);
+            let f = facts(&past);
+            assert!(f.unshowable.as_deref().is_some_and(|w| w.starts_with("the DNS override for “")), "{:?}", f.unshowable);
+            assert_eq!(f.dns.as_deref(), Some("an override too long to show"));
+        }
+
+        let mut past = spec.clone();
+        let servers = vec![String::from("192.0.2.53:53"); MAX_ADDRESSES + 1];
+        past.settings.resolver = Some(ResolverMode::Custom { nameservers: servers.clone() });
+        assert_eq!(facts(&past).unshowable.as_deref(), Some("the servers of the custom DNS resolver"));
+        assert_eq!(resolver_fact(&ResolverMode::Custom { nameservers: servers }), "DNS servers too long to show");
+
+        let within = through(spec.clone(), &corp_proxy(&format!("{}:8080", at(MAX_PROXY_ADDRESS_CHARS - 5))));
+        assert_eq!(Facts::of(&within).unshowable, None);
+        let past = through(spec.clone(), &corp_proxy(&format!("{}:8080", at(MAX_PROXY_ADDRESS_CHARS - 4))));
+        let f = Facts::of(&past);
+        assert_eq!(f.unshowable.as_deref(), Some("the address of the proxy “Corp”"));
+        assert!(f.proxy.as_deref().unwrap().ends_with("(HTTP proxy with an address too long to show)"), "{:?}", f.proxy);
+
+        let mut sni = tls_ctx("Lab");
+        sni.tls_profiles[0].server_name_override = Some(at(MAX_HOST_CHARS + 1));
+        let f = Facts::of(&sni);
+        assert_eq!(f.unshowable.as_deref(), Some("the server name (SNI) override of the TLS profile “Lab”"));
+        assert!(f.tls.as_deref().unwrap().contains(", server name (SNI) override too long to show"), "{:?}", f.tls);
+    }
+
+    /// A custom DNS resolver is named with its servers on its own line, not
+    /// folded into the line for other connection settings: it answers for
+    /// every host no DNS override covers.
+    #[test]
+    fn a_custom_dns_resolver_is_named() {
+        let mut saved = RequestSpec::http("GET", "http://billing.internal/v1");
+        saved.auth = AuthConfig::None;
+        let mut draft = saved.clone();
+        draft.settings.resolver = Some(ResolverMode::Custom { nameservers: vec!["192.0.2.53:53".into(), "192.0.2.54:53".into()] });
+        let (cs, cd) = (ExecutionContext::standalone(saved), ExecutionContext::standalone(draft));
+        let (fs, fd) = (Facts::of(&cs), Facts::of(&cd));
+        let named = "DNS resolver: the DNS servers 192.0.2.53:53, 192.0.2.54:53";
+        let lines = changes(&Binding::of(&cd), &fd, &Binding::of(&cs), &fs).lines;
+        assert!(lines.contains(&format!("{named} (saved: the system resolver)")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.starts_with("Other connection settings")), "{lines:?}");
+        let back = changes(&Binding::of(&cs), &fs, &Binding::of(&cd), &fd).lines;
+        assert!(
+            back.contains(&"DNS resolver: the system resolver (saved: the DNS servers 192.0.2.53:53, 192.0.2.54:53)".to_string()),
+            "{back:?}"
+        );
+        assert!(alone(&Binding::of(&cd), &fd).contains(&named.to_string()));
+        assert!(!alone(&Binding::of(&cs), &fs).iter().any(|l| l.starts_with("DNS resolver")));
     }
 
     /// A dialog that names a gateway lookup names the request's DNS
@@ -3011,7 +3601,8 @@ mod tests {
         let lines = alone(&Binding::of(&ctx), &facts);
         assert!(lines.iter().any(|l| l.starts_with("DNS overrides: ") && l.contains("ADMIN.example")), "{lines:?}");
 
-        // Without a lookup the summary is as before: three named, cut short.
+        // Without a lookup the summary is as before: three named, the rest
+        // counted.
         ctx.integrations.clear();
         let facts = Facts::of(&ctx);
         let dns = facts.dns.as_deref().unwrap();

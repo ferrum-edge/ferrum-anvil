@@ -76,6 +76,11 @@ pub struct PayloadFence {
 }
 
 impl PayloadFence {
+    /// The lock epoch the payload was admitted in.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     pub fn same_owner(&self, other: &Self) -> bool {
         self.epoch == other.epoch && Arc::ptr_eq(&self.app, &other.app)
     }

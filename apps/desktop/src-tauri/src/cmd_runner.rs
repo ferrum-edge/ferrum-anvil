@@ -1,15 +1,16 @@
 //! Collection-runner commands: scenarios, folder runs, reports.
 
 use crate::commands::{R, e, id};
+use crate::presence::NativePresence;
 use crate::state::{DesktopState, PayloadFence, PayloadState, PendingEntry, cancel_pending};
 use anvil_app::file_grants::FilePurpose;
-use anvil_app::runner::RunSettings;
+use anvil_app::runner::{RunSettings, RunValues, RunValuesCheck, RunValuesFuture};
 use anvil_domain::Id;
 use anvil_domain::runner::{RunEvent, RunReport};
 use anvil_domain::workspace::{Scenario, ScenarioStep};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 #[tauri::command]
 pub fn scenarios_list(st: State<'_, DesktopState>, workspace_id: String) -> R<Vec<Scenario>> {
@@ -61,8 +62,11 @@ pub struct RunFinished {
 }
 
 /// Start a run; progress arrives as `run-event`, the end as `run-finished`.
+/// Before it sends anything, a run whose dataset columns or extracted values
+/// can change where a saved request sends its vault-backed authority asks
+/// natively (see `crate::run_values`); a refusal ends it with nothing sent.
 #[tauri::command]
-pub async fn run_start(st: State<'_, DesktopState>, handle: AppHandle, target: RunTarget, input: RunInput) -> R<String> {
+pub async fn run_start(st: State<'_, DesktopState>, handle: AppHandle, window: Window, target: RunTarget, input: RunInput) -> R<String> {
     let run_id = Id::new();
     // Registered before the app is read (see `DesktopState::lock`). The run's
     // task owns the entry; an early return below retires it.
@@ -73,6 +77,14 @@ pub async fn run_start(st: State<'_, DesktopState>, handle: AppHandle, target: R
     let sink = run_event_sink(handle.clone(), fence.clone(), move |ev| {
         let _ = h2.emit("run-event", ev);
     });
+    let (seen, asking) = (fence.epoch(), handle.clone());
+    let check: RunValuesCheck = Arc::new(move |values: RunValues| -> RunValuesFuture {
+        let (handle, window) = (asking.clone(), window.clone());
+        Box::pin(async move {
+            let st = handle.state::<DesktopState>();
+            crate::run_values::confirm_run_values(&st, &NativePresence(window), seen, values).await.map_err(crate::run_values::run_error)
+        })
+    });
     let settings = RunSettings {
         environment: input.environment_id.as_deref().map(id).transpose()?,
         iterations: input.iterations,
@@ -80,6 +92,7 @@ pub async fn run_start(st: State<'_, DesktopState>, handle: AppHandle, target: R
         allow_untrusted: input.allow_untrusted,
         events: Some(sink),
         run_id: Some(run_id),
+        check_run_values: Some(check),
         ..Default::default()
     };
     let key = run_id.to_string();

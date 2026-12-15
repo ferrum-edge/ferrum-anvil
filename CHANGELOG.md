@@ -32,14 +32,63 @@ and the [security and support policy](SECURITY.md#supported-versions).
   gateway profile's host, and a request whose origin does not resolve in some
   reachable environment is asked about. A move that changes nothing a request
   inherits is not asked about.
+  Deleting the active environment, isolating an imported collection from its
+  workspace again, importing a spec or collection into an existing workspace
+  (whose environments the workspace's own requests can be sent with), and
+  applying a spec or drift reimport now ask the same way
+  when they change where, or with what, a saved request that carries vault
+  authority connects (for example a reimport whose new server URL would
+  receive auth the user kept on the collection). Deleting any other
+  environment, an import into a new workspace or whose environments define
+  nothing such a request uses, and a reimport that only adds operations going
+  where the collection's requests already go, are not asked about. Every save is also
+  checked as each request resolves with no environment, which an environment
+  that defines none of its variables resolves too, so a workspace or folder
+  variable that the active environment shadows is asked about when such a
+  request uses it; saving a new environment asks when its own variables would
+  send such a request elsewhere, or with something else, than it goes today
+  with the active environment or with none. These questions list every new
+  or changed destination the change would send such authority to, each once
+  with the number of requests going there, and count in one line the saved
+  requests that keep their destinations (a timeout, an app default or a
+  shared TLS or proxy profile change only how they connect). They also name
+  each distinct change to how any affected request connects (its proxy, DNS
+  overrides, DNS resolver, TLS profile, including a server name (SNI)
+  override, and whether credentials follow a redirect to another origin), not
+  just one request's, with proxy addresses and DNS overrides named whole and
+  the overrides for the hosts a request resolves (its own, its proxy's, its
+  MASQUE proxy's and its OAuth endpoints') listed first, also when only those
+  hosts change. A change that would reach more than 12 new or changed
+  destinations, or change how requests connect in more than 24 different
+  ways, is refused, to be made where it reaches fewer requests, such as on a
+  folder, and so is one that would use such authority with a proxy address,
+  DNS override, resolver or server name past the limit the confirmation
+  shows (a host name past 253 characters, an address past 64, a proxy address
+  past 261, more than 16 addresses), whether the change sets that value or
+  only reaches a request that inherits it. Saving or creating a single
+  request asks the same way: its question lists the destination the request
+  would send such authority to under every environment it can be sent with,
+  each with the environments that send it there, not only the active
+  environment's, and the same limits apply.
+  In the desktop app, a collection run or a load run now asks in the same
+  native dialog, before it sends anything, when a value the run supplies (a
+  dataset column, or a value a step extracts from a response) is named like a
+  variable that decides where, or with what, a saved request that carries
+  vault authority connects; the dialog groups those requests by where they go
+  today and names the run values that can change it. A run whose values reach
+  only paths, queries, ordinary headers or bodies is not asked about (unless
+  such a request sees more than 64 run values, or the run's check has used up
+  its budget of 4,096 bindings, which is asked about without the check), and
+  the command-line runner is unchanged.
   A lookup now starts only when the request was sent to a host of the same
   gateway profile that answered: a request redirected into a gateway from
   another origin (including `http://` to `https://` when the profile's host
   binding pins one port) no longer starts one, and its record says why. A
   scenario or load step whose run values (extracted, dataset or load-plan
   variables) send it to another origin than its saved request, or give it
-  other connection settings, runs without the lookup, and its record says
-  why. A lookup whose request selects a TLS profile with trust roots of its
+  other connection settings, runs without the lookup, its record says why,
+  and the run's report carries one note saying that lookups were not run for
+  some steps. A lookup whose request selects a TLS profile with trust roots of its
   own still trusts those roots, but now resolves the admin host with the
   system resolver and connects without the request's proxy: it no longer
   uses the request's DNS overrides, custom resolver or proxy for the admin

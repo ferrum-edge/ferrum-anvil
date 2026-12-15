@@ -1136,7 +1136,7 @@ async fn a_step_sent_to_a_gateway_by_an_extracted_value_starts_no_diagnostic_loo
     use anvil_domain::integration::{DiagnosticDetailAccess, IntegrationKind, IntegrationProfile};
     use anvil_domain::secret::SensitiveValue;
     use anvil_domain::tls::HostBinding;
-    use anvil_engine::gateway_detail::RUN_STEP_LOOKUP_NOTE;
+    use anvil_engine::gateway_detail::{RUN_LOOKUPS_LIMITED_NOTE, RUN_STEP_LOOKUP_NOTE};
     init();
     let gateway = fx::serve("127.0.0.1:0", None).await.unwrap();
     let admin = fx::serve("127.0.0.1:0", None).await.unwrap();
@@ -1191,9 +1191,16 @@ async fn a_step_sent_to_a_gateway_by_an_extracted_value_starts_no_diagnostic_loo
     assert_eq!(gateway.log.count_requests(), 2, "the probe reached the gateway");
     assert_eq!(admin.log.count_requests(), 0, "no lookup for a step the run's values sent to the gateway");
     assert!(p.history_text().contains(RUN_STEP_LOOKUP_NOTE), "{}", p.history_text());
+    assert_eq!(
+        r.notes.iter().filter(|n| n.as_str() == RUN_LOOKUPS_LIMITED_NOTE).count(),
+        1,
+        "the run's report says so once: {:?}",
+        r.notes
+    );
 
     let (p, steps) = scenario("127.0.0.1");
-    anvil_runner::run(&engine, &p, steps, RunOptions::default(), CancellationToken::new()).await.unwrap();
+    let r = anvil_runner::run(&engine, &p, steps, RunOptions::default(), CancellationToken::new()).await.unwrap();
     assert!(admin.log.count_requests() > 0, "a step whose saved request goes to the gateway keeps its lookup");
     assert!(!p.history_text().contains(RUN_STEP_LOOKUP_NOTE), "{}", p.history_text());
+    assert!(!r.notes.iter().any(|n| n == RUN_LOOKUPS_LIMITED_NOTE), "{:?}", r.notes);
 }
