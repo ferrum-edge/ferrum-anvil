@@ -845,6 +845,32 @@ fn junit_attribute(junit: &str, element: &str) -> String {
     node.attribute("message").unwrap_or_else(|| panic!("no message: {junit}")).to_string()
 }
 
+/// A chain that stopped at an interactive login never reached the API the
+/// step calls: the step fails on its application dimension, as for a
+/// redirect Anvil refused to follow, and says why (#713).
+#[tokio::test]
+async fn a_request_stopped_at_a_login_step_fails_the_step() {
+    init();
+    let a = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let mut p = Recording::default();
+    let id =
+        p.add("Login", RequestSpec::http("GET", &a.url("/redirect?to=%2Foauth%2Fauthorize%3Fresponse_type%3Dcode%26client_id%3Dfixture")));
+    let ok = p.add("Ok", RequestSpec::http("GET", &a.url("/redirect?to=%2Fecho")));
+    let engine = Engine::new();
+    let r =
+        anvil_runner::run(&engine, &p, plan(&[(id, "Login"), (ok, "Ok")]), RunOptions::default(), CancellationToken::new()).await.unwrap();
+    assert!(!r.passed(), "{r:#?}");
+    let step = &r.iterations[0].steps[0];
+    assert_eq!(step.status, RunStepStatus::Failed, "{step:#?}");
+    assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Application]);
+    assert_eq!(step.application, Some(ApplicationState::NotEvaluated));
+    let message = step.message.as_deref().unwrap_or_default();
+    assert!(message.contains("stopped at a login step"), "{message}");
+    assert_eq!(r.iterations[0].steps[1].status, RunStepStatus::Passed, "a redirect followed to the API passes");
+    let junit = exports(&r).1;
+    assert!(junit.contains("stopped at a login step"), "{junit}");
+}
+
 #[tokio::test]
 async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
     init();

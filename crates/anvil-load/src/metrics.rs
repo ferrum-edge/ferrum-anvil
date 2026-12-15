@@ -349,6 +349,10 @@ pub fn observe(out: &ExecutionOutput, wall_us: u64, step: &StepUnit) -> SendObse
             // captured, say) is not a success; it counts as an application
             // failure.
             LoadUnitKind::HttpRequest if not_determined_from_body(rec, step) => obs.application_failure = true,
+            // Nor is a request that never reached the API it names: a
+            // redirect not followed, a chain stopped at a login (#713).
+            // (Units with protocol counters keep their own status rule.)
+            LoadUnitKind::HttpRequest if rec.api_not_reached() => obs.application_failure = true,
             // An operation not sent, or an answer that could not be judged,
             // is not a success.
             LoadUnitKind::McpSession if rec.outcome.application == ApplicationState::NotEvaluated => obs.application_failure = true,
@@ -366,6 +370,11 @@ pub fn observe(out: &ExecutionOutput, wall_us: u64, step: &StepUnit) -> SendObse
         describe_failure(&mut obs, rec, step);
     }
     obs
+}
+
+/// The response is a redirect Anvil did not follow.
+fn redirect_not_followed(rec: &ExecutionRecord) -> bool {
+    rec.outcome.warnings.iter().any(|w| w.code == anvil_domain::outcome::WarningCode::RedirectNotFollowed)
 }
 
 /// A SOAP or GraphQL request whose application outcome the engine did not
@@ -457,6 +466,15 @@ fn describe_failure(obs: &mut SendObservation, rec: &ExecutionRecord, step: &Ste
     let detail = match terminal {
         Terminal::Timeout => kind.clone().unwrap_or_else(|| "deadline".into()),
         Terminal::Completed if expectation_short => "tcp.expected_frames_not_received".into(),
+        // A request that never reached the API names why, whatever the body
+        // kind: it was not judged from a body (#713).
+        Terminal::Completed if application_failure && rec.api_not_reached() => {
+            if redirect_not_followed(rec) {
+                "redirect_not_followed".into()
+            } else {
+                anvil_domain::execution::LOGIN_STOP_FINDING.into()
+            }
+        }
         Terminal::Completed if not_determined_from_body(rec, step) => {
             top.clone().unwrap_or_else(|| "application.not_determined_from_body".into())
         }

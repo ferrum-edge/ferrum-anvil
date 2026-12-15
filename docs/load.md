@@ -57,7 +57,7 @@ on the request's protocol (`anvil_load::protocol`):
 
 | Unit (`LoadUnitKind`) | Requests | One unit is | Completed means | Success means | Latency (`latency_success`/`_failure`) | Protocol denominators |
 |---|---|---|---|---|---|---|
-| `http_request` | HTTP/1.1, HTTP/2, HTTP/3 (forced or automatic) | one request/response; redirects, retries and an HTTP/3 → TCP fallback are attempts inside it | complete response (any status) | status < 400, assertions pass; for a SOAP or GraphQL request also no fault / errors in the complete response body (an outcome not determined from the body is an application failure) | sum of attempt durations, fallback attempt included | fallback attempts, requests with a fallback, requests over HTTP/3 |
+| `http_request` | HTTP/1.1, HTTP/2, HTTP/3 (forced or automatic) | one request/response; redirects, retries and an HTTP/3 → TCP fallback are attempts inside it | complete response (any status) | status < 400, assertions pass, and the request reached the API (a redirect Anvil did not follow, or a chain that stopped at an interactive login, is an application failure); for a SOAP or GraphQL request also no fault / errors in the complete response body (an outcome not determined from the body is an application failure) | sum of attempt durations, fallback attempt included | fallback attempts, requests with a fallback, requests over HTTP/3 |
 | `grpc_call` | unary gRPC (native over HTTP/2 or HTTP/3, gRPC-Web) | one call = one send | a terminal `grpc-status` with complete framing (any code) | status 0 and assertions pass; HTTP 200 alone never | sum of attempt durations (channel checkout … status) | status codes (code → count), OK, non-OK, **missing status**, fallback attempts |
 | `grpc_stream` | server-streaming gRPC / gRPC-Web | one stream | the server ended it with a terminal status and complete framing | status 0 and assertions pass | stream duration (call start … status) | streams opened, messages received, streams with messages, **time to first message**, plus the gRPC block |
 | `grpc_client_stream` | client-streaming gRPC (native, HTTP/2 or HTTP/3) | one call: the request's scripted messages, a half-close, the reply | a terminal status with complete framing after the half-close | status 0 and assertions pass | call duration (call start … status, sending included) | as `grpc_stream`, plus **messages sent** |
@@ -80,8 +80,13 @@ run counts such a completed request as an **application failure** in the
 category `application_failure: application.not_determined_from_body`, so it
 is in `application_failures` and the failure latency distribution, not in
 the successes. The same holds for any other `not_evaluated` outcome of a
-SOAP or GraphQL request (a login redirect, say). Other HTTP requests are
-judged by their status, which a prefix does not hide: a 2xx with a
+SOAP or GraphQL request (a login redirect, say). An `http_request` unit of any body
+kind that never reached the API it names is an application failure too, in its own
+category: `application_failure: redirect_not_followed` for a redirect Anvil
+did not follow (the `redirect_not_followed` warning), and
+`application_failure: auth.browser_session_required` for a chain that
+stopped at an interactive login. Other HTTP requests are judged by their
+status, which a prefix does not hide: a 2xx with a
 display-truncated body still counts as a success unless an assertion fails.
 A SOAP or GraphQL endpoint whose responses exceed the load capture or 256 KiB
 therefore cannot show successes in a load run; its units read as "not
