@@ -199,6 +199,15 @@ and the [security and support policy](SECURITY.md#supported-versions).
   outcome is `not_evaluated`, and `anvil run` fails the step, as for a
   redirect Anvil refuses to follow (#712).
 
+- **A request that never reached the API is not a success in a load run:**
+  `anvil load run` counted a redirect Anvil refused to follow and a chain
+  that stopped at an interactive login (application `not_evaluated`) as
+  successful units, in the success latency, with exit code 0. They are now
+  application failures (`application_failure: redirect_not_followed` /
+  `application_failure: auth.browser_session_required`), and `anvil run`
+  fails a step that stopped at a login as it already failed a refused
+  redirect (#713).
+
 - The load preflight's maximum duration (the desktop's preflight table) no
   longer adds the warm-up to the stages: the warm-up is the start of the
   schedule, not extra time. (#714)
