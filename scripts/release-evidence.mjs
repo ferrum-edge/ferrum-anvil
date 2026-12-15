@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { UNSIGNED, signingSummary } from "./release-notes.mjs";
+import { REQUIRED_RUNS, UNSIGNED, missingRequiredRuns, signingSummary } from "./release-notes.mjs";
 import { builtPubkey, checkSignedVersion, decodePublicKey, platformSetProblems, unpairedSignatures, updaterArtifacts, verifyUpdaterSignature } from "./updater-manifest.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -246,6 +246,18 @@ writeFileSync(join(dist, "SHA256SUMS"), sums.join("\n") + "\n");
 
 const env = process.env;
 const runs = arg("--test-runs") && existsSync(arg("--test-runs")) ? readJson(arg("--test-runs")) : null;
+// A tagged release needs a successful CI, Desktop E2E and Lab run on its
+// commit (#700); a dry run only records what is missing.
+const missingRuns = missingRequiredRuns(runs);
+if (arg("--tag")) {
+  if (!runs) problems.push("tests: no test-run listing for the release commit");
+  else
+    for (const wf of missingRuns)
+      problems.push(
+        `tests: no successful ${wf} run on the release commit (dispatch it on the tag: ` +
+          `gh workflow run ${wf === "Lab" ? "lab.yml" : wf === "CI" ? "ci.yml" : "e2e.yml"} --ref ${arg("--tag")}, then re-run the failed jobs)`,
+      );
+}
 let signingStatus;
 try {
   signingStatus = signingSummary(targets);
@@ -315,6 +327,8 @@ const evidence = {
   tests: runs
     ? {
         note: "GitHub Actions runs for this commit at release time (CI, desktop E2E, lab). Check each conclusion; a skipped or missing run is not a pass.",
+        required: REQUIRED_RUNS,
+        missing: missingRuns,
         runs,
       }
     : { note: "no test-run listing supplied" },

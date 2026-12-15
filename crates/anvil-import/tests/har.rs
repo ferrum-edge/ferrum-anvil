@@ -27,7 +27,9 @@ fn credentials_are_redacted_by_default() {
     assert_eq!(me.url, "https://api.example.com/v1/me");
     assert!(is_secret_ref(&param(me, "api_key").unwrap().value));
     assert_eq!(param(me, "lang").unwrap().value, "en");
-    assert!(is_secret_ref(&header(me, "Authorization").unwrap().value));
+    // The scheme word stays; only the credential is redacted (#696).
+    let auth = &header(me, "Authorization").unwrap().value;
+    assert!(auth.strip_prefix("Bearer ").is_some_and(is_secret_ref), "{auth}");
     assert!(is_secret_ref(&header(me, "Cookie").unwrap().value));
     assert!(is_secret_ref(&header(me, "X-Api-Key").unwrap().value));
     assert!(header(me, "Authorization").unwrap().sensitive);

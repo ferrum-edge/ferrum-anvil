@@ -359,7 +359,7 @@ fn hbone_connect_headers(
                 field,
             ));
         }
-        let v = http::HeaderValue::from_str(value)
+        let v = http::HeaderValue::from_bytes(value.as_bytes())
             .map_err(|_| proxy_invalid(format!("the value of HBONE CONNECT header '{name}' is not a valid header value"), field))?;
         out.push((n, v));
         Ok(())
@@ -502,6 +502,40 @@ fn shadowed_profiles(ctx: &ExecutionContext, target: &Target) -> Option<String> 
     Some(format!("several Ferrum gateway profiles match {at}: {used} is used and {ignored} ignored; remove the profile you do not want"))
 }
 
+/// Every diagnostic reference lookup a response to a request sent to
+/// `target` may start: those of all the Ferrum gateway profiles `target`
+/// matches. Only the first match is used, but which profile is first changes
+/// when a profile is saved or deleted, so a judgement that must hold until
+/// then counts them all. A lookup sends its profile's credential to its
+/// admin URL. A request sent elsewhere never starts one, even when it is
+/// redirected to `target`.
+pub fn diagnostic_lookups_for<'a>(ctx: &'a ExecutionContext, target: &Target) -> Vec<&'a DiagnosticDetailAccess> {
+    ctx.integrations
+        .iter()
+        .filter(|i| profile_matches(i, target))
+        .filter_map(|i| {
+            let IntegrationKind::FerrumGateway { detail, .. } = &i.kind;
+            detail.as_ref()
+        })
+        .collect()
+}
+
+/// The diagnostic reference lookup a final response from `last` starts for a
+/// request first sent to `first`: that of the profile `last` matches, only
+/// when `first` matches that same profile. Whoever decides whether a request
+/// may start a lookup (the desktop's confirmation of a webview draft) judges
+/// it by the request's own destination, so a redirect from an origin no
+/// profile covers into a gateway, or from one gateway into another, must not
+/// start one there.
+pub(crate) fn detail_access_after<'a>(ctx: &'a ExecutionContext, first: &Target, last: &Target) -> Option<&'a DiagnosticDetailAccess> {
+    let profile = profile_for(ctx, last)?;
+    if !profile_for(ctx, first).is_some_and(|p| std::ptr::eq(p, profile)) {
+        return None;
+    }
+    let IntegrationKind::FerrumGateway { detail, .. } = &profile.kind;
+    detail.as_ref()
+}
+
 /// The diagnostic reference lookup of the profile that `target` matches, if
 /// that profile configures one.
 pub(crate) fn detail_access_for<'a>(ctx: &'a ExecutionContext, target: &Target) -> Option<&'a DiagnosticDetailAccess> {
@@ -621,7 +655,7 @@ pub(crate) fn auth_header_problem(applied: &anvil_auth::Applied) -> Option<Strin
         if http::HeaderName::from_bytes(n.as_bytes()).is_err() {
             return Some(format!("the auth profile {label} would send a header named {shown:?}, which is not a valid header name"));
         }
-        if http::HeaderValue::from_str(v).is_err() {
+        if http::HeaderValue::from_bytes(v.as_bytes()).is_err() {
             return Some(format!(
                 "the auth profile {label} produced a value for the {shown} header that is not a valid header value (it holds a line break or control character, for example pasted with the credential)"
             ));
@@ -672,7 +706,7 @@ pub(crate) fn check_auth_headers(applied: &anvil_auth::Applied) -> Result<(), Tr
 pub(crate) fn wire_headers(headers: &[(String, String)]) -> Result<Vec<(http::HeaderName, http::HeaderValue)>, TransportFailure> {
     let mut out = Vec::with_capacity(headers.len());
     for (n, v) in headers {
-        let why = match (http::HeaderName::from_bytes(n.as_bytes()), http::HeaderValue::from_str(v)) {
+        let why = match (http::HeaderName::from_bytes(n.as_bytes()), http::HeaderValue::from_bytes(v.as_bytes())) {
             (Ok(name), Ok(value)) => {
                 out.push((name, value));
                 continue;
@@ -713,7 +747,7 @@ pub(crate) fn add_jar_cookies(engine: &Engine, isolation: &str, target: &Target,
         if sent.iter().any(|s| s == name) {
             continue;
         }
-        if http::HeaderValue::from_str(pair).is_err() {
+        if http::HeaderValue::from_bytes(pair.as_bytes()).is_err() {
             notes.push(format!("stored cookie '{name}' not sent: its value is not a valid header value"));
             continue;
         }
@@ -958,6 +992,9 @@ pub(crate) async fn execute_viewing(
     };
     let destination = anvil_transport::destination::DestinationPolicy::default();
     let original_origin = current.target.origin();
+    // The request's own destination: a gateway lookup starts only when it
+    // matches the same profile as the origin of the final response.
+    let first_target = current.target.clone();
     // The hop behind `last`: its origin decides the Ferrum attribution of the
     // final response, and the record's TLS and proxy summary describe it.
     let mut last_hop = current.hop();
@@ -1413,9 +1450,11 @@ pub(crate) async fn execute_viewing(
         }
     }
     // G01: the gateway's own record of the final response, when the profile
-    // its origin matches configures a lookup. Never for an untrusted
-    // destination, and never from the response header alone.
-    let gateway_detail = match (&trust, detail_access_for(ctx, &last_hop.target), last.response.as_ref()) {
+    // its origin matches configures a lookup and the request was sent to that
+    // same profile's frontend in the first place. Never for an untrusted
+    // destination, never after a redirect from another origin into a
+    // gateway, and never from the response header alone.
+    let gateway_detail = match (&trust, detail_access_after(ctx, &first_target, &last_hop.target), last.response.as_ref()) {
         (FerrumTrust::Trusted { .. }, Some(access), Some(response)) if !cancel.is_cancelled() => {
             let lookup = crate::gateway_detail::Lookup { engine, epoch, ctx, settings: &prep.settings, resolver: &resolver };
             Some(lookup.run(access, response, &last.observation, &mut redactor, &cancel).await)
@@ -1423,6 +1462,18 @@ pub(crate) async fn execute_viewing(
         _ => None,
     };
     let mut inferred = prep.inferred.clone();
+    // Say why a reference on a gateway's response was not looked up when
+    // only the redirect into that gateway stopped it.
+    if gateway_detail.is_none()
+        && matches!(trust, FerrumTrust::Trusted { .. })
+        && detail_access_for(ctx, &last_hop.target).is_some()
+        && detail_access_after(ctx, &first_target, &last_hop.target).is_none()
+        && last.response.as_ref().is_some_and(|r| {
+            !matches!(anvil_diagnostics::gateway_detail::response_ref(r), anvil_diagnostics::gateway_detail::ResponseRef::Absent)
+        })
+    {
+        inferred.push(crate::gateway_detail::REDIRECT_LOOKUP_NOTE.to_string());
+    }
     inferred.extend(shadowed_profiles(ctx, &last_hop.target));
     inferred.extend(ctx.notes.iter().cloned());
     let used_secrets = resolver.used_secrets.lock().clone();
