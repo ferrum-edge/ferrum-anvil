@@ -362,6 +362,9 @@ struct Shared {
     lock: CancellationToken,
     reason: Mutex<Option<StopReason>>,
     timeline_truncated: AtomicBool,
+    /// Whether a step had its diagnostic lookups taken out
+    /// ([`anvil_engine::gateway_detail::limit_run_step_lookups`]).
+    lookups_limited: AtomicBool,
 }
 
 fn splitmix64(mut z: u64) -> u64 {
@@ -808,7 +811,9 @@ async fn run_iteration(sh: &Arc<Shared>, slot: usize, measured: bool) {
         ctx.seed = Some(derive_seed(sh.plan.seed, base.seed.unwrap_or(0), iter, pos as u64));
         // A gateway lookup is for where the saved request connects, not for
         // where the plan's, the dataset's or extracted values send it.
-        anvil_engine::gateway_detail::limit_run_step_lookups(base, &mut ctx);
+        if anvil_engine::gateway_detail::limit_run_step_lookups(base, &mut ctx) {
+            sh.lookups_limited.store(true, Ordering::Relaxed);
+        }
         sh.begin_send(slot, measured);
         let t = Instant::now();
         let mut out = engine.execute(&ctx, EventCtx::none(), sh.hard.clone()).await;
@@ -1266,6 +1271,7 @@ impl LoadRun {
             lock: lock.clone(),
             reason: Mutex::new(None),
             timeline_truncated: AtomicBool::new(false),
+            lookups_limited: AtomicBool::new(false),
             plan: plan.clone(),
         });
         drop(proto);
@@ -1408,6 +1414,9 @@ impl LoadRun {
         }
         if sh.timeline_truncated.load(Ordering::Relaxed) {
             notes.push(format!("The timeline covers the first {MAX_TIMELINE_BUCKETS} buckets only; summary metrics cover the whole run."));
+        }
+        if sh.lookups_limited.load(Ordering::Relaxed) {
+            notes.push(anvil_engine::gateway_detail::RUN_LOOKUPS_LIMITED_NOTE.into());
         }
         if let Some(d) = &sh.dataset {
             notes.push(format!(

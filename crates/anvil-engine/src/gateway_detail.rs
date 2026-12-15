@@ -346,6 +346,18 @@ pub const REDIRECT_LOOKUP_NOTE: &str =
 /// its diagnostic lookups out.
 pub const RUN_STEP_LOOKUP_NOTE: &str = "diagnostic lookup not run: values from this run (extracted, dataset or load-plan variables) change where this step connects from what its saved request uses";
 
+/// What the record of a run step says when [`limit_run_step_lookups`] took
+/// its diagnostic lookups out because where its saved request connects is
+/// not known before sending (its origin needs a vault value, or does not
+/// resolve), whatever this run's values are.
+pub const RUN_STEP_UNKNOWN_ORIGIN_LOOKUP_NOTE: &str = "diagnostic lookup not run: where this step's saved request connects is not known before sending (its URL needs a secret value or does not resolve), so a run step starts no lookup";
+
+/// What the report of a run (a scenario run or a load run) says once when
+/// [`limit_run_step_lookups`] took the lookups out of any of its steps. A run
+/// may keep no record per step (a load run, or a scenario run without
+/// history), so the note gives the reasons itself.
+pub const RUN_LOOKUPS_LIMITED_NOTE: &str = "Diagnostic reference lookups were not run for some steps: values from this run (extracted, dataset or load-plan variables) changed where they connect from what their saved request uses, or where their saved request connects is not known before sending.";
+
 /// Take every diagnostic lookup out of `step`, a run step's context made by
 /// layering run values (extracted, dataset or load-plan variables) over
 /// `saved`, its saved request's own context, when those values change where
@@ -354,8 +366,10 @@ pub const RUN_STEP_LOOKUP_NOTE: &str = "diagnostic lookup not run: values from t
 /// saved request may start a lookup is judged by its saved context (the
 /// desktop asks before a save that lets it start one), never by the values
 /// of a run. A step whose origin does not resolve the same way on both sides
-/// is taken to differ. Adds [`RUN_STEP_LOOKUP_NOTE`] to the step's notes
-/// when it took a lookup out, and returns whether it did.
+/// is taken to differ. Adds [`RUN_STEP_LOOKUP_NOTE`] (or, when the saved
+/// origin is not known before sending, [`RUN_STEP_UNKNOWN_ORIGIN_LOOKUP_NOTE`])
+/// to the step's notes when it took a lookup out, and returns whether it did;
+/// the caller adds [`RUN_LOOKUPS_LIMITED_NOTE`] to the run's report then.
 pub fn limit_run_step_lookups(saved: &ExecutionContext, step: &mut ExecutionContext) -> bool {
     let has_lookup = step.integrations.iter().any(|i| {
         let IntegrationKind::FerrumGateway { detail, .. } = &i.kind;
@@ -372,7 +386,8 @@ pub fn limit_run_step_lookups(saved: &ExecutionContext, step: &mut ExecutionCont
         let IntegrationKind::FerrumGateway { detail, .. } = &mut i.kind;
         *detail = None;
     }
-    step.notes.push(RUN_STEP_LOOKUP_NOTE.to_string());
+    let note = if before.is_some() { RUN_STEP_LOOKUP_NOTE } else { RUN_STEP_UNKNOWN_ORIGIN_LOOKUP_NOTE };
+    step.notes.push(note.to_string());
     true
 }
 
@@ -767,6 +782,11 @@ mod tests {
         let mut planted = ExecutionContext::standalone(anvil_domain::request::RequestSpec::http("GET", "https://{{h}}/"));
         planted.integrations = saved.integrations.clone();
         assert!(limit_run_step_lookups(&planted, &mut unresolved), "a saved origin that does not resolve is not the step's");
+        assert_eq!(
+            unresolved.notes,
+            vec![RUN_STEP_UNKNOWN_ORIGIN_LOOKUP_NOTE.to_string()],
+            "the note blames the saved origin, not run values"
+        );
 
         let mut rerouted = saved.clone();
         let dns = DnsOverride { host: "admin.example".into(), addresses: vec!["192.0.2.7".into()] };

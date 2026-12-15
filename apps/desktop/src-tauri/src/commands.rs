@@ -454,9 +454,13 @@ pub async fn environment_save(st: State<'_, DesktopState>, window: Window, envir
     crate::persistence_authority::save_environment(&st, &NativePresence(window), environment).await
 }
 
+/// Deleting the active environment leaves the workspace with none; when
+/// that establishes or alters a request's vault-authority binding it
+/// requires native confirmation (see `crate::persistence_authority`).
+/// Deleting any other environment is not asked about.
 #[tauri::command]
-pub fn environment_delete(st: State<'_, DesktopState>, environment_id: String) -> R<()> {
-    st.app()?.delete_environment(&id(&environment_id)?).map_err(e)
+pub async fn environment_delete(st: State<'_, DesktopState>, window: Window, environment_id: String) -> R<()> {
+    crate::persistence_authority::delete_environment(&st, &NativePresence(window), id(&environment_id)?).await
 }
 
 /// Store a secret; only the reference comes back to the UI.
@@ -524,10 +528,18 @@ pub async fn integration_save(st: State<'_, DesktopState>, window: Window, profi
 
 /// Held under the persistence lock, so it cannot fall between the re-check
 /// and the write of a confirmed `integration_save` (which would recreate it).
+/// It waits for that lock on a blocking worker, not on the thread that
+/// serves the window, and deletes only from the profile open when it was
+/// asked (a lock or a profile switch meanwhile refuses it).
 #[tauri::command]
-pub fn integration_delete(st: State<'_, DesktopState>, profile_id: String) -> R<()> {
-    let _guard = st.persistence.lock();
-    st.app()?.delete_integration(&id(&profile_id)?).map_err(e)
+pub async fn integration_delete(handle: AppHandle, profile_id: String) -> R<()> {
+    let profile_id = id(&profile_id)?;
+    let fence = handle.state::<DesktopState>().admit_payload()?;
+    blocking_unchecked(&handle, move |st| {
+        let _guard = st.persistence.lock();
+        st.deliver_payload(&fence, || fence.app.delete_integration(&profile_id).map_err(e))?
+    })
+    .await
 }
 
 /// Open a saved gateway profile's console link (Foundry/Nexus) in the system

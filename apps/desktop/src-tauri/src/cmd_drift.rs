@@ -5,10 +5,14 @@
 //! runs on a blocking thread (see `commands::blocking`).
 
 use crate::commands::{R, blocking, blocking_unchecked, e, id};
+use crate::persistence_authority::{finish_reimport, reimport_or_ask};
+use crate::presence::NativePresence;
+use crate::state::DesktopState;
 use anvil_app::file_grants::FilePurpose;
 use anvil_contract::{DriftReport, Revision};
+use anvil_import::ReimportApproval;
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager, Window};
 
 /// History records a desktop report reads.
 const LIMIT: usize = 500;
@@ -70,13 +74,25 @@ pub async fn drift_reimport_plan(handle: AppHandle, import_id: String, suggestio
 }
 
 /// Reimport the revision previewed with `digest`; returns only a count
-/// (see `spec_reimport_apply`).
+/// (see `spec_reimport_apply`). Asked natively, as that is, when it
+/// establishes or alters a saved request's vault-authority binding.
 #[tauri::command]
-pub async fn drift_reimport_apply(handle: AppHandle, import_id: String, suggestion_ids: Vec<String>, digest: String) -> R<usize> {
-    blocking_unchecked(&handle, move |st| {
-        st.app()?.drift_reimport_apply(&id(&import_id)?, &suggestion_ids, LIMIT, &digest).map(|(_, n)| n).map_err(e)
+pub async fn drift_reimport_apply(
+    handle: AppHandle,
+    window: Window,
+    import_id: String,
+    suggestion_ids: Vec<String>,
+    digest: String,
+) -> R<usize> {
+    let step = blocking_unchecked(&handle, move |st| {
+        let fence = st.admit_payload()?;
+        let (_, prepared) = fence.app.prepare_drift_reimport(&id(&import_id)?, &suggestion_ids, LIMIT, &digest).map_err(e)?;
+        let _guard = st.persistence.lock();
+        reimport_or_ask(&fence.app, fence.epoch(), prepared, ReimportApproval::default())
     })
-    .await
+    .await?;
+    let st = handle.state::<DesktopState>();
+    finish_reimport(&st, &NativePresence(window), step).await
 }
 
 /// Write the revised description (`spec`) or its JSON Patch (`patch`) to the
