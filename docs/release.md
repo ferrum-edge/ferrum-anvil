@@ -13,7 +13,15 @@ to [crates.io](#cratesio).
 
 ## Cutting a release
 
-1. Make sure `main` is green in CI, Desktop E2E and the nightly Lab.
+1. Make sure `main` is green in CI, Desktop E2E and the Lab. The Lab runs on a
+   schedule only on Tuesday and Friday, so dispatch it on `main`
+   (`gh workflow run lab.yml --ref main`) if `main` has moved since its last run.
+   If the website's Anvil pages changed since the `FERRUMEDGE_SHA` pin in
+   `.github/workflows/website-evidence.yml` (for this release or an earlier
+   one), move the pin and record it in
+   [verification/website-evidence.md](verification/website-evidence.md) first:
+   the release's `website` job re-runs the website tests at the pin only, so a
+   stale pin gates the release on pages describing another version.
 2. Bump the version in all three places — `Cargo.toml` (`[workspace.package] version`),
    `apps/desktop/src-tauri/tauri.conf.json` and `apps/desktop/package.json` — move
    the `[Unreleased]` entries of `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`
@@ -29,7 +37,14 @@ to [crates.io](#cratesio).
    sibling that lacks an API this release uses; all `ferrum-anvil-*` crates
    are released together (cargo refuses a path dependency whose version does
    not match).
-3. Tag and push: `git tag anvil-v0.1.0 && git push origin anvil-v0.1.0`.
+3. Before tagging, dispatch the Lab on the version-bump commit of step 2 (once
+   it is the head of `main`: `gh workflow run lab.yml --ref main`), and wait
+   until CI, Desktop E2E and that Lab run have all succeeded on that exact
+   commit. The Lab of step 1 ran on an earlier commit and does not count: a
+   tagged release's `publish` job fails, after the full build, unless the
+   release commit itself has a successful CI, Desktop E2E and Lab run (see
+   [release evidence](#release-evidence)).
+   Tag and push: `git tag anvil-v0.1.0 && git push origin anvil-v0.1.0`.
    Or run the workflow manually **from the tag** (Run workflow → *Use workflow
    from* → Tags → `anvil-v0.1.0`). Set `dry_run` to `false` and optionally pass
    the same tag as input for a full release. Manual dispatch defaults to
@@ -254,9 +269,15 @@ generated parts and re-check for draft-only text.
   (`lab/gateway/RELEASE.lock`) and every release the lab supports
   (`lab/gateway/releases/*.lock`);
 - tests: the CI / Desktop E2E / Lab runs for the commit with their
-  conclusions. A missing or skipped run is not a pass — check them.
+  conclusions, the required workflows (`required`) and those with no
+  successful run (`missing`). A missing or skipped run is not a pass.
 
-The script lists every problem in `problems` and exits non-zero if a target
+The script lists every problem in `problems` and exits non-zero if a tagged
+release's commit has no successful (`completed`, `success`) CI, Desktop E2E or
+Lab run of that commit when the evidence is assembled (a pull request run does
+not count: it tested a merge commit). Dispatch the missing one on the tag (for
+the Lab `gh workflow run lab.yml --ref anvil-vX.Y.Z`), wait for it, then re-run
+the release's failed jobs; a dry run only records `missing`. It also fails if a target
 has no passing release check, no installer, no CLI archive or no SBOM, if two
 artifacts share a name, or if updater signatures, artifacts and `latest.json`
 do not match, do not verify against the public key the builds compiled into
@@ -773,6 +794,16 @@ written only for macOS, so an MSI install never receives the NSIS installer.
 `.rpm`, so `latest.json` has no entry for them and those users update from the
 release page.
 
+**Package-manager builds** never install an update in the app. A build
+compiled with `ANVIL_INSTALL_CHANNEL=homebrew` in its environment (the
+`ferrum-anvil-desktop` formula of `ferrum-edge/homebrew-tap` sets it) bakes
+the channel into the binary: the update check still reports a newer release,
+but the dialog says "Managed by Homebrew — run `brew upgrade
+ferrum-edge/tap/ferrum-anvil-desktop`" (Homebrew offers the release once the
+tap's formula is updated) and `update_install` refuses before the updater runs,
+whatever updater key the build carries. Release workflow builds leave the
+variable unset, and an empty or unknown value changes nothing.
+
 The app reads `releases/latest/download/latest.json`. GitHub serves it once
 the `release` job publishes the tag (drafts and pre-releases are never
 "latest"), so a tag push makes the update live automatically once all checks
@@ -798,8 +829,8 @@ release page once.
     gtk 0.19+ (glib ≥ 0.20).
 - **npm**: `npm audit --omit=dev --audit-level=high` gates the dependencies that
   ship in the UI bundle. The development-only E2E tooling is a mixed WebdriverIO
-  graph: `@wdio/cli` and `@wdio/mocha-framework` 10.1.0 (nested WebdriverIO
-  10.1.0, Mocha 12.0.3, `chokidar` 5.0.0) alongside the selected 9.33.1 runner
+  graph: `@wdio/cli` and `@wdio/mocha-framework` 10.2.0 (nested WebdriverIO
+  10.2.0 and `chokidar` 6.0.0; Mocha 12.0.3 with `chokidar` 5.0.0) alongside the selected 9.33.1 runner
   packages and `@wdio/tauri-service` 1.5.1 with its nested WebdriverIO 9.31.9.
   The runner packages (`webdriverio`, `@wdio/globals`, `@wdio/local-runner`)
   stay on 9 because `@wdio/tauri-service` 1.x requires `webdriverio` ^9 and
@@ -810,7 +841,7 @@ release page once.
   pin `serialize-javascript` to 7.1.3 and move `@puppeteer/browsers` to 3.2.3,
   which no longer depends on `extract-zip`. The browsers override is still
   needed because the 9.33.1 (`^2.13.2`) and 9.31.9 (`^2.2.0`) `@wdio/utils` still
-  declare 2.x (only the 10.1.0 line declares `^3.2.1`); drop it once no remaining v9 consumer depends
+  declare 2.x (only the 10.2.0 line declares `^3.2.1`); drop it once no remaining v9 consumer depends
   on 2.x.
 - **`THIRD_PARTY_LICENSES.md`** is generated by `node scripts/licenses.mjs` from
   `Cargo.lock` (normal and build dependencies of `anvil-desktop` with its
@@ -1219,8 +1250,23 @@ published output immediately afterwards:
       `latest.json`, so installed apps are not offered a broken update. Ship
       the fix as a new patch release.
 
+## Microsoft Store
+
+The Microsoft Store channel is separate from this workflow: an MSIX built,
+validated and test-installed by `.github/workflows/microsoft-store-build.yml`
+(on every `anvil-v*` tag, without credentials) and submitted by hand-started
+`.github/workflows/microsoft-store-publish.yml`. The Store signs that package
+after certification; its signature does not cover the MSI and NSIS
+installers of this workflow, whose signing is unchanged
+(`release-evidence.json` `distribution_channels` says so). The Store build has
+no in-app updater. See [microsoft-store.md](microsoft-store.md).
+
 ## Open items
 
+- **Microsoft Store** (owner): reserve the name, set the package identity
+  variables and make the first submission in Partner Center
+  ([microsoft-store.md](microsoft-store.md#owner-setup)). This gives Windows
+  users a Store-signed install; it does not sign the GitHub installers.
 - **Signing credentials** (owner): an Apple Developer ID with notarization
   credentials and an Azure Artifact Signing account. The workflow supports
   every route already; buying or enrolling and storing the values is the only

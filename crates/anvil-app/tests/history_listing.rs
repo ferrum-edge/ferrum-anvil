@@ -134,3 +134,74 @@ async fn a_record_only_the_listed_fields_decode_from_is_listed_but_does_not_open
     let shown = |r: &Listed| (r.2.clone(), r.3.clone(), r.4.clone(), r.5, r.6.clone(), r.7);
     assert_eq!(shown(&listed[0]), shown(&listed[1]), "with the fields it seals");
 }
+
+#[tokio::test]
+async fn single_send_scrubs_newly_extracted_sensitive_values_in_history_record_and_body() {
+    use anvil_domain::assertions::{Assertion, AssertionKind, Comparison, Extraction, ExtractionSource};
+    use anvil_domain::request::KeyValue;
+    use anvil_domain::secret::REDACTED;
+
+    anvil_fixtures::init();
+    let fx = anvil_fixtures::http::serve("127.0.0.1:0", None).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let app = new_app(root.path());
+    let ws = app.create_workspace("HistoryRedaction").unwrap().meta.id;
+    let opts = SendOptions { record_history: true, ..Default::default() };
+
+    // 1. Plain JSON body with sensitive extraction + failing assertion: both
+    // the returned record and stored history record + body must redact the secret.
+    let token = "single-send-secret-9p4k";
+    let mut draft = RequestSpec::http("GET", &fx.url("/status/200"));
+    draft.params.push(KeyValue::new("body", format!(r#"{{"access":"{token}"}}"#)));
+    draft.extractions.push(Extraction {
+        variable: "access".into(),
+        source: ExtractionSource::JsonPath { path: "$.access".into() },
+        sensitive: true,
+    });
+    draft.assertions.push(Assertion {
+        enabled: true,
+        label: "check access".into(),
+        kind: AssertionKind::JsonPath { path: "$.access".into(), comparison: Comparison::Equals, value: "other".into() },
+    });
+    let sent = app.send(None, &ws, Some(draft), opts.clone(), EventCtx::none(), CancellationToken::new()).await.unwrap();
+    let returned_json = serde_json::to_string(&sent.record).unwrap();
+    assert!(!returned_json.contains(token), "returned record leaked secret: {returned_json}");
+    assert!(returned_json.contains(REDACTED));
+
+    let (stored_rec, stored_body) = app.store.get_history::<ExecutionRecord>(&sent.record.id.to_string()).unwrap().unwrap();
+    let stored_json = serde_json::to_string(&stored_rec).unwrap();
+    assert!(!stored_json.contains(token), "stored history record leaked secret: {stored_json}");
+    let body_text = String::from_utf8(stored_body.expect("unencoded body retained scrubbed").to_vec()).unwrap();
+    assert!(!body_text.contains(token), "stored history body leaked secret: {body_text}");
+    assert!(body_text.contains(REDACTED), "{body_text}");
+
+    // 2. Gzip-encoded body containing a sensitive extraction: retained history
+    // body must be withheld because compressed bytes cannot be scrubbed in place.
+    let mut gz_draft = RequestSpec::http("GET", &fx.url("/gzip"));
+    gz_draft.extractions.push(Extraction {
+        variable: "access".into(),
+        source: ExtractionSource::Regex { pattern: "(compressed fixture)".into(), group: 1 },
+        sensitive: true,
+    });
+    let gz_sent = app.send(None, &ws, Some(gz_draft), opts.clone(), EventCtx::none(), CancellationToken::new()).await.unwrap();
+    let (gz_rec, gz_body) = app.store.get_history::<ExecutionRecord>(&gz_sent.record.id.to_string()).unwrap().unwrap();
+    assert!(!serde_json::to_string(&gz_rec).unwrap().contains("compressed fixture"));
+    assert!(gz_body.is_none(), "gzip body containing sensitive extraction must not be persisted");
+
+    // 3. Oversized (>64 KiB) sensitive extraction fails closed and stores no cleartext.
+    let big = "q".repeat(anvil_engine::MAX_SENSITIVE_EXTRACTION_BYTES + 1);
+    let mut big_draft = RequestSpec::http("POST", &fx.url("/echo"));
+    big_draft.body = Body::Raw { text: big, content_type: Some("text/plain".into()) };
+    big_draft.extractions.push(Extraction {
+        variable: "huge_secret".into(),
+        source: ExtractionSource::JsonPath { path: "$.body".into() },
+        sensitive: true,
+    });
+    let big_sent = app.send(None, &ws, Some(big_draft), opts, EventCtx::none(), CancellationToken::new()).await.unwrap();
+    assert_eq!(big_sent.record.outcome.transport, anvil_domain::outcome::TransportState::Failed);
+    let (big_rec, big_body) = app.store.get_history::<ExecutionRecord>(&big_sent.record.id.to_string()).unwrap().unwrap();
+    assert!(big_body.is_none(), "discarded oversized body must not be stored");
+    let big_json = serde_json::to_string(&big_rec).unwrap();
+    assert!(!big_json.contains(&"q".repeat(1024)));
+    assert!(big_rec.outcome.summary.contains("64 KiB"));
+}

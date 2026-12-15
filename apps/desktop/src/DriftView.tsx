@@ -149,14 +149,19 @@ export function DriftPage(props: { importId: string; fileName: string; notify: (
   }
   const called = report.operations.filter((o) => o.calls > 0).length;
   const errors = report.findings.filter((f) => f.severity === "error").length;
+  const unchecked = report.unchecked_bodies ?? 0;
   return (
     <div className="page">
       <div className="page-head">
         <div className="page-titles">
           <div className="page-title">
             <h2>Live traffic</h2>
-            <span className={`badge ${report.findings.length === 0 ? "ok" : errors > 0 ? "bad" : "warn"}`}>
-              {report.findings.length === 0 ? "matches the description" : `${report.findings.length} difference${report.findings.length === 1 ? "" : "s"}`}
+            <span className={`badge ${report.findings.length === 0 ? (unchecked > 0 ? "warn" : "ok") : errors > 0 ? "bad" : "warn"}`}>
+              {report.findings.length > 0
+                ? `${report.findings.length} difference${report.findings.length === 1 ? "" : "s"}`
+                : unchecked > 0
+                  ? `${unchecked} response bod${unchecked === 1 ? "y" : "ies"} not checked`
+                  : "matches the description"}
             </span>
           </div>
           <div className="page-meta">
@@ -196,7 +201,7 @@ export function DriftPage(props: { importId: string; fileName: string; notify: (
           {n}
         </p>
       ))}
-      {report.findings.length === 0 && report.observations > 0 && <div className="ok-box">Every send matched the description.</div>}
+      {report.findings.length === 0 && report.observations > 0 && unchecked === 0 && <div className="ok-box">Every send matched the description.</div>}
       {report.findings.map((f, i) => (
         <DriftFindingCard key={`${f.kind}|${f.message}|${i}`} f={f} suggestions={report.suggestions} />
       ))}
@@ -349,7 +354,8 @@ export function ContractTab(props: { drift: ExecutionDrift }) {
         )}
         .
       </div>
-      {r.findings.length === 0 && <div className="ok-box">This send matches the description.</div>}
+      {r.findings.length === 0 && (r.unchecked_bodies ?? 0) === 0 && <div className="ok-box">This send matches the description.</div>}
+      {(r.unchecked_bodies ?? 0) > 0 && <p className="hint">The response body could not be checked against the description; the notes below say why.</p>}
       {r.findings.map((f, i) => (
         <DriftFindingCard key={`${f.kind}|${i}`} f={f} suggestions={r.suggestions} />
       ))}

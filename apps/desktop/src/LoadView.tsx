@@ -1,7 +1,7 @@
 // Load testing: plan editor, explicit preflight confirmation, live progress
 // from the worker process, saved reports and run comparison. Every plan
 // measures one load unit (HTTP requests, gRPC calls or streams, SSE streams,
-// WebSocket sessions, TCP or UDP/DTLS exchanges); the editor shows which one,
+// WebSocket sessions, TCP or UDP/DTLS exchanges, MCP sessions); the editor shows which one,
 // or the typed refusal, before anything can run (LOAD-013).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {

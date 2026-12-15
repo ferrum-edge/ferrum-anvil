@@ -953,6 +953,10 @@ fn finish(
     seen: &Seen,
     expects_response: bool,
 ) -> ExecutionOutput {
+    if !out.refused_sensitive_extractions.is_empty() {
+        out.record.prepared.protocol = Protocol::Mcp;
+        return out;
+    }
     let mut redactor = run.redactor.clone();
     // No note quotes the session id; this is a backstop.
     if let Some(s) = session {
@@ -960,6 +964,16 @@ fn finish(
     }
     if let Some(s) = &seen.session_id {
         redactor.add_secret(s);
+    }
+    let mut new_secrets = Vec::new();
+    for (name, value, sensitive) in &out.extracted {
+        if *sensitive {
+            redactor.add_name(name);
+            new_secrets.push(value.clone());
+        }
+    }
+    if !new_secrets.is_empty() {
+        redactor.add_secrets(new_secrets);
     }
     let r = &mut out.record;
     r.prepared.protocol = Protocol::Mcp;

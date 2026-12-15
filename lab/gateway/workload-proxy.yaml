@@ -1,4 +1,4 @@
-# Ferrum Anvil failure lab - profile "workload", relying gateway (ferrum-edge v1.0.1, file mode)
+# Ferrum Anvil failure lab - profile "workload", relying gateway (ferrum-edge v1.1.0, file mode)
 #
 # Scenarios: WL-002 (JWT-SVID accepted), WL-003 (wrong audience), WL-004 (expired, sent anyway)
 #            (see docs/lab/workload.md).

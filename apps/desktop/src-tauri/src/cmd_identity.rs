@@ -51,7 +51,9 @@ pub async fn oauth_sign_in(
     // Built once: the sign-in runs exactly the context a draft was
     // authorized with, never one built again after the dialog.
     let draft = input.spec.is_some();
-    let ctx = app.build_context_off_runtime(rid, ws, input.spec, o.clone(), pending.token()).await.map_err(e)?;
+    let mut ctx = app.build_context_off_runtime(rid, ws, input.spec, o.clone(), pending.token()).await.map_err(e)?;
+    // A sign-in never looks a gateway reference up.
+    crate::draft_authority::without_lookups(&mut ctx);
     if draft {
         crate::draft_authority::authorize(&st, &NativePresence(window), &app, rid, ws, &ctx, &o).await?;
         if pending.token().is_cancelled() {

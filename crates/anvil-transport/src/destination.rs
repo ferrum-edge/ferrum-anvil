@@ -54,8 +54,61 @@ pub struct DestinationPolicy {
     origin: Mutex<(Origin, String)>,
 }
 
-fn refused(message: &str) -> TransportFailure {
-    TransportFailure::new(Phase::Connect, FailureKind::UnsupportedCombination, message).with_field("settings.redirects")
+/// A destination-policy refusal: `UnsupportedCombination` with `NotDispatched`
+/// in the connect phase (the only refusal recorded there), worded by its own
+/// finding. Its field names what to change: the request's `url`, or
+/// `settings.redirects` for a redirect hop (#697).
+fn refused(message: impl Into<String>, redirected: bool) -> TransportFailure {
+    TransportFailure::new(Phase::Connect, FailureKind::UnsupportedCombination, message).with_field(if redirected {
+        "settings.redirects"
+    } else {
+        "url"
+    })
+}
+
+/// Why an address that has no zone is never contacted, for the refusal.
+fn not_permitted(ip: IpAddr) -> &'static str {
+    // The embedded IPv4 address, as [`zone`] reads it.
+    let ip = match ip {
+        IpAddr::V6(v6) if v6.segments()[..6] == [0x64, 0xff9b, 0, 0, 0, 0] => {
+            let [.., a, b, c, d] = v6.octets();
+            IpAddr::V4(Ipv4Addr::new(a, b, c, d))
+        }
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        v4 => v4,
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            if v4.is_unspecified() || a == 0 {
+                "an unspecified or \"this network\" address (0.0.0.0/8)"
+            } else if v4.is_multicast() {
+                "a multicast address"
+            } else if v4.is_broadcast() {
+                "the broadcast address"
+            } else if (a == 192 && b == 0 && c == 2) || (a == 198 && b == 51 && c == 100) || (a == 203 && b == 0 && c == 113) {
+                "in an IPv4 documentation range (TEST-NET)"
+            } else {
+                "in a reserved IPv4 range"
+            }
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            if v6.is_unspecified() {
+                "the unspecified IPv6 address"
+            } else if v6.is_multicast() {
+                "a multicast address"
+            } else if (s[0] == 0x2001 && s[1] == 0x0db8) || (s[0] == 0x3fff && s[1] < 0x1000) {
+                "in an IPv6 documentation range"
+            } else if s[0] == 0x2002 || (s[0] == 0x2001 && s[1] == 0) || ((s[4] == 0 || s[4] == 0x0200) && s[5] == 0x5efe) {
+                "a 6to4, Teredo or ISATAP transition address"
+            } else if s[0] & 0xffc0 == 0xfec0 {
+                "a deprecated site-local address"
+            } else {
+                "in a reserved IPv6 range"
+            }
+        }
+    }
 }
 
 /// A host as redirects compare it: ASCII case-insensitive, without IPv6
@@ -133,10 +186,12 @@ impl DestinationPolicy {
     fn validate(&self, host: &str, addrs: &[SocketAddr], redirected: bool) -> Result<(), TransportFailure> {
         let mut zones = 0;
         for addr in addrs {
-            zones |= zone(addr.ip()).ok_or_else(|| refused("the destination resolves to an address that is not permitted unicast"))?.bit();
+            let ip = addr.ip();
+            let what = if redirected { "the redirect target" } else { "the destination" };
+            zones |= zone(ip).ok_or_else(|| refused(format!("{what} resolves to {ip}, which is {}", not_permitted(ip)), redirected))?.bit();
         }
         if zones == 0 {
-            return Err(refused("the destination has no permitted unicast address"));
+            return Err(refused("the destination has no permitted unicast address", redirected));
         }
         let host = host_key(host);
         let mut state = self.origin.lock();
@@ -155,20 +210,20 @@ impl DestinationPolicy {
                 if zones == PUBLIC {
                     *origin = Origin::Resolved { zones: allowed, public_hop: true };
                 } else if zones & PUBLIC != 0 {
-                    return Err(refused("the redirect resolves to mixed public and non-public network zones"));
+                    return Err(refused("the redirect resolves to mixed public and non-public network zones", true));
                 } else if public_hop {
-                    return Err(refused("the redirect would return to a non-public network zone after a public hop"));
+                    return Err(refused("the redirect would return to a non-public network zone after a public hop", true));
                 } else if zones & !allowed != 0 {
-                    return Err(refused("the redirect would leave the original destination's approved network zones"));
+                    return Err(refused("the redirect would leave the original destination's approved network zones", true));
                 } else if zones & BENCHMARK != 0 && host != *original_host {
                     // A fake-IP TUN answers every name from 198.18.0.0/15 and
                     // resolves the real destination itself, so only the
                     // original host is verifiably the same destination.
-                    return Err(refused("the redirect would reach another host through the unverifiable fake-IP range"));
+                    return Err(refused("the redirect would reach another host through the unverifiable fake-IP range", true));
                 }
             }
             _ => {
-                return Err(refused("the redirect or retry would leave the original destination's approved network zones"));
+                return Err(refused("the redirect or retry would leave the original destination's approved network zones", redirected));
             }
         }
         Ok(())
@@ -197,12 +252,12 @@ impl DestinationPolicy {
         }
         if plan.proxy.is_some() {
             if redirected {
-                return Err(refused("proxy redirects are unsupported: the resolved destination cannot be verified"));
+                return Err(refused("proxy redirects are unsupported: the resolved destination cannot be verified", true));
             }
             // Preserve explicit original proxy requests. Even a later direct
             // NO_PROXY hop has no verified original zone to inherit.
             if !permitted_literal(&plan.host) {
-                return Err(refused("the original destination is not a permitted unicast address"));
+                return Err(refused(format!("the original destination {} is not a permitted unicast address", plan.host), false));
             }
             if crate::http::forward_proxy_routes_authority(plan.https, plan.proxy.as_ref().map(|p| p.kind)) {
                 let authority = plan
@@ -211,19 +266,19 @@ impl DestinationPolicy {
                     .find(|(n, _)| n == http::header::HOST)
                     .and_then(|(_, v)| v.to_str().ok())
                     .unwrap_or(&plan.authority);
-                if crate::http::authority_host(authority).is_some_and(|host| !permitted_literal(&host)) {
-                    return Err(refused("the proxy request authority is not a permitted unicast address"));
+                if let Some(host) = crate::http::authority_host(authority).filter(|host| !permitted_literal(host)) {
+                    return Err(refused(format!("the proxy request authority {host} is not a permitted unicast address"), false));
                 }
             }
             self.origin.lock().0 = Origin::OpaqueProxy;
             return Ok(plan.clone());
         }
         if redirected && matches!(self.origin.lock().0, Origin::OpaqueProxy | Origin::Unresolved) {
-            return Err(refused("the original destination's resolved network zone is unavailable"));
+            return Err(refused("the original destination's resolved network zone is unavailable", true));
         }
         let idx = rec.start(Phase::Dns);
         let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()));
-        let resolution = tokio::select! {
+        let resolution = match tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(TransportFailure::new(
                 Phase::Dns,
@@ -247,13 +302,38 @@ impl DestinationPolicy {
                 &plan.dns,
                 plan.timeouts.dns_ms.map(Duration::from_millis),
             ) => r,
-        }?;
-        self.validate(&plan.host, &resolution.addrs, redirected)?;
-        rec.finish_with(
-            idx,
-            PhaseStatus::Completed,
-            format!("validated {} destination; addresses pinned for dial and pool", resolution.source),
-        );
+        } {
+            Ok(r) => r,
+            Err(f) => {
+                let status = if f.phase == Phase::Prepare {
+                    PhaseStatus::NotApplicable
+                } else if matches!(f.kind, FailureKind::DnsTimeout | FailureKind::TotalTimeout) {
+                    PhaseStatus::TimedOut
+                } else if f.kind == FailureKind::Canceled {
+                    PhaseStatus::Canceled
+                } else {
+                    PhaseStatus::Failed
+                };
+                rec.finish(idx, status);
+                return Err(f);
+            }
+        };
+        if let Err(f) = self.validate(&plan.host, &resolution.addrs, redirected) {
+            rec.finish(idx, PhaseStatus::Failed);
+            return Err(f);
+        }
+        if resolution.source == "literal" || resolution.source == "override" {
+            rec.phases[idx].status = PhaseStatus::NotApplicable;
+            rec.phases[idx].start_us = None;
+            rec.phases[idx].end_us = None;
+            rec.phases[idx].detail = Some(format!("address from {}", resolution.source));
+        } else {
+            rec.finish_with(
+                idx,
+                PhaseStatus::Completed,
+                format!("validated {} destination; addresses pinned for dial and pool", resolution.source),
+            );
+        }
         let mut pinned = plan.clone();
         // Literals already bind their address. DNS overrides bind the exact
         // answer for names, including CNAME/multi-record/Happy Eyeballs paths.
@@ -318,6 +398,39 @@ mod tests {
             fence: None,
             body_stop: None,
         }
+    }
+
+    /// An original request refused by the zone policy names the address and
+    /// why it is never contacted, with `url` as its field; a refused redirect
+    /// hop names `settings.redirects` (#697).
+    #[test]
+    fn refusals_name_the_address_and_what_to_change() {
+        for (ip, why) in [
+            ("192.0.2.1", "documentation range"),
+            ("224.0.0.1", "multicast"),
+            ("0.0.0.0", "unspecified"),
+            ("240.0.0.1", "reserved IPv4"),
+            ("2002::1", "6to4, Teredo or ISATAP"),
+            ("2001:db8::1", "documentation range"),
+            ("ff02::1", "multicast"),
+            ("fec0::1", "site-local"),
+            // NAT64 (64:ff9b::/96) is judged by the embedded IPv4 address.
+            ("64:ff9b::c000:201", "documentation range (TEST-NET)"),
+            ("::ffff:192.0.2.1", "documentation range (TEST-NET)"),
+        ] {
+            let f = DestinationPolicy::default().validate(HOST, &addresses(&[ip]), false).unwrap_err();
+            assert_eq!((f.kind, f.phase, f.field.as_deref()), (FailureKind::UnsupportedCombination, Phase::Connect, Some("url")), "{ip}");
+            assert!(
+                f.message.starts_with("the destination resolves to ") && f.message.contains(ip) && f.message.contains(why),
+                "{ip}: {}",
+                f.message
+            );
+        }
+        let f = public_origin().validate("other.test", &addresses(&["10.0.0.1"]), true).unwrap_err();
+        assert_eq!(f.field.as_deref(), Some("settings.redirects"), "{}", f.message);
+        let f = public_origin().validate("other.test", &addresses(&["192.0.2.1"]), true).unwrap_err();
+        assert_eq!(f.field.as_deref(), Some("settings.redirects"));
+        assert!(f.message.starts_with("the redirect target resolves to 192.0.2.1"), "{}", f.message);
     }
 
     #[test]
@@ -581,6 +694,67 @@ mod tests {
             assert_eq!(obs.connection.as_ref().unwrap().reused, i > 0);
         }
         assert_eq!(fixture.log.count_requests(), 2);
+        task.abort();
+        fixture.shutdown();
+    }
+
+    #[tokio::test]
+    async fn pinned_http_attempts_record_single_canonical_dns_phase() {
+        crate::init();
+        let fixture = anvil_fixtures::http::serve("127.0.0.1:0", None).await.unwrap();
+        let transport = HttpTransport::new();
+        let cancel = CancellationToken::new();
+
+        // 1. IP literal: one Phase::Dns with NotApplicable and no measured duration.
+        let literal_plan = plan("127.0.0.1", fixture.addr.port());
+        let policy = DestinationPolicy::default();
+        let r = transport
+            .execute_attempt_guarded(&literal_plan, 0, AttemptReason::Initial, &EventCtx::none(), &cancel, Some((&policy, false)))
+            .await;
+        let obs = &r.outputs[0].observation;
+        assert!(obs.failure.is_none(), "{:?}", obs.failure);
+        let dns_phases: Vec<_> = obs.phases.iter().filter(|p| p.phase == Phase::Dns).collect();
+        assert_eq!(dns_phases.len(), 1, "expected exactly one DNS phase for literal: {:?}", obs.phases);
+        assert_eq!(obs.phase(Phase::Dns).unwrap().status, PhaseStatus::NotApplicable);
+        assert_eq!(obs.phase(Phase::Dns).unwrap().duration_us(), None);
+
+        // 2. Fixed DNS override: one Phase::Dns with NotApplicable and no measured duration.
+        let mut override_plan = plan("fixed.test", fixture.addr.port());
+        override_plan.dns.overrides = vec![DnsOverride { host: "fixed.test".into(), addresses: vec!["127.0.0.1".into()] }];
+        let policy = DestinationPolicy::default();
+        let r = transport
+            .execute_attempt_guarded(&override_plan, 0, AttemptReason::Initial, &EventCtx::none(), &cancel, Some((&policy, false)))
+            .await;
+        let obs = &r.outputs[0].observation;
+        assert!(obs.failure.is_none(), "{:?}", obs.failure);
+        let dns_phases: Vec<_> = obs.phases.iter().filter(|p| p.phase == Phase::Dns).collect();
+        assert_eq!(dns_phases.len(), 1, "expected exactly one DNS phase for override: {:?}", obs.phases);
+        assert_eq!(obs.phase(Phase::Dns).unwrap().status, PhaseStatus::NotApplicable);
+        assert_eq!(obs.phase(Phase::Dns).unwrap().duration_us(), None);
+
+        // 3. Real DNS lookup (initial + pooled reuse): each attempt records one
+        // canonical Phase::Dns preserving the measured lookup timing.
+        let answers = Arc::new(Mutex::new(vec!["127.0.0.1".parse().unwrap()]));
+        let (dns_addr, task) = dns_server(answers).await;
+        let mut lookup_plan = plan("measured.test", fixture.addr.port());
+        lookup_plan.dns.resolver = ResolverMode::Custom { nameservers: vec![dns_addr.to_string()] };
+        let policy = DestinationPolicy::default();
+        for i in 0..2 {
+            let r = transport
+                .execute_attempt_guarded(&lookup_plan, i, AttemptReason::Initial, &EventCtx::none(), &cancel, Some((&policy, false)))
+                .await;
+            let obs = &r.outputs[0].observation;
+            assert!(obs.failure.is_none(), "{:?}", obs.failure);
+            assert_eq!(obs.connection.as_ref().unwrap().reused, i > 0);
+            let dns_phases: Vec<_> = obs.phases.iter().filter(|p| p.phase == Phase::Dns).collect();
+            assert_eq!(dns_phases.len(), 1, "attempt {i} recorded duplicate DNS phases: {:?}", obs.phases);
+            let dns = obs.phase(Phase::Dns).unwrap();
+            assert_eq!(dns.status, PhaseStatus::Completed, "attempt {i}: {dns:?}");
+            assert!(dns.duration_us().is_some(), "attempt {i} must preserve measured DNS timing: {dns:?}");
+            if i > 0 {
+                assert_eq!(obs.phase(Phase::Connect).unwrap().status, PhaseStatus::Reused);
+            }
+        }
         task.abort();
         fixture.shutdown();
     }

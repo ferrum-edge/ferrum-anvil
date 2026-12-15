@@ -106,6 +106,14 @@ test("differences are listed with their revisions; additions are preselected, re
   expect(screen.getByText("GET /customers/{customerId}")).toBeTruthy();
 });
 
+test("no differences with bodies left unchecked is not shown as a match", async () => {
+  backend({ drift_report: () => ({ ...report(), findings: [], unchecked_bodies: 3 }) });
+  render(<DriftPage importId="i1" fileName="shop.yaml" notify={notify} onReimported={() => {}} />);
+  expect(await screen.findByText("3 response bodies not checked")).toBeTruthy();
+  expect(screen.queryByText("matches the description")).toBeNull();
+  expect(screen.queryByText("Every send matched the description.")).toBeNull();
+});
+
 test("updating the import previews the reimport, then applies exactly the chosen revisions", async () => {
   backend();
   const onReimported = vi.fn();
