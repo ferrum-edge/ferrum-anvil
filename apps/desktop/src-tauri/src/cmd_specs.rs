@@ -147,7 +147,7 @@ fn import_with(
     before_commit: impl FnOnce(),
 ) -> R<SpecImported> {
     match import_step_with(st, input, options, target, approval, before_commit)? {
-        Importing::Done(done) => Ok(done),
+        Importing::Done(done) => Ok(*done),
         Importing::NeedsConfirm(_) => Err("this import needs a native confirmation".into()),
     }
 }

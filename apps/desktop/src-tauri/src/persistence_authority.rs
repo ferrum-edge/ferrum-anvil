@@ -1122,7 +1122,7 @@ fn new_environment_affected(before_snap: &WorkspaceSnapshot, after_snap: &Worksp
         let today = |choice: EnvChoice| {
             before_snap
                 .build_context(Some(req.meta.id), req.folder_id, &req.spec, choice)
-                .filter(|c| carries_vault_authority(c))
+                .filter(carries_vault_authority)
                 .map(|c| (Binding::of(&c), Facts::of(&c)))
         };
         let (active, none) = (today(EnvChoice::Active), today(EnvChoice::None));
@@ -2183,7 +2183,7 @@ pub(crate) async fn finish_reimport(st: &DesktopState, presence: &impl Presence,
 
 /// An import applied, or the question it needs first.
 pub(crate) enum Importing {
-    Done(SpecImported),
+    Done(Box<SpecImported>),
     NeedsConfirm(Box<PendingImport>),
 }
 
@@ -2209,7 +2209,7 @@ pub(crate) struct PendingImport {
 /// caller holds the persistence lock.
 pub(crate) fn import_or_ask(app: &App, seen: u64, prepared: PreparedSpecImport) -> R<Importing> {
     match plan_spec_import(app, &prepared)? {
-        None => app.apply_prepared_spec_import(prepared).map(Importing::Done).map_err(e),
+        None => app.apply_prepared_spec_import(prepared).map(|done| Importing::Done(Box::new(done))).map_err(e),
         Some(plan) => Ok(Importing::NeedsConfirm(Box::new(PendingImport { plan, prepared, seen }))),
     }
 }
@@ -2219,7 +2219,7 @@ pub(crate) fn import_or_ask(app: &App, seen: u64, prepared: PreparedSpecImport) 
 /// the persistence lock and the lock epoch it was asked in.
 pub(crate) async fn finish_import(st: &DesktopState, presence: &impl Presence, step: Importing) -> R<SpecImported> {
     let PendingImport { plan, prepared, seen } = match step {
-        Importing::Done(done) => return Ok(done),
+        Importing::Done(done) => return Ok(*done),
         Importing::NeedsConfirm(pending) => *pending,
     };
     if confirm(st, presence, plan.prompt).await? != seen {
