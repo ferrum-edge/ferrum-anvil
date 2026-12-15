@@ -156,6 +156,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   word (`Bearer`, `Basic`, `Token`, `Digest`, …) is now redacted
   (`Bearer {{secret_…}}`); `Proxy-Authorization` likewise. Reimporting an
   earlier import shows the new placeholder as a change (#696).
+- **`anvil spec-drift` names the operation and status that showed a
+  difference:** A finding about a declaration several operations or statuses
+  share (a Path Item parameter, a `components.responses` entry, a `2XX`
+  range) was reported once, under the first operation and status seen, with
+  the calls of all of them counted together. Each operation and status now
+  gets its own finding and count; a suggested patch for the shared
+  declaration is still made once (#709).
 
 - **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
   `| grep -q` and other readers that stop early made `anvil` panic with
