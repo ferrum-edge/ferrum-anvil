@@ -806,6 +806,9 @@ async fn run_iteration(sh: &Arc<Shared>, slot: usize, measured: bool) {
             }
         }
         ctx.seed = Some(derive_seed(sh.plan.seed, base.seed.unwrap_or(0), iter, pos as u64));
+        // A gateway lookup is for where the saved request connects, not for
+        // where the plan's, the dataset's or extracted values send it.
+        anvil_engine::gateway_detail::limit_run_step_lookups(base, &mut ctx);
         sh.begin_send(slot, measured);
         let t = Instant::now();
         let mut out = engine.execute(&ctx, EventCtx::none(), sh.hard.clone()).await;

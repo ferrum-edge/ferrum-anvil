@@ -37,6 +37,13 @@ content-addressed attachment keyed by `ImportedSource::sha256`, and saves.
   variables, cached OAuth tokens) are replaced by `{{placeholder}}` variables
   and listed in `report.redactions`, unless `ImportOptions::include_credentials`
   is set (kept values are then marked sensitive).
+- An `Authorization` or `Proxy-Authorization` header whose value starts with
+  an auth scheme word (`Bearer`, `Basic`, `Token`, `Digest`, `ApiKey`, `DPoP`,
+  `HMAC`, `Negotiate`, `JWT`) and a space keeps the word as written: only the
+  credential after it is redacted, so `Bearer abc123` becomes
+  `Bearer {{secret_…}}` and the placeholder stands for the token alone (one
+  placeholder per scheme and credential). Any other value, and a query or
+  form field named `Authorization`, is redacted whole.
 - A value that is only plain variable references plus an auth scheme word
   (`Bearer {{token}}`) is not a literal secret and is kept. What counts as a
   reference follows the source (`anvil_domain::secret::classify_template_value`):
@@ -821,6 +828,15 @@ Dialects are detected from the `openapi`/`swagger` field and handled
 explicitly: `swagger-2.0`, `openapi-3.0`, `openapi-3.1`, `openapi-3.2`. Any
 other version (for example 3.3 or 4.0) is refused with
 `ImportError::UnsupportedDialect`; 3.2 is never treated as 3.1.
+
+**External references.** The whole document is scanned for external `$ref`s
+and Example `externalValue`s, so `report.external_refs` lists every one with
+every location, including those that no generated request reaches (a
+response schema, a webhook, an unused component). A `$ref` key inside
+literal data (`example`, `default`, `enum`, `const`, an Example's `value`,
+Swagger 2.0 `examples`, a Link's `requestBody` and `parameters`, `x-`
+extensions) is data and is not listed. A `$ref`
+longer than 2,048 bytes is not listed but warned about (`ref_too_long`).
 
 **Structure.** `info.title`/`version`/`summary`/`description` → workspace.
 Each server becomes an environment with `baseUrl` and the server variables
