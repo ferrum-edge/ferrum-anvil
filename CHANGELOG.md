@@ -205,6 +205,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   parameter now counts as that parameter, so an operation with a free-form
   exploded object query parameter (`schema: {type: object}`, the default
   `form` style) now reports no undeclared query parameters (#708).
+- **HTTP/3 tries every resolved address:** QUIC dialled only the first
+  resolved address, so forced HTTP/3 to `https://localhost:…` spent the whole
+  handshake budget on `::1` against a server listening on IPv4 only and
+  reported that the QUIC listener did not answer. The addresses are now tried
+  in order, each silent one with a share of the budget; the tries are listed
+  in `connect_attempts` (#690).
 - **spec-drift strips the declared server base path first:** Under a server
   with a base path (`https://shop.example/v1`), a request for `/v1/orders`
   is now checked against `/orders`, as OpenAPI composes it, instead of a
