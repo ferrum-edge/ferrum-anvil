@@ -331,6 +331,9 @@ pub(crate) fn import(root: &Value, dialect: Dialect, b: &mut Builder) -> Result<
             );
         }
     }
+    // Every external reference, including those no request reaches (a
+    // response schema, a webhook, an unused component), with each location.
+    refs::report_external_refs(root, dialect == Dialect::Swagger20, &mut b.report);
     Ok(())
 }
 

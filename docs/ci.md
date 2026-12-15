@@ -41,7 +41,10 @@ scheduled lab run does not replace either.
 it runs on a PR, it must pass before merging. A pull request's Ubuntu lab job
 runs every profile against the default pin (about 11 to 12 minutes, inside the
 time the Rust jobs already take), and its macOS job runs the core profile. The
-scheduled run (Tuesday and Friday) repeats it on both systems (the Lab supports one release at a time: the default pin in `lab/gateway/RELEASE.lock`). Before this,
+scheduled run (Tuesday and Friday) runs every profile on both systems against
+the default pin in `lab/gateway/RELEASE.lock` only. Other supported pins
+(`lab/gateway/releases/*.lock`, currently `v1.0.1`) are exercised only when
+the workflow is dispatched with that `release`. Before this,
 pull requests ran only the core profile, so a dependency bump that broke the
 `tls` profile's DTLS mTLS scenario (PROTO-022) merged green and failed every
 scheduled job afterwards. A failing scenario is read from the job's uploaded
@@ -136,8 +139,13 @@ that only lockfile metadata changed.
 Build settings that keep the Rust lanes fast:
 
 - The Rust build cache is saved even when a job fails (`cache-on-failure`), so
-  a lane that keeps failing still starts warm. Release jobs opt out: a failed
-  release never writes the cache.
+  a lane that keeps failing still starts warm.
+- Release jobs (`release.yml`) and the Microsoft Store package build
+  (`microsoft-store-build.yml` `build`) use no Rust build cache at all
+  (`rust-cache: "false"`): they neither restore nor save one. A cache entry is
+  not verified against the source being built, so a binary that ships compiles
+  from the tagged source only. The npm cache stays: `npm ci` checks every
+  tarball against the lockfile's integrity hashes.
 - `ci.yml` builds the dev and test profiles with
   `debug = "line-tables-only"` (`CARGO_PROFILE_{DEV,TEST}_DEBUG`). Backtraces
   keep file and line, while link time and cache size drop.
@@ -238,14 +246,14 @@ artifact per OS and release.
 | Item | Version |
 | --- | --- |
 | actions/checkout | v7.0.1 `3d3c42e5aac5ba805825da76410c181273ba90b1` |
-| actions/setup-node | v7.1.0 `949feb2413d6458794dcd2491c4babbbce0c15c1` |
+| actions/setup-node | v7.2.0 `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` |
 | actions/upload-artifact | v7.0.2 `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
 | actions/download-artifact | v8.0.2 `9000827ccba6bdab643e8b6fd33ac0654aef8333` |
 | Swatinem/rust-cache | v2.9.3 `d1527c8f67ef9af357290475d4af4b0fab8f12e0` |
-| taiki-e/install-action | v2.90.8 `fe3acb53a98b62c772db35de75ce0e4595e7ca8c` |
+| taiki-e/install-action | v2.90.13 `b581dad4aab2de49d9f6c9a8dfadeeef765c8960` |
 | azure/login | v3.1.0 `a641126d1b8aa4d1fa005f4f92df94a3a4c4c906` (release workflow, Artifact Signing OIDC route only) |
 | Microsoft.ArtifactSigning.Client | 1.0.151, nuget.org SHA-512 pinned in `release.yml` (Artifact Signing routes only) |
-| actions/setup-java | v6.2.0 `77dd5b2ce225ea11469928ac317850245a74ae78` (JMeter round trip only) |
+| actions/setup-java | v6.3.0 `d1374f8ac74474200d16ef8ecee22c7ae7a51880` (JMeter round trip only) |
 | Java (Temurin) | 21.0.13+9 (JMeter round trip only) |
 | Apache JMeter | 5.6.3 (`jmeter.yml`; `apache-jmeter-5.6.3.tgz` from archive.apache.org, SHA-512 `5978a1a3…e689083` as Apache publishes it) |
 | Microsoft Store Developer CLI | v0.4.4 (`MSStoreCLI-win-x64.zip`, SHA-256 `d288a324…6017f1447`, Microsoft Authenticode signature checked; `microsoft-store-publish.yml` only) |
@@ -254,7 +262,7 @@ artifact per OS and release.
 | cargo-deny / cargo-cyclonedx | 0.20.2 / 0.5.9 |
 | gitleaks | 8.30.1 (linux x64 SHA-256 `551f6fc8…f2470eb`) |
 | @cyclonedx/cyclonedx-npm | 6.0.1 (release workflow, via `npx`) |
-| WebdriverIO / @wdio/tauri-service | 9.33.1 / 1.5.1 (direct `devDependencies` in `apps/desktop/package.json`, locked in `package-lock.json`; `@wdio/cli` and `@wdio/mocha-framework` 10.1.0 bring a nested WebdriverIO 10.1.0, see [release.md](release.md)) |
+| WebdriverIO / @wdio/tauri-service | 9.33.1 / 1.5.1 (direct `devDependencies` in `apps/desktop/package.json`, locked in `package-lock.json`; `@wdio/cli` and `@wdio/mocha-framework` 10.2.0 bring a nested WebdriverIO 10.2.0, see [release.md](release.md)) |
 | Rust | `stable` from `rust-toolchain.toml` (not pinned; the exact `rustc` of each release build is recorded in its `build-info.json` and `release-evidence.json`) |
 
 ## Not yet exercised

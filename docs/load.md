@@ -778,7 +778,8 @@ redirect responses without `Location` (301, 302, 303, 308, and
 307 on GET/HEAD: Anvil keeps the completed response, whereas JMeter records a
 transport failure and skips later chain steps even with Follow Redirects off),
 `Connection: close` in fresh mode, timeouts and response limits
-JMeter does not enforce, header assertions (any line vs Anvil's first value),
+JMeter does not enforce, header assertions (any line vs Anvil's first value; see
+[How assertions compare](runner.md#how-assertions-compare)),
 body evaluation beyond Anvil's 1 MiB load capture and response charset decoding
 (Anvil evaluates body assertions on UTF-8 bytes whereas JMeter decodes using
 the response's declared charset), the encoding of

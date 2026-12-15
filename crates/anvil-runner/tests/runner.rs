@@ -845,6 +845,32 @@ fn junit_attribute(junit: &str, element: &str) -> String {
     node.attribute("message").unwrap_or_else(|| panic!("no message: {junit}")).to_string()
 }
 
+/// A chain that stopped at an interactive login never reached the API the
+/// step calls: the step fails on its application dimension, as for a
+/// redirect Anvil refused to follow, and says why (#713).
+#[tokio::test]
+async fn a_request_stopped_at_a_login_step_fails_the_step() {
+    init();
+    let a = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let mut p = Recording::default();
+    let id =
+        p.add("Login", RequestSpec::http("GET", &a.url("/redirect?to=%2Foauth%2Fauthorize%3Fresponse_type%3Dcode%26client_id%3Dfixture")));
+    let ok = p.add("Ok", RequestSpec::http("GET", &a.url("/redirect?to=%2Fecho")));
+    let engine = Engine::new();
+    let r =
+        anvil_runner::run(&engine, &p, plan(&[(id, "Login"), (ok, "Ok")]), RunOptions::default(), CancellationToken::new()).await.unwrap();
+    assert!(!r.passed(), "{r:#?}");
+    let step = &r.iterations[0].steps[0];
+    assert_eq!(step.status, RunStepStatus::Failed, "{step:#?}");
+    assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Application]);
+    assert_eq!(step.application, Some(ApplicationState::NotEvaluated));
+    let message = step.message.as_deref().unwrap_or_default();
+    assert!(message.contains("stopped at a login step"), "{message}");
+    assert_eq!(r.iterations[0].steps[1].status, RunStepStatus::Passed, "a redirect followed to the API passes");
+    let junit = exports(&r).1;
+    assert!(junit.contains("stopped at a login step"), "{junit}");
+}
+
 #[tokio::test]
 async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
     init();
@@ -1127,28 +1153,73 @@ async fn a_redirect_anvil_refused_to_follow_fails_the_step_and_says_why() {
     assert_eq!(r.iterations[0].steps[0].failed_dimensions, vec![OutcomeDimension::Application], "the dimension is still reported");
 }
 
-/// A chain that stopped at an interactive login never reached the API the
-/// step calls: the step fails on its application dimension, as for a
-/// redirect Anvil refused to follow, and says why (#713).
+/// A step that values of the run send to a gateway's host starts no
+/// diagnostic lookup: whether a saved request may start one is judged by
+/// where it connects as saved. The step still runs, and its record says why
+/// no lookup ran. A step whose saved request goes to the gateway keeps it.
 #[tokio::test]
-async fn a_request_stopped_at_a_login_step_fails_the_step() {
+async fn a_step_sent_to_a_gateway_by_an_extracted_value_starts_no_diagnostic_lookup() {
+    use anvil_domain::integration::{DiagnosticDetailAccess, IntegrationKind, IntegrationProfile};
+    use anvil_domain::secret::SensitiveValue;
+    use anvil_domain::tls::HostBinding;
+    use anvil_engine::gateway_detail::RUN_STEP_LOOKUP_NOTE;
     init();
-    let a = fx::serve("127.0.0.1:0", None).await.unwrap();
-    let mut p = Recording::default();
-    let id =
-        p.add("Login", RequestSpec::http("GET", &a.url("/redirect?to=%2Foauth%2Fauthorize%3Fresponse_type%3Dcode%26client_id%3Dfixture")));
-    let ok = p.add("Ok", RequestSpec::http("GET", &a.url("/redirect?to=%2Fecho")));
+    let gateway = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let admin = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let port = gateway.addr.port();
+    let profile = IntegrationProfile {
+        id: Id::new(),
+        workspace_id: Id::new(),
+        name: "lab gateway".into(),
+        kind: IntegrationKind::FerrumGateway {
+            hosts: vec![HostBinding { host: "127.0.0.1".into(), port: Some(port) }],
+            compatibility_id: "ferrum-edge-1.0.1".into(),
+            require_verified_tls: false,
+            detail: Some(DiagnosticDetailAccess {
+                base_url: admin.url(""),
+                credential: SensitiveValue::template("lab-token"),
+                namespace: None,
+            }),
+            console_url: None,
+        },
+        created_at: anvil_domain::Timestamp::now(),
+        updated_at: anvil_domain::Timestamp::now(),
+    };
+    let reference = "fd1_3f9c2a7e5b1d4c8a9e0f6b2d7c4a1e5f";
+    // "Find" answers the gateway's host; "Probe" goes to `{{h}}`, saved as `saved_host`.
+    let scenario = |saved_host: &str| {
+        let mut p = Recording::default();
+        let mut find = RequestSpec::http("POST", &gateway.url("/status/200"));
+        find.params.push(KeyValue::new("body", r#"{"h":"127.0.0.1"}"#));
+        find.extractions.push(Extraction {
+            variable: "h".into(),
+            source: ExtractionSource::JsonPath { path: "$.h".into() },
+            sensitive: false,
+        });
+        let find_id = p.add("Find", find);
+        let url = format!(
+            "http://{{{{h}}}}:{port}/status/502?header=X-Gateway-Error:connection_failure&header=X-Ferrum-Diagnostic-Ref:{reference}"
+        );
+        let probe_id = p.add("Probe", RequestSpec::http("GET", &url));
+        let step = &mut p.inner.steps.get_mut(&probe_id).unwrap().1;
+        step.var_layers.push(VarLayer {
+            label: "workspace".into(),
+            vars: vec![VarEntry { name: "h".into(), value: saved_host.into(), secret: false, literal: false }],
+        });
+        step.integrations.push(profile.clone());
+        (p, plan(&[(find_id, "Find"), (probe_id, "Probe")]))
+    };
     let engine = Engine::new();
-    let r =
-        anvil_runner::run(&engine, &p, plan(&[(id, "Login"), (ok, "Ok")]), RunOptions::default(), CancellationToken::new()).await.unwrap();
-    assert!(!r.passed(), "{r:#?}");
-    let step = &r.iterations[0].steps[0];
-    assert_eq!(step.status, RunStepStatus::Failed, "{step:#?}");
-    assert_eq!(step.failed_dimensions, vec![OutcomeDimension::Application]);
-    assert_eq!(step.application, Some(ApplicationState::NotEvaluated));
-    let message = step.message.as_deref().unwrap_or_default();
-    assert!(message.contains("stopped at a login step"), "{message}");
-    assert_eq!(r.iterations[0].steps[1].status, RunStepStatus::Passed, "a redirect followed to the API passes");
-    let junit = exports(&r).1;
-    assert!(junit.contains("stopped at a login step"), "{junit}");
+
+    let (p, steps) = scenario("uncovered.invalid");
+    let r = anvil_runner::run(&engine, &p, steps, RunOptions::default(), CancellationToken::new()).await.unwrap();
+    assert_eq!(r.totals.steps_executed, 2, "{r:#?}");
+    assert_eq!(gateway.log.count_requests(), 2, "the probe reached the gateway");
+    assert_eq!(admin.log.count_requests(), 0, "no lookup for a step the run's values sent to the gateway");
+    assert!(p.history_text().contains(RUN_STEP_LOOKUP_NOTE), "{}", p.history_text());
+
+    let (p, steps) = scenario("127.0.0.1");
+    anvil_runner::run(&engine, &p, steps, RunOptions::default(), CancellationToken::new()).await.unwrap();
+    assert!(admin.log.count_requests() > 0, "a step whose saved request goes to the gateway keeps its lookup");
+    assert!(!p.history_text().contains(RUN_STEP_LOOKUP_NOTE), "{}", p.history_text());
 }

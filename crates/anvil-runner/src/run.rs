@@ -241,7 +241,8 @@ impl Run {
                 }
             };
             let name = if provided.name.is_empty() { name } else { provided.name };
-            let mut ctx = provided.context;
+            let saved = provided.context;
+            let mut ctx = saved.clone();
             let scope = ctx.scope;
             ctx.var_layers.push(VarLayer {
                 label: "run".into(),
@@ -273,6 +274,9 @@ impl Run {
                 }
             }
             ctx.seed = ctx.seed.map(|s| splitmix64(s ^ splitmix64(((it as u64) << 32) | pos as u64)));
+            // A gateway lookup is for where the saved request connects, not
+            // for where values of this run send it.
+            anvil_engine::gateway_detail::limit_run_step_lookups(&saved, &mut ctx);
 
             let mut out = engine.execute(&ctx, EventCtx::none(), cancel.clone()).await;
 

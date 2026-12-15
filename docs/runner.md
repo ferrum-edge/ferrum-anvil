@@ -151,6 +151,42 @@ remaining steps of that iteration are `skipped` and the next iteration runs.
 An iteration is `passed`, `failed` (any failed/error step) or `incomplete`
 (the run was canceled or aborted during it).
 
+## How assertions compare
+
+The same rules apply in Send, collection runs and load. An assertion reads one
+value from the response as text and compares it with the expected text:
+
+| Comparison | Passes when |
+|---|---|
+| `exists` / `not_exists` | the value is present / absent |
+| `equals` / `not_equals` | the text is / is not exactly the expected text (an absent value is not equal) |
+| `contains` / `not_contains` | the text contains / does not contain the expected text as a substring (an absent value contains nothing) |
+| `matches` | the text matches the expected regular expression (anywhere unless anchored with `^…$`) |
+| `less_than` / `greater_than` | both parse as numbers and compare that way (otherwise the assertion fails) |
+
+What the value is depends on the kind:
+
+- **Status**: the status code as text (`200`).
+- **JSONPath**: the selected node as text, a string as its content and a
+  number, boolean, `null`, object or array as its JSON. The JSON type is not
+  compared: `$.id equals 123` passes for both `"id": 123` and `"id": "123"`,
+  and `$.active equals true` for both `true` and `"true"`. To check a type,
+  use a JSON Schema assertion (`{"properties":{"id":{"type":"integer"}}}`). A
+  path that selects several nodes is compared as their JSON array; one that
+  selects nothing is an absent value.
+- **Header** and **trailer**: the **first** value of the field (names are
+  case-insensitive). Later lines of a repeated field (a second `Set-Cookie`,
+  a second `X-Mode`) are not read, so `not_contains` and `not_exists` do not
+  check them and `contains Secure` checks only the first cookie. Where every
+  value of a repeated field matters, check it another way (for example on a
+  request that returns it once), not with a header assertion.
+- **Body**: the whole body as UTF-8 text (invalid bytes replaced).
+- **XPath**: the first match in document order (a text node, an attribute
+  value or an element's text content); see [XPath subset](#xpath-subset).
+
+`status_in`, `latency_ms`, JSON Schema and the protocol-specific kinds (gRPC
+status, message counts) compare their own values as their names say.
+
 ## XPath subset
 
 XPath assertions and extractions (in Send, collection runs and load) use a

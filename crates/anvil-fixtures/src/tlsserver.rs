@@ -51,6 +51,10 @@ pub fn key(pem: &str) -> PrivateKeyDer<'static> {
     PrivateKeyDer::from_pem_slice(pem.as_bytes()).expect("fixture private key")
 }
 
+// `crypto::ring::default_provider` is deprecated in rustls 0.23.48 (no
+// post-quantum key exchange in *ring*); the fixtures keep *ring*, as Anvil's
+// TLS clients do.
+#[allow(deprecated)]
 pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
