@@ -457,3 +457,42 @@ fn auth_placeholders_never_alias_field_placeholders() {
     ]);
     assert!(import(doc(headers).as_bytes(), &opts()).is_err(), "a header named like a placeholder was accepted");
 }
+
+/// `protocolProfileBehavior` on the collection and on a folder applies to
+/// the requests under them, key by key, the nearest level winning; every
+/// `strictSSL: false` is reported inactive at its own pointer (#695).
+#[test]
+fn collection_and_folder_protocol_profile_behavior_is_inherited() {
+    let src = serde_json::json!({
+        "info": {"name": "PPB", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "protocolProfileBehavior": {"followRedirects": false, "strictSSL": false, "disableCookies": true},
+        "item": [
+            {"name": "Folder", "protocolProfileBehavior": {"strictSSL": false, "maxRedirects": 3, "followRedirects": true, "someFutureKey": 1},
+             "item": [
+                {"name": "In folder", "request": {"method": "GET", "url": "http://127.0.0.1:1/old"}},
+                {"name": "In folder, own", "protocolProfileBehavior": {"followRedirects": false},
+                 "request": {"method": "GET", "url": "http://127.0.0.1:1/old"}}
+             ]},
+            {"name": "Collection level", "request": {"method": "GET", "url": "http://127.0.0.1:1/old"}},
+            {"name": "Request level", "protocolProfileBehavior": {"followRedirects": true, "disableCookies": false},
+             "request": {"method": "GET", "url": "http://127.0.0.1:1/old"}}
+        ]
+    });
+    let r = import(src.to_string().as_bytes(), &opts()).unwrap();
+    let settings = |name: &str| r.requests.iter().find(|q| q.name == name).unwrap_or_else(|| panic!("{name}")).spec.settings.clone();
+    let redirects = |name: &str| settings(name).redirects.map(|p| (p.follow, p.max));
+    let default_max = anvil_domain::settings::RedirectPolicy::default().max;
+    assert_eq!(redirects("Collection level"), Some((false, default_max)));
+    assert_eq!(settings("Collection level").cookies, Some(false));
+    assert_eq!(redirects("In folder"), Some((true, 3)));
+    assert_eq!(settings("In folder").cookies, Some(false));
+    assert_eq!(redirects("In folder, own"), Some((false, 3)));
+    assert_eq!(redirects("Request level"), Some((true, default_max)));
+    assert_eq!(settings("Request level").cookies, Some(true));
+    let mut inactive: Vec<&str> = r.report.inactive_settings.iter().map(|i| i.pointer.as_str()).collect();
+    inactive.sort();
+    assert_eq!(inactive, ["/item/0/protocolProfileBehavior/strictSSL", "/protocolProfileBehavior/strictSSL"]);
+    // Reported once, at the folder, not again for each request under it.
+    let unsupported: Vec<&str> = r.report.unsupported.iter().filter(|u| u.code == "request_setting").map(|u| u.pointer.as_str()).collect();
+    assert_eq!(unsupported, ["/item/0/protocolProfileBehavior/someFutureKey"]);
+}

@@ -999,7 +999,9 @@ GraphQL), auth (noauth, inherit, basic, bearer, apikey header/query, OAuth 2
 client credentials and authorization code (as PKCE); both v2.0 object and
 v2.1 array parameter forms), collection/folder variables, environment and
 globals exports. `protocolProfileBehavior.followRedirects`/`maxRedirects`/
-`disableCookies` map to settings. Native dynamic variables (`$guid`,
+`disableCookies` map to settings; set on the collection or a folder, they
+apply to every request under it, key by key, the nearest level winning (each
+request carries the result). Native dynamic variables (`$guid`,
 `$randomUUID`, `$timestamp`, `$isoTimestamp`, `$randomInt`) are kept;
 the faker family (`$randomAlphaNumeric`, …) is reported per location.
 
