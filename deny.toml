@@ -34,11 +34,10 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
 unmaintained = "workspace"
 unsound = "all"
-# Every entry needs a reason and an exit condition. Reviewed 2026-09-25;
-# these are also listed as open items in docs/release.md.
-ignore = [
-    { id = "RUSTSEC-2024-0429", reason = "glib 0.18 VariantStrIter unsoundness, via Tauri's Linux GTK stack (gtk-rs 0.18 is pinned by tauri/wry/tao/muda/webkit2gtk 2.0). Neither Anvil nor those crates (nor rfd) call VariantStrIter. Exit: Tauri moves to gtk >= 0.19 (glib >= 0.20)." },
-]
+# Every entry needs a reason and an exit condition, and is also listed as an
+# open item in docs/release.md. None is needed now: RUSTSEC-2024-0429 (glib
+# 0.18) left with Tauri 2.13, whose Linux stack is on gtk 0.19 / glib 0.22.
+ignore = []
 
 [licenses]
 allow = [

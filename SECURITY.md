@@ -77,13 +77,8 @@ Details: [docs/release.md](docs/release.md) and
 
 ## Known issues
 
-- **glib 0.18 `VariantStrIter` unsoundness (RUSTSEC-2024-0429,
-  GHSA-wrw7-89jp-8q8g), Linux only.** Tauri's Linux GTK stack (gtk-rs 0.18)
-  pins `glib` 0.18.5 into Anvil's dependency graph. Neither Anvil nor the
-  Tauri crates call the affected `VariantStrIter` API. The advisory is the
-  one reviewed exception in `deny.toml`; its exit condition is a published
-  Tauri release whose Linux stack uses gtk 0.19 or later (glib 0.20 or
-  later), after which Anvil updates, qualifies every platform and removes the
-  exception. Upstream status is tracked in
-  [#233](https://github.com/ferrum-edge/ferrum-anvil/issues/233). macOS and
-  Windows builds do not contain this code.
+None. `deny.toml` ignores no advisory. The last one, the glib 0.18
+`VariantStrIter` unsoundness (RUSTSEC-2024-0429, GHSA-wrw7-89jp-8q8g, Linux
+only), left the dependency graph with the move to Tauri 2.13 (gtk-rs 0.19,
+glib 0.22) after 1.1.0
+([#233](https://github.com/ferrum-edge/ferrum-anvil/issues/233)).

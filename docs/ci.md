@@ -105,7 +105,7 @@ when:
 The shared setup action (`.github/actions/setup`) installs the Linux Tauri
 libraries (`libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`,
 `libayatana-appindicator3-dev`, `librsvg2-dev`, `libxdo-dev`, …), the Rust
-toolchain from `rust-toolchain.toml`, a Rust build cache, Node.js 22.23.3,
+toolchain from `rust-toolchain.toml`, a Rust build cache, Node.js 22.23.5,
 the pinned npm and the desktop npm dependencies.
 
 ### npm version
@@ -114,7 +114,7 @@ Every job that runs npm uses the one version that `packageManager` pins in
 `apps/desktop/package.json` (`npm@11.21.3`), because npm majors write
 `package-lock.json` differently and `npm ci` rejects a lockfile another version
 left incomplete. `.github/actions/pinned-npm` reads the pin, installs that npm
-over the one bundled with Node.js (22.23.3 bundles 10.9.9) and fails the job if
+over the one bundled with Node.js (22.23.5 bundles 10.9.9) and fails the job if
 `npm -v` differs. The shared setup action runs it, and so does every job that
 calls `actions/setup-node` directly before npm (`ci.yml` Frontend and
 `release.yml` `bundle-windows` and `sign-updater`). `engines.npm` repeats the
@@ -154,7 +154,7 @@ Build settings that keep the Rust lanes fast:
 
 ## Reproducing locally
 
-Prerequisites: rustup, Node.js ≥ 22.12, npm 11.21.3 (see [npm version](#npm-version)), and on Linux the libraries listed above.
+Prerequisites: rustup, Node.js ≥ 22.12 (≥ 22.23.4 for the native E2E tooling), npm 11.21.3 (see [npm version](#npm-version)), and on Linux the libraries listed above.
 
 One engine test, `matrix_local_tls::local_010_connect_deadline_does_not_claim_firewall_or_backend`,
 needs a loopback listener whose full backlog drops new connections, so that a dial can only time out.
@@ -257,12 +257,13 @@ artifact per OS and release.
 | Java (Temurin) | 21.0.13+9 (JMeter round trip only) |
 | Apache JMeter | 5.6.3 (`jmeter.yml`; `apache-jmeter-5.6.3.tgz` from archive.apache.org, SHA-512 `5978a1a3…e689083` as Apache publishes it) |
 | Microsoft Store Developer CLI | v0.4.4 (`MSStoreCLI-win-x64.zip`, SHA-256 `d288a324…6017f1447`, Microsoft Authenticode signature checked; `microsoft-store-publish.yml` only) |
-| Node.js | 22.23.3 |
+| Node.js | 22.23.5 |
 | npm | 11.21.3 (`packageManager` in `apps/desktop/package.json`, installed by `.github/actions/pinned-npm`) |
 | cargo-deny / cargo-cyclonedx | 0.20.2 / 0.5.9 |
 | gitleaks | 8.30.1 (linux x64 SHA-256 `551f6fc8…f2470eb`) |
 | @cyclonedx/cyclonedx-npm | 6.0.1 (release workflow, via `npx`) |
-| WebdriverIO / @wdio/tauri-service | 9.33.1 / 1.5.1 (direct `devDependencies` in `apps/desktop/package.json`, locked in `package-lock.json`; `@wdio/cli` and `@wdio/mocha-framework` 10.2.0 bring a nested WebdriverIO 10.2.0, see [release.md](release.md)) |
+| WebdriverIO / @wdio/tauri-service | 9.33.1 / 2.0.0-next.2 (direct `devDependencies` in `apps/desktop/package.json`, locked in `package-lock.json`; `@wdio/cli` and `@wdio/mocha-framework` 10.2.0 bring a nested WebdriverIO 10.2.0, see [release.md](release.md)) |
+| tauri-plugin-wdio-webdriver | 2.0.0-next.1 (test-only `e2e` feature of `anvil-desktop`, pinned exactly; moves with `@wdio/tauri-service`) |
 | Rust | `stable` from `rust-toolchain.toml` (not pinned; the exact `rustc` of each release build is recorded in its `build-info.json` and `release-evidence.json`) |
 
 ## Not yet exercised

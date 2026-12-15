@@ -95,6 +95,18 @@ and the [security and support policy](SECURITY.md#supported-versions).
   host. Profiles saved before this release are not asked about again: after
   upgrading, review the admin URL and the hosts of every Ferrum gateway
   profile in each workspace.
+- **The desktop app no longer contains glib 0.18 (RUSTSEC-2024-0429,
+  GHSA-wrw7-89jp-8q8g).** Tauri moves from 2.12 to 2.13.1, whose Linux stack
+  is gtk-rs 0.19 / glib 0.22 with webkit2gtk 3, so the unsound glib 0.18
+  `VariantStrIter` code is out of the dependency graph and `deny.toml` no
+  longer ignores the advisory. With it move tauri-build 2.8.1,
+  tauri-plugin-dialog 2.9.0, tauri-plugin-opener 2.7.3, `@tauri-apps/api`
+  2.13.0, `@tauri-apps/cli` 2.13.1 (and the NSIS template, refreshed from that
+  CLI), and the test-only E2E driver, `tauri-plugin-wdio-webdriver`
+  2.0.0-next.1 with `@wdio/tauri-service` 2.0.0-next.2, the first releases
+  built for the new stack. The Linux system libraries the packages need are
+  unchanged. Building the desktop app now needs Rust 1.94, and CI uses
+  Node.js 22.23.5 (#233).
 
 ### Changed
 
