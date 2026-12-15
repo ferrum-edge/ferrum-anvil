@@ -17,6 +17,7 @@ mod draft_authority;
 mod payload_tests;
 mod persistence_authority;
 mod presence;
+mod run_values;
 mod state;
 
 pub use cmd_load::LOAD_WORKER_FLAG;

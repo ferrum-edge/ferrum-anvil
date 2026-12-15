@@ -68,6 +68,22 @@ gets neither the dataset row nor values extracted by steps outside that
 root, and values it extracts are handed only to later steps under the same
 root (`ExecutionContext::scope`).
 
+Because run-local layers win, a dataset column or an extracted value named
+like a variable of a request's scheme, host or port (directly or through
+another variable), its Host header or another connection setting changes
+where that request goes with its saved auth. The desktop app checks this
+before a run sends anything: when such a name can change where, or with
+what, a request that carries vault authority (auth, a secret variable, a
+gateway lookup) connects, it asks in its own native dialog, which groups the
+requests by where they go today and names the dataset columns and extracted
+values that can change it. A run whose values only fill paths, queries,
+ordinary headers or bodies is not asked about, unless a request that carries
+vault authority sees more than 64 run values: that request is asked about
+without the check. The check of one run works out at most 4,096 bindings;
+past that, each remaining request that carries vault authority and sees a
+run value is asked about without the check. The command-line runner does not
+ask.
+
 An unresolved variable fails preparation (`unresolved_variable`, nothing
 sent), for example when an earlier extraction matched nothing. The step then
 fails on the transport dimension, and its record says which variable and
@@ -116,14 +132,15 @@ Each executed step keeps the engine's three independent dimensions:
 | Dimension | Failed when |
 |---|---|
 | transport | `outcome.transport` is not `completed` (failed before a response, incomplete body, local preparation failure, unknown) |
-| application | `outcome.application` is `failure` (HTTP ≥ 400, gRPC non-OK, SOAP fault, GraphQL errors, WebSocket error close), or the response is a redirect Anvil refused to follow (`redirect_not_followed` warning, application `not_evaluated`: the API the redirect points to was never called), or the request stopped at an interactive login (`auth.browser_session_required` finding, application `not_evaluated`) |
+| application | `outcome.application` is `failure` (HTTP ≥ 400, gRPC non-OK, SOAP fault, GraphQL errors, WebSocket error close), or the response is a redirect Anvil did not follow (`redirect_not_followed` warning, application `not_evaluated`: the API the redirect points to was never called): one it refused, one past the request's redirect limit (a loop, or a longer chain), one whose `Location` is not an http(s) URL, or one whose hop could not be prepared; or the request stopped at an interactive login (`auth.browser_session_required` finding, application `not_evaluated`) |
 | assertions | `outcome.assertions` is `fail` (an enabled assertion failed or could not be evaluated) |
 
 A step's `message` is the reason a redirect was not followed and its last
 attempt's failure (either one, or both joined by `; `, the refusal first, each
 kept within its share of the message); failing both, the first extraction
 misses. The refusal is in fixed words (a body holding a secret, the proxy
-route, or the TLS settings, and the redirect's status), never the target or a
+route, the TLS settings, the redirect limit, a `Location` that is not an
+http(s) URL, or a hop that could not be prepared, and the redirect's status), never the target or a
 preparation error, so no redaction of the run's secrets can mask or extend
 it. A JUnit failure for a refused redirect carries the reason in its
 `message` attribute too. When an oversized sensitive extraction discards a

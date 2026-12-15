@@ -260,7 +260,9 @@ columns, values extracted by chain steps, and dynamic helpers (`{{$…}}`,
 also when a variable's value contains one). They are layered above
 workspace, environment and folder variables exactly as the worker layers
 them, so a dataset column or an extracted value named like an environment
-variable wins. A request sees the values extracted at every earlier chain
+variable wins (the desktop app asks natively before a run whose dataset
+columns or extracted values can change where a request that carries vault
+authority connects; see [runner.md](runner.md#variables-and-precedence)). A request sees the values extracted at every earlier chain
 position, including an earlier position of the same request (a chain
 `[A, A]` lets A's first send steer its second). Per-run values may fill the
 path, query, method, ordinary headers and body of a fixed origin: those fields

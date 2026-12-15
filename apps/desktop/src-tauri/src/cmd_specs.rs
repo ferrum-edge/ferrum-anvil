@@ -4,12 +4,14 @@
 //! parsed and written on a blocking thread (see `commands::blocking`).
 
 use crate::commands::{R, blocking, blocking_unchecked, e, id};
+use crate::persistence_authority::{Importing, Reimporting, finish_import, finish_reimport, import_or_ask, reimport_or_ask};
+use crate::presence::NativePresence;
 use crate::state::DesktopState;
 use anvil_app::file_grants::{FileGrants, FilePurpose};
 use anvil_app::specs::{SpecBinding, SpecImported, SpecPreview, SpecSourceRecord, SpecTarget};
 use anvil_import::{ImportOptions, ReimportApproval, ReimportPlan};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State, Window};
 
 const MAX_SOURCE: u64 = 32 * 1024 * 1024;
 
@@ -78,7 +80,7 @@ fn approval_scope(
     binding.scoped_digest(&(st.review_session, st.epoch(), &fence.app.header.profile_id, source, destination)).map_err(e)
 }
 
-fn preview(st: &DesktopState, input: &SpecInput, options: &ImportOptions, target: &SpecTarget) -> R<ReviewedPreview> {
+pub(crate) fn preview(st: &DesktopState, input: &SpecInput, options: &ImportOptions, target: &SpecTarget) -> R<ReviewedPreview> {
     let fence = st.admit_payload()?;
     let (bytes, _) = input.load(&st.file_grants)?;
     let preview = fence.app.spec_preview(&bytes, options).map_err(e)?;
@@ -90,10 +92,52 @@ fn preview(st: &DesktopState, input: &SpecInput, options: &ImportOptions, target
     })?
 }
 
+/// Apply the reviewed import, or the native question it needs first
+/// ([`import_or_ask`]), which [`finish_import`] asks.
+pub(crate) fn import_step(
+    st: &DesktopState,
+    input: &SpecInput,
+    options: &ImportOptions,
+    target: SpecTarget,
+    approval: &SpecApproval,
+) -> R<Importing> {
+    import_step_with(st, input, options, target, approval, || {})
+}
+
+fn import_step_with(
+    st: &DesktopState,
+    input: &SpecInput,
+    options: &ImportOptions,
+    target: SpecTarget,
+    approval: &SpecApproval,
+    before_commit: impl FnOnce(),
+) -> R<Importing> {
+    let fence = st.admit_payload()?;
+    let (bytes, name) = input.load(&st.file_grants)?;
+    let prepared = fence.app.prepare_spec_import_reviewed(bytes, name, options, target.clone(), &approval.binding).map_err(e)?;
+    before_commit();
+    // Parsing and I/O are already finished. Lock either wins this commit
+    // boundary (no writes), or follows the completed transaction. What an
+    // import into an existing workspace adds there is compared and written
+    // under the persistence lock, as every save that can need a question is.
+    let _guard = st.persistence.lock();
+    st.deliver_payload(&fence, || {
+        let scope = approval_scope(st, &fence, input, &("import", &target), &approval.binding)?;
+        if scope != approval.scope {
+            return Err("the review expired or its scope changed; preview it again".into());
+        }
+        import_or_ask(&fence.app, fence.epoch(), prepared)
+    })?
+}
+
+/// [`import_step`] that never needs a question (as an import into a new
+/// workspace never does).
+#[cfg(test)]
 fn import(st: &DesktopState, input: &SpecInput, options: &ImportOptions, target: SpecTarget, approval: &SpecApproval) -> R<SpecImported> {
     import_with(st, input, options, target, approval, || {})
 }
 
+#[cfg(test)]
 fn import_with(
     st: &DesktopState,
     input: &SpecInput,
@@ -102,22 +146,13 @@ fn import_with(
     approval: &SpecApproval,
     before_commit: impl FnOnce(),
 ) -> R<SpecImported> {
-    let fence = st.admit_payload()?;
-    let (bytes, name) = input.load(&st.file_grants)?;
-    let prepared = fence.app.prepare_spec_import_reviewed(bytes, name, options, target.clone(), &approval.binding).map_err(e)?;
-    before_commit();
-    // Parsing and I/O are already finished. Lock either wins this commit
-    // boundary (no writes), or follows the completed transaction.
-    st.deliver_payload(&fence, || {
-        let scope = approval_scope(st, &fence, input, &("import", &target), &approval.binding)?;
-        if scope != approval.scope {
-            return Err("the review expired or its scope changed; preview it again".into());
-        }
-        fence.app.apply_prepared_spec_import(prepared).map_err(e)
-    })?
+    match import_step_with(st, input, options, target, approval, before_commit)? {
+        Importing::Done(done) => Ok(*done),
+        Importing::NeedsConfirm(_) => Err("this import needs a native confirmation".into()),
+    }
 }
 
-fn reimport_plan(st: &DesktopState, import_id: &str, input: &SpecInput) -> R<ReviewedReimport> {
+pub(crate) fn reimport_plan(st: &DesktopState, import_id: &str, input: &SpecInput) -> R<ReviewedReimport> {
     let fence = st.admit_payload()?;
     let (bytes, _) = input.load(&st.file_grants)?;
     let review = fence.app.spec_reimport_review(&id(import_id)?, &bytes).map_err(e)?;
@@ -128,13 +163,15 @@ fn reimport_plan(st: &DesktopState, import_id: &str, input: &SpecInput) -> R<Rev
     })?
 }
 
-fn reimport_apply(
+/// Apply the reviewed reimport, or the native question it needs first
+/// ([`reimport_or_ask`]), which [`finish_reimport`] asks.
+pub(crate) fn reimport_apply(
     st: &DesktopState,
     import_id: &str,
     input: &SpecInput,
     decisions: &ReimportApproval,
     approval: &SpecApproval,
-) -> R<usize> {
+) -> R<Reimporting> {
     reimport_apply_with(st, import_id, input, decisions, approval, || {})
 }
 
@@ -145,17 +182,20 @@ fn reimport_apply_with(
     decisions: &ReimportApproval,
     approval: &SpecApproval,
     before_commit: impl FnOnce(),
-) -> R<usize> {
+) -> R<Reimporting> {
     let fence = st.admit_payload()?;
     let (bytes, name) = input.load(&st.file_grants)?;
     let prepared = fence.app.prepare_spec_reimport_reviewed(&id(import_id)?, bytes, name, &approval.binding).map_err(e)?;
     before_commit();
+    // What the reimport writes is compared and written under the
+    // persistence lock, as every save that can need a question is.
+    let _guard = st.persistence.lock();
     st.deliver_payload(&fence, || {
         let scope = approval_scope(st, &fence, input, &("reimport", import_id), &approval.binding)?;
         if scope != approval.scope {
             return Err("the review expired or its scope changed; preview it again".into());
         }
-        fence.app.apply_prepared_spec_reimport(prepared, decisions).map_err(e)
+        reimport_or_ask(&fence.app, fence.epoch(), prepared, decisions.clone())
     })?
 }
 
@@ -166,15 +206,23 @@ pub async fn spec_preview(handle: AppHandle, input: SpecInput, options: ImportOp
 
 /// Committed imports still return their report, as before. The reviewed
 /// source and destination are checked before any mutation, under the fence.
+/// An import into an existing workspace adds the source's environments
+/// there, and a saved request outside a sealed import root can be sent with
+/// any of them: when one would send such a request's vault-backed authority
+/// elsewhere, or with something else, than it goes today, the import is
+/// applied only once confirmed natively (see `crate::persistence_authority`).
 #[tauri::command]
 pub async fn spec_import(
     handle: AppHandle,
+    window: Window,
     input: SpecInput,
     options: ImportOptions,
     target: SpecTarget,
     approval: SpecApproval,
 ) -> R<SpecImported> {
-    blocking_unchecked(&handle, move |st| import(st, &input, &options, target, &approval)).await
+    let step = blocking_unchecked(&handle, move |st| import_step(st, &input, &options, target, &approval)).await?;
+    let st = handle.state::<DesktopState>();
+    finish_import(&st, &NativePresence(window), step).await
 }
 
 #[tauri::command]
@@ -189,15 +237,23 @@ pub async fn spec_reimport_plan(handle: AppHandle, import_id: String, input: Spe
 
 /// Decisions always name the bound plan; stable operation ids alone never
 /// authorize content from a different source or a different stored baseline.
+/// The review is approved in the app window, which the backend does not
+/// rely on alone: a reimport that establishes or alters a saved request's
+/// vault-authority binding (a new server URL for requests whose auth the
+/// user kept, say) is applied only once confirmed natively (see
+/// `crate::persistence_authority`).
 #[tauri::command]
 pub async fn spec_reimport_apply(
     handle: AppHandle,
+    window: Window,
     import_id: String,
     input: SpecInput,
     decisions: ReimportApproval,
     approval: SpecApproval,
 ) -> R<usize> {
-    blocking_unchecked(&handle, move |st| reimport_apply(st, &import_id, &input, &decisions, &approval)).await
+    let step = blocking_unchecked(&handle, move |st| reimport_apply(st, &import_id, &input, &decisions, &approval)).await?;
+    let st = handle.state::<DesktopState>();
+    finish_reimport(&st, &NativePresence(window), step).await
 }
 
 #[cfg(test)]

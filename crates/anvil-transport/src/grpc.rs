@@ -1640,6 +1640,7 @@ async fn connect(
                     &tls,
                     crate::h3::client_endpoint,
                     cancel,
+                    total_deadline,
                 );
                 tokio::select! {
                     r = connect => Some(r),

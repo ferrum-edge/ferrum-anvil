@@ -3,6 +3,7 @@
 //! relays throttled progress and stores the final report.
 
 use crate::commands::{R, blocking, blocking_unchecked, e, id};
+use crate::presence::NativePresence;
 use crate::state::{DesktopState, LoadRunEntry, VaultId};
 use anvil_app::file_grants::{FilePurpose, ReadFile};
 use anvil_app::load::{LoadPlanCheck, LoadPreflight, LoadReportSummary, LoadRunGuard};
@@ -12,7 +13,7 @@ use anvil_domain::load::{LoadPlan, LoadReport};
 use anvil_domain::workspace::{Dataset, DatasetFormat};
 use serde::Serialize;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 pub const LOAD_WORKER_FLAG: &str = "--anvil-load-worker";
 
@@ -68,13 +69,22 @@ pub struct LoadFinishedEvent {
 
 /// Start a run after the user confirmed the preflight. Returns a run key
 /// for progress events and cancellation. The report is saved only into the
-/// profile the run started under.
+/// profile the run started under. A plan whose dataset columns or extracted
+/// values can change where a saved request sends its vault-backed authority
+/// asks natively first (see `crate::run_values`).
 #[tauri::command]
-pub async fn load_run_start(st: State<'_, DesktopState>, handle: AppHandle, plan_id: String, acknowledged: bool) -> R<String> {
+pub async fn load_run_start(
+    st: State<'_, DesktopState>,
+    handle: AppHandle,
+    window: Window,
+    plan_id: String,
+    acknowledged: bool,
+) -> R<String> {
     // Registered before the app is read (see `DesktopState::lock`), so a lock
     // or another profile opening from now on either refuses `app()` or stops
     // this run. The run's task owns the entry; an early return below retires it.
     let entry = LoadRunEntry::register(&st.load_runs);
+    let seen = st.epoch();
     let app = st.app()?;
     let vault = VaultId::of(&app);
     let plan_id = id(&plan_id)?;
@@ -86,16 +96,21 @@ pub async fn load_run_start(st: State<'_, DesktopState>, handle: AppHandle, plan
         let (plan, plan_authority) = preparing.load_plan_with_authority(&plan_id)?;
         let run = preparing.register_load_run(&plan.workspace_id)?;
         plan_authority.check()?;
-        let (job, authority) = preparing.worker_job_with_authority(&plan, acknowledged)?;
+        let (job, authority, values) = preparing.worker_job_with_run_values(&plan, acknowledged)?;
         plan_authority.check()?;
         let authority = [plan_authority, authority];
-        Ok((run, job, authority))
+        Ok((run, job, authority, values))
     })
     .await;
     if prepared.is_err() && app.is_locked() {
         st.lock_integrity_if_current(&app);
     }
-    let (run, job, authority) = prepared.map_err(e)?;
+    let (run, job, authority, values) = prepared.map_err(e)?;
+    // Values the run supplies that can redirect a saved request's vault-backed
+    // authority are confirmed natively first. The job holds the contexts that
+    // were checked, and the checks below refuse it if a lock, a workspace
+    // delete or a change to what it was prepared from landed meanwhile.
+    crate::run_values::confirm_run_values(&st, &NativePresence(window), seen, values).await?;
     // A lock or a workspace delete that landed while the job was prepared
     // stopped this run: its job, secrets and all, is not handed to a worker.
     if entry.lock_token().is_cancelled() || run.locked().is_cancelled() {

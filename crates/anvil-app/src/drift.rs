@@ -11,7 +11,7 @@
 //! paths the description lacks show up. Unsaved drafts are not recorded
 //! with a request id and are not included.
 
-use crate::specs::SpecSourceRecord;
+use crate::specs::{PreparedSpecReimport, SpecSourceRecord};
 use crate::{App, AppError, Result};
 use anvil_contract::observe::{BODY_NOT_JSON, BodyBudget, MAX_BODY_CHECKED, ObservedBody, ObservedResponse, body_of, query_names};
 use anvil_contract::{DriftOptions, DriftReport, Observation, Revision, Spec};
@@ -180,6 +180,23 @@ impl App {
     /// [`Revision::digest`]) must match: new traffic or a new version in
     /// between refuses the update instead of applying something else.
     pub fn drift_reimport_apply(&self, import_id: &Id, ids: &[String], limit: usize, digest: &str) -> Result<(Revision, usize)> {
+        let (rev, prepared) = self.prepare_drift_reimport(import_id, ids, limit, digest)?;
+        let n = self.apply_prepared_spec_reimport(prepared, &ReimportApproval::default())?;
+        Ok((rev, n))
+    }
+
+    /// [`App::drift_reimport_apply`] up to the write: the revision, and the
+    /// reimport of it that [`App::apply_prepared_spec_reimport`] applies with
+    /// the default approval (conflicts and removals kept as they are), for a
+    /// caller that checks what it would write first
+    /// ([`App::spec_reimport_outcome`]).
+    pub fn prepare_drift_reimport(
+        &self,
+        import_id: &Id,
+        ids: &[String],
+        limit: usize,
+        digest: &str,
+    ) -> Result<(Revision, PreparedSpecReimport)> {
         let rev = self.drift_revise(import_id, ids, limit)?;
         if rev.digest != digest {
             return Err(AppError::Invalid(
@@ -190,8 +207,8 @@ impl App {
             return Err(AppError::Invalid("none of the chosen suggestions applies any more; check again".into()));
         }
         let rec = self.spec_source_any(import_id)?;
-        let n = self.spec_reimport_apply(&rec.source.import_id, rev.text.as_bytes(), &rec.file_name, &ReimportApproval::default())?;
-        Ok((rev, n))
+        let prepared = self.prepare_spec_reimport(&rec.source.import_id, rev.text.as_bytes().to_vec(), rec.file_name)?;
+        Ok((rev, prepared))
     }
 }
 

@@ -119,8 +119,10 @@ pub(crate) fn shown(name: &str) -> String {
 }
 
 /// Like [`shown`], but never cut: for a destination (a parsed
-/// `scheme://host:port`), whose end is where its registrable domain is, so a
-/// cut could hide what the user agrees to.
+/// `scheme://host:port`) or a host name or address a connection setting
+/// names, whose end is where its registrable domain is, so a cut could hide
+/// what the user agrees to. Its caller bounds the length (a connection
+/// setting past the limit a confirmation shows is not shown at all).
 pub(crate) fn shown_whole(text: &str) -> String {
     let out = visible(text);
     if out.is_empty() { "(none)".into() } else { out }
@@ -352,13 +354,18 @@ pub(crate) async fn allow_device_identity(st: &DesktopState, presence: &impl Pre
 }
 
 /// Open the import root `folder` to its workspace (`allow`), once the user
-/// confirmed it natively, or isolate it again, unasked.
+/// confirmed it natively, or isolate it again: unasked, unless that
+/// establishes or alters what one of its requests does with vault-backed
+/// authority (see [`crate::persistence_authority::isolate_import_root`]).
 pub(crate) async fn set_workspace_scope(st: &DesktopState, presence: &impl Presence, folder: Id, allow: bool) -> R<Folder> {
+    if !allow {
+        return crate::persistence_authority::isolate_import_root(st, presence, folder).await;
+    }
     let app = st.app()?;
     let f = app.folder(&folder).map_err(e)?;
-    if !allow || !f.import_root || f.use_workspace_scope {
-        // Isolating, already open, or not an import root (refused there).
-        return app.set_import_root_workspace_scope(&folder, allow).map_err(e);
+    if !f.import_root || f.use_workspace_scope {
+        // Already open, or not an import root (refused there).
+        return app.set_import_root_workspace_scope(&folder, true).map_err(e);
     }
     let message =
         format!("Open “{}” to its workspace on this device? {OPENS}\n\nOnly continue if you trust what was imported.", shown(&f.name));

@@ -276,7 +276,9 @@ impl Run {
             ctx.seed = ctx.seed.map(|s| splitmix64(s ^ splitmix64(((it as u64) << 32) | pos as u64)));
             // A gateway lookup is for where the saved request connects, not
             // for where values of this run send it.
-            anvil_engine::gateway_detail::limit_run_step_lookups(&saved, &mut ctx);
+            if anvil_engine::gateway_detail::limit_run_step_lookups(&saved, &mut ctx) {
+                self.notes.push(&self.secrets, anvil_engine::gateway_detail::RUN_LOOKUPS_LIMITED_NOTE);
+            }
 
             let mut out = engine.execute(&ctx, EventCtx::none(), cancel.clone()).await;
 
