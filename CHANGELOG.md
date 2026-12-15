@@ -116,9 +116,10 @@ and the [security and support policy](SECURITY.md#supported-versions).
   debug info or the toolchain) is in `docs/performance.md`
   ([#744](https://github.com/ferrum-edge/ferrum-anvil/issues/744)).
 - **The release workflow fails a macOS build over its size budget.** Each
-  macOS `.dmg` (32 MiB) and the raw `anvil-desktop` binary (64 MiB) are
-  checked against `scripts/release/size-budget.json`, the ceilings
-  `docs/performance.md` documents; raising one is a reviewed change to both
+  macOS `.dmg` (32 MiB) and the raw `anvil-desktop` binary (64 MiB arm64,
+  70 MiB x64) are checked against `scripts/release/size-budget.json`, the
+  ceilings `docs/performance.md` documents; raising one is a reviewed change
+  to both
   ([#744](https://github.com/ferrum-edge/ferrum-anvil/issues/744)).
 
 ### Added

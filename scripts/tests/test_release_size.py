@@ -145,12 +145,19 @@ class ShippedBudgetTest(unittest.TestCase):
         return rows[0]
 
     def test_docs_state_the_enforced_ceilings(self):
+        # One ceiling for every target: the cell starts with it. Otherwise the
+        # cell names each target's ceiling as "<n> MiB <arch>".
+        arch = {"aarch64-apple-darwin": "aarch64", "x86_64-apple-darwin": "x64"}
         for kind, cell in [("dmg", "`.dmg` download size"), ("desktop_binary", "`anvil-desktop` binary")]:
-            ceilings = {limits[kind] for limits in self.targets.values()}
-            self.assertEqual(len(ceilings), 1, f"{kind}: one ceiling for both macOS targets, as the doc states one")
-            ceiling = ceilings.pop()
-            cells = [c.strip() for c in self.budget_row(cell).strip("|").split("|")]
-            self.assertTrue(re.fullmatch(rf"{ceiling:g} MiB( .*)?", cells[1]), f"{cell}: doc says {cells[1]!r}, budget is {ceiling} MiB")
+            stated = [c.strip() for c in self.budget_row(cell).strip("|").split("|")][1]
+            ceilings = {target: limits[kind] for target, limits in self.targets.items()}
+            if len(set(ceilings.values())) == 1:
+                ceiling = next(iter(ceilings.values()))
+                self.assertTrue(re.fullmatch(rf"{ceiling:g} MiB( .*)?", stated), f"{cell}: doc says {stated!r}, budget is {ceiling} MiB")
+            else:
+                for target, ceiling in ceilings.items():
+                    self.assertRegex(stated, rf"(?<![\d.]){ceiling:g} MiB {arch[target]}\b", f"{cell}: budget for {target} is {ceiling} MiB")
+                self.assertEqual(len(re.findall(r"\d+(?:\.\d+)? MiB (?:aarch64|x64)", stated)), len(ceilings), f"{cell}: {stated!r}")
 
     def test_the_release_workflow_runs_the_check_on_macos(self):
         wf = (ROOT / ".github" / "workflows" / "release.yml").read_text()

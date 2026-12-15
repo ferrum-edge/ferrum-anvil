@@ -106,6 +106,7 @@ section (embedded catalogs, tables and the compressed web UI).
 | `main` at `8a6291a4`, `codegen-units = 4` | 62.8 | 45.5 | 6.6 | 27.3 |
 | the same, `codegen-units = 1` (the release profile since #744) | 54.7 | 40.0 | 6.5 | 25.5 |
 | the same, fat LTO and `codegen-units = 1` (not adopted) | 50.5 | 37.3 | 6.1 | 24.8 |
+| the same, fat LTO, `codegen-units = 1` and `opt-level = "s"` (not adopted) | 34.7 | 23.3 | 5.7 | 17.7 |
 
 What that shows:
 
@@ -140,12 +141,18 @@ version in the macOS graph is large: the duplicates (`base64`, `getrandom`,
 dependents and are small. Both `ring` (rustls, QUIC, certificate generation)
 and AWS-LC (`jsonwebtoken`, DTLS) are used and both are needed.
 
-The one clear saving was `codegen-units = 4`: with one codegen unit per crate
-the optimizer sees whole crates, and the aarch64 binary is 12.8% smaller
-(`.dmg` 6.6% smaller) for about 10% more build time (17 to 19 minutes for the
-app). Fat LTO saved another 7.8% of the binary (0.7 MiB of `.dmg`) but took
+The one clear waste was the release profile's `codegen-units = 4`. With one
+codegen unit per crate the optimizer sees whole crates: the aarch64 binary is
+12.8% smaller (`.dmg` 6.6% smaller) for about 10% more build time (17 to 19
+minutes for the app). Fat LTO saved another 7.8% of the binary (0.7 MiB of `.dmg`) but took
 the app build from 17 to 40 minutes, on every release-profile build in the
 release, updater E2E, Store and performance workflows, so it was not adopted.
+Optimizing for size (`opt-level = "s"`) would cut the binary to about 35 MiB
+and the `.dmg` to about 18 MiB, but it slows the code that sends requests,
+including the load worker, which is CPU-bound at tens of thousands of
+iterations per second ([load.md](load.md#measured-on-this-hardware-not-product-claims)):
+its own overhead limits what a load run can measure. It was not adopted
+without a release-profile throughput benchmark to weigh it against.
 
 ## Size check at release
 
@@ -161,12 +168,13 @@ request.
 
 ## Budgets (macOS arm64)
 
-The two size rows apply to both macOS targets and are enforced at release.
+The two size rows cover both macOS targets (aarch64 and x64) and are
+enforced at release.
 
 | Budget | Ceiling | Measured |
 |---|---|---|
-| `.dmg` download size | 32 MiB (20 MiB until 2026-12-14) | 25.5 MiB aarch64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 27.1 MiB aarch64, 28.7 MiB x64 |
-| `anvil-desktop` binary | 64 MiB (from #744) | 54.7 MiB aarch64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 62.2 MiB aarch64, 66.7 MiB x64 |
+| `.dmg` download size | 32 MiB (20 MiB until 2026-12-14) | 25.5 MiB aarch64, 27.3 MiB x64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 27.1 MiB aarch64, 28.7 MiB x64 |
+| `anvil-desktop` binary | 64 MiB aarch64, 70 MiB x64 (from #744) | 54.7 MiB aarch64, 60.8 MiB x64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 62.2 MiB aarch64, 66.7 MiB x64 |
 | Desktop idle RSS at the lock screen | 150 MiB | 87–97 MiB |
 | Desktop peak RSS through the E2E suite | 350 MiB | 236 MiB |
 | Load worker peak RSS (small run) | 64 MiB | 21 MiB (up to 37 MiB in the heavier runs in load.md) |

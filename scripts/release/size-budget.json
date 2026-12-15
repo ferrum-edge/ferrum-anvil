@@ -2,6 +2,6 @@
   "unit": "MiB",
   "targets": {
     "aarch64-apple-darwin": { "dmg": 32, "desktop_binary": 64 },
-    "x86_64-apple-darwin": { "dmg": 32, "desktop_binary": 64 }
+    "x86_64-apple-darwin": { "dmg": 32, "desktop_binary": 70 }
   }
 }
