@@ -37,7 +37,14 @@ to [crates.io](#cratesio).
    sibling that lacks an API this release uses; all `ferrum-anvil-*` crates
    are released together (cargo refuses a path dependency whose version does
    not match).
-3. Tag and push: `git tag anvil-v0.1.0 && git push origin anvil-v0.1.0`.
+3. Before tagging, dispatch the Lab on the version-bump commit of step 2 (once
+   it is the head of `main`: `gh workflow run lab.yml --ref main`), and wait
+   until CI, Desktop E2E and that Lab run have all succeeded on that exact
+   commit. The Lab of step 1 ran on an earlier commit and does not count: a
+   tagged release's `publish` job fails, after the full build, unless the
+   release commit itself has a successful CI, Desktop E2E and Lab run (see
+   [release evidence](#release-evidence)).
+   Tag and push: `git tag anvil-v0.1.0 && git push origin anvil-v0.1.0`.
    Or run the workflow manually **from the tag** (Run workflow → *Use workflow
    from* → Tags → `anvil-v0.1.0`). Set `dry_run` to `false` and optionally pass
    the same tag as input for a full release. Manual dispatch defaults to
@@ -262,9 +269,15 @@ generated parts and re-check for draft-only text.
   (`lab/gateway/RELEASE.lock`) and every release the lab supports
   (`lab/gateway/releases/*.lock`);
 - tests: the CI / Desktop E2E / Lab runs for the commit with their
-  conclusions. A missing or skipped run is not a pass — check them.
+  conclusions, the required workflows (`required`) and those with no
+  successful run (`missing`). A missing or skipped run is not a pass.
 
-The script lists every problem in `problems` and exits non-zero if a target
+The script lists every problem in `problems` and exits non-zero if a tagged
+release's commit has no successful (`completed`, `success`) CI, Desktop E2E or
+Lab run of that commit when the evidence is assembled (a pull request run does
+not count: it tested a merge commit). Dispatch the missing one on the tag (for
+the Lab `gh workflow run lab.yml --ref anvil-vX.Y.Z`), wait for it, then re-run
+the release's failed jobs; a dry run only records `missing`. It also fails if a target
 has no passing release check, no installer, no CLI archive or no SBOM, if two
 artifacts share a name, or if updater signatures, artifacts and `latest.json`
 do not match, do not verify against the public key the builds compiled into
