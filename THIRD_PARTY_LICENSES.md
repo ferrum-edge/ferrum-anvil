@@ -16,7 +16,7 @@ reviewed per-crate exception. `cargo deny check licenses` enforces the same list
 
 ## Summary
 
-617 Rust crates, 4 npm packages.
+618 Rust crates, 4 npm packages.
 
 | License expression | Components |
 | --- | --- |
@@ -26,7 +26,7 @@ reviewed per-crate exception. `cargo deny check licenses` enforces the same list
 | MIT/Apache-2.0 | 25 |
 | Unicode-3.0 | 18 |
 | Apache-2.0 | 11 |
-| Zlib OR Apache-2.0 OR MIT | 10 |
+| Zlib OR Apache-2.0 OR MIT | 11 |
 | BSD-3-Clause | 6 |
 | ISC | 5 |
 | MPL-2.0 | 5 |
@@ -69,7 +69,7 @@ the modified file under MPL-2.0.
 | option-ext | 0.2.0 | MPL-2.0 | https://github.com/soc/option-ext.git |
 | selectors | 0.41.0 | MPL-2.0 | https://github.com/servo/stylo |
 
-## Rust crates (617)
+## Rust crates (618)
 
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
@@ -390,6 +390,7 @@ the modified file under MPL-2.0.
 | objc2-encode | 4.1.0 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-exception-helper | 0.1.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-foundation | 0.3.2 | MIT | https://github.com/madsmtm/objc2 |
+| objc2-io-surface | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-osa-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
