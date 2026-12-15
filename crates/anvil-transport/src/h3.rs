@@ -657,19 +657,23 @@ pub(crate) async fn quic_connect_with(
 ) -> Result<QuicConnected, (TransportFailure, Option<ConnectionObservation>)> {
     let mut cobs = crate::connector::blank_observation(crate::connector::next_connection_id());
     rec.mark(Phase::Connect, PhaseStatus::NotApplicable, Some("QUIC has no TCP connect"));
-    let dns_idx = rec.start(Phase::Dns);
+    let dns_idx = (!rec.has_phase(Phase::Dns)).then(|| rec.start(Phase::Dns));
     let res = match dns::resolve(host, port, dns_cfg, timeouts.dns_ms.map(Duration::from_millis)).await {
         Ok(r) => r,
         Err(f) => {
-            rec.finish(dns_idx, PhaseStatus::Failed);
+            if let Some(dns_idx) = dns_idx {
+                rec.finish(dns_idx, PhaseStatus::Failed);
+            }
             return Err((f, Some(cobs)));
         }
     };
-    if res.source == "literal" || res.source == "override" {
-        rec.phases[dns_idx].status = PhaseStatus::NotApplicable;
-        rec.phases[dns_idx].start_us = None;
-    } else {
-        rec.finish(dns_idx, PhaseStatus::Completed);
+    if let Some(dns_idx) = dns_idx {
+        if res.source == "literal" || res.source == "override" {
+            rec.phases[dns_idx].status = PhaseStatus::NotApplicable;
+            rec.phases[dns_idx].start_us = None;
+        } else {
+            rec.finish(dns_idx, PhaseStatus::Completed);
+        }
     }
     cobs.resolved_addresses = res.addrs.iter().map(|a| a.to_string()).collect();
     cobs.resolution_source = Some(res.source.to_string());
@@ -985,19 +989,23 @@ async fn resolve_quic(
     cobs: &mut ConnectionObservation,
 ) -> Result<SocketAddr, TransportFailure> {
     rec.mark(Phase::Connect, PhaseStatus::NotApplicable, Some("QUIC has no TCP connect"));
-    let dns_idx = rec.start(Phase::Dns);
+    let dns_idx = (!rec.has_phase(Phase::Dns)).then(|| rec.start(Phase::Dns));
     let res = match dns::resolve(host, port, dns_cfg, timeouts.dns_ms.map(Duration::from_millis)).await {
         Ok(r) => r,
         Err(f) => {
-            rec.finish(dns_idx, PhaseStatus::Failed);
+            if let Some(dns_idx) = dns_idx {
+                rec.finish(dns_idx, PhaseStatus::Failed);
+            }
             return Err(f);
         }
     };
-    if res.source == "literal" || res.source == "override" {
-        rec.phases[dns_idx].status = PhaseStatus::NotApplicable;
-        rec.phases[dns_idx].start_us = None;
-    } else {
-        rec.finish(dns_idx, PhaseStatus::Completed);
+    if let Some(dns_idx) = dns_idx {
+        if res.source == "literal" || res.source == "override" {
+            rec.phases[dns_idx].status = PhaseStatus::NotApplicable;
+            rec.phases[dns_idx].start_us = None;
+        } else {
+            rec.finish(dns_idx, PhaseStatus::Completed);
+        }
     }
     cobs.resolved_addresses = res.addrs.iter().map(|a| a.to_string()).collect();
     cobs.resolution_source = Some(res.source.to_string());
@@ -1589,7 +1597,9 @@ impl H3Transport {
         let (conn, reused, zero) = match pooled {
             Some((c, l)) => {
                 lease = Some(l);
-                rec.mark(Phase::Dns, PhaseStatus::Reused, Some("pooled QUIC connection"));
+                if !rec.has_phase(Phase::Dns) {
+                    rec.mark(Phase::Dns, PhaseStatus::Reused, Some("pooled QUIC connection"));
+                }
                 rec.mark(Phase::QuicHandshake, PhaseStatus::Reused, Some("pooled QUIC connection"));
                 track = local_track().map(|mut t| {
                     if t.obs.not_used.is_none() {

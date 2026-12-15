@@ -188,3 +188,91 @@ fn evaluation_errors_and_user_labels_do_not_repeat_a_secret() {
         assert!(!json.contains(SECRET), "{json}");
     }
 }
+
+#[tokio::test]
+async fn newly_extracted_sensitive_values_are_redacted_in_single_send_assertion_results_and_record() {
+    init();
+    let f = anvil_fixtures::http::serve("127.0.0.1:0", None).await.unwrap();
+    let fresh_secret = "fresh-extracted-secret-4m9q";
+    let mut spec = RequestSpec::http("GET", &f.url("/status/200"));
+    spec.params.push(KeyValue::new("body", format!(r#"{{"token":"{fresh_secret}"}}"#)));
+    spec.params.push(KeyValue::new("header", format!("X-Issued:{fresh_secret}")));
+    spec.extractions.push(anvil_domain::assertions::Extraction {
+        variable: "issued_tok".into(),
+        source: anvil_domain::assertions::ExtractionSource::JsonPath { path: "$.token".into() },
+        sensitive: true,
+    });
+    spec.assertions = vec![
+        assertion(
+            "jsonpath_fail",
+            AssertionKind::JsonPath { path: "$.token".into(), comparison: Comparison::Equals, value: "wrong".into() },
+        ),
+        assertion("header_fail", AssertionKind::Header { name: "X-Issued".into(), comparison: Comparison::Equals, value: "wrong".into() }),
+        assertion(
+            "schema_fail",
+            AssertionKind::JsonSchema { schema: r#"{"type":"object","properties":{"token":{"type":"integer"}}}"#.into() },
+        ),
+        assertion(
+            "jsonpath_pass",
+            AssertionKind::JsonPath { path: "$.token".into(), comparison: Comparison::Equals, value: fresh_secret.into() },
+        ),
+    ];
+
+    // No pre-existing secret in the request: only the response extraction marks it sensitive.
+    let out = Engine::new().execute(&ExecutionContext::standalone(spec), EventCtx::none(), CancellationToken::new()).await;
+    assert_eq!(out.record.outcome.assertions, AssertionState::Fail);
+    assert!(result(&out, "jsonpath_pass").passed, "comparisons still see the original value");
+    for label in ["jsonpath_fail", "header_fail", "schema_fail"] {
+        let r = result(&out, label);
+        assert!(!r.passed, "{label}");
+        assert!(r.actual.as_deref().unwrap_or("").contains(REDACTED), "{label}: {r:?}");
+        assert!(r.message.contains(REDACTED), "{label}: {r:?}");
+        assert!(!r.message.contains(fresh_secret), "{label} leaked secret: {r:?}");
+    }
+    let record_json = serde_json::to_string(&out.record).unwrap();
+    assert!(!record_json.contains(fresh_secret), "newly extracted secret leaked into ExecutionRecord: {record_json}");
+    assert_eq!(out.extracted, vec![("issued_tok".into(), fresh_secret.into(), true)]);
+}
+
+#[tokio::test]
+async fn oversized_sensitive_extraction_fails_closed_on_single_send_and_skips_cookies() {
+    init();
+    let f = anvil_fixtures::http::serve("127.0.0.1:0", None).await.unwrap();
+    let oversized = "z".repeat(anvil_engine::MAX_SENSITIVE_EXTRACTION_BYTES + 1);
+    let mut spec = RequestSpec::http("POST", &f.url("/echo"));
+    spec.body = anvil_domain::request::Body::Raw { text: oversized.clone(), content_type: Some("text/plain".into()) };
+    spec.extractions.push(anvil_domain::assertions::Extraction {
+        variable: "large_secret".into(),
+        source: anvil_domain::assertions::ExtractionSource::JsonPath { path: "$.body".into() },
+        sensitive: true,
+    });
+    spec.assertions.push(assertion(
+        "body_check",
+        AssertionKind::JsonPath { path: "$.body".into(), comparison: Comparison::Equals, value: "other".into() },
+    ));
+
+    let engine = Engine::new();
+    let out = engine.execute(&ExecutionContext::standalone(spec), EventCtx::none(), CancellationToken::new()).await;
+    assert_eq!(out.record.outcome.transport, TransportState::Failed);
+    assert_eq!(out.refused_sensitive_extractions, vec!["large_secret".to_string()]);
+    assert!(out.extracted.is_empty());
+    assert!(out.body.is_empty());
+    assert!(out.decoded_body.is_none());
+    assert!(out.record.response.is_none());
+    assert!(out.record.attempts.is_empty());
+    assert!(out.record.assertion_results.is_empty());
+    assert!(out.record.outcome.summary.contains("large_secret") && out.record.outcome.summary.contains("64 KiB"));
+    let record_json = serde_json::to_string(&out.record).unwrap();
+    assert!(!record_json.contains(&"z".repeat(1024)), "oversized secret leaked into record");
+
+    // Also verify a response with Set-Cookie + oversized sensitive extraction never stores cookies.
+    let mut cookie_spec = RequestSpec::http("GET", &f.url("/sse?count=3000&interval=0&set_cookie=oversized%3Dstored"));
+    cookie_spec.extractions.push(anvil_domain::assertions::Extraction {
+        variable: "large_sse".into(),
+        source: anvil_domain::assertions::ExtractionSource::Regex { pattern: "(?s)(.*)".into(), group: 1 },
+        sensitive: true,
+    });
+    let out = engine.execute(&ExecutionContext::standalone(cookie_spec), EventCtx::none(), CancellationToken::new()).await;
+    assert_eq!(out.refused_sensitive_extractions, vec!["large_sse".to_string()]);
+    assert!(!engine.has_cookie_jar("standalone"));
+}

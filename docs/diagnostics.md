@@ -308,12 +308,13 @@ body.
 
 ## Ferrum Edge catalogs (`catalog/ferrum/<compatibility-id>/outcomes.json`)
 
-Anvil embeds one source-audited catalog per supported gateway release. v1.0.1 is the only
-supported release; pre-1.0 (`0.9.x`) catalogs have been retired.
+Anvil embeds one source-audited catalog per supported gateway release. v1.1.0 (the
+default) and v1.0.1 are supported; pre-1.0 (`0.9.x`) catalogs have been retired.
 
 | Compatibility id | Release | Outcomes | Audit |
 |---|---|---|---|
-| `ferrum-edge-1.0.1` (default) | v1.0.1, `a2974b9` | **630** (verified across `v0.9.21` → `v1.0.1` delta) | [audit/gateway-1.0.1-delta.md](audit/gateway-1.0.1-delta.md) (source delta; [qualification status](audit/gateway-1.0.1-delta.md#qualification-status)) |
+| `ferrum-edge-1.1.0` (default) | v1.1.0, `2835498` | **632** (verified across `v1.0.1` → `v1.1.0` delta) | [audit/gateway-1.1.0-delta.md](audit/gateway-1.1.0-delta.md) (source delta; [qualification status](audit/gateway-1.1.0-delta.md#qualification-status)) |
+| `ferrum-edge-1.0.1` | v1.0.1, `a2974b9` | **630** (verified across `v0.9.21` → `v1.0.1` delta) | [audit/gateway-1.0.1-delta.md](audit/gateway-1.0.1-delta.md) (source delta; [qualification status](audit/gateway-1.0.1-delta.md#qualification-status)) |
 
 Each catalog inventories the release's client-observable outcomes, the **9** public
 `X-Gateway-Error` tokens, the **19**
@@ -586,12 +587,23 @@ admin listener and the token Anvil sends to it:
 
 For the final response of a request to a destination matching the profile,
 Anvil looks up a well-formed reference as soon as the response arrives,
-through the engine transport and the request's DNS settings. That covers HTTP
+through the engine transport and the request's DNS settings (unless the
+request's TLS profile adds trust roots of its own: the lookup then trusts
+those roots, but resolves the admin host with the system resolver and uses
+no proxy). That covers HTTP
 requests and the HTTP head of an automation (non-interactive) session: a gRPC
 or gRPC-Web call (Ferrum Edge v0.9.21 references gRPC-Web rejections, which
 resolve with status 200) and a refused WebSocket handshake. An interactive
 session (client-streaming or bidirectional gRPC, an opened WebSocket) looks
-nothing up. A lookup is
+nothing up. After redirects, the request must have been sent to a host of
+the same profile as the origin of the final response: a request redirected
+into a gateway from another origin, or from another gateway profile's host,
+looks nothing up, and its record says why. The match is per host binding, so
+an `http://` to `https://` redirect on a profile whose binding pins one port
+starts no lookup. A scenario or load step that values of the run (extracted,
+dataset or load-plan variables) send to another origin than its saved
+request, or give other connection settings, looks nothing up either, and its
+record says why. A lookup is
 bounded on its own: connect within 2 s and everything within 5 s (or the
 request's shorter timeouts), including one retry 250 ms later when the
 record has no detail yet. The header alone is never evidence: a backend, a plugin or a server
@@ -686,11 +698,13 @@ only presentation; every card shows its own confidence.
   backend's own refusal, keeps the relayed-backend alternative at unknown
   confidence unless a bound reference names the gateway's rejection.
   Release notes follow the profile's release, and an unknown or retired release
-  gets no catalog and only the 7 release-independent baseline tokens.
+  gets no catalog and only the 7 release-independent baseline tokens. The
+  1.1.0 catalog alone matches the repeated `oidc_relying_party` callback
+  parameter 400.
 - Engine scenario tests over real sockets (`crates/anvil-engine/tests`).
 - The real-gateway lab ([lab/](lab/)), run against every supported release
   (`anvil-lab --release <tag> …`; the default is the `RELEASE.lock` pin,
-  v1.0.1, source-audited; [qualification status](audit/gateway-1.0.1-delta.md#qualification-status)). Every lab profile's trusted profile declares the running release's
+  v1.1.0, source-audited; [qualification status](audit/gateway-1.1.0-delta.md#qualification-status)). Every lab profile's trusted profile declares the running release's
   compatibility id, and the lab refuses to run a release without its own
   catalog. Every scenario runs trusted and untrusted: no `ferrum.*`
   gateway attribution may appear when the destination is untrusted, and

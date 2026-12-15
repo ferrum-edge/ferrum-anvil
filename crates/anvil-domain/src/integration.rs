@@ -25,7 +25,7 @@ pub enum IntegrationKind {
     FerrumGateway {
         /// Hosts (and optional ports) that are this gateway's frontends.
         hosts: Vec<HostBinding>,
-        /// Compatibility catalog id, e.g. `ferrum-edge-1.0.1`.
+        /// Compatibility catalog id, e.g. `ferrum-edge-1.1.0`.
         compatibility_id: String,
         /// Only treat markers as gateway-authored when the TLS peer was
         /// verified. Plain-HTTP trust is allowed only for explicitly marked

@@ -16,6 +16,37 @@
 //! `ANVIL_PASSPHRASE` environment variable (visible to other processes of the
 //! same user; use only in isolated CI). Keychain profiles unlock automatically.
 
+// `println!`, `print!`, `eprintln!` and `eprint!` for every module below:
+// std's, except that a closed pipe is not a panic (see `out`, #687). They are
+// defined before the modules so that textual scoping shadows the prelude.
+macro_rules! println {
+    () => {
+        $crate::out::stdout(format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::out::stdout(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+macro_rules! print {
+    ($($arg:tt)*) => {
+        $crate::out::stdout(format_args!($($arg)*))
+    };
+}
+macro_rules! eprintln {
+    () => {
+        $crate::out::stderr(format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::out::stderr(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+#[allow(unused_macros)] // kept so a future `eprint!` cannot panic either
+macro_rules! eprint {
+    ($($arg:tt)*) => {
+        $crate::out::stderr(format_args!($($arg)*))
+    };
+}
+
 mod collection;
 mod drift;
 mod env;
@@ -23,6 +54,7 @@ mod gateway;
 mod input;
 mod jmeter;
 mod lint;
+mod out;
 mod reimport;
 mod specs_load;
 
@@ -289,8 +321,28 @@ struct AddArgs {
     headers: Vec<String>,
     #[arg(long)]
     json: Option<String>,
+    /// Do not follow redirects: the 3xx response is the answer. A request
+    /// that follows redirects cannot be exported to JMeter (`load export-jmx`).
+    #[arg(long, conflicts_with = "max_redirects")]
+    no_follow_redirects: bool,
+    /// Follow at most N redirects (default 10).
+    #[arg(long, value_name = "N")]
+    max_redirects: Option<u8>,
     #[command(flatten)]
     mcp: McpArgs,
+}
+
+impl AddArgs {
+    /// The redirect policy the flags ask for; `None` keeps the default
+    /// (inherited from the folder and workspace settings).
+    fn redirects(&self) -> Option<anvil_domain::settings::RedirectPolicy> {
+        let default = anvil_domain::settings::RedirectPolicy::default();
+        match (self.no_follow_redirects, self.max_redirects) {
+            (true, _) => Some(anvil_domain::settings::RedirectPolicy { follow: false, ..default }),
+            (false, Some(max)) => Some(anvil_domain::settings::RedirectPolicy { follow: true, max, ..default }),
+            (false, None) => None,
+        }
+    }
 }
 
 /// Make the request an MCP (Streamable HTTP) request to the `--url`
@@ -1070,7 +1122,18 @@ async fn run(cli: Cli) -> Result<i32> {
                             .ok_or_else(|| anyhow!("provide the new passphrase with --passphrase-stdin or ANVIL_PASSPHRASE"))?;
                         let (s, _, recovery) = pm.create_passphrase(name, &p, KdfParams::interactive())?;
                         println!("created passphrase-protected profile {} ({})", s.display_name, s.profile_id);
-                        println!("RECOVERY KEY (shown once; store it offline): {}", recovery.as_str());
+                        // Shown once: unlike other output, a recovery key that
+                        // could not be written (a closed pipe included) is an
+                        // error, never silently dropped (#687).
+                        let mut out = std::io::stdout().lock();
+                        writeln!(out, "RECOVERY KEY (shown once; store it offline): {}", recovery.as_str())
+                            .and_then(|()| out.flush())
+                            .with_context(|| {
+                                format!(
+                                    "profile {id} was created, but its recovery key could not be printed; run `anvil --profile {id} profile rotate-key` to replace it",
+                                    id = s.profile_id
+                                )
+                            })?;
                         s.profile_id
                     };
                     // Counted after the profile exists, so one created
@@ -1351,6 +1414,7 @@ async fn run_with_app(cli: &Cli) -> Result<i32> {
             if let Some(j) = &a.json {
                 spec.body = Body::Json { text: j.clone() };
             }
+            spec.settings.redirects = a.redirects();
             a.mcp.apply(&mut spec);
             let r = app.create_request(&w.meta.id, parent, &a.name, spec)?;
             println!("{}", r.meta.id);

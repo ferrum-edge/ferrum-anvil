@@ -16,6 +16,7 @@ import {
   assertNoDraftText,
   changelogSection,
   checkEvidence,
+  missingRequiredRuns,
   releaseNotes,
   signingSummary,
   summaryParagraph,
@@ -114,6 +115,53 @@ function baseEvidence(overrides = {}) {
     ...overrides,
   };
 }
+
+test("a tagged release needs a successful CI, Desktop E2E and Lab run on its commit (#700)", () => {
+  const run = (workflow, status = "completed", conclusion = "success") => ({ workflow, run_id: 1, event: "push", status, conclusion, url: RUN_URL });
+  // anvil-v1.1.0's listing: green, but no Lab run on the release commit.
+  const v110 = [run("CI"), run("Release", "in_progress", null), run("JMeter round trip"), run("Updater E2E"), run("Desktop E2E"), run("XML signature interop")];
+  assert.deepEqual(missingRequiredRuns(v110), ["Lab"]);
+  assert.deepEqual(missingRequiredRuns([...v110, run("Lab")]), []);
+  // Skipped, failed or still-running runs do not count; another workflow's name does not either.
+  assert.deepEqual(missingRequiredRuns([run("CI", "completed", "skipped"), run("Desktop E2E", "in_progress", null), run("Lab", "completed", "failure"), run("Lab E2E")]), ["CI", "Desktop E2E", "Lab"]);
+  assert.deepEqual(missingRequiredRuns(null), ["CI", "Desktop E2E", "Lab"]);
+  // A pull request run tested a merge commit, not the release commit.
+  assert.deepEqual(missingRequiredRuns([run("CI"), run("Desktop E2E"), { ...run("Lab"), event: "pull_request" }]), ["Lab"]);
+  assert.deepEqual(missingRequiredRuns([run("CI"), run("Desktop E2E"), { ...run("Lab"), event: "workflow_dispatch" }]), []);
+
+  // The evidence script fails a tagged release (exit 1, which fails the publish job) and only records a dry run's gap.
+  const dir = mkdtempSync(join(tmpdir(), "anvil-evidence-"));
+  try {
+    const dist = join(dir, "dist");
+    const target = join(dist, "linux");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "build-info.json"), JSON.stringify({ target: "x86_64-unknown-linux-gnu", os: "Linux", arch: "x86_64", signing: { signed: false, applicable: false } }));
+    writeFileSync(join(target, "Ferrum-Anvil_1.1.0_amd64.deb"), "deb");
+    writeFileSync(join(target, "anvil-cli-1.1.0-x86_64-unknown-linux-gnu.tar.gz"), "cli");
+    writeFileSync(join(target, "anvil.cdx.json"), "{}");
+    writeFileSync(join(target, "release-check-linux.json"), JSON.stringify({ result: "pass" }));
+    const evidence = (runs, tag) => {
+      writeFileSync(join(dir, "runs.json"), JSON.stringify(runs));
+      const args = [join(root, "scripts", "release-evidence.mjs"), "--dist", dist, "--test-runs", join(dir, "runs.json"), ...(tag ? ["--tag", tag] : [])];
+      const r = spawnSync(process.execPath, args, { encoding: "utf8" });
+      return { status: r.status, stderr: r.stderr, tests: JSON.parse(readFileSync(join(dist, "release-evidence.json"), "utf8")).tests };
+    };
+    const dry = evidence(v110);
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.deepEqual(dry.tests.missing, ["Lab"]);
+    const tagged = evidence(v110, "anvil-v1.1.0");
+    assert.equal(tagged.status, 1);
+    assert.match(tagged.stderr, /tests: no successful Lab run on the release commit \(dispatch it on the tag: gh workflow run lab\.yml --ref anvil-v1\.1\.0/);
+    const withLab = evidence([...v110, { ...run("Lab"), event: "schedule" }], "anvil-v1.1.0");
+    assert.equal(withLab.status, 0, withLab.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // release.yml passes the tag on a tagged run, so the gate applies to it.
+  const step = jobSteps(workflowJobs().publish).find((st) => st.startsWith("      - name: Checksums and release evidence\n"));
+  assert.ok(step, "evidence step");
+  assert.match(step, /args=\(--dist dist --test-runs "\$RUNNER_TEMP\/runs\.json"\)\n\s+\[ -n "\$TAG" \] && args\+=\(--tag "\$TAG"\)\n\s+node scripts\/release-evidence\.mjs "\$\{args\[@\]\}"/);
+});
 
 test("reads a section's lead paragraphs and headings", () => {
   const s = changelogSection(changelog, "1.2.0");
@@ -1450,4 +1498,38 @@ print("OK")
   const r = spawnSync("python3", ["-I", "-c", script, join(root, "scripts", "perf", "measure_desktop.py"), join(root, "scripts", "perf", "summarize.py")], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "OK");
+});
+
+test("release and Microsoft Store package builds restore and save no Rust build cache", () => {
+  // The setup action runs Swatinem/rust-cache only when asked to.
+  const action = readFileSync(join(root, ".github", "actions", "setup", "action.yml"), "utf8");
+  const cacheSteps = action.split(/\n(?=    - )/).filter((s) => s.includes("uses: Swatinem/rust-cache@"));
+  assert.equal(cacheSteps.length, 1);
+  assert.match(cacheSteps[0], /\n      if: inputs\.rust-cache == 'true'\n/);
+  assert.match(action, /\n  rust-cache:\n(?: {4}.*\n)*? {4}default: "true"\n/);
+
+  const shipping = {
+    "release.yml": ["preflight", "build", "publish", "crates-io"],
+    "microsoft-store-build.yml": ["build"],
+  };
+  for (const [file, expected] of Object.entries(shipping)) {
+    const workflow = readFileSync(join(root, ".github", "workflows", file), "utf8");
+    assert.ok(!/uses: (?:Swatinem\/rust-cache|actions\/cache)(?:\/\w+)?@/.test(workflow), `${file} restores no cache directly`);
+    const jobsText = workflow.slice(workflow.indexOf("\njobs:\n"));
+    const jobs = Object.fromEntries(
+      jobsText
+        .split(/\n(?=  [a-z][a-z0-9-]*:\n)/)
+        .slice(1)
+        .map((block) => [block.match(/^  ([a-z][a-z0-9-]*):/)[1], block]),
+    );
+    const setupJobs = [];
+    for (const [name, text] of Object.entries(jobs)) {
+      for (const step of jobSteps(text).filter((s) => /^      - uses: \.\/\.github\/actions\/setup\n/.test(s))) {
+        setupJobs.push(name);
+        assert.match(step, /\n          rust-cache: "false"(?:\n|$)/, `${file} ${name}: no Rust build cache`);
+        assert.ok(!/cache-key:|cache-on-failure:/.test(step), `${file} ${name}: no cache settings left`);
+      }
+    }
+    assert.deepEqual(setupJobs.sort(), [...expected].sort(), `${file}: the jobs that run the setup action`);
+  }
 });

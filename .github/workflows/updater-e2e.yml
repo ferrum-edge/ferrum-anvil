@@ -64,8 +64,10 @@ on:
       - "scripts/tests/updater-manifest.test.mjs"
       - ".github/workflows/updater-e2e.yml"
   # Weekly, so Cargo.lock bumps of tauri-plugin-updater are covered too.
+  # Wednesday, so its Windows/macOS/Linux jobs don't land in the same slot as
+  # perf.yml (Monday 05:17).
   schedule:
-    - cron: "17 5 * * 1"
+    - cron: "17 5 * * 3"
   workflow_dispatch:
 
 permissions:

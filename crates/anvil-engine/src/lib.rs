@@ -30,7 +30,7 @@ pub mod settings;
 pub mod vars;
 pub mod workload;
 
-/// Sensitive response extractions above this size are refused by the runner.
+/// Sensitive response extractions above this size are refused and fail closed.
 pub const MAX_SENSITIVE_EXTRACTION_BYTES: usize = 64 * 1024;
 
 use anvil_domain::execution::{ExecutionRecord, ResponseRecord, TransportFailure};
@@ -62,6 +62,10 @@ pub struct ExecutionOutput {
     pub decoded_body: Option<Bytes>,
     /// Iteration-local extracted variables: (name, value, sensitive).
     pub extracted: Vec<(String, String, bool)>,
+    /// Sensitive extraction variable names refused for exceeding
+    /// [`MAX_SENSITIVE_EXTRACTION_BYTES`]. Never persisted; callers use this to
+    /// block fallback to outer variables and report run notes.
+    pub refused_sensitive_extractions: Vec<String>,
     /// Typed facts a session adapter observed beyond the record (e.g. echoed
     /// and repeated datagram payloads). Not persisted; `None` for HTTP and
     /// for sessions that failed during preparation.

@@ -604,6 +604,10 @@ anvil load import-jtl <workspace> --file results.jtl [--plan <plan>] [--jmeter-v
 `export-jmx` exits 3 when the plan is refused, and nothing is written then. It
 also writes nothing when two destinations name the same file, or when
 `<name>.dataset.csv` already exists beside `--out` (`--force` replaces it).
+A request that follows redirects is refused (`redirect_destination_policy`,
+see the export refusals below), and `anvil add` saves requests that follow them by default: save a request
+for an exported plan with `anvil add … --no-follow-redirects` (the 3xx is then
+the answer). `--max-redirects N` keeps following, at most N hops.
 
 `--vus` and `--rate` hold the target for `--duration` (default 30 s) from the
 start, with no ramp: the plan is a zero-duration step to the target followed by
@@ -769,7 +773,8 @@ redirect responses without `Location` (301, 302, 303, 308, and
 307 on GET/HEAD: Anvil keeps the completed response, whereas JMeter records a
 transport failure and skips later chain steps even with Follow Redirects off),
 `Connection: close` in fresh mode, timeouts and response limits
-JMeter does not enforce, header assertions (any line vs Anvil's first value),
+JMeter does not enforce, header assertions (any line vs Anvil's first value; see
+[How assertions compare](runner.md#how-assertions-compare)),
 body evaluation beyond Anvil's 1 MiB load capture and response charset decoding
 (Anvil evaluates body assertions on UTF-8 bytes whereas JMeter decodes using
 the response's declared charset), the encoding of
@@ -953,4 +958,4 @@ independent ground truth:
   while the backend's own log shows all 20 arrived.
 
 Each runs in the trusted and untrusted passes against the default lab pin
-(`lab/gateway/RELEASE.lock`, v1.0.1, the only supported release), on pull requests and nightly.
+(`lab/gateway/RELEASE.lock`, v1.1.0, the default supported release), on pull requests and twice a week (Tuesday, Friday).

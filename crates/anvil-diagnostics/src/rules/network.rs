@@ -12,6 +12,10 @@ pub fn local(ctx: &Ctx<'_>, out: &mut Vec<Draft>) {
     if !f.kind.is_local_preparation() || super::workload::handles(f.kind) {
         return;
     }
+    // The destination network-zone policy is the only refusal recorded in the
+    // connect phase; its field says whether a redirect hop was refused (#697).
+    let destination = f.kind == K::UnsupportedCombination && f.phase == Phase::Connect;
+    let redirect_hop = destination && f.field.as_deref() == Some("settings.redirects");
     let code = match f.kind {
         K::InvalidUrl | K::UnsupportedScheme => "local.invalid_url",
         K::UnresolvedVariable => "local.unresolved_variable",
@@ -22,6 +26,8 @@ pub fn local(ctx: &Ctx<'_>, out: &mut Vec<Draft>) {
         K::TlsProfileInvalid => "local.tls_profile_invalid",
         K::ProxyConfigInvalid => "local.proxy_config_invalid",
         K::LintBlocked => "local.lint_blocked",
+        K::UnsupportedCombination if redirect_hop => "local.redirect_destination_refused",
+        K::UnsupportedCombination if destination => "local.destination_refused",
         K::UnsupportedCombination => "local.unsupported_combination",
         K::AuthPreparationFailed => "local.auth_preparation_failed",
         K::OAuthInteractionRequired => "local.oauth_interaction_required",
@@ -34,7 +40,8 @@ pub fn local(ctx: &Ctx<'_>, out: &mut Vec<Draft>) {
             .ev(E::LocalValidation, "failure.kind", format!("{:?}", f.kind))
             .ev(E::LocalValidation, "failure.field", f.field.clone().unwrap_or_default())
             .var("message", f.message.clone())
-            .var("field", f.field.clone().unwrap_or_else(|| "the request".into())),
+            .var("field", f.field.clone().unwrap_or_else(|| "the request".into()))
+            .var("host", ctx.target_host()),
     );
 }
 
