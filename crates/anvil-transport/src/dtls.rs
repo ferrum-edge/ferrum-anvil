@@ -121,7 +121,9 @@ pub fn identity_from_pem(cert_chain_pem: &str, key_pem: &str) -> Result<DtlsIden
 fn ephemeral_identity() -> Result<DtlsIdentity, String> {
     static E: OnceLock<Result<DtlsIdentity, String>> = OnceLock::new();
     E.get_or_init(|| {
-        let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+        // Retain the existing curve for interoperability with DTLS peers
+        // that accept a P-256 client certificate but not P-384.
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).map_err(|e| e.to_string())?;
         let mut dn = rcgen::DistinguishedName::new();
         dn.push(rcgen::DnType::CommonName, "anvil-ephemeral-dtls-client");
