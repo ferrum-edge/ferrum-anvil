@@ -25,7 +25,11 @@ async fn connected() -> (quinn::Connection, quinn::Connection) {
     for c in anvil_fixtures::tlsserver::certs(&pki.ca.cert) {
         roots.add(c).unwrap();
     }
-    let mut client_tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    let mut client_tls = rustls::ClientConfig::builder_with_provider(anvil_fixtures::tlsserver::provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     client_tls.alpn_protocols = vec![b"h3".to_vec()];
     let client_tls = quinn::crypto::rustls::QuicClientConfig::try_from(client_tls).unwrap();
     let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
