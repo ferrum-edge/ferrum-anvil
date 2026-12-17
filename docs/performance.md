@@ -6,9 +6,11 @@ engine throughput and worker cost are measured separately in
 [load.md](load.md#measured-on-this-hardware-not-product-claims).
 
 Budgets are ceilings with headroom over what was measured. A result above a
-budget is a regression to investigate, not a release blocker by itself. CI
-does not enforce them yet: RSS and startup time differ enough between
-operating systems that each platform needs its own measured baseline first.
+budget is a regression to investigate. The release workflow enforces the two
+size ceilings (the macOS `.dmg` and the `anvil-desktop` binary, see
+[Size check at release](#size-check-at-release)); the other budgets are not
+enforced: RSS and startup time differ enough between operating systems that
+each platform needs its own measured baseline first.
 
 ## Measured
 
@@ -17,8 +19,8 @@ The host was also running builds. Each figure is from the release profile.
 
 | What | How | Observed |
 |---|---|---|
-| Desktop app bundle | `npx tauri build --ci --bundles app,dmg`; `du -sk` | `.app` 34.1 MiB; `.dmg` 13.8 MiB; raw `anvil-desktop` 34.1 MiB (at `92a4f61`; superseded, see [published installer sizes](#published-installer-sizes)) |
-| CLI binary | `cargo build --release -p ferrum-anvil-cli` | `anvil` 28.3 MiB |
+| Desktop app bundle | `npx tauri build --ci --bundles app,dmg`; `du -sk` | `.app` 34.1 MiB; `.dmg` 13.8 MiB; raw `anvil-desktop` 34.1 MiB (at `92a4f61`; superseded, see [desktop binary size](#desktop-binary-size)) |
+| CLI binary | `cargo build --release -p ferrum-anvil-cli` | `anvil` 28.3 MiB (at `92a4f61`; 45.9 MiB aarch64 and 51.3 MiB x64 at `8a6291a4` with `codegen-units = 1`) |
 | Desktop idle memory, lock screen | production binary, fresh `ANVIL_DATA_DIR`, `ps -o rss` at 2, 5 and 10 s, three launches | 87–97 MiB RSS in the app process; 18–24 threads |
 | Desktop memory through the full native E2E suite | release build with the test-only `e2e` feature (`npx tauri build --no-bundle --features e2e`), `ps` sampled every 200 ms during the nine spec files the suite had at that commit (requests, diagnosis, TLS failure, a 300-request load run, history, reports, lock) | app peak 236 MiB RSS; load worker peak 21 MiB RSS |
 | CLI start | `anvil --version`, 20 runs | median 10 ms, p90 12 ms |
@@ -81,25 +83,98 @@ Sizes of the macOS release assets as GitHub reports them (`gh release view <tag>
 | `anvil-v1.0.0` | 26.2 MiB | 27.8 MiB | 24.9 MiB |
 | `anvil-v1.1.0` (`d1b05166`) | 27.1 MiB | 28.7 MiB | 25.8 MiB |
 
-The installed `.app` and the `anvil-desktop` binary have not been re-measured
-here; [#704](https://github.com/ferrum-edge/ferrum-anvil/issues/704) reports
-63.6 MiB and 62.2 MiB for the `anvil-v1.1.0` aarch64 `.app`, against 34.1 MiB
-at `92a4f61`.
+The `.dmg` and the updater archive are compressed; the installed `.app` is
+not, and is almost entirely the `anvil-desktop` binary. Where its size comes
+from is below.
 
-Every published `.dmg` since at least `anvil-v0.1.9` was above the 20 MiB
-ceiling first set from the `92a4f61` measurement (13.8 MiB). The release
-profile (thin LTO, `strip = "symbols"`) has not changed since then; where the
-growth comes from (the desktop binary itself, embedded catalogs or WebView
-assets) has not been broken down yet. The ceiling was moved to 32 MiB on
-2026-12-14 to sit above the published sizes with headroom
-([#704](https://github.com/ferrum-edge/ferrum-anvil/issues/704)); the release
-workflow does not compare installer sizes with it.
+## Desktop binary size
+
+Measured on GitHub's `macos-15` runners, built as the release workflow builds
+(`npx tauri build --ci --target aarch64-apple-darwin`, release profile), and on
+the published `anvil-v*` assets ([#744](https://github.com/ferrum-edge/ferrum-anvil/issues/744)).
+Sizes in MiB; `code` is the Mach-O `__text` section, `data` the `__const`
+section (embedded catalogs, tables and the compressed web UI).
+
+| Build | `anvil-desktop` | code | data | `.dmg` |
+|---|---|---|---|---|
+| `92a4f61`, rebuilt in CI with rustc 1.98.1 | 33.9 | 24.5 | 3.2 | 13.8 |
+| `anvil-v0.1.0` (published) | 50.9 | 35.7 | 6.3 | 22.3 |
+| `anvil-v0.1.5` (published) | 61.4 | 38.6 | 13.3 | 24.6 |
+| `anvil-v0.1.9` (published) | 68.8 | 43.1 | 15.5 | 27.2 |
+| `anvil-v1.0.0` (published) | 58.9 | 43.8 | 4.8 | 26.2 |
+| `anvil-v1.1.0` (published) | 62.2 | 45.0 | 6.6 | 27.1 |
+| `main` at `8a6291a4`, `codegen-units = 4` | 62.8 | 45.5 | 6.6 | 27.3 |
+| the same, `codegen-units = 1` (the release profile since #744) | 54.7 | 40.0 | 6.5 | 25.5 |
+| the same, fat LTO and `codegen-units = 1` (not adopted) | 50.5 | 37.3 | 6.1 | 24.8 |
+| the same, fat LTO, `codegen-units = 1` and `opt-level = "s"` (not adopted) | 34.7 | 23.3 | 5.7 | 17.7 |
+
+What that shows:
+
+- **The September figure was right.** Rebuilt in CI, `92a4f61` gives the
+  34.1 MiB `.app` and 13.8 MiB `.dmg` measured locally then. The toolchain
+  barely matters: the same commit with rustc 1.100.1 is 1% larger.
+- **It is not debug info or symbols.** The release binaries carry no DWARF and
+  their symbol tables are stripped; machine code is about 72% of the file.
+  The release profile (thin LTO, `strip = "symbols"`, `panic = "unwind"`) did
+  not change between `92a4f61` and `anvil-v1.1.0`.
+- **Code grew with the product.** Between `92a4f61` and `anvil-v1.1.0` the
+  non-test Rust in the workspace grew from 2.4 MB to 8.5 MB of source, plus
+  0.9 MB of vendored protocol forks (`vendor/`), and machine code grew from
+  24.5 to 45.0 MiB. Most of it landed before the first release: `anvil-v0.1.0`,
+  five days after `92a4f61`, was already 50.9 MiB.
+- **Data follows the embedded Ferrum Edge catalogs.** Each embedded
+  `outcomes.json` is about 1.9 MB: three in 0.1.0, eight in 0.1.5, nine in
+  0.1.9, one in 1.0.0 and two in 1.1.0, which is why data rose to 15.5 MiB
+  and fell back to 4.8 MiB. The web UI adds under 1 MiB (`dist/` is 860 KiB
+  before compression).
+
+`cargo bloat --crates` at `8a6291a4` (symbols kept, 45.5 MiB of code)
+attributes about 24 MiB to Anvil's own crates (the desktop command layer
+6.8 MiB, `anvil-app` 2.8, `anvil-import` 2.4, `anvil-storage` 1.9,
+`anvil-portability` 1.8, `anvil-transport` 1.7, `anvil-engine` 1.7,
+`anvil-load` 1.6, `anvil-contract` 1.3), the Rust standard library 3.1 MiB,
+`jsonschema` 2.7 MiB, the compiled-in public suffix list (`psl`, the cookie
+jar's public-suffix check) 1.6 MiB, C code (SQLite, AWS-LC, zstd) about
+2.8 MiB, and everything else under 0.7 MiB per crate. No duplicated crate
+version in the macOS graph is large: the duplicates (`base64`, `getrandom`,
+`indexmap`, `nom`, `miniz_oxide`, `untrusted`) come from different third-party
+dependents and are small. Both `ring` (rustls, QUIC, certificate generation)
+and AWS-LC (`jsonwebtoken`, DTLS) are used and both are needed.
+
+The one clear waste was the release profile's `codegen-units = 4`. With one
+codegen unit per crate the optimizer sees whole crates: the aarch64 binary is
+12.8% smaller (`.dmg` 6.6% smaller) for about 10% more build time (17 to 19
+minutes for the app). Fat LTO saved another 7.8% of the binary (0.7 MiB of `.dmg`) but took
+the app build from 17 to 40 minutes, on every release-profile build in the
+release, updater E2E, Store and performance workflows, so it was not adopted.
+Optimizing for size (`opt-level = "s"`) would cut the binary to about 35 MiB
+and the `.dmg` to about 18 MiB, but it slows the code that sends requests,
+including the load worker, which is CPU-bound at tens of thousands of
+iterations per second ([load.md](load.md#measured-on-this-hardware-not-product-claims)):
+its own overhead limits what a load run can measure. It was not adopted
+without a release-profile throughput benchmark to weigh it against.
+
+## Size check at release
+
+Each macOS build job of the release workflow runs
+`scripts/release/check-size.py` on its `.dmg` and raw `anvil-desktop`
+binary after the release check. A file over its ceiling fails the job, and
+so does a missing `.dmg` or a macOS target without a budget, so no release is
+published from it. The ceilings live in `scripts/release/size-budget.json`
+and in the budget table below; `scripts/tests/test_release_size.py` (CI and
+release preflight) fails when the two disagree. Raising a ceiling for
+intended growth is a reviewed change to both, with the reason in the pull
+request.
 
 ## Budgets (macOS arm64)
 
+The two size rows cover both macOS targets (aarch64 and x64) and are
+enforced at release.
+
 | Budget | Ceiling | Measured |
 |---|---|---|
-| `.dmg` download size | 32 MiB (20 MiB until 2026-12-14) | 27.1 MiB (`anvil-v1.1.0` aarch64 asset) |
+| `.dmg` download size | 32 MiB (20 MiB until 2026-12-14) | 25.5 MiB aarch64, 27.3 MiB x64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 27.1 MiB aarch64, 28.7 MiB x64 |
+| `anvil-desktop` binary | 64 MiB aarch64, 70 MiB x64 (from #744) | 54.7 MiB aarch64, 60.8 MiB x64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 62.2 MiB aarch64, 66.7 MiB x64 |
 | Desktop idle RSS at the lock screen | 150 MiB | 87–97 MiB |
 | Desktop peak RSS through the E2E suite | 350 MiB | 236 MiB |
 | Load worker peak RSS (small run) | 64 MiB | 21 MiB (up to 37 MiB in the heavier runs in load.md) |

@@ -158,8 +158,11 @@ rustix = { version = "1.1.5", features = ["fs"] }
 winapi-util = "0.1.11"
 
 [profile.release]
+# One codegen unit per crate: the macOS desktop binary is about 13% smaller
+# than with 4, for about 10% more build time. Fat LTO took off another 8% but
+# more than doubled the build (docs/performance.md, "Desktop binary size").
 lto = "thin"
-codegen-units = 4
+codegen-units = 1
 strip = "symbols"
 panic = "unwind"
 

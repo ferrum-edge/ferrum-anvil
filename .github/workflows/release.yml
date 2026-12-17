@@ -145,7 +145,7 @@ jobs:
           node: "false"
           # Release jobs neither restore nor save the Rust build cache.
           rust-cache: "false"
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny@0.20.2
       - name: cargo deny
@@ -162,6 +162,8 @@ jobs:
         uses: ./.github/actions/trusted-appimage-extractor
       - name: AppImage inspection and explicit runtime-probe regressions
         run: python3 -I scripts/tests/test_release_check.py
+      - name: Size check tests (budget file agrees with docs/performance.md)
+        run: python3 -I scripts/tests/test_release_size.py
       - name: Diagnostic catalog drift
         run: cargo test --locked -p ferrum-anvil-diagnostics --test catalog_drift
       # ferrum-anvil-diagnostics ships copies of catalog/ and contracts/ data so
@@ -289,7 +291,7 @@ jobs:
           echo "$LINUXDEPLOY_SHA256  $tools/linuxdeploy-download" | sha256sum --check --strict -
           mv "$tools/linuxdeploy-download" "$tools/$LINUXDEPLOY_CACHED"
           chmod 0755 "$tools/$LINUXDEPLOY_CACHED"
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-cyclonedx@0.5.9
 
@@ -435,6 +437,19 @@ jobs:
           APP: ${{ steps.collect.outputs.app }}
           PROBE: ${{ matrix.probe }}
         run: bash scripts/release/check-artifacts.sh
+
+      # docs/performance.md "Budgets": each .dmg and the raw desktop binary
+      # against scripts/release/size-budget.json. Over a ceiling fails the
+      # build; raising one is a reviewed change to both files.
+      - name: Size budget (macOS .dmg and desktop binary)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APP: ${{ steps.collect.outputs.app }}
+        run: |
+          shopt -s nullglob
+          python3 -I scripts/release/check-size.py --target "$TARGET" --binary "$APP" \
+            --summary "$GITHUB_STEP_SUMMARY" "dist/$TARGET"/*.dmg
 
       - name: Verify signatures (records signed only if verified; fails if configured signing did not verify)
         if: ${{ !matrix.split }}
