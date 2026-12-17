@@ -280,7 +280,9 @@ fn make_keys() -> Keys {
     p.not_after = OffsetDateTime::now_utc() + time::Duration::days(30);
     let ca = CertifiedIssuer::self_signed(p, KeyPair::generate().expect("ca key")).expect("ca");
     let ca_der = ca.der().to_vec();
-    let jwt_key = KeyPair::generate().expect("jwt key");
+    // ES256 and its JWK coordinates require P-256 regardless of rcgen's
+    // default for certificate keys.
+    let jwt_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("jwt key");
     let raw = jwt_key.public_key_raw();
     assert_eq!((raw.len(), raw[0]), (65, 4), "uncompressed P-256 point");
     let (x, y) = (b64u(&raw[1..33]), b64u(&raw[33..65]));
