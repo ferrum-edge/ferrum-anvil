@@ -833,7 +833,10 @@ mod connect_udp_tests {
             for cert in crate::tlsserver::certs(&pki.ca.cert) {
                 roots.add(cert).unwrap();
             }
-            let builder = rustls::ClientConfig::builder().with_root_certificates(roots);
+            let builder = rustls::ClientConfig::builder_with_provider(crate::tlsserver::provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots);
             let mut tls = builder.with_no_client_auth();
             tls.alpn_protocols = vec![b"h3".to_vec()];
             let tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();

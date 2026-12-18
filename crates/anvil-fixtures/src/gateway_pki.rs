@@ -21,7 +21,7 @@ use time::{Duration, OffsetDateTime};
 pub struct GatewayPki {
     /// Root that issued the gateway's frontend (HTTPS/TCP+TLS/DTLS) certificate.
     pub frontend_ca: Pem,
-    /// Gateway frontend certificate: SAN `localhost`, `127.0.0.1` (ECDSA P-256, as DTLS requires).
+    /// Gateway frontend certificate: SAN `localhost`, `127.0.0.1` (ECDSA P-256 for the lab's DTLS scenarios).
     pub gateway_server: Pem,
     /// Same names, validity already over (for the startup-refusal check).
     pub gateway_server_expired: Pem,
@@ -65,6 +65,12 @@ struct Ca {
     cert_pem: String,
 }
 
+// Keep the gateway lab's existing leaf and issuer algorithms even when
+// rcgen changes its defaults; the DTLS scenarios use the P-256 leaf.
+fn p256_key() -> KeyPair {
+    KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("P-256 key")
+}
+
 fn make_ca(cn: &str) -> Ca {
     let mut p = CertificateParams::new(Vec::<String>::new()).expect("params");
     p.distinguished_name = dn(cn);
@@ -72,7 +78,7 @@ fn make_ca(cn: &str) -> Ca {
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
     p.not_before = OffsetDateTime::now_utc() - Duration::days(2);
     p.not_after = OffsetDateTime::now_utc() + Duration::days(365);
-    let key = KeyPair::generate().expect("key");
+    let key = p256_key();
     let issuer = CertifiedIssuer::self_signed(p, key).expect("ca");
     let cert_pem = issuer.pem();
     Ca { issuer, cert_pem }
@@ -97,7 +103,7 @@ fn params(cn: &str, sans: &[&str], window: (OffsetDateTime, OffsetDateTime), cli
 }
 
 fn leaf(cn: &str, sans: &[&str], issuer: &Issuer<'_, KeyPair>, window: (OffsetDateTime, OffsetDateTime), client: bool) -> Pem {
-    let key = KeyPair::generate().expect("key");
+    let key = p256_key();
     let cert = params(cn, sans, window, client).signed_by(&key, issuer).expect("sign");
     Pem { cert: cert.pem(), key: key.serialize_pem() }
 }
@@ -115,7 +121,7 @@ impl GatewayPki {
         let rogue = make_ca("Anvil Gateway Lab Rogue CA");
         let backend = make_ca("Anvil Gateway Lab Backend CA");
         let backend_client = make_ca("Anvil Gateway Lab Backend Client CA");
-        let untrusted_key = KeyPair::generate().expect("key");
+        let untrusted_key = p256_key();
         let untrusted =
             params("anvil-lab-backend-self-signed", LOCAL_NAMES, valid, false).self_signed(&untrusted_key).expect("self-signed");
         GatewayPki {
