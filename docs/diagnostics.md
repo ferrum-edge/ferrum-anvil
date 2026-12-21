@@ -617,8 +617,9 @@ vocabularies only, checked against the pinned schema) that **binds to this
 response**: the same reference (and replica), status, `X-Gateway-Error` value
 or none, a known client protocol and, when the profile names one, namespace,
 created while the recorded attempt was in flight (five minutes of clock
-difference allowed). A record whose error class is not in the pinned
-vocabulary is shown but capped at *likely*. Its finding cites the record as
+difference allowed). A record whose error class is not in Anvil's known
+vocabulary (the pinned Edge release plus accepted upcoming Edge classes) is
+shown but capped at *likely*. Its finding cites the record as
 `gateway_detail` evidence and is `confirmed` only when both the request and
 the lookup used verified TLS or a direct loopback connection (nothing else
 could have answered on either path); otherwise it is `likely`. The marker and
@@ -626,7 +627,7 @@ catalog findings stay beside it with their own ceiling, for comparison.
 
 | Code | When | Confidence |
 |---|---|---|
-| `ferrum.detail.failure` | The record classifies the failure: an `error_class` (scope from the class: gateway to upstream for connection, TLS, DNS and timeout classes), a body-streaming class or a route-timeout phase. Names the TLS failure when an attempt has one, the dispatch and every attempt. | confirmed (likely off verified TLS or loopback) |
+| `ferrum.detail.failure` | The record classifies the failure: an `error_class` (scope and owner from the class: gateway to upstream for connection, TLS, DNS and timeout classes; caller-owned for `client_disconnect`, `request_body_too_large` and `request_header_too_large`), a body-streaming class or a route-timeout phase. Names the TLS failure when an attempt has one, explains `request_header_too_large` (oversized HTTP/3 request headers or trailers against the backend's `SETTINGS_MAX_FIELD_SECTION_SIZE`, HTTP `431` / native gRPC `RESOURCE_EXHAUSTED`), and lists the dispatch and every attempt. | confirmed (likely off verified TLS or loopback) |
 | `ferrum.detail.rejected` | A plugin (with its phase), a gateway policy, admission control or routing refused the request. | as above |
 | `ferrum.detail.backend_response` | A backend answered and the gateway relayed its outcome. | as above |
 | `ferrum.detail.authored` | The record names no failure, refusal or backend answer (for example, detail not recorded yet). | as above |

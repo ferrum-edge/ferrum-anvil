@@ -141,6 +141,16 @@ and the [security and support policy](SECURITY.md#supported-versions).
   formula) never installs updates in the app; its update dialog says
   "Managed by Homebrew — run `brew upgrade ferrum-edge/tap/ferrum-anvil-desktop`". Builds
   without the variable (the DMG and other release downloads) behave as before.
+- **Accept and explain Ferrum Edge's `request_header_too_large` error class:**
+  diagnostic-reference lookups (`ferrum.detail.failure`) now recognize and
+  confirm `request_header_too_large` (added on Ferrum Edge `main` for HTTP/3
+  request headers or trailers exceeding a backend's
+  `SETTINGS_MAX_FIELD_SECTION_SIZE`, answered HTTP `431` or native gRPC
+  `RESOURCE_EXHAUSTED`, non-retryable and backend-health-neutral) in
+  `error_class`, `body_error_class`, and `attempts[].error_class`, attributing
+  ownership to the caller with actionable remediation while keeping the
+  vendored `contracts-edge-1.1.0` pin unchanged
+  ([#757](https://github.com/ferrum-edge/ferrum-anvil/issues/757)).
 - **`anvil load trust <workspace> <plan>`:** marks a reviewed load plan as
   yours so `anvil load run` can start it. Imported plans arrive untrusted and
   could only be trusted by saving them in the desktop app, so an imported plan

@@ -65,7 +65,9 @@ ignored tests in `crates/anvil-diagnostics/tests/contracts_adoption.rs`:
   `src/retry.rs` at the resolved commit (`ANVIL_EDGE_MAIN_RETRY_RS`). It
   compares the `X-Gateway-Error` tokens in `HTTP_OBSERVABILITY_ERROR_CLASSES`
   and the `ErrorClass::as_str` labels with Anvil's lookup reader
-  (`gateway_detail::TOKENS`, `gateway_detail::ERROR_CLASSES`) and the
+  (`gateway_detail::TOKENS`, `gateway_detail::ERROR_CLASSES` plus any
+  unreleased Edge `main` classes Anvil already accepts in
+  `gateway_detail::UPCOMING_ERROR_CLASSES`) and the
   `ferrum.token.*` wording. `ferrum-contracts` records main's changes only in
   prose (`main_branch_delta.summary`), so only Edge's source shows a value main
   adds.
