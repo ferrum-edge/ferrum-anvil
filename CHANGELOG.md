@@ -120,6 +120,10 @@ and the [security and support policy](SECURITY.md#supported-versions).
   body sent under a JSON media type that is not valid JSON (an HTML error
   page from a proxy, say) is now a `response_schema_mismatch` error instead
   of a note ([#685](https://github.com/ferrum-edge/ferrum-anvil/issues/685)).
+- **Desktop E2E WebDriver driver moved to 2.0.0 stable.** The test-only E2E
+  pins move off `2.0.0-next` pre-releases to `tauri-plugin-wdio-webdriver`
+  `2.0.0` and `@wdio/tauri-service` `2.0.0`
+  ([#752](https://github.com/ferrum-edge/ferrum-anvil/issues/752)).
 - **Smaller desktop app and CLI.** Release builds compile each crate as one
   codegen unit (`codegen-units = 1`, thin LTO kept). The macOS arm64
   `anvil-desktop` binary measured 54.7 MiB instead of 62.8 MiB and its `.dmg`
