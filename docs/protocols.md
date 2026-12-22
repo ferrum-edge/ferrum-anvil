@@ -273,7 +273,7 @@ The HTTP/3 policy cases are tested against an HTTP/3 fixture server (quinn + h3)
 - **Datagrams.** UDP payloads are HTTP Datagrams with Context ID 0.
   - `datagrams = auto` (default) uses QUIC DATAGRAM frames (quarter stream ID, context ID, payload) when the proxy's SETTINGS enable `SETTINGS_H3_DATAGRAM` and QUIC negotiated DATAGRAM frames. Otherwise it uses RFC 9297 DATAGRAM capsules on the CONNECT stream (§3.5).
   - `quic_datagrams` requires frames and fails before the request without them. `capsules` always uses capsules.
-  - Both encodings are accepted on receive. Unknown capsule types are skipped without buffering their value; unregistered context IDs are dropped and counted.
+  - Both encodings are accepted on receive. Unknown capsule types are skipped without buffering their value; unregistered context IDs are dropped and counted. The first dropped item is noted with its number, in a DTLS session the first of each kind.
   - The framing is implemented directly on quinn datagrams. The `h3-datagram` crate is not needed and the vendored h3 is unchanged.
 - **Ferrum Edge.** The gateway's profile (its docs/http3.md, "CONNECT-UDP over HTTP/3") never negotiates `SETTINGS_H3_DATAGRAM` and carries HTTP Datagrams as DATAGRAM capsules. So `auto` uses capsules, and `quic_datagrams` fails before traffic with `masque.no_datagram_support`.
 - **Evidence.**

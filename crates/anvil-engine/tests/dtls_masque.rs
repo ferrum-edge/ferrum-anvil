@@ -14,6 +14,7 @@ use anvil_domain::tls::{ClientIdentity, TlsMinVersion, TlsProfile};
 use anvil_domain::{Id, auth::AuthConfig, secret::SensitiveValue};
 use anvil_engine::{Engine, ExecutionContext, ExecutionOutput};
 use anvil_fixtures::dtls::{self as fxdtls, DtlsServerOptions};
+use anvil_fixtures::h3raw::{self, Answer, End};
 use anvil_fixtures::h3server::{self, H3Fixture, H3Options};
 use anvil_fixtures::pki::Pem;
 use anvil_fixtures::streams::{self, UdpMode};
@@ -323,6 +324,41 @@ async fn dtls_through_a_masque_tunnel_to_a_silent_target_ends_at_the_handshake_d
         silent.log.entries().iter().any(|e| matches!(e.event, GroundTruth::DatagramReceived { .. })),
         "the handshake reached the target"
     );
+}
+
+/// Items the tunnel drops are noted once per kind, however many different
+/// numbers they carry, and counted.
+#[tokio::test]
+async fn what_the_tunnel_drops_is_noted_once_per_kind_and_counted() {
+    init();
+    // A proxy that opens the tunnel and answers with capsules of 5,000
+    // unknown types and 5,000 unregistered contexts.
+    let mut capsules = Vec::new();
+    for i in 0..5_000u64 {
+        h3raw::varint(&mut capsules, 0x4000 + i);
+        h3raw::varint(&mut capsules, 0);
+        h3raw::varint(&mut capsules, 0);
+        h3raw::varint(&mut capsules, 4);
+        h3raw::varint(&mut capsules, 0x4000 + i);
+    }
+    let mut bytes = h3raw::frame(h3raw::HEADERS, &h3raw::field_section(&[h3raw::indexed(h3raw::STATUS_200)]));
+    bytes.extend(h3raw::frame(h3raw::DATA, &capsules));
+    let tls = TlsServerOptions::new(pki().server.chain_with(&pki().ca), pki().server.key.clone());
+    let raw = h3raw::serve(tls, vec![Answer { bytes, end: End::Hold }]).await.unwrap();
+
+    let p = proxy(H3Options::default()).await;
+    let mut c = default_ctx("dtls://127.0.0.1:9", &p);
+    let udp = c.spec.udp.as_mut().unwrap();
+    udp.masque.as_mut().unwrap().proxy_url = format!("https://127.0.0.1:{}", raw.addr.port());
+    let o = run(&Engine::new(), &c).await;
+    assert_eq!(last(&o).failure.as_ref().map(|f| f.kind), Some(FailureKind::DtlsHandshakeTimeout));
+    let (_, _, m) = tunnel(&o);
+    assert_eq!((m.connect_status, m.dropped), (Some(200), 10_000));
+    let dropped: Vec<&String> = o.record.prepared.inferred.iter().filter(|n| n.contains("dropped")).collect();
+    assert_eq!(dropped.len(), 3, "{dropped:#?}");
+    assert!(dropped.iter().any(|n| n.contains("a capsule of unknown type 0x4000")), "{dropped:#?}");
+    assert!(dropped.iter().any(|n| n.contains("a DATAGRAM capsule with unregistered context ID 16384")), "{dropped:#?}");
+    assert!(dropped.iter().any(|n| n.starts_with("10000 HTTP Datagram(s) or capsule(s)")), "{dropped:#?}");
 }
 
 #[tokio::test]

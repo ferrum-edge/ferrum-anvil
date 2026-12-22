@@ -21,6 +21,7 @@
 use crate::proxy_protocol::Enveloper;
 use anvil_domain::execution::TransportFailure;
 use bytes::Bytes;
+use std::fmt;
 use std::future::Future;
 use tokio::net::UdpSocket;
 
@@ -35,12 +36,40 @@ pub enum Inbound {
     /// A receive error that does not end the channel.
     Error(std::io::Error),
     /// Something the path received and discarded because it was not a
-    /// datagram for this session (described for the transcript).
-    Dropped(String),
+    /// datagram for this session.
+    Dropped(Discarded),
     /// The path ended; no further datagram can arrive. `failure` is `None`
     /// for a clean close by the path itself (a proxy's FIN), described by
     /// `note`.
     Ended { failure: Option<TransportFailure>, note: String },
+}
+
+/// What a path discarded. The peer chooses the numbers, so a session that
+/// keeps notes of discarded items keeps one per variant, never one per value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Discarded {
+    /// An HTTP Datagram whose context ID is not registered.
+    DatagramContext(u64),
+    /// A QUIC DATAGRAM frame for another request stream (its quarter stream ID).
+    OtherStream(u64),
+    /// A QUIC DATAGRAM frame too short to hold its IDs.
+    MalformedDatagram,
+    /// A DATAGRAM capsule whose context ID is not registered.
+    CapsuleContext(u64),
+    /// A capsule of a type this client does not implement.
+    CapsuleType(u64),
+}
+
+impl fmt::Display for Discarded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Discarded::DatagramContext(id) => write!(f, "an HTTP Datagram with unregistered context ID {id}"),
+            Discarded::OtherStream(id) => write!(f, "a QUIC DATAGRAM frame for another request stream (quarter ID {id})"),
+            Discarded::MalformedDatagram => f.write_str("a malformed QUIC DATAGRAM frame"),
+            Discarded::CapsuleContext(id) => write!(f, "a DATAGRAM capsule with unregistered context ID {id}"),
+            Discarded::CapsuleType(ty) => write!(f, "a capsule of unknown type 0x{ty:x}"),
+        }
+    }
 }
 
 /// What happened to one outbound datagram.
