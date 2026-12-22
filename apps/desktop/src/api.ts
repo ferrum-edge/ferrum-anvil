@@ -131,6 +131,18 @@ export interface SessionEnded {
 }
 /** Interactive packets always carry their admitted attempt; manual sends omit it. */
 export type NativeExecutionEvent = ExecutionEvent & { attempt_id?: string };
+/**
+ * A batch of an interactive session's messages. The backend sends the next one only after this one is
+ * confirmed ({@link api.sessionMessagesShown}); meanwhile it keeps the newest and counts the rest.
+ */
+export interface SessionMessages {
+  execution_id: string;
+  attempt_id: string;
+  batch: number;
+  messages: StreamMessage[];
+  /** Messages between the previous batch and this one that were left out. */
+  left_out: number;
+}
 export interface HistoryItem {
   id: string;
   /** Unix epoch milliseconds. */
@@ -989,6 +1001,9 @@ export const api = {
     call<void>("session_send", { executionId, attemptId, command }),
   sessionCancel: (executionId: string, attemptId: string) =>
     call<void>("session_cancel", { executionId, attemptId }),
+  /** The window has shown this batch of a session's messages: the next may come. */
+  sessionMessagesShown: (executionId: string, attemptId: string, batch: number) =>
+    call<void>("session_messages_shown", { executionId, attemptId, batch }),
 
   specPreview: (input: SpecInput, options: ImportOptions, target: SpecTarget) =>
     call<SpecPreview>("spec_preview", { input, options, target }),
@@ -1037,6 +1052,10 @@ export const api = {
 
 export function onExecutionEvent(cb: (e: NativeExecutionEvent) => void): Promise<UnlistenFn> {
   return listen<NativeExecutionEvent>("execution-event", (ev) => cb(ev.payload));
+}
+
+export function onSessionMessages(cb: (e: SessionMessages) => void): Promise<UnlistenFn> {
+  return listen<SessionMessages>("session-messages", (ev) => cb(ev.payload));
 }
 
 export function onLoadProgress(cb: (e: { run_key: string; progress: LoadProgress }) => void): Promise<UnlistenFn> {

@@ -914,18 +914,23 @@ fn reply_payload<T: Serialize>(st: &DesktopState, fence: &PayloadFence, out: R<T
     }
 }
 
-/// The shared production sink for manual sends and interactive sessions.
-/// Preserve the manual send's existing progress throttle; session messages
-/// and critical events are never dropped merely because another reply runs.
+/// The shared production sink for manual sends and interactive sessions;
+/// events are never dropped merely because another reply runs. The window
+/// shows a manual send's progress and then its record, so for one
+/// (`manual_send`) progress is throttled and the messages of a scripted
+/// stream, of which a peer can send any number, are left to the record.
 pub(crate) fn execution_sink<S: PayloadState>(
     source: S,
     fence: PayloadFence,
-    throttle_progress: bool,
+    manual_send: bool,
     emit: impl Fn(&ExecutionEvent) + Send + Sync + 'static,
 ) -> anvil_transport::EventFn {
     let last_progress = parking_lot::Mutex::new(std::time::Instant::now());
     Arc::new(move |ev| {
-        if throttle_progress && matches!(ev, ExecutionEvent::BodyProgress { .. }) {
+        if manual_send && matches!(ev, ExecutionEvent::Message { .. }) {
+            return;
+        }
+        if manual_send && matches!(ev, ExecutionEvent::BodyProgress { .. }) {
             let mut last = last_progress.lock();
             if last.elapsed() < std::time::Duration::from_millis(100) {
                 return;

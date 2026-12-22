@@ -240,6 +240,15 @@ and the [security and support policy](SECURITY.md#supported-versions).
   fails a step that stopped at a login as it already failed a refused
   redirect (#713).
 
+- **A busy session no longer fills the desktop window's event queue:** In an
+  interactive session, each message was sent to the window as an event of its
+  own, however far behind the window was. Messages now go in batches, the next
+  one only after the window has drawn the last. Meanwhile the newest 5,000
+  messages wait (at most 4 MiB of text) and older ones are left out of the
+  console, which shows how many. The console draws the newest 500 rows and
+  more on request, counts all messages of the session, and scrolls on only
+  while the end of the list is in view. The session's record is unchanged.
+
 - The load preflight's maximum duration (the desktop's preflight table) no
   longer adds the warm-up to the stages: the warm-up is the start of the
   schedule, not extra time. (#714)
