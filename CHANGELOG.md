@@ -122,6 +122,12 @@ for the behavior changes.
 
 ### Fixed
 
+- **In-app updates on Windows wait until the old executable is free:** The
+  installer checked once whether anything still had Anvil's executable open.
+  If it could not end that program, for example a Windows service reading the
+  file at that moment, it stopped with "Failed to kill Ferrum Anvil" and waited
+  for the user; the installed version and the profile stayed as they were. An
+  update now first waits up to 15 seconds for the file to be free.
 - **Destination-policy refusals are worded as such:** A request to a
   reserved, documentation, multicast or transition address (`192.0.2.1`,
   `224.0.0.1`, `2002::1`) was reported as "These settings cannot be

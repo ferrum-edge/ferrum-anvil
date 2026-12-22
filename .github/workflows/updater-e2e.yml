@@ -25,8 +25,9 @@ on:
       # Registers the updater plugin and the update commands.
       - "apps/desktop/src-tauri/src/lib.rs"
       - "apps/desktop/src-tauri/tauri.conf.json"
-      # The NSIS template the Windows lanes install and update through.
+      # The NSIS template and its hooks the Windows lanes install and update through.
       - "apps/desktop/src-tauri/windows/installer.nsi"
+      - "apps/desktop/src-tauri/windows/installer-hooks.nsh"
       - "apps/desktop/src-tauri/Cargo.toml"
       # Release lanes create a profile with the CLI and unlock through LockScreen.
       - "apps/desktop/src/LockScreen.tsx"
@@ -48,8 +49,9 @@ on:
       # Registers the updater plugin and the update commands.
       - "apps/desktop/src-tauri/src/lib.rs"
       - "apps/desktop/src-tauri/tauri.conf.json"
-      # The NSIS template the Windows lanes install and update through.
+      # The NSIS template and its hooks the Windows lanes install and update through.
       - "apps/desktop/src-tauri/windows/installer.nsi"
+      - "apps/desktop/src-tauri/windows/installer-hooks.nsh"
       - "apps/desktop/src-tauri/Cargo.toml"
       # Release lanes create a profile with the CLI and unlock through LockScreen.
       - "apps/desktop/src/LockScreen.tsx"

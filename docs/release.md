@@ -509,6 +509,13 @@ How each route signs:
   signed installer. A test (`scripts/tests/release-notes.test.mjs`) checks
   that it is upstream's file apart from that line and fails when
   `@tauri-apps/cli` moves, so the template is refreshed with each CLI update.
+- **NSIS in-app updates**: `apps/desktop/src-tauri/windows/installer-hooks.nsh`
+  (`bundle.windows.nsis.installerHooks`) adds one step before the template's
+  running-app check. An installer started by the in-app updater (`/UPDATE`)
+  waits up to 15 seconds until no process has the installed executable open.
+  The template's check has a single try; if a service or a scanner still has
+  the file open then, the installer stops with "Failed to kill Ferrum Anvil"
+  and waits for the user. Interactive and silent installs are unchanged.
 
 **Failure rules.** A half-configured route (for example `APPLE_API_KEY`
 without `APPLE_API_KEY_P8`, a certificate without notarization credentials,
