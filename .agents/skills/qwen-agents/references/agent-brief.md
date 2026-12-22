@@ -31,6 +31,8 @@ explicitly assigns that operation.
 
 ## Reconstruct the task
 
+- Do not assume that project instructions were loaded for you: the launcher keeps the worktree's
+  own CLI configuration out of this session. Open the files named in the next item yourself.
 - This repository has no `AGENTS.md`. Read `README.md`, `docs/architecture.md`, `docs/ci.md`, the
   `docs/*.md` that govern the change, the invariants in `docs/handoff/FERRUM_ANVIL_AGENT_PROMPT.md`,
   and the documentation named by the issue or PR before touching governed code.
