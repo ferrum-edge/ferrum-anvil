@@ -1021,6 +1021,91 @@ async fn grpc_h3_status_in_trailers_before_a_missing_end_of_stream_is_recorded()
     assert!(r.trailers_received && r.trailers.iter().any(|h| h.name == "grpc-status" && h.value == "0"));
 }
 
+/// One length-delimited protobuf field with a number below 16.
+fn pb_field(number: u8, value: &[u8]) -> Vec<u8> {
+    let mut out = vec![(number << 3) | 2];
+    prost::encoding::encode_varint(value.len() as u64, &mut out);
+    out.extend_from_slice(value);
+    out
+}
+
+/// A complete HTTP/3 answer to a native gRPC call: one message, status 0.
+fn grpc_h3_answer(message: &[u8], gzip: bool) -> anvil_fixtures::h3raw::Answer {
+    use anvil_fixtures::h3raw::{self, Answer, DATA, End, HEADERS, STATUS_200};
+    let mut head = vec![h3raw::indexed(STATUS_200)];
+    h3raw::literal_name(&mut head, b"content-type", b"application/grpc");
+    let message = if gzip {
+        h3raw::literal_name(&mut head, b"grpc-encoding", b"gzip");
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut packed, message).unwrap();
+        packed.finish().unwrap()
+    } else {
+        message.to_vec()
+    };
+    let mut status = vec![];
+    h3raw::literal_name(&mut status, b"grpc-status", b"0");
+    let framed = [&[u8::from(gzip)][..], &(message.len() as u32).to_be_bytes(), &message].concat();
+    let bytes = [
+        h3raw::frame(HEADERS, &h3raw::field_section(&head)),
+        h3raw::frame(DATA, &framed),
+        h3raw::frame(HEADERS, &h3raw::field_section(&status)),
+    ]
+    .concat();
+    Answer { bytes, end: End::Finish }
+}
+
+/// A list of empty items is two bytes an item on the wire (less with gzip)
+/// and about a kilobyte an item once decoded. Past the decoded limit the
+/// message is shown as hex with a note, and the call itself completes.
+#[tokio::test]
+async fn a_grpc_message_over_the_decoded_limit_is_shown_as_hex() {
+    init();
+    let proto = r#"syntax = "proto3"; package t; message Q {} message Item { bool on = 1; } message R { repeated Item items = 1; }
+        service S { rpc List(Q) returns (R); }"#;
+    for (items, gzip, shown) in [(1_000, true, true), (300_000, true, false), (300_000, false, false)] {
+        let tls = TlsServerOptions::new(pki().server.chain_with(&pki().ca), pki().server.key.clone());
+        let message = pb_field(1, &[]).repeat(items);
+        let o = anvil_fixtures::h3raw::serve(tls, vec![grpc_h3_answer(&message, gzip)]).await.unwrap();
+        let mut plan = echo_plan(o.addr.port(), true, "List", GrpcMode::Unary, "{}", GrpcWire::Grpc, HttpVersionPolicy::Http3Only);
+        plan.schema = grpc::Schema::Pool(grpc::pool_from_proto_sources(&[("t.proto".into(), proto.into())]).unwrap());
+        plan.service = "t.S".into();
+        let out = grpc::run(&plan, &EventCtx::none(), &CancellationToken::new(), None).await;
+        assert_eq!(status_of(&out), (Some(0), GrpcStatusSource::Trailers), "{:?}", failure_of(&out));
+        let t = out.transcript.as_ref().unwrap();
+        assert_eq!(t.received_count, 1);
+        let received = t.messages.iter().find(|m| m.kind == "grpc_message" && m.direction == Direction::Received).unwrap();
+        assert_eq!(received.size, 2 * items as u64);
+        let note = t.messages.iter().find(|m| m.kind == "decode_error");
+        if shown {
+            assert!(received.preview.starts_with(r#"{"items":[{},{},"#), "{}", received.preview);
+            assert!(note.is_none(), "{note:?}");
+        } else {
+            assert!(received.preview_is_hex && received.preview.starts_with("0a000a00"), "{}", received.preview);
+            assert!(note.is_some_and(|n| n.preview.contains("t.R") && n.preview.contains("local limit")), "{note:?}");
+        }
+    }
+}
+
+/// The same limit covers the descriptor files of a server reflection answer.
+#[tokio::test]
+async fn a_reflected_schema_over_the_decoded_limit_is_refused() {
+    init();
+    // One file with 300,000 empty message definitions of two bytes each.
+    let file = pb_field(4, &[]).repeat(300_000);
+    let answer = pb_field(4, &pb_field(1, &file));
+    let tls = TlsServerOptions::new(pki().server.chain_with(&pki().ca), pki().server.key.clone());
+    let o = anvil_fixtures::h3raw::serve(tls, vec![grpc_h3_answer(&answer, false)]).await.unwrap();
+    let mut plan = echo_plan(o.addr.port(), true, "Unary", GrpcMode::Unary, "{}", GrpcWire::Grpc, HttpVersionPolicy::Http3Only);
+    plan.schema = grpc::Schema::Reflection;
+    let out = grpc::run(&plan, &EventCtx::none(), &CancellationToken::new(), None).await;
+    let f = failure_of(&out).expect("the schema was refused");
+    assert_eq!(f.kind, FailureKind::ResponseTooLargeLocal, "{f:?}");
+    assert_eq!(out.attempts[0].observation.dispatch, DispatchState::NotDispatched);
+    let reflection = out.facts.grpc_reflection.as_ref().unwrap();
+    assert!(!reflection.succeeded);
+    assert!(reflection.problem.as_ref().is_some_and(|p| p.contains("too large") && p.contains("local limit")), "{reflection:?}");
+}
+
 #[tokio::test]
 async fn grpc_over_h3_leaves_out_connection_specific_metadata_and_sends_te_trailers() {
     init();

@@ -21,6 +21,7 @@ pub mod early_tls;
 pub mod errors;
 mod fence;
 pub mod grpc;
+mod grpc_limits;
 pub mod grpc_web;
 pub mod h3;
 pub mod hbone;
