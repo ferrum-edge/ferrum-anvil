@@ -102,11 +102,11 @@ and the [security and support policy](SECURITY.md#supported-versions).
   longer ignores the advisory. With it move tauri-build 2.8.1,
   tauri-plugin-dialog 2.9.0, tauri-plugin-opener 2.7.3, `@tauri-apps/api`
   2.13.0, `@tauri-apps/cli` 2.13.1 (and the NSIS template, refreshed from that
-  CLI), and the test-only E2E driver, `tauri-plugin-wdio-webdriver`
-  2.0.0-next.1 with `@wdio/tauri-service` 2.0.0-next.2, the first releases
-  built for the new stack. The Linux system libraries the packages need are
-  unchanged. Building the desktop app now needs Rust 1.94, and CI uses
-  Node.js 22.23.5 (#233).
+  CLI), and the test-only E2E driver, `tauri-plugin-wdio-webdriver` 2.0.0 with
+  `@wdio/tauri-service` 2.0.0, the first stable releases built for the new
+  stack. The Linux system libraries the packages need are unchanged. Building
+  the desktop app now needs Rust 1.94, and CI uses Node.js 22.23.5 (#233,
+  #752).
 
 ### Changed
 
@@ -120,10 +120,6 @@ and the [security and support policy](SECURITY.md#supported-versions).
   body sent under a JSON media type that is not valid JSON (an HTML error
   page from a proxy, say) is now a `response_schema_mismatch` error instead
   of a note ([#685](https://github.com/ferrum-edge/ferrum-anvil/issues/685)).
-- **Desktop E2E WebDriver driver moved to 2.0.0 stable.** The test-only E2E
-  pins move off `2.0.0-next` pre-releases to `tauri-plugin-wdio-webdriver`
-  `2.0.0` and `@wdio/tauri-service` `2.0.0`
-  ([#752](https://github.com/ferrum-edge/ferrum-anvil/issues/752)).
 - **Smaller desktop app and CLI.** Release builds compile each crate as one
   codegen unit (`codegen-units = 1`, thin LTO kept). The macOS arm64
   `anvil-desktop` binary measured 54.7 MiB instead of 62.8 MiB and its `.dmg`
