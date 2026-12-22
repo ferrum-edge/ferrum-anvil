@@ -8,7 +8,7 @@
 # Supported 1.x releases: v1.0.1 (releases/v1.0.1.lock), v1.1.0 (releases/v1.1.0.lock)
 # and v1.2.0 (the default).
 release v1.2.0
-source_sha @@EDGE_COMMIT@@
+source_sha 409d89d65fa3df52f014e669d43735337dbd9865
 ferrum-edge-macos-aarch64 @@EDGE_SHA256_MACOS_AARCH64@@
 ferrum-edge-linux-aarch64 @@EDGE_SHA256_LINUX_AARCH64@@
 ferrum-edge-linux-x86_64 @@EDGE_SHA256_LINUX_X86_64@@

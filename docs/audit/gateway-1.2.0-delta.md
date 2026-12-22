@@ -1,8 +1,8 @@
 # Ferrum Edge v1.2.0 source delta audit
 
 Audited target:
-- **Ferrum Edge `v1.2.0`**: immutable commit `@@EDGE_COMMIT@@` (GitHub release `@@EDGE_RELEASE_ID@@`, published `@@EDGE_RELEASE_DATE@@`)
-- **Ferrum Contracts `contracts-edge-1.2.0`**: tag `contracts-edge-1.2.0`, commit `@@CONTRACTS_COMMIT@@`
+- **Ferrum Edge `v1.2.0`**: immutable commit `409d89d65fa3df52f014e669d43735337dbd9865` (GitHub release `@@EDGE_RELEASE_ID@@`, published `@@EDGE_RELEASE_DATE@@`)
+- **Ferrum Contracts `contracts-edge-1.2.0`**: tag `contracts-edge-1.2.0`, commit `119cafd9bb306fb0bad461cd97b5189134538935`
 
 Baseline: Ferrum Edge `v1.1.0` (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) and `contracts-edge-1.1.0` (`d773575ae688a5c66f5a0b36949c52700d8a871c`).
 
@@ -11,7 +11,7 @@ Baseline: Ferrum Edge `v1.1.0` (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) and 
 `ferrum-edge-1.2.0` is the default gateway compatibility catalog in Ferrum
 Anvil `1.2.0`. `ferrum-edge-1.1.0` and `ferrum-edge-1.0.1` stay embedded and
 supported; profiles that name one keep it. Relative to `v1.1.0`, Ferrum Edge
-`v1.2.0` (@@EDGE_COMMITS@@ commits, `v1.1.1` included) changes these
+`v1.2.0` (550 commits, `v1.1.1` included) changes these
 client-visible signals:
 
 - A gateway policy that refuses a request before any backend dial carries
@@ -167,7 +167,7 @@ profile's own catalog:
 ## Lab profiles and pins
 
 - `lab/gateway/RELEASE.lock` and `lab/gateway/releases/v1.2.0.lock` pin Edge
-  `v1.2.0` (`@@EDGE_COMMIT_7@@`). The five release asset checksums, the release id and
+  `v1.2.0` (`409d89d`). The five release asset checksums, the release id and
   the date are filled from the published GitHub release before the Lab runs.
 - `lab/gateway/releases/v1.1.0.lock` and `lab/gateway/releases/v1.0.1.lock`
   are kept as the supported pins.
@@ -185,8 +185,8 @@ profile's own catalog:
 ## Qualification status
 
 - **Catalog state:** `source_audited_pending_hosted_lab`. Source-audited against
-  immutable Edge `v1.2.0` (`@@EDGE_COMMIT@@`) and
-  `contracts-edge-1.2.0` (`@@CONTRACTS_COMMIT@@`).
+  immutable Edge `v1.2.0` (`409d89d65fa3df52f014e669d43735337dbd9865`) and
+  `contracts-edge-1.2.0` (`119cafd9bb306fb0bad461cd97b5189134538935`).
 - **Hosted Lab:** Runs against the published Edge `v1.2.0` binary pin in
   `.github/workflows/lab.yml` on the release pull request (all profiles on
   Linux, `core` on macOS) and on the release commit (all profiles on both

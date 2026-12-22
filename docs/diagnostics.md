@@ -315,7 +315,7 @@ inventory, so a gateway on v1.1.1 uses `ferrum-edge-1.1.0`.
 
 | Compatibility id | Release | Outcomes | Audit |
 |---|---|---|---|
-| `ferrum-edge-1.2.0` (default) | v1.2.0, `@@EDGE_COMMIT_7@@` | **643** (verified across `v1.1.0` → `v1.2.0` delta) | [audit/gateway-1.2.0-delta.md](audit/gateway-1.2.0-delta.md) (source delta; [qualification status](audit/gateway-1.2.0-delta.md#qualification-status)) |
+| `ferrum-edge-1.2.0` (default) | v1.2.0, `409d89d` | **643** (verified across `v1.1.0` → `v1.2.0` delta) | [audit/gateway-1.2.0-delta.md](audit/gateway-1.2.0-delta.md) (source delta; [qualification status](audit/gateway-1.2.0-delta.md#qualification-status)) |
 | `ferrum-edge-1.1.0` | v1.1.0, `2835498` | **632** (verified across `v1.0.1` → `v1.1.0` delta) | [audit/gateway-1.1.0-delta.md](audit/gateway-1.1.0-delta.md) (source delta; [qualification status](audit/gateway-1.1.0-delta.md#qualification-status)) |
 | `ferrum-edge-1.0.1` | v1.0.1, `a2974b9` | **630** (verified across `v0.9.21` → `v1.0.1` delta) | [audit/gateway-1.0.1-delta.md](audit/gateway-1.0.1-delta.md) (source delta; [qualification status](audit/gateway-1.0.1-delta.md#qualification-status)) |
 

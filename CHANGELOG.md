@@ -6,12 +6,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
-## [1.2.0] - @@RELEASE_DATE@@
+## [1.2.0] - 2026-12-22
 
 Minor release: Anvil `1.2.0` adds the `ferrum-edge-1.2.0` gateway
 compatibility catalog and pins to Ferrum Edge `v1.2.0`
-(`@@EDGE_COMMIT@@`) and `contracts-edge-1.2.0`
-(`@@CONTRACTS_COMMIT@@`); `ferrum-edge-1.1.0` and
+(`409d89d65fa3df52f014e669d43735337dbd9865`) and `contracts-edge-1.2.0`
+(`119cafd9bb306fb0bad461cd97b5189134538935`); `ferrum-edge-1.1.0` and
 `ferrum-edge-1.0.1` stay embedded and supported. The desktop app asks before
 more actions that would send a saved request's credentials or vault secrets to
 another destination, `anvil spec-drift` fails when it could not check a
