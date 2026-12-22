@@ -262,8 +262,8 @@ artifact per OS and release.
 | cargo-deny / cargo-cyclonedx | 0.20.2 / 0.5.9 |
 | gitleaks | 8.30.1 (linux x64 SHA-256 `551f6fc8…f2470eb`) |
 | @cyclonedx/cyclonedx-npm | 6.0.1 (release workflow, via `npx`) |
-| WebdriverIO / @wdio/tauri-service | 9.33.1 / 2.0.0-next.2 (direct `devDependencies` in `apps/desktop/package.json`, locked in `package-lock.json`; `@wdio/cli` and `@wdio/mocha-framework` 10.2.0 bring a nested WebdriverIO 10.2.0, see [release.md](release.md)) |
-| tauri-plugin-wdio-webdriver | 2.0.0-next.1 (test-only `e2e` feature of `anvil-desktop`, pinned exactly; moves with `@wdio/tauri-service`) |
+| WebdriverIO / @wdio/tauri-service | 9.33.1 / 2.0.0 (direct `devDependencies` in `apps/desktop/package.json`, locked in `package-lock.json`; `@wdio/cli` and `@wdio/mocha-framework` 10.2.0 bring a nested WebdriverIO 10.2.0, see [release.md](release.md)) |
+| tauri-plugin-wdio-webdriver | 2.0.0 (test-only `e2e` feature of `anvil-desktop`, pinned exactly; moves with `@wdio/tauri-service`) |
 | Rust | `stable` from `rust-toolchain.toml` (not pinned; the exact `rustc` of each release build is recorded in its `build-info.json` and `release-evidence.json`) |
 
 ## Not yet exercised

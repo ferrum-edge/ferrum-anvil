@@ -835,12 +835,11 @@ release page once.
   ship in the UI bundle. The development-only E2E tooling is a mixed WebdriverIO
   graph: `@wdio/cli` and `@wdio/mocha-framework` 10.2.0 (nested WebdriverIO
   10.2.0 and `chokidar` 6.0.0; Mocha 12.0.3 with `chokidar` 5.0.0) alongside the selected 9.33.1 runner
-  packages and `@wdio/tauri-service` 2.0.0-next.2, which uses the runner's
+  packages and `@wdio/tauri-service` 2.0.0, which uses the runner's
   WebdriverIO (it accepts ^9.33.0 or ^10.2.0) and brings no copy of its own.
-  The service is a pre-release, pinned exactly, because it and its embedded
-  driver `tauri-plugin-wdio-webdriver` 2.0.0-next.1 are the first releases
-  built for Tauri 2.13; they move together, and to 2.0.0 when it is
-  published. The runner packages (`webdriverio`, `@wdio/globals`,
+  The service and its embedded driver `tauri-plugin-wdio-webdriver` 2.0.0 are
+  pinned exactly because they are the 2.x line built for Tauri 2.13 and move
+  together. The runner packages (`webdriverio`, `@wdio/globals`,
   `@wdio/local-runner`) stay on 9: tauri-service 2.x supports 10, but 10
   changes how the runner starts a display and selects elements, so the specs
   move to it in a change of their own. Dependabot ignores their 10.x majors.

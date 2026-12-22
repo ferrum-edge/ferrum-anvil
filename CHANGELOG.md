@@ -102,11 +102,11 @@ and the [security and support policy](SECURITY.md#supported-versions).
   longer ignores the advisory. With it move tauri-build 2.8.1,
   tauri-plugin-dialog 2.9.0, tauri-plugin-opener 2.7.3, `@tauri-apps/api`
   2.13.0, `@tauri-apps/cli` 2.13.1 (and the NSIS template, refreshed from that
-  CLI), and the test-only E2E driver, `tauri-plugin-wdio-webdriver`
-  2.0.0-next.1 with `@wdio/tauri-service` 2.0.0-next.2, the first releases
-  built for the new stack. The Linux system libraries the packages need are
-  unchanged. Building the desktop app now needs Rust 1.94, and CI uses
-  Node.js 22.23.5 (#233).
+  CLI), and the test-only E2E driver, `tauri-plugin-wdio-webdriver` 2.0.0 with
+  `@wdio/tauri-service` 2.0.0, the first stable releases built for the new
+  stack. The Linux system libraries the packages need are unchanged. Building
+  the desktop app now needs Rust 1.94, and CI uses Node.js 22.23.5 (#233,
+  #752).
 
 ### Changed
 
