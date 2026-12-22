@@ -221,6 +221,14 @@ and the [security and support policy](SECURITY.md#supported-versions).
   a `strictSSL: false` there was not listed in `inactive_settings`. They now
   apply to every request below, key by key with the nearest level winning,
   and each `strictSSL: false` is reported at its own pointer (#695).
+- **Linter messages have a maximum length:** A rule's `message` inserted the
+  checked text in full for each placeholder, and the default messages repeated
+  long patterns and lists of a ruleset, so a few findings could take hundreds
+  of megabytes. A placeholder now inserts at most 2,000 characters, a message
+  has at most 8,000 (a cut is marked with `…`), and the findings collected
+  for a report take at most 128 MiB of text; later ones are only counted. A
+  ruleset with a `description`, `message`, `how_to_fix` or `docs_url` of more
+  than 8,000 characters is refused.
 - **A redirect chain cut short is not an application success:** A chain
   stopped by the request's redirect limit (a redirect loop, or a chain
   longer than the limit), a redirect whose `Location` is not an http(s) URL

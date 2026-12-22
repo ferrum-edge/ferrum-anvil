@@ -238,6 +238,31 @@ fn reports_are_bounded_counted_and_deterministic() {
     assert!(full.passes(None));
 }
 
+/// A finding does not repeat a long text of the description or the ruleset
+/// in full, however often the rule's message asks for it.
+#[test]
+fn messages_have_a_fixed_maximum_length() {
+    let rules = |message: &str| {
+        let text = json!({"anvil_ruleset": 1, "rules": {"no-x": {
+            "given": "info", "message": message,
+            "then": {"field": "description", "function": "pattern", "options": {"not_match": "x"}}
+        }}});
+        RuleSet::load(&[("t.json".into(), text.to_string().into_bytes())])
+    };
+    let doc = json!({"openapi": "3.0.3", "info": {"title": "t", "version": "1", "description": "x".repeat(300_000)}, "paths": {}});
+    let message = |template: &str| {
+        let r = run(&doc.to_string(), &rules(template).unwrap());
+        assert_eq!((r.findings.len(), r.dropped), (1, 0));
+        r.findings[0].message.clone()
+    };
+    let inserted = format!("{}…", "x".repeat(2_000));
+    assert_eq!(message(&"{{value}}".repeat(880)), inserted.repeat(4).chars().take(8_000).collect::<String>() + "…");
+    assert_eq!(message("<{{value}}> <{{reason}}>"), format!("<{}…> <\"{}… must not match /x/>", "x".repeat(2_000), "x".repeat(119)));
+    assert_eq!(message("no x in {{title}}"), "no x in t");
+    let e = rules(&"{{value}}".repeat(1_500)).unwrap_err();
+    assert!(e.to_string().contains("`message` is longer than 8000 characters"), "{e}");
+}
+
 #[test]
 fn sarif_output_names_rules_and_regions() {
     let r = run(&fixture("orders-3.1.yaml"), &acme());

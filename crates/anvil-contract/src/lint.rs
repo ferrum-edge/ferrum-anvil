@@ -1,5 +1,6 @@
 //! Running a [`RuleSet`] over a [`Spec`].
 
+use crate::checks::excerpt;
 use crate::checks::show;
 use crate::locate::ptr;
 use crate::model::{Direction, Media, Model, Target, TargetKind};
@@ -12,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::hash::BuildHasher as _;
 
 /// Examples validated per lint (each compiles a validator).
 pub const MAX_EXAMPLE_CHECKS: usize = 1_000;
@@ -29,6 +32,13 @@ pub const MAX_EXAMPLE_SCAN: Scanned = Scanned { steps: MAX_EXAMPLE_SCAN_STEPS, b
 const MAX_EXAMPLE_REF_BYTES: usize = crate::model::MAX_MODEL_VIEW_BYTES;
 /// Findings collected before sorting; later ones are only counted.
 const MAX_COLLECTED: usize = 100_000;
+/// Text of those findings together, which includes a copy of the rule's
+/// texts in each; findings past it are only counted.
+const MAX_COLLECTED_BYTES: usize = 128 * 1024 * 1024;
+/// Characters of a finding's message.
+pub const MAX_MESSAGE_CHARS: usize = 8_000;
+/// Characters a placeholder of a rule's `message` inserts.
+pub const MAX_INSERTED_CHARS: usize = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LintOptions {
@@ -169,8 +179,7 @@ pub fn lint(spec: &Spec, rules: &RuleSet, opts: &LintOptions) -> LintReport {
     };
     let mut examples = |m: &Media<'_>, dir: Direction| checker.check(spec, m, dir);
     let model = Model::build(spec, &mut examples);
-    let mut out =
-        Collector { spec, findings: vec![], counts: SeverityCounts::default(), seen: HashSet::new(), dropped: 0, incomplete: false };
+    let mut out = Collector::new(spec, MAX_COLLECTED_BYTES);
     let (mut run, mut skipped) = (0, 0);
     for rule in &rules.rules {
         if !rule.applies_to(spec.dialect) {
@@ -253,7 +262,10 @@ struct Collector<'a> {
     spec: &'a Spec,
     findings: Vec<LintFinding>,
     counts: SeverityCounts,
-    seen: HashSet<(String, String, String)>,
+    /// Hashes of the findings collected.
+    seen: HashSet<u64>,
+    /// Bytes of text the findings may still take.
+    room: usize,
     dropped: usize,
     incomplete: bool,
 }
@@ -288,26 +300,35 @@ fn apply(spec: &Spec, rule: &Rule, t: &Target, out: &mut Collector<'_>) {
             let field = a.field.as_ref().map(|f| f.source.clone()).unwrap_or_default();
             let message = match &rule.message {
                 Some(m) => render(m, rule, t, &field, s.value.as_deref(), &reason),
-                None if field.is_empty() => format!("{}: {reason}", t.label),
-                None => format!("{}: {field} {reason}", t.label),
+                None if field.is_empty() => excerpt(MAX_MESSAGE_CHARS, |out| write!(out, "{}: {reason}", t.label)),
+                None => excerpt(MAX_MESSAGE_CHARS, |out| write!(out, "{}: {field} {reason}", t.label)),
             };
             out.push(rule, t, pointer, message);
         }
     }
 }
 
-impl Collector<'_> {
+impl<'a> Collector<'a> {
+    fn new(spec: &'a Spec, room: usize) -> Self {
+        Collector { spec, findings: vec![], counts: SeverityCounts::default(), seen: HashSet::new(), room, dropped: 0, incomplete: false }
+    }
+
     fn push(&mut self, rule: &Rule, t: &Target, pointer: String, message: String) {
         // One finding per rule and place: a shared (`$ref`) object is
         // reported once, where it is defined.
-        if !self.seen.insert((rule.id.clone(), pointer.clone(), message.clone())) {
+        let hash = self.seen.hasher().hash_one((&rule.id, &pointer, &message));
+        if self.seen.contains(&hash) {
             return;
         }
         self.counts.add(rule.severity);
-        if self.findings.len() >= MAX_COLLECTED {
+        let rule_texts = [&rule.how_to_fix, &rule.docs_url].into_iter().flatten().map(String::len).sum::<usize>();
+        let size = rule.id.len() + rule.ruleset.len() + rule_texts + t.label.len() + pointer.len() + message.len();
+        if self.findings.len() >= MAX_COLLECTED || size > self.room {
             self.dropped += 1;
             return;
         }
+        self.seen.insert(hash);
+        self.room -= size;
         let pos = self.spec.position(&pointer);
         self.findings.push(LintFinding {
             rule: rule.id.clone(),
@@ -416,41 +437,42 @@ fn select<'v>(spec: &'v Spec, t: &'v Target, a: &Assertion) -> Vec<Selected<'v>>
 }
 
 /// Fill `{{placeholders}}`: `value`, `field`, `reason`, `label`, `rule`,
-/// `pointer`, and any scalar or list field of the target.
+/// `pointer`, and any scalar or list field of the target. What a placeholder
+/// inserts and the whole message are cut at a fixed length.
 fn render(template: &str, rule: &Rule, t: &Target, field: &str, value: Option<&Value>, reason: &str) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(open) = rest.find("{{") {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 2..];
-        let Some(close) = after.find("}}") else {
-            out.push_str(&rest[open..]);
-            return out;
-        };
-        let name = after[..close].trim();
-        let text = match name {
-            "value" => value.filter(|v| !v.is_null()).map(show_plain).unwrap_or_default(),
-            "field" => field.to_string(),
-            "reason" => reason.to_string(),
-            "label" => t.label.clone(),
-            "rule" => rule.id.clone(),
-            "pointer" => t.pointer.clone(),
-            other => t.view.get(other).filter(|v| !v.is_null()).map(show_plain).unwrap_or_default(),
-        };
-        out.push_str(&text);
-        rest = &after[close + 2..];
-    }
-    out.push_str(rest);
-    out
+    let plain = |v: Option<&Value>| v.filter(|v| !v.is_null()).map(show_plain).unwrap_or_default();
+    let cut = |text: &str| excerpt(MAX_INSERTED_CHARS, |out| out.write_str(text));
+    excerpt(MAX_MESSAGE_CHARS, |out| {
+        let mut rest = template;
+        while let Some(open) = rest.find("{{") {
+            out.write_str(&rest[..open])?;
+            let after = &rest[open + 2..];
+            let Some(close) = after.find("}}") else {
+                return out.write_str(&rest[open..]);
+            };
+            out.write_str(&match after[..close].trim() {
+                "value" => plain(value),
+                "field" => cut(field),
+                "reason" => cut(reason),
+                "label" => cut(&t.label),
+                "rule" => cut(&rule.id),
+                "pointer" => cut(&t.pointer),
+                other => plain(t.view.get(other)),
+            })?;
+            rest = &after[close + 2..];
+        }
+        out.write_str(rest)
+    })
 }
 
 /// A value as message text: strings unquoted, lists of strings joined.
 fn show_plain(v: &Value) -> String {
     match v {
-        Value::String(s) => s.clone(),
+        Value::String(s) => excerpt(MAX_INSERTED_CHARS, |out| out.write_str(s)),
         Value::Array(a) if !a.is_empty() && a.iter().all(Value::is_string) => {
-            let items: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
-            items.join(if items.iter().any(|i| i.contains(' ')) { "; " } else { ", " })
+            let items = || a.iter().filter_map(Value::as_str);
+            let separator = if items().any(|i| i.contains(' ')) { "; " } else { ", " };
+            excerpt(MAX_INSERTED_CHARS, |out| out.list(items(), separator))
         }
         other => show(other),
     }
@@ -572,6 +594,33 @@ mod tests {
             scan_budget,
             refs: Meter::new(MAX_EXAMPLE_REF_BYTES),
         }
+    }
+
+    #[test]
+    fn collected_findings_are_limited_by_their_text() {
+        let spec = Spec::parse(br#"{"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": {}}"#).unwrap();
+        let rules = "anvil_ruleset: 1\nrules:\n  r:\n    given: info\n    how_to_fix: Set it.\n    then: { field: x, function: defined }\n";
+        let rules = RuleSet::load(&[("t.yaml".into(), rules.into())]).unwrap();
+        let rule = &rules.rules[0];
+        let t = Target { kind: TargetKind::Info, label: "info".into(), pointer: "/info".into(), view: Map::new() };
+        let mut out = Collector::new(&spec, 1_000);
+        for i in 0..200 {
+            // The second time it is the same finding.
+            out.push(rule, &t, "/info".into(), format!("message {i:03}"));
+            out.push(rule, &t, "/info".into(), format!("message {i:03}"));
+        }
+        let size = |f: &LintFinding| {
+            f.rule.len() + f.ruleset.len() + f.how_to_fix.as_ref().unwrap().len() + f.label.len() + f.pointer.len() + f.message.len()
+        };
+        let kept: usize = out.findings.iter().map(size).sum();
+        assert!(kept <= 1_000 && kept + size(&out.findings[0]) > 1_000, "{kept}");
+        assert_eq!(out.seen.len(), out.findings.len());
+        assert_eq!(out.dropped, 2 * (200 - out.findings.len()));
+        assert_eq!(out.counts.warn, out.findings.len() + out.dropped);
+        // One that was collected is still known.
+        let (dropped, first) = (out.dropped, out.findings[0].message.clone());
+        out.push(rule, &t, "/info".into(), first);
+        assert_eq!(out.dropped, dropped);
     }
 
     #[test]
