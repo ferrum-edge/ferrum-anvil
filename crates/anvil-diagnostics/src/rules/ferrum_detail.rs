@@ -10,7 +10,7 @@ use super::Ctx;
 use crate::Draft;
 use crate::facts::FerrumTrust;
 use crate::gateway_detail::{Detail, GatewayDetail, LookupOutcome, Mismatch, RefView, direct_loopback, quoted, unknown_error_classes};
-use anvil_domain::diagnostics::{Confidence, EvidenceSource as E, Owner, Severity, SourceScope};
+use anvil_domain::diagnostics::{Confidence, EvidenceSource as E, Owner, Remediation, Severity, SourceScope};
 
 const RULE: &str = "ferrum.detail";
 const REF_KEY: &str = "header.x-ferrum-diagnostic-ref";
@@ -53,7 +53,9 @@ fn scope_owner(d: Option<&Detail>, kind: &Kind) -> (SourceScope, Owner) {
         Kind::Failure => match d.error_class.as_deref() {
             Some("client_disconnect") => (SourceScope::ClientToPeer, Owner::Caller),
             Some("request_body_too_large") => (SourceScope::GatewayAdmission, Owner::Caller),
+            Some("request_header_too_large") => (SourceScope::GatewayToUpstream, Owner::Caller),
             Some(_) => (SourceScope::GatewayToUpstream, Owner::GatewayOperator),
+            None if d.body_error_class.as_deref() == Some("request_header_too_large") => (SourceScope::ResponseDelivery, Owner::Caller),
             None if d.body_error_class.is_some() => (SourceScope::ResponseDelivery, Owner::GatewayOperator),
             None if d.route_timeout_phase.as_deref() == Some("dispatch") => (SourceScope::GatewayToUpstream, Owner::GatewayOperator),
             None => (SourceScope::GatewayAdmission, Owner::Unknown),
@@ -80,12 +82,27 @@ fn rejection_text(d: &Detail) -> String {
 fn failure_text(d: &Detail) -> String {
     let mut parts = Vec::new();
     if let Some(c) = &d.error_class {
-        let tls = d.attempts.iter().rev().find_map(|a| a.tls.as_ref());
-        let tls = tls.map(|t| format!(" ({}{})", t.failure, t.reason.as_deref().map(|r| format!(": {r}")).unwrap_or_default()));
-        parts.push(format!("error class {c}{}", tls.unwrap_or_default()));
+        let detail = if c == "request_header_too_large" {
+            Some(
+                "the request headers or trailers exceed the HTTP/3 backend's advertised SETTINGS_MAX_FIELD_SECTION_SIZE, so the gateway did not send them; it answers HTTP 431 or gRPC RESOURCE_EXHAUSTED, does not retry, and does not count this against the backend's health"
+                    .into(),
+            )
+        } else {
+            d.attempts
+                .iter()
+                .rev()
+                .find_map(|a| a.tls.as_ref())
+                .map(|t| format!("{}{}", t.failure, t.reason.as_deref().map(|r| format!(": {r}")).unwrap_or_default()))
+        };
+        parts.push(format!("error class {c}{}", detail.map(|s| format!(" ({s})")).unwrap_or_default()));
     }
     if let Some(c) = &d.body_error_class {
-        parts.push(format!("response body error class {c}"));
+        let detail = if c == "request_header_too_large" {
+            " (the request trailers exceed the HTTP/3 backend's advertised SETTINGS_MAX_FIELD_SECTION_SIZE, so the gateway did not send them; it ends the gRPC call with RESOURCE_EXHAUSTED or a stream reset and does not count this against the backend's health)"
+        } else {
+            ""
+        };
+        parts.push(format!("response body error class {c}{detail}"));
     }
     if let Some(p) = &d.route_timeout_phase {
         parts.push(format!("the route's request timeout, in its {p} phase"));
@@ -186,6 +203,18 @@ fn resolved(view: &RefView, ceiling: Confidence, status: u16) -> Draft {
                 "That no backend received this request: attempt {} reached a backend before the final attempt failed.",
                 reached.join(", ")
             ));
+        }
+        if x.error_class.as_deref() == Some("request_header_too_large") || x.body_error_class.as_deref() == Some("request_header_too_large")
+        {
+            d.extra_remediation.push(Remediation {
+                text: "Reduce the size of the request headers or request trailers (for example cookies, tokens, or custom metadata)."
+                    .into(),
+                owner: Owner::Caller,
+            });
+            d.extra_remediation.push(Remediation {
+                text: "If requests this large are expected, raise the HTTP/3 backend's SETTINGS_MAX_FIELD_SECTION_SIZE limit.".into(),
+                owner: Owner::ApiOwner,
+            });
         }
     }
     if !unknown.is_empty() {
@@ -549,5 +578,54 @@ mod tests {
         assert_eq!(d.confidence, Confidence::Confirmed);
         assert_eq!(d.scope, SourceScope::GatewayAdmission);
         assert!(d.explanation.contains("the key_auth plugin, in its authenticate phase"), "{}", d.explanation);
+    }
+
+    #[test]
+    fn request_header_too_large_error_class_is_confirmed_and_explained() {
+        let now = anvil_domain::Timestamp::now().to_rfc3339();
+        let body = format!(
+            r#"{{"schema_version":"ferrum.diagnostic_ref.v1","ref":"{REF}","namespace":"ferrum","created_at":"{now}","expires_at":"2099-01-01T00:00:00Z","protocol":"http3","status":431,"gateway_error":null,"detail_available":true,"detail":{{"error_class":"request_header_too_large","body_error_class":null,"rejection_phase":null,"route_timeout_phase":null,"backend_dispatch":"pre_wire_failure","proxy_id":"orders","backend_target":"https://orders.internal:8443","duration_bucket":"lt_10ms","attempts":[{{"attempt":1,"backend_dispatch":"pre_wire_failure","error_class":"request_header_too_large"}}]}}}}"#
+        );
+        let mut r = response(431, None);
+        r.http_version = "HTTP/3".into();
+        let f = diagnose(&r, "127.0.0.1:18080", Some(&record(&body)), true);
+        let d = find(&f, "ferrum.detail.failure");
+        assert_eq!(d.confidence, Confidence::Confirmed);
+        assert_eq!(d.scope, SourceScope::GatewayToUpstream);
+        assert_eq!(d.owner, Owner::Caller);
+        assert!(d.explanation.contains("request_header_too_large"), "{}", d.explanation);
+        assert!(d.explanation.contains("SETTINGS_MAX_FIELD_SECTION_SIZE"), "{}", d.explanation);
+        assert!(d.explanation.contains("431"), "{}", d.explanation);
+        assert!(d.explanation.contains("RESOURCE_EXHAUSTED"), "{}", d.explanation);
+        assert!(!d.does_not_prove.iter().any(|x| x.contains("not in the Ferrum Edge vocabulary")), "{:?}", d.does_not_prove);
+        assert!(
+            d.remediation.iter().any(|r| r.owner == Owner::Caller && r.text.contains("Reduce the size of the request headers"))
+                && d.remediation.iter().any(|r| r.owner == Owner::ApiOwner && r.text.contains("SETTINGS_MAX_FIELD_SECTION_SIZE")),
+            "{:?}",
+            d.remediation
+        );
+    }
+
+    #[test]
+    fn request_header_too_large_body_error_class_is_confirmed_and_explained() {
+        let now = anvil_domain::Timestamp::now().to_rfc3339();
+        let body = format!(
+            r#"{{"schema_version":"ferrum.diagnostic_ref.v1","ref":"{REF}","namespace":"ferrum","created_at":"{now}","expires_at":"2099-01-01T00:00:00Z","protocol":"http3","status":200,"gateway_error":null,"detail_available":true,"detail":{{"error_class":null,"body_error_class":"request_header_too_large","rejection_phase":null,"route_timeout_phase":null,"backend_dispatch":"backend_response","proxy_id":"orders","backend_target":"https://orders.internal:8443","duration_bucket":"lt_100ms","attempts":[{{"attempt":1,"backend_dispatch":"backend_response","status":200}}]}}}}"#
+        );
+        let mut r = response(200, None);
+        r.http_version = "HTTP/3".into();
+        let f = diagnose(&r, "127.0.0.1:18080", Some(&record(&body)), true);
+        let d = find(&f, "ferrum.detail.failure");
+        assert_eq!(d.confidence, Confidence::Confirmed);
+        assert_eq!(d.scope, SourceScope::ResponseDelivery);
+        assert_eq!(d.owner, Owner::Caller);
+        assert!(d.explanation.contains("response body error class request_header_too_large"), "{}", d.explanation);
+        assert!(d.explanation.contains("SETTINGS_MAX_FIELD_SECTION_SIZE"), "{}", d.explanation);
+        assert!(
+            d.remediation.iter().any(|r| r.owner == Owner::Caller && r.text.contains("Reduce the size of the request headers"))
+                && d.remediation.iter().any(|r| r.owner == Owner::ApiOwner && r.text.contains("SETTINGS_MAX_FIELD_SECTION_SIZE")),
+            "{:?}",
+            d.remediation
+        );
     }
 }

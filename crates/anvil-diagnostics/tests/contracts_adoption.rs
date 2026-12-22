@@ -526,12 +526,30 @@ fn assert_diagnostic_ref_contract_matches_anvils_reader(vendor: &Path, fixture_c
     assert!(missing.is_empty() && extra.is_empty(), "required keys drift; missing: {missing:?}; extra: {extra:?}");
     let (missing, extra) = differences(&strings(&defs["Detail"]["required"]), &local(&gateway_detail::DETAIL_REQUIRED_KEYS));
     assert!(missing.is_empty() && extra.is_empty(), "detail required keys drift; missing: {missing:?}; extra: {extra:?}");
-    // A record's error classes are confirmed only within the pinned vocabulary.
+    // A record's error classes are confirmed within the pinned vocabulary plus
+    // any unreleased Edge `main` classes Anvil already accepts ahead of the
+    // next Edge release (`UPCOMING_ERROR_CLASSES`).
     let errors = read_json(&vendor.join("vocabularies/gateway-errors.json"));
     let classes: BTreeSet<String> =
         errors["error_classes"].as_array().unwrap().iter().map(|entry| entry["value"].as_str().unwrap().to_owned()).collect();
-    let (missing, extra) = differences(&classes, &local(&gateway_detail::ERROR_CLASSES));
-    assert!(missing.is_empty() && extra.is_empty(), "error class drift; missing: {missing:?}; extra: {extra:?}");
+    let pinned = local(&gateway_detail::ERROR_CLASSES);
+    let upcoming = local(&gateway_detail::UPCOMING_ERROR_CLASSES);
+    let overlap: Vec<String> = pinned.intersection(&upcoming).cloned().collect();
+    assert!(overlap.is_empty(), "UPCOMING_ERROR_CLASSES duplicates pinned ERROR_CLASSES: {overlap:?}");
+    if fixture_count.is_some() {
+        let (missing, extra) = differences(&classes, &pinned);
+        assert!(missing.is_empty() && extra.is_empty(), "error class drift; missing: {missing:?}; extra: {extra:?}");
+    } else {
+        // ferrum-contracts `main` stays on the pinned release until a new Edge
+        // release is cut, then promotes upcoming classes into `error_classes`.
+        let accepted: BTreeSet<String> = pinned.union(&upcoming).cloned().collect();
+        let missing_from_anvil: Vec<String> = classes.difference(&accepted).cloned().collect();
+        let removed_from_contracts: Vec<String> = pinned.difference(&classes).cloned().collect();
+        assert!(
+            missing_from_anvil.is_empty() && removed_from_contracts.is_empty(),
+            "contracts main error class drift; missing from Anvil: {missing_from_anvil:?}; removed from contracts: {removed_from_contracts:?}"
+        );
+    }
 
     // `created_at` must be an RFC 3339 time: assert formats, as the contract's own checks do.
     let validator = jsonschema::options().should_validate_formats(true).build(&schema).expect("diagnostic-ref schema compiles");
@@ -635,6 +653,7 @@ impl ErrorClass {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::ConnectionTimeout => "connection_timeout",
+            Self::RequestHeaderTooLarge => "request_header_too_large",
             Self::RequestError => "request_error",
         }
     }
@@ -655,7 +674,7 @@ pub const HTTP_OBSERVABILITY_ERROR_CLASSES: &[&str] = &[
 #[test]
 fn edge_retry_rs_vocabularies_parse() {
     assert_eq!(edge_gateway_error_tokens(RETRY_RS_EXCERPT), local(&["connection_failure", "loop_detected", "literal_token"]));
-    assert_eq!(edge_error_classes(RETRY_RS_EXCERPT), local(&["connection_timeout", "request_error"]));
+    assert_eq!(edge_error_classes(RETRY_RS_EXCERPT), local(&["connection_timeout", "request_header_too_large", "request_error"]));
 }
 
 #[test]
@@ -691,7 +710,9 @@ fn edge_main_vocabulary_matches_anvils_reader() {
     let (missing, extra) = differences(&tokens, &diagnostic_tokens);
     assert!(missing.is_empty() && extra.is_empty(), "Edge main tokens vs ferrum.token.* wording; missing: {missing:?}; extra: {extra:?}");
     let classes = edge_error_classes(&retry_rs);
-    let (missing, extra) = differences(&classes, &local(&gateway_detail::ERROR_CLASSES));
+    let accepted: BTreeSet<String> =
+        local(&gateway_detail::ERROR_CLASSES).into_iter().chain(local(&gateway_detail::UPCOMING_ERROR_CLASSES)).collect();
+    let (missing, extra) = differences(&classes, &accepted);
     assert!(
         missing.is_empty() && extra.is_empty(),
         "Edge main ErrorClass labels vs Anvil's reader; missing: {missing:?}; extra: {extra:?}"
