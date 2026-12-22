@@ -12,6 +12,8 @@
 //!    doubles every literal `\` and writes every literal `$` as
 //!    `${__char(36)}`, which also guarantees the property is compiled (so the
 //!    escapes apply) even when the only `${` was literal text.
+//!    [`Prop`]'s constructors take run-time text only as [`Text`] or a number,
+//!    and [`Node::new`] keeps an element name from holding a reference.
 //! 2. **XML.** The writer escapes `&`, `<`, `>` (and `"` in attributes) and
 //!    writes CR, and in attributes also LF and TAB, as character references
 //!    so they survive XML end-of-line and attribute normalization. A
@@ -162,14 +164,36 @@ pub enum Prop {
 }
 
 impl Prop {
-    pub fn s(name: &'static str, v: impl Into<String>) -> Self {
+    /// A string property with a value fixed in this crate. Any other text
+    /// (from a plan, a request, a dataset) goes through [`Prop::t`], which
+    /// keeps it literal; the `'static` value makes the compiler hold that line.
+    pub fn s(name: &'static str, v: &'static str) -> Self {
         Prop::Str(name, v.into())
     }
 
-    /// A string property holding user content.
+    /// A string property holding a whole number.
+    pub fn n(name: &'static str, v: impl Into<i128>) -> Self {
+        Prop::Str(name, v.into().to_string())
+    }
+
+    /// A string property holding a whole number, or empty when there is none.
+    pub fn opt_n(name: &'static str, v: Option<u64>) -> Self {
+        Prop::Str(name, v.map(|v| v.to_string()).unwrap_or_default())
+    }
+
+    /// A string property built at run time: literal text (kept literal) and
+    /// the JMeter expressions the exporter put in it.
     pub fn t(name: &'static str, v: &Text) -> Self {
         Prop::Str(name, v.to_jmeter())
     }
+}
+
+/// An element name. JMeter compiles names like any other string property,
+/// and the exporter never puts an expression in one, so a `${` in a name is
+/// always literal text: it is written `$ {`, which JMeter shows and logs as it
+/// is.
+fn element_name(name: String) -> String {
+    if name.contains("${") { name.replace("${", "$ {") } else { name }
 }
 
 /// A test element and its children (the `hashTree` that follows it).
@@ -185,7 +209,7 @@ pub struct Node {
 
 impl Node {
     pub fn new(tag: &'static str, guiclass: &'static str, testname: impl Into<String>, props: Vec<Prop>) -> Self {
-        Node { tag, guiclass, testclass: tag, testname: testname.into(), props, children: vec![] }
+        Node { tag, guiclass, testclass: tag, testname: element_name(testname.into()), props, children: vec![] }
     }
 
     pub fn with_children(mut self, children: Vec<Node>) -> Self {
@@ -435,6 +459,22 @@ mod tests {
     fn header_name_patterns_are_case_insensitive_without_modifiers() {
         assert_eq!(regex_header_name("X-Id"), "[xX]\\-[iI][dD]");
         assert_eq!(regex_literal("a.b*c"), "a\\.b\\*c");
+    }
+
+    #[test]
+    fn element_names_and_run_time_values_never_hold_a_live_reference() {
+        let n = Node::new("TestPlan", "TestPlanGui", "a ${b} $${c}", vec![]);
+        assert_eq!(n.testname, "a $ {b} $$ {c}");
+        let value = |p: Prop| match p {
+            Prop::Str(_, v) => v,
+            p => panic!("{p:?}"),
+        };
+        assert_eq!(value(Prop::t("HTTPSampler.domain", &Text::lit("${x}.example"))), "${__char(36)}{x}.example");
+        assert_eq!(value(Prop::t("HTTPSampler.domain", &Text::lit("api.example"))), "api.example");
+        assert_eq!(value(Prop::n("HTTPSampler.port", 8080u16)), "8080");
+        assert_eq!(value(Prop::n("LoopController.loops", -1i64)), "-1");
+        assert_eq!(value(Prop::opt_n("ThreadGroup.delay", None)), "");
+        assert_eq!(value(Prop::opt_n("ThreadGroup.delay", Some(3))), "3");
     }
 
     #[test]

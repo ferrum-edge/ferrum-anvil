@@ -182,6 +182,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `local.destination_refused`, naming the address and its range, with the
   field `url`; a refused redirect hop gets `local.redirect_destination_refused`.
   The record keeps `UnsupportedCombination` / `NotDispatched` (#697).
+- **JMeter export writes the host name as literal text:** The sampler's host
+  was the one field written without the escaping for JMeter's function syntax
+  that the path, headers and body get, so a host name containing `${` was not
+  the same host in JMeter as in Anvil. It is now escaped too, and the
+  test-plan writer accepts run-time text only through that escaping. Ordinary
+  host names and addresses are written as before.
 - **Import redaction keeps the `Authorization` scheme:** A literal
   `Authorization: Bearer <token>` (cURL, HAR, Postman, Insomnia) was
   replaced whole by `{{secret_…}}`, so filling in the token as the report
