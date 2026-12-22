@@ -80,5 +80,5 @@ Details: [docs/release.md](docs/release.md) and
 None. `deny.toml` ignores no advisory. The last one, the glib 0.18
 `VariantStrIter` unsoundness (RUSTSEC-2024-0429, GHSA-wrw7-89jp-8q8g, Linux
 only), left the dependency graph with the move to Tauri 2.13 (gtk-rs 0.19,
-glib 0.22) after 1.1.0
+glib 0.22) in 1.2.0
 ([#233](https://github.com/ferrum-edge/ferrum-anvil/issues/233)).

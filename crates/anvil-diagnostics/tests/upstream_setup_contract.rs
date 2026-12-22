@@ -1,5 +1,5 @@
 //! Public-signal contract tests for gateway-to-upstream setup outcomes that
-//! the lab cannot (or may not) reproduce live on the supported release (v1.0.1):
+//! the lab cannot (or may not) reproduce live on the supported releases:
 //!
 //! * UP-017 ephemeral-port exhaustion (EADDRNOTAVAIL at connect): no audited release has a
 //!   dial-admission hook, and exhausting the lab host's real ephemeral ports
@@ -17,7 +17,7 @@
 //!
 //! These are NOT live reproductions and NOT hook-based tests: they feed only
 //! the exact public signal the source-audited catalog records for each outcome
-//! (`catalog/ferrum/ferrum-edge-1.0.1/outcomes.json`;
+//! (`catalog/ferrum/<compatibility id>/outcomes.json`;
 //! every test runs against each embedded release's catalog) through the engine's
 //! diagnosis and assert what Anvil may and may not conclude from it. No
 //! private ground truth (operator `error_class`) is ever an input.
@@ -80,7 +80,7 @@ fn diagnose_http(r: &ResponseRecord, body: &[u8], trust: FerrumTrust) -> Diagnos
 
 /// The strongest trust Anvil can have in an audited gateway release: a trusted
 /// profile over verified TLS. Markers stay spoofable on every audited release
-/// (including v1.0.1), so attribution never exceeds `likely`.
+/// (including v1.2.0), so attribution never exceeds `likely`.
 fn trusted_verified(compat: &str) -> FerrumTrust {
     FerrumTrust::Trusted { profile_name: "lab".into(), compatibility_id: compat.into(), channel_authenticated: true }
 }
@@ -94,8 +94,17 @@ fn releases() -> Vec<&'static str> {
 /// connection ceiling (503) with their own signals instead of the shared
 /// setup-failure 502 (Ferrum Edge 0.9.19, #6777).
 fn own_setup_signals(compat: &str) -> bool {
-    let v: Vec<u64> = compat.trim_start_matches("ferrum-edge-").split('.').map(|p| p.parse().unwrap_or(0)).collect();
-    v >= vec![0, 9, 19]
+    version(compat) >= vec![0, 9, 19]
+}
+
+/// Whether a gateway policy refusal before any backend dial carries
+/// `connection_failure` instead of `backend_error` (Ferrum Edge 1.2.0, #7732).
+fn pre_dial_refusals_are_connection_failures(compat: &str) -> bool {
+    version(compat) >= vec![1, 2, 0]
+}
+
+fn version(compat: &str) -> Vec<u64> {
+    compat.trim_start_matches("ferrum-edge-").split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
 
 fn coarse_connection_failure(trust: FerrumTrust) -> Diagnosis {
@@ -165,7 +174,7 @@ fn ambiguous_candidates(d: &Diagnosis) -> (&DiagnosticFinding, Vec<String>) {
 }
 
 /// UP-017 — public-signal contract test, NOT a live reproduction and NOT a
-/// dial hook: Ferrum Edge v1.0.1 has no
+/// dial hook: no supported Ferrum Edge release has a
 /// lab dial-admission hook, and draining
 /// the host's ephemeral ports would be unsafe. The gateway answers port
 /// exhaustion with the same `502 connection_failure {"error":"Backend
@@ -251,7 +260,8 @@ fn up_019_trust_withdrawn_signal_makes_no_certificate_claim() {
 /// answers `503 connection_failure {"error":"Backend connection limit
 /// exceeded"}` and a connect timeout `504 connection_failure {"error":"Backend
 /// timeout"}`. Each is one catalog outcome at most likely, never a backend or
-/// application failure; the reqwest lane's 503 differs only by its token.
+/// application failure. Before 1.2.0 the reqwest lane's 503 differs only by
+/// its token; from 1.2.0 (#7732) both lanes are this one outcome.
 #[test]
 fn own_setup_signals_name_one_outcome_from_0_9_19() {
     let cases: [(u16, &[u8], &str); 2] = [
@@ -277,12 +287,12 @@ fn own_setup_signals_name_one_outcome_from_0_9_19() {
     assert!(checked > 0, "no embedded catalog from 0.9.19");
 }
 
-/// UP-018, retained reqwest lane — the same public signal the historical
-/// admission lab observes, still available to ineligible bodies/retries on
-/// 0.9.11, 0.9.14 and 0.9.15: a distinct gateway-authored body with the
-/// misleading `backend_error` token. Anvil may say "gateway connection
-/// ceiling" (at most likely, gateway admission) but not that the backend is
-/// down or that the application returned 503.
+/// UP-018, retained reqwest lane: a distinct gateway-authored body with the
+/// misleading `backend_error` token. Before 1.2.0 it is the lane's own
+/// outcome; from 1.2.0 (#7732) only a retry after an attempt that reached a
+/// backend keeps this token, and it is the one connection-ceiling outcome.
+/// Anvil may say "gateway connection ceiling" (at most likely) but not that
+/// the backend is down or that the application returned 503.
 #[test]
 fn up_018_reqwest_lane_ceiling_is_a_gateway_limit_not_a_backend_failure() {
     for compat in releases() {
@@ -295,9 +305,14 @@ fn up_018_reqwest_lane_for(compat: &str) {
     let r = response(503, &[("content-type", "application/json"), ("x-gateway-error", "backend_error"), ("via", "1.1 ferrum-edge")], body);
     let d = diagnose_http(&r, body, trusted_verified(compat));
     let o = d.findings.iter().find(|f| f.code == "ferrum.outcome").expect("single catalog match");
-    assert!(o.evidence.iter().any(|e| e.key == "catalog.outcome" && e.value == "upstream.connection_limit.reqwest"));
+    let (outcome, scope) = if pre_dial_refusals_are_connection_failures(compat) {
+        ("upstream.connection_limit.pooled", SourceScope::GatewayToUpstream)
+    } else {
+        ("upstream.connection_limit.reqwest", SourceScope::GatewayAdmission)
+    };
+    assert!(o.evidence.iter().any(|e| e.key == "catalog.outcome" && e.value == outcome), "{compat}: {:?}", o.evidence);
     assert_eq!(o.confidence, Confidence::Likely);
-    assert_eq!(o.scope, SourceScope::GatewayAdmission);
+    assert_eq!(o.scope, scope, "{compat}");
     let tok = d.findings.iter().find(|f| f.code == "ferrum.token.backend_error").expect("token finding");
     assert!(tok.confidence <= Confidence::Likely);
     assert_ne!(tok.scope, SourceScope::UpstreamApplication, "backend_error does not pin the application");
@@ -310,4 +325,42 @@ fn up_018_reqwest_lane_for(compat: &str) {
     let r = response(503, &[("content-type", "application/json"), ("x-gateway-error", "backend_error"), ("via", "1.1 ferrum-edge")], app);
     let d = diagnose_http(&r, app, trusted_verified(compat));
     assert!(!d.findings.iter().flat_map(|f| f.evidence.iter()).any(|e| e.value.contains("upstream.connection_limit")), "{:?}", codes(&d));
+}
+
+/// Ferrum Edge 1.2.0 (#7732, #7907): an egress-policy refusal carries
+/// `connection_failure`, and a failed DNS lookup and a hostname the policy
+/// refuses answer the shared "Backend unavailable" body. The same bytes keep
+/// their earlier meaning under the earlier releases' catalogs.
+#[test]
+fn pre_dial_policy_refusals_follow_the_profile_release() {
+    let egress = br#"{"error":"backend address blocked by egress policy"}"#;
+    let dns = br#"{"error":"Backend DNS resolution failed"}"#;
+    let outcomes = |token: &str, body: &[u8], compat: &str| -> Vec<String> {
+        let r = response(502, &[("content-type", "application/json"), ("x-gateway-error", token), ("via", "1.1 ferrum-edge")], body);
+        let d = diagnose_http(&r, body, trusted_verified(compat));
+        assert_public_ferrum_confidence(&d);
+        d.findings.iter().flat_map(|f| f.evidence.iter()).filter(|e| e.key == "catalog.outcome").map(|e| e.value.clone()).collect()
+    };
+    let mut checked = 0;
+    for compat in releases() {
+        let from_1_2 = pre_dial_refusals_are_connection_failures(compat);
+        let refused = ["upstream.egress_denied_literal_ip".to_string()];
+        assert_eq!(outcomes("backend_error", egress, compat), refused, "{compat}");
+        let as_setup = outcomes("connection_failure", egress, compat);
+        assert_eq!(as_setup == refused, from_1_2, "{compat}: {as_setup:?}");
+        let old_body = outcomes("connection_failure", dns, compat);
+        assert_eq!(old_body.is_empty(), from_1_2, "{compat}: {old_body:?}");
+        // Both DNS outcomes are candidates of the shared 502 from 1.2.0.
+        let shared = coarse_connection_failure(trusted_verified(compat));
+        let (_, ids) = ambiguous_candidates(&shared);
+        for id in ["upstream.dns.resolution_failed.reqwest_preflight", "upstream.dns.egress_policy_denied_hostname"] {
+            assert_eq!(ids.iter().any(|i| i == id), from_1_2, "{compat}: {id} in {ids:?}");
+        }
+        // The token's own finding says what it means on the profile's release.
+        let tok = shared.findings.iter().find(|f| f.code == "ferrum.token.connection_failure").expect("coarse token finding");
+        assert_eq!(tok.explanation.contains("a gateway policy that refused the dial"), from_1_2, "{compat}: {}", tok.explanation);
+        assert_eq!(tok.alternatives.iter().any(|a| a.contains("egress policy")), from_1_2, "{compat}: {:?}", tok.alternatives);
+        checked += usize::from(from_1_2);
+    }
+    assert!(checked > 0, "no embedded catalog from 1.2.0");
 }

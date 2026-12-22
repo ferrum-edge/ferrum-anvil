@@ -15,6 +15,7 @@ import {
   OFFERED,
   appVersion,
   contents,
+  describeStalledInstall,
   fixture,
   fixturePath,
   forgetEndedSession,
@@ -66,12 +67,27 @@ describe("REL-003: after the refusals, the relaunched bundle is unchanged and a 
         await browser
           .execute((v: string) => {
             const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
-            void internals.invoke("update_install", { version: v }).catch(() => {});
+            void internals.invoke("update_install", { version: v }).catch((e) => {
+              (window as unknown as { __updateInstallError?: string }).__updateInstallError = String(e);
+            });
           }, OFFERED)
           .catch((e: Error) => console.log(`updater e2e: starting update_install did not answer: ${e.message}`));
-        await until("the update to be downloaded", () => server.requests.includes("/update"), 120_000);
-        await until(`the installed executable to report ${OFFERED}`, () => installedExeVersion() === OFFERED, 300_000);
-        await until("the update installer to finish", () => runningInstallers().length === 0, 300_000);
+        try {
+          await until("the update to be downloaded", () => server.requests.includes("/update"), 120_000);
+          await until(`the installed executable to report ${OFFERED}`, () => installedExeVersion() === OFFERED, 300_000);
+          await until("the update installer to finish", () => runningInstallers().length === 0, 300_000);
+        } catch (e) {
+          // update_install answers only with an error, and only while the app
+          // is still there; otherwise the reason is with the installer.
+          const answer =
+            runningInstalledApps().length === 0
+              ? "the app has ended"
+              : await browser
+                  .execute(() => (window as unknown as { __updateInstallError?: string }).__updateInstallError ?? "no answer yet")
+                  .catch((x: Error) => `not readable: ${x.message}`);
+          console.log(`updater e2e: update_install: ${answer}\n${describeStalledInstall()}`);
+          throw e;
+        }
         expect(server.requests).toEqual(["/latest.json", "/update"]);
         // The installer restarts the app into the update; stop it so run 3
         // launches the installed update itself.

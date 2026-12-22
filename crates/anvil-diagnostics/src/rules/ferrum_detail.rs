@@ -87,6 +87,11 @@ fn failure_text(d: &Detail) -> String {
                 "the request headers or trailers exceed the HTTP/3 backend's advertised SETTINGS_MAX_FIELD_SECTION_SIZE, so the gateway did not send them; it answers HTTP 431 or gRPC RESOURCE_EXHAUSTED, does not retry, and does not count this against the backend's health"
                     .into(),
             )
+        } else if c == "backend_protocol_mismatch" {
+            Some(
+                "the backend accepted the connection but does not serve the HTTP version this request needs: HTTP/2 for a gRPC Content-Type, HTTP/1.1 for any other request and for a WebSocket upgrade; the gateway does not count this against the backend's health"
+                    .into(),
+            )
         } else {
             d.attempts
                 .iter()
@@ -214,6 +219,17 @@ fn resolved(view: &RefView, ceiling: Confidence, status: u16) -> Draft {
             d.extra_remediation.push(Remediation {
                 text: "If requests this large are expected, raise the HTTP/3 backend's SETTINGS_MAX_FIELD_SECTION_SIZE limit.".into(),
                 owner: Owner::ApiOwner,
+            });
+        }
+        if x.error_class.as_deref() == Some("backend_protocol_mismatch") {
+            d.extra_remediation.push(Remediation {
+                text: "Check that the request's Content-Type fits the service: a gRPC Content-Type makes the gateway use HTTP/2 to the backend."
+                    .into(),
+                owner: Owner::Caller,
+            });
+            d.extra_remediation.push(Remediation {
+                text: "Check that this route points to a port that serves the HTTP version its clients need.".into(),
+                owner: Owner::GatewayOperator,
             });
         }
     }
@@ -601,6 +617,27 @@ mod tests {
         assert!(
             d.remediation.iter().any(|r| r.owner == Owner::Caller && r.text.contains("Reduce the size of the request headers"))
                 && d.remediation.iter().any(|r| r.owner == Owner::ApiOwner && r.text.contains("SETTINGS_MAX_FIELD_SECTION_SIZE")),
+            "{:?}",
+            d.remediation
+        );
+    }
+
+    #[test]
+    fn backend_protocol_mismatch_error_class_is_confirmed_and_explained() {
+        let now = anvil_domain::Timestamp::now().to_rfc3339();
+        let body = format!(
+            r#"{{"schema_version":"ferrum.diagnostic_ref.v1","ref":"{REF}","namespace":"ferrum","created_at":"{now}","expires_at":"2099-01-01T00:00:00Z","protocol":"http1","status":502,"gateway_error":"backend_error","detail_available":true,"detail":{{"error_class":"backend_protocol_mismatch","body_error_class":null,"rejection_phase":null,"route_timeout_phase":null,"backend_dispatch":"ambiguous_failure","proxy_id":"orders","backend_target":"http://orders.internal:50051","duration_bucket":"lt_10ms","attempts":[{{"attempt":1,"backend_dispatch":"ambiguous_failure","error_class":"backend_protocol_mismatch"}}]}}}}"#
+        );
+        let f = diagnose(&response(502, Some("backend_error")), "127.0.0.1:18080", Some(&record(&body)), true);
+        let d = find(&f, "ferrum.detail.failure");
+        assert_eq!(d.confidence, Confidence::Confirmed);
+        assert_eq!(d.scope, SourceScope::GatewayToUpstream);
+        assert_eq!(d.owner, Owner::GatewayOperator);
+        assert!(d.explanation.contains("does not serve the HTTP version this request needs"), "{}", d.explanation);
+        assert!(!d.does_not_prove.iter().any(|x| x.contains("not in the Ferrum Edge vocabulary")), "{:?}", d.does_not_prove);
+        assert!(
+            d.remediation.iter().any(|r| r.owner == Owner::Caller && r.text.contains("Content-Type"))
+                && d.remediation.iter().any(|r| r.owner == Owner::GatewayOperator && r.text.contains("HTTP version its clients need")),
             "{:?}",
             d.remediation
         );

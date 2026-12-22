@@ -18,6 +18,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -670,6 +671,47 @@ class ReleaseCheckAppImage(unittest.TestCase):
                 self.assertIsNotNone(target, tool)
                 (path / tool).symlink_to(target)
         return {**self.env, "PATH": str(path)}
+
+    def cli_zip(self, content):
+        archive = self.case_root / "anvil-cli-test.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("anvil-cli-test/anvil.exe", content)
+        return archive
+
+    def path_without_unzip(self, seven_zip):
+        """Every tool of this runner except unzip, and `seven_zip` as 7z."""
+        path = self.case_root / "without-unzip"
+        path.mkdir()
+        for directory in os.environ["PATH"].split(os.pathsep):
+            if not os.path.isdir(directory):
+                continue
+            for tool in os.scandir(directory):
+                link = path / tool.name
+                if tool.name not in ("unzip", "7z") and not link.is_symlink():
+                    link.symlink_to(os.path.abspath(tool.path))
+        command = path / "7z"
+        command.write_text(seven_zip)
+        command.chmod(0o755)
+        env = {**self.env, "PATH": str(path)}
+        self.assertIsNone(shutil.which("unzip", path=env["PATH"]))
+        return env
+
+    def test_zip_is_unpacked_with_7z_when_unzip_is_missing(self):
+        # As the checker calls it: 7z x -y -o<directory> <archive>
+        env = self.path_without_unzip(
+            '#!/bin/sh\n'
+            '[ "$#" = 4 ] && [ "$1 $2" = "x -y" ] || exit 7\n'
+            'exec python3 -I -m zipfile -e "$4" "${3#-o}"\n'
+        )
+        _, output = self.check(self.cli_zip(b"\x7fELF\0ANVIL_DATA_DIR\0"), 0, env=env)
+        self.assertIn("content: 1 executable image(s) scanned", output)
+        _, output = self.check(self.cli_zip(b"\x7fELF\0ANVIL_DATA_DIR\0/wdio/eval\0"), 1, env=env)
+        self.assertIn("contains test-only strings: /wdio/eval", output)
+
+    def test_zip_that_cannot_be_unpacked_fails_closed(self):
+        archive = self.cli_zip(b"\x7fELF\0ANVIL_DATA_DIR\0")
+        _, output = self.check(archive, 2, env=self.path_without_unzip('#!/bin/sh\nexit 2\n'))
+        self.assertIn("could not unpack", output)
 
     def test_missing_trusted_tools_fail_closed_without_fallback(self):
         for tool in ("unsquashfs", "python3"):

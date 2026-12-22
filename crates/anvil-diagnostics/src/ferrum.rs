@@ -20,14 +20,16 @@ use std::sync::OnceLock;
 
 /// The source-audited release new profiles default to. The audit and its
 /// qualification status (the hosted all-profile Lab run, also recorded in the
-/// catalog's `qualification`) are in `docs/audit/gateway-1.1.0-delta.md`.
-pub const DEFAULT_COMPATIBILITY_ID: &str = "ferrum-edge-1.1.0";
+/// catalog's `qualification`) are in `docs/audit/gateway-1.2.0-delta.md`.
+pub const DEFAULT_COMPATIBILITY_ID: &str = "ferrum-edge-1.2.0";
 
 const EDGE_1_0_1: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.0.1/outcomes.json");
 const EDGE_1_1_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.1.0/outcomes.json");
+const EDGE_1_2_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.2.0/outcomes.json");
 
 /// Every embedded catalog, oldest release first: (compatibility id, outcomes.json).
-const EMBEDDED: &[(&str, &str)] = &[("ferrum-edge-1.0.1", EDGE_1_0_1), ("ferrum-edge-1.1.0", EDGE_1_1_0)];
+const EMBEDDED: &[(&str, &str)] =
+    &[("ferrum-edge-1.0.1", EDGE_1_0_1), ("ferrum-edge-1.1.0", EDGE_1_1_0), ("ferrum-edge-1.2.0", EDGE_1_2_0)];
 
 #[derive(Debug, Deserialize)]
 struct RawCatalog {
@@ -836,7 +838,7 @@ mod tests {
     #[test]
     fn every_embedded_catalog_loads_under_its_own_id_with_all_public_tokens() {
         let ids: Vec<&str> = compatibility_ids().collect();
-        assert_eq!(ids, ["ferrum-edge-1.0.1", "ferrum-edge-1.1.0"]);
+        assert_eq!(ids, ["ferrum-edge-1.0.1", "ferrum-edge-1.1.0", "ferrum-edge-1.2.0"]);
         for id in ids {
             let c = catalog_for(id).expect("embedded");
             assert_eq!(c.compatibility_id, id);
@@ -850,7 +852,7 @@ mod tests {
             assert!(c.outcomes.iter().all(|o| seen.insert(o.id.as_str())), "{id}: duplicate outcome ids");
         }
         assert_eq!(default_catalog().compatibility_id, DEFAULT_COMPATIBILITY_ID);
-        assert_eq!(default_catalog().release_label(), "Ferrum Edge 1.1.0");
+        assert_eq!(default_catalog().release_label(), "Ferrum Edge 1.2.0");
     }
 
     /// Ferrum Edge 1.1.0 refuses a repeated oidc_relying_party callback
@@ -863,8 +865,59 @@ mod tests {
             Signal { status: 400, token: None, body_text: text, body: &bf, grpc_status: None, grpc_no_message: false, grpc_message: None };
         let ids =
             |id: &str| -> Vec<String> { catalog_for(id).unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect() };
-        assert_eq!(ids("ferrum-edge-1.1.0"), ["plugin.oidc_relying_party.callback_repeated_parameter"]);
+        for id in ["ferrum-edge-1.1.0", "ferrum-edge-1.2.0"] {
+            assert_eq!(ids(id), ["plugin.oidc_relying_party.callback_repeated_parameter"], "{id}");
+        }
         assert!(ids("ferrum-edge-1.0.1").is_empty());
+    }
+
+    /// Outcomes that only Ferrum Edge 1.2.0 has: each matches in its own
+    /// catalog and in none of the earlier ones.
+    #[test]
+    fn catalog_1_2_0_adds_its_own_outcomes() {
+        let ids = |id: &str, signal: &Signal<'_>| -> Vec<String> {
+            let m = catalog_for(id).unwrap().match_signal(signal);
+            m.into_iter().filter(|(_, m)| *m == MatchStrength::Exact).map(|(o, _)| o.id.clone()).collect()
+        };
+        let http = [
+            (503, r#"{"error":"Service unavailable (no upstream target available)"}"#, "gateway.routing.no_upstream_target"),
+            (431, r#"{"error":"Request header fields too large"}"#, "upstream.request_header_too_large"),
+            (
+                400,
+                r#"{"error":"AI batch spans several model budgets","details":"model_limits requires every request of a batch to use models of one token budget; send one batch per budget"}"#,
+                "plugin.ai_rate_limiter.batch_mixed_models",
+            ),
+        ];
+        for (status, text, expected) in http {
+            let bf = body_facts(Some("application/json"), text.as_bytes());
+            let signal =
+                Signal { status, token: None, body_text: text, body: &bf, grpc_status: None, grpc_no_message: false, grpc_message: None };
+            assert_eq!(ids("ferrum-edge-1.2.0", &signal), [expected], "{text}");
+            assert!(ids("ferrum-edge-1.1.0", &signal).is_empty(), "{text}");
+        }
+        let grpc = [
+            (8, "Request header fields too large", "upstream.request_header_too_large.grpc"),
+            (14, "Service unavailable (no upstream target available)", "gateway.routing.no_upstream_target.grpc"),
+            (12, "Backend does not support HTTP/2, which gRPC requires", "protocol.grpc.backend_protocol_mismatch"),
+            (14, "Backend did not establish HTTP/2, which gRPC requires", "protocol.grpc.backend_protocol_unproven"),
+            (3, "gRPC request body is not a valid sequence of gRPC frames", "protocol.grpc.request_framing_invalid"),
+            (3, "Invalid gRPC framing", "protocol.grpc.request_framing_invalid"),
+            (13, "backend response carried a trailer frame in the message stream", "plugin.grpc_web.backend_trailer_frame_refused"),
+        ];
+        let bf = body_facts(Some("application/grpc"), b"");
+        for (code, message, expected) in grpc {
+            let signal = Signal {
+                status: 200,
+                token: None,
+                body_text: "",
+                body: &bf,
+                grpc_status: Some(code),
+                grpc_no_message: true,
+                grpc_message: Some(message),
+            };
+            assert_eq!(ids("ferrum-edge-1.2.0", &signal), [expected], "{message}");
+            assert!(ids("ferrum-edge-1.1.0", &signal).is_empty(), "{message}");
+        }
     }
 
     /// Outcomes in the embedded 1.0.1 catalog match from their public signals,

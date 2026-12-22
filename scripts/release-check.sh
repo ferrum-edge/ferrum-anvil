@@ -488,7 +488,13 @@ unpack() {
       command -v 7z >/dev/null || { echo "7z required to unpack NSIS installer $a" >&2; return 1; }
       7z x -y -o"$out" "$a" >/dev/null ;;
     *.tar.gz|*.tgz|*.tar.xz|*.tar) tar -xf "$a" -C "$out" ;;
-    *.zip) (command -v unzip >/dev/null && unzip -q "$a" -d "$out") || tar -xf "$a" -C "$out" ;;
+    *.zip)
+      # Git Bash on Windows does not always have unzip, and its GNU tar reads
+      # no zip; 7z is there for the NSIS installer anyway. The last resort is
+      # for bsdtar (macOS), which does read zip.
+      if command -v unzip >/dev/null; then unzip -q "$a" -d "$out" || return 1
+      elif command -v 7z >/dev/null; then 7z x -y -o"$out" "$a" >/dev/null || return 1
+      else tar -xf "$a" -C "$out" || return 1; fi ;;
     *) return 2 ;;
   esac
 }

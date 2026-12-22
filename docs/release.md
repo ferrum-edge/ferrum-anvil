@@ -304,7 +304,8 @@ scripts/release-check.sh [--features <list>] [--no-graph] [--runtime-probe] [--r
    edges are not in this graph). (`deny.toml` additionally bans the plugin
    from the default graph.)
 2. **Content** — installers and archives are unpacked (`.app`, `.dmg`, `.deb`,
-   `.rpm`, `.AppImage`, `.msi` via `msiexec /a`, NSIS via `7z`, `.tar.gz`, `.zip`)
+   `.rpm`, `.AppImage`, `.msi` via `msiexec /a`, NSIS via `7z`, `.tar.gz`, `.zip`
+   via `unzip`, or `7z` where that is missing)
    and every ELF/Mach-O/PE image is searched for strings unique to the plugin
    (`tauri-plugin-wdio-webdriver`, `tauri_plugin_wdio_webdriver`,
    `TAURI_WEBDRIVER_PORT`, `/session/{session_id}/element`, `/wdio/eval`,
@@ -508,6 +509,13 @@ How each route signs:
   signed installer. A test (`scripts/tests/release-notes.test.mjs`) checks
   that it is upstream's file apart from that line and fails when
   `@tauri-apps/cli` moves, so the template is refreshed with each CLI update.
+- **NSIS in-app updates**: `apps/desktop/src-tauri/windows/installer-hooks.nsh`
+  (`bundle.windows.nsis.installerHooks`) adds one step before the template's
+  running-app check. An installer started by the in-app updater (`/UPDATE`)
+  waits up to 15 seconds until no process has the installed executable open.
+  The template's check has a single try; if a service or a scanner still has
+  the file open then, the installer stops with "Failed to kill Ferrum Anvil"
+  and waits for the user. Interactive and silent installs are unchanged.
 
 **Failure rules.** A half-configured route (for example `APPLE_API_KEY`
 without `APPLE_API_KEY_P8`, a certificate without notarization credentials,
@@ -900,7 +908,7 @@ npm run e2e         # wdio run ./wdio.conf.ts
 | `08-load-report` | load plan over a saved request (via real IPC) → Run… keeps Start disabled until the authorization acknowledgement → run through the self-launched worker → `completed` report; the fixture saw exactly 300 requests |
 | `09-offline-no-account` | REL-005: a local profile with no account or provider sends a request to a loopback fixture, reopens it from History and opens a saved load report; the app process and its load worker hold no socket to a non-loopback address for the whole spec (`lsof` / `Get-NetTCPConnection`; the test-only WebDriver listener is excluded) |
 | `10-file-grants` | file commands take only grants from the backend's own native dialog: a file path, a made-up grant and the old `path` arguments are refused by `read_certificate_file`, `import_private_key_file`, `import_pkcs12_file`, `attachment_add`, `import_preview`/`import_apply`, `dataset_add`, `spec_preview` and `export_to_path`; no file content reaches the page and nothing is written; renderer-selected PEM roles on `file_choose`, the legacy `pem_file` purpose and `read_text_file` disposition arguments are refused; a multi-file save or token-file dialog, a linked-file dialog without its request or dataset, a relocation dialog without its request or dataset or the reference it repoints, a reference to repoint on a dialog for another purpose, and a request or dataset on a dialog for another purpose are refused before anything is shown; `linked_file_status` reports nothing for a request that names no linked file; a spec naming a linked local file is refused by `effective_request`, `send_request`, `session_open`, `oauth_token_status`, `request_create` and `request_save`, and one naming an unbound JWT-SVID token file by the four send-side commands |
-| `11-diagnostic-import` | read-only diagnostic import through the real `diagnostic_import_preview` IPC command: all 39 pinned ferrum-contracts diagnostic fixtures accepted or refused as labelled (accepted ones with `unverified` trust and `unknown` confidence); Alloy timestamps byte-exact in the DTO and the preview UI; structured credential echoes redacted with no state, network, history or vault writes; malformed, duplicate-key, overlong, oversized and unsupported-capability inputs refused with the fixed contract or limit errors |
+| `11-diagnostic-import` | read-only diagnostic import through the real `diagnostic_import_preview` IPC command: all 43 pinned ferrum-contracts diagnostic fixtures accepted or refused as labelled (accepted ones with `unverified` trust and `unknown` confidence); Alloy timestamps byte-exact in the DTO and the preview UI; structured credential echoes redacted with no state, network, history or vault writes; malformed, duplicate-key, overlong, oversized and unsupported-capability inputs refused with the fixed contract or limit errors |
 | `99-lock` | Lock button → lock screen; backend refuses `history_list`, `workspaces_list`, `tree_get`, `settings_get`, `file_choose` (no dialog opens), `certificate_file_choose`, `private_key_file_choose`, `read_certificate_file`, `import_private_key_file`, `import_pkcs12_file` and `linked_file_status` with `LOCKED` (runs last because the app stays locked) |
 
 `@wdio/tauri-service` expects its companion plugin (`tauri-plugin-wdio`) for

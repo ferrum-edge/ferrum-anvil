@@ -203,16 +203,25 @@ fn differences(expected: &BTreeSet<String>, actual: &BTreeSet<String>) -> (Vec<S
     (missing, extra)
 }
 
-/// The published pin targets Edge v1.1.0 (`contracts-edge-1.1.0`). Its error
-/// and header vocabulary values are unchanged from `contracts-edge-1.0.1`, so
-/// it covers both supported 1.x compatibility catalogs (`ferrum-edge-1.0.1`
-/// and `ferrum-edge-1.1.0`).
-const PINNED_RELEASES: [&str; 2] = ["ferrum-edge-1.0.1", "ferrum-edge-1.1.0"];
+/// The published pin targets Edge v1.2.0 (`contracts-edge-1.2.0`). It covers
+/// the earlier supported releases too, apart from what v1.2.0 changed in the
+/// error vocabulary ([`CLASSES_ADDED_IN_1_2_0`],
+/// [`CLASS_TOKENS_BEFORE_1_2_0`]).
+const PINNED_RELEASES: [&str; 3] = ["ferrum-edge-1.0.1", "ferrum-edge-1.1.0", "ferrum-edge-1.2.0"];
+
+/// Error classes v1.2.0 added; an earlier release's catalog has none of them.
+const CLASSES_ADDED_IN_1_2_0: [&str; 2] = ["request_header_too_large", "backend_protocol_mismatch"];
+
+/// Classes whose usual `X-Gateway-Error` token v1.2.0 changed, with the token
+/// before it.
+const CLASS_TOKENS_BEFORE_1_2_0: [(&str, &str); 1] = [("dispatch_policy_rejected", "backend_error")];
 
 /// A catalog of a release the pin covers agrees with the pinned vocabularies:
 /// the same public tokens and error classes, each class with the contract's
-/// token, and header meanings that name every token.
+/// token, and header meanings that name every token. A release before v1.2.0
+/// is compared with the vocabulary as it was before v1.2.0.
 fn assert_catalog_matches_pin(root: &Path, compatibility_id: &str, errors: &Value) {
+    let before_1_2_0 = compatibility_id == "ferrum-edge-1.0.1" || compatibility_id == "ferrum-edge-1.1.0";
     let local = read_json(&root.join(format!("catalog/ferrum/{compatibility_id}/outcomes.json")));
     let contract_tokens: BTreeSet<String> =
         errors["x_gateway_error_tokens"].as_array().unwrap().iter().map(|entry| entry["token"].as_str().unwrap().to_owned()).collect();
@@ -222,6 +231,11 @@ fn assert_catalog_matches_pin(root: &Path, compatibility_id: &str, errors: &Valu
 
     let contract_classes: BTreeSet<String> =
         errors["error_classes"].as_array().unwrap().iter().map(|entry| entry["value"].as_str().unwrap().to_owned()).collect();
+    for class in CLASSES_ADDED_IN_1_2_0 {
+        assert!(contract_classes.contains(class), "the pinned vocabulary has no {class}");
+    }
+    let contract_classes: BTreeSet<String> =
+        contract_classes.into_iter().filter(|class| !before_1_2_0 || !CLASSES_ADDED_IN_1_2_0.contains(&class.as_str())).collect();
     let local_classes: BTreeSet<String> =
         local["error_class_semantics"].as_array().unwrap().iter().map(|entry| entry["class"].as_str().unwrap().to_owned()).collect();
     let (missing, extra) = differences(&contract_classes, &local_classes);
@@ -235,11 +249,20 @@ fn assert_catalog_matches_pin(root: &Path, compatibility_id: &str, errors: &Valu
     let mut class_meaning_drift = Vec::new();
     for class in errors["error_classes"].as_array().unwrap() {
         let name = class["value"].as_str().unwrap();
-        let token = class["x_gateway_error"].as_str().unwrap();
+        let mut token = class["x_gateway_error"].as_str().unwrap();
+        if before_1_2_0 {
+            if CLASSES_ADDED_IN_1_2_0.contains(&name) {
+                continue;
+            }
+            if let Some((_, earlier)) = CLASS_TOKENS_BEFORE_1_2_0.into_iter().find(|(changed, _)| *changed == name) {
+                assert_ne!(token, earlier, "{name} did not change in the pinned vocabulary");
+                token = earlier;
+            }
+        }
         let local_meaning = local_class_meanings[name];
         let documented_condition = match (name, token) {
             ("client_disconnect", "backend_error") => local_meaning == "(only if public status >=500)",
-            ("request_body_too_large", "backend_error") => local_meaning == "(4xx: none)",
+            ("request_body_too_large" | "request_header_too_large", "backend_error") => local_meaning == "(4xx: none)",
             _ => false,
         };
         let mapped_token = local_meaning.split_once(" (").map_or(local_meaning, |(token, _)| token);
@@ -284,9 +307,9 @@ fn pinned_contract_hashes_and_anvil_copies_match() {
     let pin = String::from_utf8(pin).expect("PIN is not UTF-8");
     let pin = parse_pin(&pin).unwrap_or_else(|error| panic!("contracts/ferrum-contracts/PIN: {error}"));
     let tag = pin.tag.as_str();
-    assert_eq!(tag, "contracts-edge-1.1.0");
-    assert_eq!(pin.commit, "d773575ae688a5c66f5a0b36949c52700d8a871c");
-    assert!(pin.edge_version.as_deref().is_none_or(|version| version == "v1.1.0"), "edge_version {:?}", pin.edge_version);
+    assert_eq!(tag, "contracts-edge-1.2.0");
+    assert_eq!(pin.commit, "119cafd9bb306fb0bad461cd97b5189134538935");
+    assert!(pin.edge_version.as_deref().is_none_or(|version| version == "v1.2.0"), "edge_version {:?}", pin.edge_version);
     let hashes: BTreeMap<String, String> = pin.rows.into_iter().collect();
     let expected_files: BTreeSet<String> = [
         "vocabularies/gateway-errors.json",
@@ -302,6 +325,7 @@ fn pinned_contract_hashes_and_anvil_copies_match() {
         "fixtures/diagnostic-ref/valid/connection-failure.json",
         "fixtures/diagnostic-ref/valid/gateway-closed-h3-upload.json",
         "fixtures/diagnostic-ref/valid/grpc-post-required.json",
+        "fixtures/diagnostic-ref/valid/no-upstream-target.json",
         "fixtures/diagnostic-ref/valid/plugin-rejection.json",
         "fixtures/diagnostic-ref/valid/proxy-hop-limit.json",
         "fixtures/diagnostic-ref/valid/proxy-hops-invalid.json",
@@ -316,6 +340,7 @@ fn pinned_contract_hashes_and_anvil_copies_match() {
         "fixtures/diagnostic-ref/invalid/granular-class-as-token.json",
         "fixtures/diagnostic-ref/invalid/grpc-post-required-as-detail-phase.json",
         "fixtures/diagnostic-ref/invalid/malformed-ref.json",
+        "fixtures/diagnostic-ref/invalid/no-upstream-target-as-detail-phase.json",
         "fixtures/diagnostic-ref/invalid/proxy-hop-limit-as-detail-phase.json",
         "fixtures/diagnostic-ref/invalid/proxy-hops-invalid-as-detail-phase.json",
         "fixtures/diagnostic-ref/invalid/query-trigger-admission-as-detail-phase.json",
@@ -356,12 +381,12 @@ fn pinned_contract_hashes_and_anvil_copies_match() {
 
     let errors = read_json(&vendor.join("vocabularies/gateway-errors.json"));
     let headers = read_json(&vendor.join("vocabularies/gateway-headers.json"));
-    assert_eq!(errors["edge_release"], "v1.1.0");
-    assert_eq!(headers["edge_release"], "v1.1.0");
+    assert_eq!(errors["edge_release"], "v1.2.0");
+    assert_eq!(headers["edge_release"], "v1.2.0");
     for vocabulary in [&errors, &headers] {
         for source in vocabulary["provenance"].as_array().unwrap() {
-            assert_eq!(source["ref"], "v1.1.0");
-            assert_eq!(source["commit"], "2835498fa6b0f270ea3e1110553fed55e2fc3c0c");
+            assert_eq!(source["ref"], "v1.2.0");
+            assert_eq!(source["commit"], "409d89d65fa3df52f014e669d43735337dbd9865");
         }
     }
     // The lab's default pin is a release the contract pin covers.
@@ -486,7 +511,7 @@ fn pinned_diagnostic_ref_contract_matches_anvils_reader() {
     let vendor = try_vendored_dir(&repo_root()).unwrap_or_else(|error| panic!("{error}"));
     // Refuse a link or special file anywhere in the tree before reading any.
     files_under(&vendor, &vendor);
-    assert_diagnostic_ref_contract_matches_anvils_reader(&vendor, Some(24));
+    assert_diagnostic_ref_contract_matches_anvils_reader(&vendor, Some(26));
 }
 
 /// The `ferrum.diagnostic_ref.v1` schema, error classes and fixtures in

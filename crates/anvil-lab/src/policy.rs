@@ -15,7 +15,7 @@ use crate::fixtures_policy::{
     PolicyFixtures, Target, body_text, catalog_outcome, caveat, codes, enc, header, indistinguishable, no_claim, no_scope, op_log,
     op_log_field, operator_field, operator_lines, request, send, skips, with_header,
 };
-use crate::gateway::Gateway;
+use crate::gateway::{Gateway, current_lock};
 use crate::harness::{self, LabEnv, Outcome, RunCtx};
 use crate::profiles::{BoxFut, Profile, RunArgs};
 use crate::scenario::{CheckKind, Checks, ScenarioResult};
@@ -135,7 +135,8 @@ fn e21_json(o: &ExecutionOutput) -> Option<serde_json::Value> {
 }
 
 /// EXT-E21-REQ-DUP: request_transformer with a JSON body rule refuses a
-/// request body that repeats a member name (v0.9.21, #7469).
+/// request body that repeats a member name (v0.9.21, #7469). v1.2.0 refuses
+/// more bodies with this outcome and words its message accordingly (#8128).
 fn e21_req_dup(env: &Env) -> Fut<'_> {
     Box::pin(async move {
         let mut c = Checks::new();
@@ -143,7 +144,12 @@ fn e21_req_dup(env: &Env) -> Fut<'_> {
         let before = env.fixtures.echo.log.count_requests();
         let o = env.post_json("/e21/req-dup/echo", r#"{"a":1,"a":2}"#).await;
         c.status_in(&o, &[400]);
-        let expected = "Request body contains duplicate JSON object member names or a JSON document the gateway could not evaluate";
+        let expected = if current_lock().is_at_least("v1.2.0") {
+            "Request body contains duplicate JSON object member names or a member name that differs from a configured one only in \
+             letter case, or is not one uncompressed UTF-8 JSON document the gateway could evaluate"
+        } else {
+            "Request body contains duplicate JSON object member names or a JSON document the gateway could not evaluate"
+        };
         let got = e21_json(&o).and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_default();
         c.add(CheckKind::GroundTruth, "the transformer's refusal body", got == expected, got);
         c.add(CheckKind::GroundTruth, "no X-Gateway-Error on the plugin refusal", header(&o, "x-gateway-error").is_empty(), "");

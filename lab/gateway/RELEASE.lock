@@ -1,15 +1,16 @@
 # Source-audited default for the Anvil failure lab; its hosted Anvil qualification
-# status is recorded in docs/audit/gateway-1.1.0-delta.md.
-# Published Edge v1.1.0, release 471999475 (published 2026-12-07), immutable source below.
+# status is recorded in docs/audit/gateway-1.2.0-delta.md.
+# Published Edge v1.2.0, release 492974993 (published 2026-12-22), immutable source below.
 # Asset names and SHA-256 are the GitHub API asset digests of the published
-# release, matching its .sha256 sidecars (verified 2026-12-07).
-# https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.1.0
+# release, matching its .sha256 sidecars (verified 2026-12-22).
+# https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.2.0
 # This release-specific copy and RELEASE.lock have identical pins.
-# Supported 1.x releases: v1.0.1 (releases/v1.0.1.lock) and v1.1.0 (the default).
-release v1.1.0
-source_sha 2835498fa6b0f270ea3e1110553fed55e2fc3c0c
-ferrum-edge-macos-aarch64 4654033ab8bfef125cfee3819285e8876435323466b27a9855b1e613c0c3e530
-ferrum-edge-linux-aarch64 0c3f5716c4c965452338c606f0bca69f4ade2e2294f772e49f354b2b7101cea4
-ferrum-edge-linux-x86_64 2a152bd2e1efc40a50246a32239237a5659a69d963c1a58aec39b0466d02de27
-ferrum-edge-macos-x86_64 1fc7b926e6d5b6a8abd156297855bffbe600f62fe91b7a0e2d1bcbc7662d1265
-ferrum-edge-windows-x86_64.exe d510959bc07c9c9500f6cdd9b1d5016340e603e1fb51f2c3637fcaeb8c6af2c3
+# Supported 1.x releases: v1.0.1 (releases/v1.0.1.lock), v1.1.0 (releases/v1.1.0.lock)
+# and v1.2.0 (the default).
+release v1.2.0
+source_sha 409d89d65fa3df52f014e669d43735337dbd9865
+ferrum-edge-macos-aarch64 25bffd6e282ddec5fed7fbb0d94c05cb4aec68a8439e13cf5fe91d63b22991b1
+ferrum-edge-linux-aarch64 807f0d5e0f804e04a59e8edd4a3d7d46607e4d150f54ecac5722417febaee041
+ferrum-edge-linux-x86_64 25896c9a86553d36b2c591834fcb799909bf028cc179dfc09ce348834dc6122e
+ferrum-edge-macos-x86_64 dcc66af5952f480dc483e654927da5ab722c90bb5a9f61ac1cc31e52561d9268
+ferrum-edge-windows-x86_64.exe 02845145a12c0bdb8d76702a9c7a2ee8d8b2fb2f2a31e7c669af9b693252f012
