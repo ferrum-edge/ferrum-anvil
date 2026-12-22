@@ -17,11 +17,11 @@ backend path parameters are involved.
 
 ## Contract and producer pins
 
-- **Contract.** `contracts-edge-1.0.1`, full commit
-  `fe3d0661d5262fb920fe44c481b73f1bd1c5df7d`, vendored byte-exact and covered
+- **Contract.** `contracts-edge-1.2.0`, full commit
+  `119cafd9bb306fb0bad461cd97b5189134538935`, vendored byte-exact and covered
   by `contracts/ferrum-contracts/PIN` (see [ferrum-contracts.md](../ferrum-contracts.md)).
   The diagnostic-report wire schema and shared fixtures remain frozen at v1
-  (11 valid and 13 invalid diagnostic-ref fixtures, 8 valid and 4 invalid
+  (12 valid and 14 invalid diagnostic-ref fixtures, 8 valid and 4 invalid
   diagnostic-report fixtures, and 2 valid and 3 invalid diagnostic-finding
   fixtures). Owner descriptions keep paired wire semantics exact after
   removing only `$id`/`x-contract`.
@@ -130,7 +130,7 @@ stale replies, the real import-dialog entry point and zero mutation/lookup calls
 - The real hosted golden preserves all reported facts and both telemetry source
   families without granting trust.
 - The native E2E spec (`apps/desktop/e2e/specs/11-diagnostic-import.e2e.ts`,
-  fourteen cases) runs in the actual Tauri E2E app: all 39 shared fixtures, the
+  fourteen cases) runs in the actual Tauri E2E app: all 43 shared fixtures, the
   actual Alloy report and the source-derived CLI envelope cross native IPC, and
   the golden's timestamp lexemes are compared as strings through IPC and the
   real dialog. It also covers forged provenance/authentication, credential
