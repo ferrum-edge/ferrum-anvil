@@ -281,6 +281,30 @@ async fn load_012_jmeter_runs_the_exported_chain_and_the_import_matches_anvil() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Apache JMeter (ANVIL_JMETER_HOME); run by .github/workflows/jmeter.yml"]
+async fn load_012_jmeter_keeps_literal_text_literal() {
+    init();
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    // JMeter sends a value that reads like one of its expressions as it is.
+    let mut echo = RequestSpec::http("POST", &f.url("/echo"));
+    echo.headers.push(KeyValue::new("X-Note", r"${__char(65)} \ $5"));
+    echo.body = Body::Raw { text: "x".into(), content_type: Some("text/plain".into()) };
+    let (id, c) = step(echo);
+    let out = Fx::new(iterations(1, 1), vec![(id, c, "name ${__char(66)}")], None).export(&export_opts(false)).expect("exported");
+    run_jmeter(&out, "csv", false).await;
+    let got = received(&f, "/echo");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(header(&got[0].1, "x-note"), Some(r"${__char(65)} \ $5"));
+
+    // The same for the host: this name is not `localhost` to either engine.
+    f.log.clear();
+    let (id, c) = step(RequestSpec::http("GET", &f.url_host("${__char(108)}ocalhost", "/echo")));
+    let out = Fx::new(iterations(1, 1), vec![(id, c, "host")], None).export(&export_opts(false)).expect("exported");
+    run_jmeter(&out, "csv", false).await;
+    assert_eq!(f.log.count_requests(), 0, "{:?}", received(&f, "/"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Apache JMeter (ANVIL_JMETER_HOME); run by .github/workflows/jmeter.yml"]
 async fn load_012_jmeter_without_the_secret_properties_stops_before_any_traffic() {
     init();
     let f = fx::serve("127.0.0.1:0", None).await.unwrap();

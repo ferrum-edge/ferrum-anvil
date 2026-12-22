@@ -716,8 +716,12 @@ step, `{{anvil.iteration}}`, `{{anvil.vu}}` and dynamic helpers. Those values,
 and secrets, are replaced by alphanumeric markers before preparation (no
 encoder changes them). In the prepared request each marker becomes a JMeter
 expression. Inside a query parameter or a form body the expression is wrapped
-in `${__urlencode(…)}`, because Anvil encodes values there. Literal text that
-contains `$` or `\` is escaped for JMeter's function parser.
+in `${__urlencode(…)}`, because Anvil encodes values there. All other text
+from the plan and its requests stays literal in the test plan: the host, path,
+headers, body, credentials' user names, assertion values, extraction
+expressions and the dataset file name are escaped for JMeter's function parser
+where they contain `${`, and an element name (a plan, request or assertion
+name) shows `${` as `$ {`. JMeter never evaluates such text.
 
 | Anvil | JMeter element |
 |---|---|

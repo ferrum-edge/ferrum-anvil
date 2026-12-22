@@ -719,7 +719,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
             with_dataset,
             extracted,
         };
-        let label = if chain { format!("{}. {}", pos + 1, safe_name(&name)) } else { safe_name(&name) };
+        let label = if chain { format!("{}. {name}", pos + 1) } else { name.clone() };
         match translate_step(&mut t, pos, ctx, &name, label, &per_run) {
             Ok(spec) => specs.push(spec),
             Err(mut rs) => t.reasons.append(&mut rs),
@@ -794,7 +794,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                 Prop::Bool("recycle", true),
                 Prop::s("shareMode", "shareMode.all"),
                 Prop::Bool("stopThread", false),
-                Prop::s("variableNames", vars.join(",")),
+                Prop::t("variableNames", &Text::lit(vars.join(","))),
             ],
         ));
         dataset_report = Some(DatasetReport {
@@ -908,8 +908,8 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
                         Prop::s("variableName", PICK_VAR),
                         Prop::s("outputFormat", ""),
                         Prop::s("minimumValue", "1"),
-                        Prop::s("maximumValue", total_weight.to_string()),
-                        Prop::s("randomSeed", (plan.seed.wrapping_add(gi as u64) as i64).to_string()),
+                        Prop::n("maximumValue", total_weight),
+                        Prop::n("randomSeed", plan.seed.wrapping_add(gi as u64) as i64),
                         Prop::Bool("perThread", false),
                     ],
                 ),
@@ -1335,7 +1335,7 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
     let test_plan = Node::new(
         "TestPlan",
         "TestPlanGui",
-        format!("Anvil: {}", safe_name(&plan.name)),
+        format!("Anvil: {}", plan.name),
         vec![
             Prop::t("TestPlan.comments", &Text::lit(format!("Exported by Ferrum Anvil from load plan {} ({}).", plan.id, plan.name))),
             Prop::Bool("TestPlan.functional_mode", false),
@@ -1396,11 +1396,6 @@ pub fn export(input: &ExportInput<'_>, opts: &ExportOptions) -> Result<Export, E
 
 fn name_of(input: &ExportInput<'_>, id: Option<&Id>) -> Option<String> {
     id.and_then(|i| input.request_names.get(i).cloned())
-}
-
-/// A name as an element name: JMeter evaluates `${…}` in element names.
-fn safe_name(s: &str) -> String {
-    s.replace("${", "$ {")
 }
 
 /// Plan-level checks: abort rule, scopes, dataset, warmup.
@@ -2856,11 +2851,11 @@ fn simple_json_path(p: &str) -> bool {
     true
 }
 
-fn response_assertion(name: &str, field: &str, test_type: i64, strings: &[String]) -> Node {
+fn response_assertion(name: &str, field: &'static str, test_type: i64, strings: &[String]) -> Node {
     Node::new(
         "ResponseAssertion",
         "AssertionGui",
-        safe_name(name),
+        name,
         vec![
             Prop::Collection(
                 "Asserion.test_strings",
@@ -2983,7 +2978,7 @@ fn assertion_node(t: &mut Translator<'_>, a: &anvil_domain::assertions::Assertio
             let node = Node::new(
                 "JSONPathAssertion",
                 "JSONPathAssertionGui",
-                safe_name(&name(format!("JSONPath {path} {comparison:?}"))),
+                name(format!("JSONPath {path} {comparison:?}")),
                 vec![
                     Prop::t("JSON_PATH", &Text::lit(path.clone())),
                     Prop::t("EXPECTED_VALUE", &Text::lit(expected)),
@@ -3002,8 +2997,8 @@ fn assertion_node(t: &mut Translator<'_>, a: &anvil_domain::assertions::Assertio
                 Node::new(
                     "DurationAssertion",
                     "DurationAssertionGui",
-                    safe_name(&name(format!("latency ≤ {max} ms"))),
-                    vec![Prop::s("DurationAssertion.duration", max.to_string())],
+                    name(format!("latency ≤ {max} ms")),
+                    vec![Prop::n("DurationAssertion.duration", *max)],
                 ),
                 false,
             )
@@ -3018,14 +3013,14 @@ fn assertion_node(t: &mut Translator<'_>, a: &anvil_domain::assertions::Assertio
     })
 }
 
-fn regex_extractor(name: &str, var: &str, field: &str, regex: String, default: &str) -> Node {
+fn regex_extractor(name: &str, var: &str, field: &'static str, regex: String, default: &'static str) -> Node {
     Node::new(
         "RegexExtractor",
         "RegexExtractorGui",
-        safe_name(name),
+        name,
         vec![
             Prop::s("RegexExtractor.useHeaders", field),
-            Prop::s("RegexExtractor.refname", var),
+            Prop::t("RegexExtractor.refname", &Text::lit(var)),
             Prop::t("RegexExtractor.regex", &Text::lit(regex)),
             Prop::s("RegexExtractor.template", "$1$"),
             Prop::s("RegexExtractor.default", default),
@@ -3049,9 +3044,9 @@ fn extraction_node(t: &mut Translator<'_>, e: &anvil_domain::assertions::Extract
             let node = Node::new(
                 "JSONPostProcessor",
                 "JSONPostProcessorGui",
-                safe_name(&name),
+                name,
                 vec![
-                    Prop::s("JSONPostProcessor.referenceNames", var),
+                    Prop::t("JSONPostProcessor.referenceNames", &Text::lit(var)),
                     Prop::t("JSONPostProcessor.jsonPathExprs", &Text::lit(path.clone())),
                     Prop::s("JSONPostProcessor.match_numbers", "1"),
                     Prop::s("JSONPostProcessor.defaultValues", ""),
@@ -3267,13 +3262,15 @@ impl Render<'_> {
     }
 }
 
+/// An If Controller on an expression the exporter wrote (its own variable
+/// names and numbers only, never text from the plan).
 fn if_node(name: String, condition: String, children: Vec<Node>) -> Node {
     Node::new(
         "IfController",
         "IfControllerPanel",
         name,
         vec![
-            Prop::s("IfController.condition", condition),
+            Prop::t("IfController.condition", &Text::expr(condition)),
             Prop::Bool("IfController.evaluateAll", false),
             Prop::Bool("IfController.useExpression", true),
         ],
@@ -3289,7 +3286,7 @@ fn test_action(name: &str, action: i64, target: i64, duration_ms: u64) -> Node {
         vec![
             Prop::Int("ActionProcessor.action", action),
             Prop::Int("ActionProcessor.target", target),
-            Prop::s("ActionProcessor.duration", duration_ms.to_string()),
+            Prop::n("ActionProcessor.duration", duration_ms),
         ],
     )
 }
@@ -3350,19 +3347,19 @@ fn sampler_node(s: &StepSpec, r: &Render<'_>, chain_gate: bool) -> Node {
             ],
             props: vec![Prop::Collection("Arguments.arguments", args)],
         },
-        Prop::s("HTTPSampler.domain", s.host.clone()),
-        Prop::s("HTTPSampler.port", s.port.to_string()),
-        Prop::s("HTTPSampler.protocol", s.protocol.clone()),
+        Prop::t("HTTPSampler.domain", &Text::lit(s.host.clone())),
+        Prop::n("HTTPSampler.port", s.port),
+        Prop::t("HTTPSampler.protocol", &Text::lit(s.protocol.clone())),
         Prop::s("HTTPSampler.contentEncoding", "UTF-8"),
         Prop::t("HTTPSampler.path", &r.text(&s.path)),
-        Prop::s("HTTPSampler.method", s.method.clone()),
+        Prop::t("HTTPSampler.method", &Text::lit(s.method.clone())),
         Prop::Bool("HTTPSampler.follow_redirects", s.follow_redirects),
         Prop::Bool("HTTPSampler.auto_redirects", false),
         Prop::Bool("HTTPSampler.use_keepalive", s.keepalive),
         Prop::Bool("HTTPSampler.DO_MULTIPART_POST", false),
         Prop::s("HTTPSampler.embedded_url_re", ""),
-        Prop::s("HTTPSampler.connect_timeout", s.connect_timeout.map(|v| v.to_string()).unwrap_or_default()),
-        Prop::s("HTTPSampler.response_timeout", s.response_timeout.map(|v| v.to_string()).unwrap_or_default()),
+        Prop::opt_n("HTTPSampler.connect_timeout", s.connect_timeout),
+        Prop::opt_n("HTTPSampler.response_timeout", s.response_timeout),
         Prop::s("HTTPSampler.implementation", "HttpClient4"),
     ];
     if s.body.is_some() {
@@ -3444,13 +3441,13 @@ fn thread_group_props(threads: u64, ramp: u64, loops: i64, scheduler: bool, dura
                 ("testclass", "LoopController".into()),
                 ("testname", "Loop Controller".into()),
             ],
-            props: vec![Prop::Bool("LoopController.continue_forever", false), Prop::s("LoopController.loops", loops.to_string())],
+            props: vec![Prop::Bool("LoopController.continue_forever", false), Prop::n("LoopController.loops", loops)],
         },
-        Prop::s("ThreadGroup.num_threads", threads.to_string()),
-        Prop::s("ThreadGroup.ramp_time", ramp.to_string()),
+        Prop::n("ThreadGroup.num_threads", threads),
+        Prop::n("ThreadGroup.ramp_time", ramp),
         Prop::Bool("ThreadGroup.scheduler", scheduler),
-        Prop::s("ThreadGroup.duration", duration.map(|d| d.to_string()).unwrap_or_default()),
-        Prop::s("ThreadGroup.delay", delay.map(|d| d.to_string()).unwrap_or_default()),
+        Prop::opt_n("ThreadGroup.duration", duration),
+        Prop::opt_n("ThreadGroup.delay", delay),
         Prop::Bool("ThreadGroup.same_user_on_next_iteration", true),
     ]
 }
@@ -3524,7 +3521,7 @@ fn thread_group_node(index: usize, g: &Group, body: Vec<Node>, cookies: bool, da
                     props: vec![],
                 },
                 Prop::s("ThreadGroup.on_sample_error", "continue"),
-                Prop::s("OpenModelThreadGroup.schedule", schedule.clone()),
+                Prop::t("OpenModelThreadGroup.schedule", &Text::lit(schedule.clone())),
                 Prop::s("OpenModelThreadGroup.random_seed", ""),
             ],
         ),

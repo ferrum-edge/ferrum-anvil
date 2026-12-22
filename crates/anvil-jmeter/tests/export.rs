@@ -176,6 +176,67 @@ fn load_012_chain_maps_to_samplers_with_dataset_assertions_and_extraction() {
     assert!(out.report.mapping.iter().any(|m| m.anvil.contains("dataset")));
 }
 
+/// Every string property and element name of an export, as JMeter compiles it.
+fn compiled_strings(doc: &Doc<'_>) -> Vec<String> {
+    let names = doc.doc.descendants().filter_map(|n| n.attribute("testname").map(str::to_string));
+    let values = doc.doc.descendants().filter(|n| n.has_tag_name("stringProp")).filter_map(|n| n.text().map(str::to_string));
+    names.chain(values).collect()
+}
+
+#[test]
+fn load_012_text_from_the_plan_stays_literal_in_every_property() {
+    // Both spellings are one host to the URL parser, which keeps `$`, `{`
+    // and `}` in a name.
+    for url in ["http://${__char(97)}.invalid:8080/x", "http://%24%7B__char(97)%7D.invalid:8080/x"] {
+        let mut s = RequestSpec::http("POST", url);
+        s.headers.push(KeyValue::new("X-Note", "${__char(98)}"));
+        s.params.push(KeyValue::new("q", "${__char(99)}"));
+        s.body = Body::Raw { text: "${__char(100)}".into(), content_type: Some("text/plain".into()) };
+        s.auth = AuthConfig::Basic { username: "${__char(101)}".into(), password: SensitiveValue::template("{{pw}}") };
+        s.assertions.push(anvil_domain::assertions::Assertion {
+            enabled: true,
+            label: "label ${__char(102)}".into(),
+            kind: AssertionKind::Body { comparison: Comparison::Contains, value: "${__char(103)}".into() },
+        });
+        s.extractions.push(Extraction {
+            variable: "v ${__char(104)}".into(),
+            source: ExtractionSource::Header { name: "X-${__char(105)}".into() },
+            sensitive: false,
+        });
+        let (id, mut c) = step(s);
+        c.var_layers.push(layer("environment", &[("pw", "hunter2-SENSITIVE", true)]));
+        let mut fx = Fx::new(iterations(1, 1), vec![(id, c, "name ${__char(106)}")], Some(dataset("u\na\n")));
+        fx.plan.name = "plan ${__char(107)}".into();
+        let opts = ExportOptions { include_secrets: false, dataset_file: "${__char(108)}.csv".into() };
+        let out = fx.export(&opts).expect("exported");
+        let doc = Doc::parse(&out.jmx);
+        let sampler = doc.first("HTTPSamplerProxy");
+        assert_eq!(doc.prop(sampler, "HTTPSampler.domain"), "${__char(36)}{__char(97)}.invalid");
+        assert_eq!(doc.attr(sampler, "testname"), "1. name $ {__char(106)}");
+        assert!(doc.headers(sampler).contains(&("X-Note".into(), "${__char(36)}{__char(98)}".into())));
+        // The only `__char` calls JMeter would evaluate are the encoder's own.
+        for v in compiled_strings(&doc) {
+            assert!(!v.replace("${__char(36)}", "").contains("${__char("), "{v}");
+        }
+    }
+}
+
+#[test]
+fn load_012_ordinary_hosts_are_written_as_they_are() {
+    for (url, host) in [
+        ("http://api.example.test/", "api.example.test"),
+        ("http://a_b.example.test/", "a_b.example.test"),
+        ("http://192.168.0.7:81/", "192.168.0.7"),
+        ("http://[::1]:81/", "[::1]"),
+        ("http://b\u{fc}cher.example/", "xn--bcher-kva.example"),
+    ] {
+        let (id, c) = step(RequestSpec::http("GET", url));
+        let out = Fx::new(iterations(1, 1), vec![(id, c, "r")], None).export(&ExportOptions::default()).expect(url);
+        let doc = Doc::parse(&out.jmx);
+        assert_eq!(doc.prop(doc.first("HTTPSamplerProxy"), "HTTPSampler.domain"), host, "{url}");
+    }
+}
+
 #[test]
 fn load_012_secrets_are_properties_and_written_only_on_the_secret_export_path() {
     let mut spec = RequestSpec::http("GET", "http://127.0.0.1:8080/echo");
