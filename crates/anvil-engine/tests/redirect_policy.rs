@@ -405,8 +405,9 @@ async fn redirect_that_would_resend_a_secret_body_to_another_origin_is_not_follo
     assert_eq!(o.record.outcome.application, ApplicationState::Success);
 }
 
-/// A secret in a form field or in GraphQL variables is encoded in the body, so
-/// its bytes do not appear there as such; the body still stays at its origin.
+/// A secret in a form field is encoded in the body, so its bytes do not appear
+/// there as such, and one in GraphQL variables can be a part of their JSON; the
+/// body still stays at its origin.
 #[tokio::test]
 async fn redirect_that_would_resend_an_encoded_secret_body_to_another_origin_is_not_followed() {
     init();

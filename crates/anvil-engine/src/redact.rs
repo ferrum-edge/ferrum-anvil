@@ -6,7 +6,9 @@
 //! execution, including its canonical percent-encoded forms, its lowercase
 //! hex (as a session transcript's hex preview shows it) and, for a secret
 //! substituted into a hex- or base64-encoded session payload, the bytes it
-//! decodes to. URL components are percent-decoded before they are compared,
+//! decodes to, and for one that is part of a URL's host or port, the address
+//! the URL was parsed to. In JSON a secret is replaced in the text as it was
+//! written, before the text is decoded. URL components are percent-decoded before they are compared,
 //! so an encoded secret is replaced whole rather than left in a reversible
 //! form, and a finished URL that still reveals a secret once decoded (a
 //! secret split across components) keeps only its scheme and authority.
@@ -16,11 +18,12 @@
 use crate::vars::Resolver;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind, MatchKind};
 use anvil_domain::diagnostics::DiagnosticFinding;
-use anvil_domain::execution::{ExecutionRecord, HeaderEntry, TransportFailure};
+use anvil_domain::execution::{ExecutionRecord, FailureKind, HeaderEntry, Phase, TransportFailure};
 use anvil_domain::outcome::ProtocolStatus;
 use anvil_domain::request::PayloadEncoding;
 use anvil_domain::secret::REDACTED;
 use base64::Engine as _;
+use std::ops::Range;
 
 /// Shorter values (and shorter forms of what a secret decodes to) are not
 /// exact-value scrubbed: they would shred ordinary text. Name-based
@@ -42,6 +45,10 @@ const MAX_DECODED_WINDOWS: usize = 64;
 /// Percent-decoding rounds applied to one URL component (covers values that
 /// were encoded more than once).
 const MAX_DECODE_ROUNDS: usize = 3;
+
+/// Stands in for a parser's message that quotes only part of a secret value.
+const PARSER_MESSAGE_WITHHELD: &str =
+    "the value is not valid here; the parser's message is left out because it quotes part of a secret variable's value";
 
 /// Headers whose values are URLs (and so may carry encoded query values).
 /// `Link` and `Refresh` embed URLs in a larger value and are handled apart.
@@ -429,6 +436,22 @@ impl Redactor {
         false
     }
 
+    /// Whether `scrubbed` text (its known values already replaced) still
+    /// holds [`MIN_SECRET_LEN`] or more consecutive bytes of a secret value,
+    /// ignoring ASCII case. A parser splits or decodes the text it reads, so
+    /// its message can quote a piece of a value that is not found whole.
+    fn shows_part(&self, scrubbed: &str) -> bool {
+        if self.secrets.is_empty() {
+            return false;
+        }
+        let pieces = |s: &str| -> Vec<[u8; MIN_SECRET_LEN]> {
+            s.to_ascii_lowercase().as_bytes().windows(MIN_SECRET_LEN).filter_map(|w| w.try_into().ok()).collect()
+        };
+        let mut shown = pieces(&scrubbed.replace(REDACTED, " "));
+        shown.sort_unstable();
+        self.secrets.iter().any(|s| pieces(s).iter().any(|p| shown.binary_search(p).is_ok()))
+    }
+
     /// A header value with its credential redacted. A header with a
     /// sensitive name keeps only the parts that describe its credential (the
     /// scheme word of an `Authorization`-like header, cookie names and
@@ -688,9 +711,15 @@ impl Redactor {
 
     /// A failure's message and field, ignoring ASCII case (a message can
     /// quote a header or metadata name a protocol lowercased). Its phase,
-    /// kind and typed fields are kept.
+    /// kind and typed fields are kept. The message of a request field that
+    /// does not parse is left out when it quotes only part of a secret value
+    /// ([`Redactor::shows_part`]).
     pub(crate) fn failure(&self, f: &mut TransportFailure) {
         f.message = self.text_any_case(&f.message);
+        let parsed = matches!(f.kind, FailureKind::InvalidUrl | FailureKind::BodySerialization | FailureKind::LintBlocked);
+        if parsed && f.phase == Phase::Prepare && self.shows_part(&f.message) {
+            f.message = PARSER_MESSAGE_WITHHELD.to_string();
+        }
         f.field = f.field.as_deref().map(|s| self.text_any_case(s));
     }
 
@@ -880,15 +909,41 @@ impl Redactor {
         format!("{prefix}{}", path.join("/"))
     }
 
-    /// Redact sensitive JSON fields (by name) and secret values in a JSON body.
+    /// Redact sensitive JSON fields (by name) and secret values in a JSON
+    /// body. Values are replaced in the body as it is written, before it is
+    /// decoded: decoding can change one (it completes an escape that starts
+    /// before it, or is part of a number) so that it is no longer found. A
+    /// value inside a string is replaced there; any other is replaced with
+    /// the whole tokens it is part of. When what is left is not JSON (a value
+    /// that holds a part of the structure), the body is withheld. A body that
+    /// is not JSON is redacted as text.
     pub fn json_text(&self, body: &str) -> String {
-        match serde_json::from_str::<serde_json::Value>(body) {
-            Ok(mut v) => {
-                self.json_value(&mut v, 0);
-                self.text(&serde_json::to_string(&v).unwrap_or_default())
+        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(body) else {
+            return self.text(body);
+        };
+        let Some(found) = self.matches(body) else {
+            return REDACTED.to_string();
+        };
+        if !found.is_empty() {
+            match serde_json::from_str(&without_json_matches(body, &found)) {
+                Ok(scrubbed) => v = scrubbed,
+                Err(_) => return REDACTED.to_string(),
             }
-            Err(_) => self.text(body),
         }
+        self.json_value(&mut v, 0);
+        self.text(&serde_json::to_string(&v).unwrap_or_default())
+    }
+
+    /// Where [`Redactor::text`] replaces something in `s`: sorted ranges that
+    /// do not overlap. `None` past [`MAX_SECRET_MATCHES`], when all of it is
+    /// withheld.
+    fn matches(&self, s: &str) -> Option<Vec<Range<usize>>> {
+        let ranges = match &self.matcher {
+            Some(matcher) => match_ranges(matcher, s)?,
+            None if self.fallback_patterns.is_empty() => vec![],
+            None => fallback_ranges(s, &self.fallback_patterns),
+        };
+        Some(around_markers(s, ranges))
     }
 
     fn json_value(&self, v: &mut serde_json::Value, depth: usize) {
@@ -945,6 +1000,176 @@ pub(crate) fn note_decoded_secrets(r: &Resolver, since: usize, encoding: Payload
             known.push(f);
         }
     }
+}
+
+/// Registers the host and port that `url` was parsed to (`target`) when the
+/// secrets the resolver substituted since `since` (an index into its secrets)
+/// are part of them and they do not hold those values as they were written:
+/// parsing rewrites an integer or hexadecimal host as a dotted IPv4 address,
+/// decodes and maps other hosts, drops a port's leading zeros, and ends each
+/// part at a delimiter inside a value. A value that is still there, apart
+/// from its letter case, is found on its own.
+pub(crate) fn note_secret_origin(r: &Resolver, since: usize, url: &str, target: &crate::prepare::Target) {
+    let fresh: Vec<String> = r.used_secrets.lock().iter().skip(since).cloned().collect();
+    if fresh.is_empty() {
+        return;
+    }
+    let url = url.trim();
+    let origin = crate::prepare::split_origin(url);
+    let start = if origin.scheme.is_empty() { 0 } else { origin.scheme.len() + "://".len() };
+    let authority = start..start + origin.authority.len();
+    let host = start..start + origin.host.len();
+    let parsed = if target.host.contains(':') { format!("[{}]", target.host) } else { target.host.clone() };
+    // The parts that were parsed to what is written there.
+    let mut kept = Vec::new();
+    if origin.host.eq_ignore_ascii_case(&parsed) {
+        kept.push(host);
+    }
+    if let Some(port) = origin.port.filter(|p| p.text == target.port.to_string()) {
+        kept.push(port.range);
+    }
+    let changed = Redactor::new(fresh, vec![]).matches(url).is_none_or(|found| {
+        found
+            .iter()
+            .filter(|m| m.start < authority.end && m.end > authority.start)
+            .any(|m| !kept.iter().any(|k| k.start <= m.start && m.end <= k.end))
+    });
+    if !changed {
+        return;
+    }
+    let mut known = r.decoded_secrets.lock();
+    for form in [target.host.clone(), target.authority.clone(), format!("{}:{}", target.host, target.port)] {
+        if form.len() >= MIN_SECRET_LEN && !known.contains(&form) {
+            known.push(form);
+        }
+    }
+}
+
+/// Whether decoding `json` changes a secret value substituted into it so far:
+/// it is found there, but not simply inside a string. A message that quotes
+/// the decoded value would not show it as it is known.
+pub(crate) fn json_changes_secret(r: &Resolver, json: &str) -> bool {
+    let used = r.used_secrets.lock().clone();
+    let Some(found) = Redactor::new(used, vec![]).matches(json) else {
+        return true;
+    };
+    let spans = json_spans(json, &found);
+    spans.len() != found.len()
+        || spans.iter().zip(&found).any(|(s, f)| !s.in_string || s.range != *f || json.as_bytes()[f.clone()].contains(&b'\\'))
+}
+
+/// A parser's message about a resolved request field, or a fixed text when it
+/// quotes only part of a secret value ([`Redactor::shows_part`]). Whole
+/// values are left for the redactor of whoever shows the message.
+pub(crate) fn parser_message(r: &Resolver, message: String) -> String {
+    let used = r.used_secrets.lock().clone();
+    if used.is_empty() {
+        return message;
+    }
+    let redactor = Redactor::new(used, vec![]);
+    if redactor.shows_part(&redactor.text_any_case(&message)) { PARSER_MESSAGE_WITHHELD.to_string() } else { message }
+}
+
+/// A part of a JSON text that a secret value is in, widened to what decoding
+/// reads as one.
+struct JsonSpan {
+    range: Range<usize>,
+    /// Inside a string's quotes; otherwise it covers whole tokens.
+    in_string: bool,
+}
+
+/// `json` (valid JSON) with every range in `found` (sorted, not overlapping)
+/// replaced by the marker: inside a string as it is, elsewhere as a string of
+/// its own in place of the tokens it touches.
+fn without_json_matches(json: &str, found: &[Range<usize>]) -> String {
+    let mut out = String::with_capacity(json.len());
+    let mut offset = 0;
+    for span in json_spans(json, found) {
+        out.push_str(&json[offset..span.range.start]);
+        let quote = if span.in_string { "" } else { "\"" };
+        out.push_str(quote);
+        out.push_str(REDACTED);
+        out.push_str(quote);
+        offset = span.range.end;
+    }
+    out.push_str(&json[offset..]);
+    out
+}
+
+/// Where the ranges in `found` (sorted, not overlapping) are in `json`, in
+/// one pass. A range within one string is widened to the escapes it cuts; one
+/// that touches anything else to every token it touches.
+fn json_spans(json: &str, found: &[Range<usize>]) -> Vec<JsonSpan> {
+    let b = json.as_bytes();
+    let mut spans: Vec<JsonSpan> = Vec::new();
+    let (mut at, mut next) = (0, 0);
+    while at < b.len() && next < found.len() {
+        let start = at;
+        at = json_token_end(b, start);
+        if b[start].is_ascii_whitespace() {
+            continue;
+        }
+        while found.get(next).is_some_and(|f| f.end <= start) {
+            next += 1;
+        }
+        let here = &found[next..next + found[next..].iter().take_while(|f| f.start < at).count()];
+        let Some(first) = here.first() else { continue };
+        if b[start] == b'"' && here.iter().all(|f| f.start > start && f.end < at) {
+            let mut unit = start + 1;
+            for f in here {
+                while unit + json_unit(b, unit) <= f.start {
+                    unit += json_unit(b, unit);
+                }
+                let from = unit;
+                while unit < f.end {
+                    unit += json_unit(b, unit);
+                }
+                if from < unit {
+                    spans.push(JsonSpan { range: from..unit, in_string: true });
+                }
+            }
+        } else if let Some(last) = spans.last_mut().filter(|s| !s.in_string && first.start < s.range.end) {
+            last.range.end = at;
+        } else {
+            spans.push(JsonSpan { range: start..at, in_string: false });
+        }
+    }
+    spans
+}
+
+/// Where the JSON token that starts at `at` ends: a string with its quotes, a
+/// number or literal, one punctuation byte, or one byte of whitespace.
+fn json_token_end(b: &[u8], at: usize) -> usize {
+    let mut end = at + 1;
+    match b[at] {
+        b'"' => {
+            while end < b.len() && b[end] != b'"' {
+                end += json_unit(b, end);
+            }
+            (end + 1).min(b.len())
+        }
+        b'{' | b'}' | b'[' | b']' | b':' | b',' => end,
+        c if c.is_ascii_whitespace() => end,
+        _ => {
+            while end < b.len() && !b[end].is_ascii_whitespace() && !b"\"{}[]:,".contains(&b[end]) {
+                end += 1;
+            }
+            end
+        }
+    }
+}
+
+/// How many bytes of a JSON string decoding reads as one at `at`: an escape,
+/// with the second escape of a surrogate pair, or a single byte.
+fn json_unit(b: &[u8], at: usize) -> usize {
+    if b[at] != b'\\' {
+        return 1;
+    }
+    if b.get(at + 1) != Some(&b'u') {
+        return 2;
+    }
+    let leading = matches!(b.get(at + 2..at + 4), Some([b'd' | b'D', b'8' | b'9' | b'a' | b'b' | b'A' | b'B']));
+    if leading && b.get(at + 6) == Some(&b'\\') { 12 } else { 6 }
 }
 
 /// Byte ranges of a decoded field (of `len` bytes, `canonical` once encoded
@@ -1018,13 +1243,16 @@ fn sort_longest_first(v: &mut Vec<String>) {
 }
 
 /// The encodings Anvil and common clients produce for a value placed in a
-/// URL: RFC 3986 component encoding (upper- and lower-case hex) and
-/// `application/x-www-form-urlencoded`.
+/// URL: RFC 3986 component encoding (upper- and lower-case hex),
+/// `application/x-www-form-urlencoded`, and the encoding of a value written
+/// into the URL itself, where only characters that are not valid there are
+/// encoded.
 fn encoded_forms(s: &str) -> Vec<String> {
     let upper = crate::prepare::encode_component(s);
     let lower = lower_hex(&upper);
     let form: String = url::form_urlencoded::byte_serialize(s.as_bytes()).collect();
-    [upper, lower, form].into_iter().filter(|f| f != s).collect()
+    let written = crate::prepare::encode_target_part(s);
+    [upper, lower, form, written].into_iter().filter(|f| f != s).collect()
 }
 
 /// A component as written and as every decoding a URL or form writer could
@@ -1120,15 +1348,23 @@ fn lower_hex(encoded: &str) -> String {
     out
 }
 
+fn replace_matches(matcher: &AhoCorasick, s: &str) -> String {
+    match match_ranges(matcher, s) {
+        Some(ranges) => replace_ranges(s, ranges),
+        None => REDACTED.to_string(),
+    }
+}
+
 /// Merge all overlapping secret ranges. Choosing only nonoverlapping
 /// matches can expose the suffix of a second secret that begins in a first.
-fn replace_matches(matcher: &AhoCorasick, s: &str) -> String {
-    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+/// `None` past [`MAX_SECRET_MATCHES`].
+fn match_ranges(matcher: &AhoCorasick, s: &str) -> Option<Vec<Range<usize>>> {
+    let mut ranges: Vec<Range<usize>> = Vec::new();
     // Standard matches arrive in end order, so a later match can overlap
     // several earlier ranges. Memory stays bounded by the input length.
     for (index, found) in matcher.find_overlapping_iter(s).enumerate() {
         if index == MAX_SECRET_MATCHES {
-            return REDACTED.to_string();
+            return None;
         }
         let mut start = found.start();
         while ranges.last().is_some_and(|r| r.end > start) {
@@ -1138,18 +1374,20 @@ fn replace_matches(matcher: &AhoCorasick, s: &str) -> String {
         }
         ranges.push(start..found.end());
     }
-    replace_ranges(s, ranges)
+    Some(ranges)
 }
 
-fn replace_ranges(s: &str, ranges: Vec<std::ops::Range<usize>>) -> String {
+/// `ranges` (sorted, not overlapping) without those inside a redaction marker
+/// that `s` already holds: existing sentinels are fixed points, even if a
+/// secret is "redacted". A match crossing a sentinel still covers its whole
+/// span.
+fn around_markers(s: &str, ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
     if ranges.is_empty() {
-        return s.to_string();
+        return ranges;
     }
-    // Existing sentinels are fixed points, even if a secret is "redacted".
-    // A match crossing a sentinel still covers its whole span.
     let mut markers = s.match_indices(REDACTED).map(|(at, marker)| at..at + marker.len());
     let mut marker = markers.next();
-    let mut adjusted: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut adjusted: Vec<Range<usize>> = Vec::new();
     for mut range in ranges {
         while marker.as_ref().is_some_and(|m| m.end <= range.start) {
             marker = markers.next();
@@ -1168,9 +1406,13 @@ fn replace_ranges(s: &str, ranges: Vec<std::ops::Range<usize>>) -> String {
             adjusted.push(range);
         }
     }
+    adjusted
+}
+
+fn replace_ranges(s: &str, ranges: Vec<Range<usize>>) -> String {
     let mut out = String::with_capacity(s.len());
     let mut offset = 0;
-    for range in adjusted {
+    for range in around_markers(s, ranges) {
         out.push_str(&s[offset..range.start]);
         out.push_str(REDACTED);
         offset = range.end;
@@ -1179,8 +1421,8 @@ fn replace_ranges(s: &str, ranges: Vec<std::ops::Range<usize>>) -> String {
     out
 }
 
-fn fallback_ranges(text: &str, patterns: &[String]) -> Vec<std::ops::Range<usize>> {
-    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+fn fallback_ranges(text: &str, patterns: &[String]) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = Vec::new();
     let mut offset = 0;
     let mut matches = 0;
     while offset < text.len() {

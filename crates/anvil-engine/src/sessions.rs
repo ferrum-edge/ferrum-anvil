@@ -1153,8 +1153,19 @@ pub(crate) fn grpc_call(
     if let grpc::Schema::Pool(pool) = &schema {
         let m = grpc::resolve_method(pool, &service, &method, spec.mode)?;
         for (i, j) in messages.iter().enumerate() {
-            let enc =
-                grpc::encode_json(&m.input(), j).map_err(|e| local(FailureKind::BodySerialization, e, &format!("grpc.messages[{i}]")))?;
+            let enc = grpc::encode_json(&m.input(), j).map_err(|e| {
+                // The parser quotes values as it decoded them, where a secret
+                // that decoding changed would not be recognised.
+                let e = if crate::redact::json_changes_secret(r, j) {
+                    format!(
+                        "not a valid {} JSON message; the detail is left out because it can quote a secret value",
+                        m.input().full_name()
+                    )
+                } else {
+                    e
+                };
+                local(FailureKind::BodySerialization, e, &format!("grpc.messages[{i}]"))
+            })?;
             if matches!(spec.mode, GrpcMode::Unary | GrpcMode::ServerStreaming) {
                 // The exact bytes sent (auth signing, prepared-body evidence).
                 unary_body = match spec.wire {
@@ -1723,12 +1734,14 @@ async fn prepare_masque(
             ));
         }
     }
+    let secrets_before_url = r.used_secrets.lock().len();
     let proxy_url = r.resolve(&m.proxy_url, "udp.masque.proxy_url")?;
     let mut notes = Vec::new();
     let pt = prepare::parse_target(&proxy_url, &["https", "http"], &mut notes).map_err(|mut f| {
         f.field = Some("udp.masque.proxy_url".into());
         f
     })?;
+    crate::redact::note_secret_origin(r, secrets_before_url, &proxy_url, &pt);
     if pt.scheme != "https" {
         return Err(unsupported(
             "the MASQUE proxy URL must be https:// — CONNECT-UDP runs over HTTP/3, and QUIC is always encrypted",
