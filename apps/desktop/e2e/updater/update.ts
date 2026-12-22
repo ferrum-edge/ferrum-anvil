@@ -25,9 +25,10 @@
 //   ANVIL_DATA_DIR              the profile store, kept across the three runs
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { createServer, type Server } from "node:https";
-import { basename, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { $ } from "@wdio/globals";
 import { invoke } from "../helpers";
 
@@ -186,7 +187,8 @@ export async function startUpdateServer(): Promise<UpdateServer> {
 }
 
 // ------------------------------------------------------------ Windows
-const powershell = (script: string): string => execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
+const powershell = (script: string, timeout?: number): string =>
+  execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8", timeout }).trim();
 const psQuote = (s: string): string => `'${s.replaceAll("'", "''")}'`;
 
 /** Windows: the ProductVersion of the installed executable (what the installer wrote). */
@@ -210,6 +212,50 @@ export function runningInstallers(): number[] {
     "@(Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*-installer.exe' -or $_.Name -like '*-setup.exe' -or ($_.Name -eq 'msiexec.exe' -and $_.CommandLine -match '/i ') } | Select-Object -ExpandProperty ProcessId) -join ','",
   );
   return out ? out.split(",").map(Number) : [];
+}
+
+/**
+ * Windows: what an update that did not finish left behind, for the run's log:
+ * the installer processes, the text in their windows (a passive installer that
+ * stopped says why there), the windows of every other program, what Restart
+ * Manager reported, and a screenshot in e2e/screenshots, which the workflow
+ * uploads. Reports what it could not collect instead of throwing.
+ */
+export function describeStalledInstall(): string {
+  const shot = fileURLToPath(new URL("../screenshots/updater-stalled-install.png", import.meta.url));
+  const ask = (script: string): string => powershell(script, 60_000);
+  const collect: Record<string, () => string> = {
+    "installed app processes": () => runningInstalledApps().join(", "),
+    "installer processes and the text in their windows": () =>
+      ask(`Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        foreach ($p in Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*-installer.exe' -or $_.Name -like '*-setup.exe' -or $_.Name -eq 'msiexec.exe' }) {
+          '{0} started {1:HH:mm:ss.fff}Z: {2}' -f $p.ProcessId, $p.CreationDate.ToUniversalTime(), $p.CommandLine
+          $own = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$p.ProcessId)
+          [Windows.Automation.AutomationElement]::RootElement.FindAll('Descendants', $own) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }
+        }`),
+    "windows on screen": () => ask("Get-Process | Where-Object MainWindowTitle | ForEach-Object { '{0} {1}: {2}' -f $_.Id, $_.ProcessName, $_.MainWindowTitle }"),
+    "Restart Manager events": () =>
+      ask(`Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Microsoft-Windows-RestartManager'; StartTime = (Get-Date).AddMinutes(-15) } -ErrorAction SilentlyContinue |
+        Sort-Object TimeCreated | ForEach-Object { '{0:HH:mm:ss.fff}Z {1} {2}' -f $_.TimeCreated.ToUniversalTime(), $_.Id, $_.Message }`),
+    screenshot: () => {
+      mkdirSync(dirname(shot), { recursive: true });
+      ask(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $screen = [Windows.Forms.SystemInformation]::VirtualScreen
+        $image = New-Object Drawing.Bitmap $screen.Width, $screen.Height
+        [Drawing.Graphics]::FromImage($image).CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
+        $image.Save(${psQuote(shot)})`);
+      return shot;
+    },
+  };
+  return Object.entries(collect)
+    .map(([what, read]) => {
+      try {
+        return `${what}: ${read() || "none"}`;
+      } catch (e) {
+        return `${what}: not collected (${(e as Error).message.split("\n")[0]})`;
+      }
+    })
+    .join("\n");
 }
 
 /** Windows: end every running instance of the installed executable (and its WebView2 children). */
