@@ -123,6 +123,10 @@ company ruleset.
 | Stored ruleset size | 1 MiB | the ruleset is refused |
 | Example validations per lint | 1,000 | later examples are counted in `examples_not_checked` |
 | Lint findings kept (`max_findings`, configurable) | default 5,000 | the most severe are kept, the rest counted (`dropped`) |
+| Findings collected before that choice | 100,000, or 128 MiB of text | later findings are only counted (`dropped`); one at a shared object may be counted more than once |
+| A rule's `description`, `message`, `how_to_fix` or `docs_url` | 8,000 characters each | the ruleset is refused |
+| What a placeholder inserts into a `message` | 2,000 characters | the text is cut, marked with `…` |
+| A finding's message | 8,000 characters | the message is cut, marked with `…` |
 | Drift HAR capture size | 64 MiB | the capture is refused |
 | Drift HAR capture entries | 10,000 | later entries are not read; a note says how many |
 | Drift history records (`--limit`) | default 500, at most 1,000 | older records are not read |
@@ -241,7 +245,8 @@ A `message` may use `{{value}}` (the checked value), `{{field}}`,
 `{{reason}}` (why the function failed), `{{label}}` (for example `GET
 /pets`), `{{rule}}`, `{{pointer}}`, and any field of the target
 (`{{path}}`, `{{operation_id}}`, `{{code}}`, …). A list renders as its items
-joined by commas.
+joined by commas. A long value and a long message are cut (see
+[Limits](#limits)).
 
 ### Targets
 

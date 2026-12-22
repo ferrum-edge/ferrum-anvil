@@ -438,6 +438,10 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   Scope changes that would make references differ from measurement are refused;
   literal data and unknown annotations do not expand references. Refused
   schemas are reported as unchecked, or as a ruleset load error.
+  A finding holds excerpts: what a rule's `message` inserts, the reason of a
+  function and the whole message are cut at a fixed length, the texts of a
+  rule have a maximum length, and the findings collected for a report have a
+  limit in number and in bytes.
 - **Contract drift leaking response data:** drift reads response bodies
   from encrypted history (only when the history policy keeps them) to check
   them against the description. Findings name places, types and

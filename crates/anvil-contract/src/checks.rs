@@ -6,6 +6,11 @@ use regex::Regex;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use std::fmt::{self, Write as _};
+
+/// Characters of a reason; a finding does not repeat a whole text of the
+/// description or of the ruleset.
+const MAX_REASON_CHARS: usize = 2_000;
 
 /// Function names, for listings and error messages.
 pub const FUNCTIONS: &[&str] = &[
@@ -249,12 +254,12 @@ impl Function {
                 if let Some(re) = matches
                     && !re.is_match(&text)
                 {
-                    return Some(format!("{} does not match /{}/", show(v), re.as_str()));
+                    return Some(reason(format_args!("{} does not match /{}/", show(v), re.as_str())));
                 }
                 if let Some(re) = not_match
                     && re.is_match(&text)
                 {
-                    return Some(format!("{} must not match /{}/", show(v), re.as_str()));
+                    return Some(reason(format_args!("{} must not match /{}/", show(v), re.as_str())));
                 }
                 None
             }
@@ -265,8 +270,12 @@ impl Function {
             }
             Function::Enumeration { values } => {
                 let v = value?;
-                (!values.contains(v))
-                    .then(|| format!("{} is not one of: {}", show(v), values.iter().map(show).collect::<Vec<_>>().join(", ")))
+                (!values.contains(v)).then(|| {
+                    excerpt(MAX_REASON_CHARS, |out| {
+                        write!(out, "{} is not one of: ", show(v))?;
+                        out.list(values.iter().map(show), ", ")
+                    })
+                })
             }
             Function::Length { min, max } => {
                 let v = value?;
@@ -301,7 +310,7 @@ impl Function {
                 items
                     .windows(2)
                     .find(|w| w[0].to_lowercase() > w[1].to_lowercase())
-                    .map(|w| format!("is not in alphabetical order (\"{}\" comes before \"{}\")", w[0], w[1]))
+                    .map(|w| reason(format_args!("is not in alphabetical order (\"{}\" comes before \"{}\")", w[0], w[1])))
             }
             Function::Includes { values, pattern } => {
                 let Some(Value::Array(items)) = value else {
@@ -316,7 +325,7 @@ impl Function {
                 if let Some(re) = pattern
                     && !items.iter().any(|x| scalar(x).is_some_and(|t| re.is_match(&t)))
                 {
-                    return Some(format!("has no item matching /{}/", re.as_str()));
+                    return Some(reason(format_args!("has no item matching /{}/", re.as_str())));
                 }
                 None
             }
@@ -328,15 +337,18 @@ impl Function {
             }
             Function::Xor { fields } => {
                 let set: Vec<&String> = fields.iter().filter(|f| sibling(f).is_some_and(|v| !v.is_null())).collect();
-                match set.len() {
-                    1 => None,
-                    0 => Some(format!("needs exactly one of {} (none is set)", fields.join(", "))),
-                    _ => Some(format!(
-                        "needs exactly one of {} (found {})",
-                        fields.join(", "),
-                        set.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
-                    )),
-                }
+                (set.len() != 1).then(|| {
+                    excerpt(MAX_REASON_CHARS, |out| {
+                        out.write_str("needs exactly one of ")?;
+                        out.list(fields, ", ")?;
+                        if set.is_empty() {
+                            return out.write_str(" (none is set)");
+                        }
+                        out.write_str(" (found ")?;
+                        out.list(set, ", ")?;
+                        out.write_str(")")
+                    })
+                })
             }
             Function::Schema { validator, plan } => {
                 let v = value?;
@@ -368,13 +380,69 @@ fn scalar(v: &Value) -> Option<String> {
 
 /// A short rendering of a value for messages.
 pub fn show(v: &Value) -> String {
-    let s = match v {
+    excerpt(120, |out| match v {
         Value::Array(a) if a.iter().all(|x| x.is_string()) && !a.is_empty() => {
-            a.iter().filter_map(Value::as_str).map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(", ")
+            for (i, x) in a.iter().filter_map(Value::as_str).enumerate() {
+                write!(out, "{}\"{x}\"", if i == 0 { "" } else { ", " })?;
+            }
+            Ok(())
         }
-        other => other.to_string(),
-    };
-    if s.chars().count() > 120 { format!("{}…", s.chars().take(120).collect::<String>()) } else { s }
+        other => write!(out, "{other}"),
+    })
+}
+
+fn reason(text: fmt::Arguments<'_>) -> String {
+    excerpt(MAX_REASON_CHARS, |out| out.write_fmt(text))
+}
+
+/// The first `max` characters of what `write` writes, with `…` in place of
+/// the rest. `write` gets an error once the text is full, so it can stop.
+pub(crate) fn excerpt(max: usize, write: impl FnOnce(&mut Excerpt) -> fmt::Result) -> String {
+    let mut out = Excerpt { text: String::new(), left: max, full: false };
+    // The only error is that the text is full.
+    let _ = write(&mut out);
+    out.text
+}
+
+pub(crate) struct Excerpt {
+    text: String,
+    /// Characters it still takes.
+    left: usize,
+    full: bool,
+}
+
+impl Excerpt {
+    /// Write `items` with `separator` between them.
+    pub(crate) fn list(&mut self, items: impl IntoIterator<Item = impl AsRef<str>>, separator: &str) -> fmt::Result {
+        for (i, item) in items.into_iter().enumerate() {
+            if i > 0 {
+                self.write_str(separator)?;
+            }
+            self.write_str(item.as_ref())?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Write for Excerpt {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        if self.full {
+            return Err(fmt::Error);
+        }
+        match s.char_indices().nth(self.left) {
+            Some((end, _)) => {
+                self.text.push_str(&s[..end]);
+                self.text.push('…');
+                self.full = true;
+                Err(fmt::Error)
+            }
+            None => {
+                self.text.push_str(s);
+                self.left -= s.chars().count();
+                Ok(())
+            }
+        }
+    }
 }
 
 /// Why `v` fails a schema function checked in `mode`, if it does.
@@ -393,7 +461,7 @@ fn schema_reason(validator: &jsonschema::Validator, mode: crate::schema::CheckMo
                     if at.is_empty() { e.to_string() } else { format!("{e} at {at}") }
                 })
                 .collect();
-            (!errors.is_empty()).then(|| format!("does not match the schema: {}", errors.join("; ")))
+            (!errors.is_empty()).then(|| reason(format_args!("does not match the schema: {}", errors.join("; "))))
         }
     }
 }
@@ -452,6 +520,29 @@ mod tests {
         assert!(eval("includes", json!({"values": ["401"]}), json!(["200", "401"])).is_none());
         assert!(eval("unique", Value::Null, json!(["a", "a"])).is_some());
         assert!(eval("schema", json!({"schema": {"type": "string", "maxLength": 2}}), json!("abc")).is_some());
+    }
+
+    #[test]
+    fn a_long_text_is_cut_in_the_reason() {
+        let long = "é".repeat(5_000);
+        assert_eq!(show(&json!(long)), format!("\"{}…", "é".repeat(119)));
+        assert_eq!(show(&json!(["a".repeat(56), "b".repeat(56)])).chars().count(), 118);
+        assert_eq!(show(&json!(["a".repeat(58), "b".repeat(59)])).chars().last(), Some('…'));
+        assert_eq!(show(&json!("x".repeat(118))).chars().count(), 120, "a text that just fits is whole");
+        let values: Vec<String> = (0..5_000).map(|i| format!("value-{i}")).collect();
+        let cases = [
+            eval("pattern", json!({"match": format!("^({long})$")}), json!("a")),
+            eval("pattern", json!({"not_match": format!("a|{long}")}), json!("a")),
+            eval("enumeration", json!({"values": values}), json!("a")),
+            eval("alphabetical", json!({}), json!(["b".repeat(5_000), long.replace('é', "a")])),
+            eval("includes", json!({"pattern": long}), json!(["a"])),
+            eval("xor", json!({"fields": values}), json!("a")),
+        ];
+        for (i, why) in cases.into_iter().enumerate() {
+            let why = why.unwrap_or_else(|| panic!("case {i} passed"));
+            assert_eq!((why.chars().count(), why.chars().last()), (MAX_REASON_CHARS + 1, Some('…')), "case {i}: {why}");
+        }
+        assert_eq!(eval("enumeration", json!({"values": ["b", 1]}), json!("a")).unwrap(), "\"a\" is not one of: \"b\", 1");
     }
 
     #[test]

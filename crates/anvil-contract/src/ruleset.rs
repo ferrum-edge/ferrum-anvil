@@ -413,6 +413,10 @@ fn formats_of(name: &str) -> Option<Vec<Dialect>> {
     })
 }
 
+/// Characters of a rule's `description`, `message`, `how_to_fix` and
+/// `docs_url`: findings repeat them.
+pub const MAX_RULE_TEXT_CHARS: usize = 8_000;
+
 const RULE_KEYS: &[&str] = &["description", "message", "severity", "given", "where", "then", "formats", "how_to_fix", "docs_url"];
 
 fn compile_rule(source: &str, ruleset: &str, id: &str, o: &Map<String, Value>) -> Result<Option<Rule>, RulesetError> {
@@ -425,6 +429,9 @@ fn compile_rule(source: &str, ruleset: &str, id: &str, o: &Map<String, Value>) -
     let text = |k: &str| -> Result<Option<String>, RulesetError> {
         match o.get(k) {
             None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if s.chars().nth(MAX_RULE_TEXT_CHARS).is_some() => {
+                Err(err(format!("`{k}` is longer than {MAX_RULE_TEXT_CHARS} characters")))
+            }
             Some(Value::String(s)) => Ok(Some(s.clone())),
             Some(_) => Err(err(format!("`{k}` must be text"))),
         }
