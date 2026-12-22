@@ -303,7 +303,9 @@ profiles, spec-import records or load reports, and its bundle kind is
   supply any URL syntax (its value when recorded is not known). A URL in a record that already holds `‹redacted›`
   (the engine withheld a value when it stored the record) is judged without
   it; in any other object a value that reads as `‹redacted›` is a literal
-  like any other. On import, a history record is kept only
+  like any other. A record travels without the digest of the body its
+  request sent (`prepared.body_sha256`), since the bundle does not carry
+  that body. On import, a history record is kept only
   when it belongs to a workspace in the bundle. It keeps its request, revision and
   environment links only when the bundle carries that object in the record's
   workspace (a revision only as one of the linked request). A record that is
@@ -450,6 +452,18 @@ vault listed them keeps it for any restored revision that names a linked
 file). A Duplicate import computes a digest again once the copy's
 ids are in the spec only when it matched the spec it read; a zero digest (a
 share-safely revision whose URL was extracted, for one) is kept.
+
+An imported request's link to its source holds such a digest too:
+`source.generated_hash`, of the request as it was imported (see
+[Reimport](import.md#reimport)). A request or revision keeps it in the
+readable objects only while it is the digest of the spec the bundle carries:
+not when the export takes a value out of that spec, nor when the request was
+edited after its import, since the digest is then of values the bundle does
+not have. It is a zero digest there instead, and so is the digest of a
+revision whose link has one. An encrypted transfer carries the link's digest
+in the vault and an import restores it, with the revision's own. A
+share-safely import keeps the zero digest, so a later reimport treats the
+request as edited and keeps it unless you approve the update.
 
 A literal secret is a value that is not exactly one plain `{{variable}}`
 reference spanning the whole value (`{{ name }}`, `{{ _.name }}`, a dotted

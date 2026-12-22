@@ -576,7 +576,10 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   (names, URLs, header and body text), attachments and history are ordinary
   zip entries that anyone holding the file can read, in either mode. Secrets
   and sensitive literals never appear in them, but credentials typed into
-  free text (a body) are only warned about on export. A URL field whose
+  free text (a body) are only warned about on export. Nor does a plain
+  digest of text the bundle leaves out: a revision's digest and an import
+  link's are zero when they are not of the spec the bundle carries, and a
+  history record has no digest of the body it sent. A URL field whose
   userinfo holds a credential, or whose query or fragment holds a literal
   value under a credential name (`?api_key=…`, or literal text after a
   template whose value may supply a `?`, `#`, `&` or `=`), is extracted whole, and when

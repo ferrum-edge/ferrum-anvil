@@ -281,6 +281,16 @@ and the [security and support policy](SECURITY.md#supported-versions).
   outcome is `not_evaluated`, and `anvil run` fails the step, as for a
   redirect Anvil refuses to follow (#712).
 
+- **A bundle's request digests match the requests it carries:** An imported
+  request keeps a digest of its spec as it was imported, and a workspace
+  bundle carried it as it was, also when the export had replaced a value with
+  a placeholder or the request had been edited since. The readable objects now
+  hold it only when it is the digest of the spec the bundle carries, and
+  history records travel without the digest of the body they sent. An
+  encrypted transfer restores each import digest. After a share-safely import,
+  reimporting the source lists such a request as a conflict when it differs
+  from the source, and keeps it unless you approve the update.
+
 - **A request that never reached the API is not a success in a load run:**
   `anvil load run` counted a redirect Anvil refused to follow and a chain
   that stopped at an interactive login (application `not_evaluated`) as

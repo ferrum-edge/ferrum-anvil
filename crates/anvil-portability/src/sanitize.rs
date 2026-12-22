@@ -588,6 +588,17 @@ pub fn redact_history_record(record: &serde_json::Value, extra: &[String]) -> Op
     Some((copy, withheld))
 }
 
+/// `record` without the digest of the request body as sent: a bundle does not
+/// carry that body, only the request it came from.
+pub fn without_body_digest(mut record: std::borrow::Cow<'_, serde_json::Value>) -> std::borrow::Cow<'_, serde_json::Value> {
+    if record.pointer("/prepared/body_sha256").is_some()
+        && let Some(prepared) = record.to_mut().get_mut("prepared").and_then(serde_json::Value::as_object_mut)
+    {
+        prepared.remove("body_sha256");
+    }
+    record
+}
+
 /// What [`history_edits`] judges a record by: the extra redaction names.
 struct HistoryContext<'a> {
     extra: &'a [String],

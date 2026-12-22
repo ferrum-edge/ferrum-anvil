@@ -4,7 +4,8 @@ use anvil_domain::Id;
 use anvil_domain::auth::{AuthConfig, KeyLocation};
 use anvil_domain::execution::ExecutionRecord;
 use anvil_domain::request::{
-    AttachmentRef, Body, GrpcMode, GrpcSchemaSource, GrpcSpec, GrpcWire, KeyValue, MultipartContent, MultipartPart, Protocol, RequestSpec,
+    AttachmentRef, Body, GrpcMode, GrpcSchemaSource, GrpcSpec, GrpcWire, ImportSource, KeyValue, MultipartContent, MultipartPart, Protocol,
+    RequestSpec,
 };
 use anvil_domain::secret::{SecretRef, SensitiveValue};
 use anvil_domain::tls::TlsProfile;
@@ -565,6 +566,102 @@ fn credential_named_query_parameters_in_a_url_never_reach_the_readable_objects()
 /// The digest of revision `id` as opened.
 fn opened_rev_digest(opened: &anvil_portability::Opened, id: Id) -> String {
     opened.graph.revisions.iter().find(|r| r.id == id).unwrap().spec_sha256.clone()
+}
+
+/// The hash in an import link stays readable only where it is the hash of the
+/// request the bundle carries: not where the export took a value out, nor
+/// where the request was edited since its import. A share-safe import then has
+/// a zero digest there, and an encrypted transfer restores it, with the
+/// digest of a revision, which covers it.
+#[test]
+fn an_import_link_keeps_its_hash_only_where_it_is_the_exported_requests() {
+    let digest = |spec: &RequestSpec| hex_sha(&serde_json::to_vec(spec).unwrap());
+    let imported = |headers: &[(&str, &str)]| {
+        let mut spec = RequestSpec::http("GET", "https://api.example.com/v1/list?page=2");
+        spec.headers = headers.iter().map(|(n, v)| KeyValue::new(*n, *v)).collect();
+        let generated_hash = anvil_import::spec_hash(&spec);
+        spec.source = Some(ImportSource { import_id: Id::new(), operation_key: "listItems".into(), generated_hash });
+        spec
+    };
+    // Still as imported, with a value the export takes out.
+    let withheld = imported(&[("X-Master-Key", "master-literal-0009")]);
+    // The same request, its value moved to a variable since: the export takes
+    // nothing out of it, but the hash is still that of the value.
+    let mut edited = withheld.clone();
+    edited.headers[0].value = "{{master_key}}".into();
+    // As imported, with nothing to take out.
+    let plain = imported(&[("Accept", "application/json")]);
+
+    let mut g = sample();
+    let mut ids = Vec::new();
+    for spec in [&withheld, &edited, &plain] {
+        let mut r = g.requests[0].clone();
+        r.meta = Meta::new();
+        r.spec = spec.clone();
+        let rev = RequestRevision {
+            id: Id::new(),
+            request_id: r.meta.id,
+            created_at: anvil_domain::Timestamp::now(),
+            spec_sha256: digest(spec),
+            spec: spec.clone(),
+        };
+        r.revision_id = Some(rev.id);
+        ids.push((r.meta.id, rev.id));
+        g.requests.push(r);
+        g.revisions.push(rev);
+    }
+    let hash = |spec: &RequestSpec| spec.source.as_ref().unwrap().generated_hash.clone();
+    let of = |g: &PortableGraph, (request, revision): (Id, Id)| {
+        let r = g.requests.iter().find(|r| r.meta.id == request).unwrap().spec.clone();
+        let rev = g.revisions.iter().find(|r| r.id == revision).unwrap().clone();
+        (r, rev.spec, rev.spec_sha256)
+    };
+    let zero = "0".repeat(64);
+
+    let (bytes, _) = bundle::write_redacting(&g, &opts(ExportMode::ShareSafely, None), &[]).unwrap();
+    let text = text_of(&bytes);
+    for d in [hash(&withheld), digest(&withheld), digest(&edited)] {
+        assert!(!text.contains(&d), "{d} is readable");
+    }
+    let opened = bundle::open(&bytes, None).unwrap().graph;
+    for ids in &ids[..2] {
+        let (request, revision, spec_sha256) = of(&opened, *ids);
+        assert_eq!((hash(&request), hash(&revision), spec_sha256), (zero.clone(), zero.clone(), zero.clone()));
+    }
+    assert_eq!(of(&opened, ids[2]), (plain.clone(), plain.clone(), digest(&plain)), "a link that matches is kept");
+    // Shared again, the zero digest stays one.
+    let (again, _) = bundle::write_redacting(&opened, &opts(ExportMode::ShareSafely, None), &[]).unwrap();
+    assert_eq!(hash(&of(&bundle::open(&again, None).unwrap().graph, ids[1]).0), zero);
+
+    let pass = Some("correct horse battery");
+    let (bytes, _) = bundle::write_redacting(&g, &opts(ExportMode::EncryptedTransfer, pass), &[]).unwrap();
+    let text = text_of(&bytes);
+    for d in [hash(&withheld), digest(&withheld), digest(&edited)] {
+        assert!(!text.contains(&d), "{d} is readable");
+    }
+    let opened = bundle::open(&bytes, pass).unwrap().graph;
+    for (ids, spec) in ids.iter().zip([&withheld, &edited, &plain]) {
+        assert_eq!(of(&opened, *ids), (spec.clone(), spec.clone(), digest(spec)), "restored as it was");
+    }
+}
+
+/// A history record travels without the digest of the body its request sent:
+/// the bundle does not carry that body.
+#[test]
+fn history_records_travel_without_the_digest_of_the_body_sent() {
+    let mut g = sample();
+    let mut record = execution_record(Some(g.workspaces[0].meta.id));
+    let sent = hex_sha(b"name=value&note=form-literal-0010");
+    record.prepared.body_bytes = 33;
+    record.prepared.body_sha256 = Some(sent.clone());
+    g.history.push(serde_json::to_value(&record).unwrap());
+    record.prepared.body_sha256 = None;
+    for (mode, pass) in [(ExportMode::ShareSafely, None), (ExportMode::EncryptedTransfer, Some("correct horse battery"))] {
+        let (bytes, _) = bundle::write_redacting(&g, &ExportOptions { include_history: true, ..opts(mode, pass) }, &[]).unwrap();
+        assert!(!text_of(&bytes).contains(&sent), "{mode:?}");
+        let opened = bundle::open(&bytes, pass).unwrap();
+        assert_eq!(opened.graph.history, [serde_json::to_value(&record).unwrap()], "{mode:?}: nothing else changes");
+    }
 }
 
 /// Included history carries no URL with a credential by the export's rule
