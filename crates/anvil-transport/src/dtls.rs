@@ -396,6 +396,8 @@ struct PathNotes {
     seen: HashSet<String>,
     /// The kinds of discarded input noted so far.
     discarded: HashSet<Discriminant<Discarded>>,
+    /// The kinds of records from another association noted so far.
+    foreign: HashSet<&'static str>,
     /// A flight, a datagram or the closing `close_notify` was still being
     /// handed to the path when cancellation or a deadline stopped it: it may
     /// have been partly written, so a tunnel is reset instead of finished.
@@ -416,6 +418,17 @@ impl PathNotes {
             "further notes about sending datagrams are left out".into()
         });
         self.seen.insert(note);
+    }
+
+    /// Note a record of another association ([`foreign_record`]), once per
+    /// kind.
+    fn foreign(&mut self, facts: &mut SessionFacts, what: &'static str) {
+        if self.foreign.insert(what) {
+            facts.notes.push(format!(
+                "{what} arrived before the server's first handshake flight; \
+                 it cannot answer this ClientHello and was discarded"
+            ));
+        }
     }
 
     /// Note what the path discarded, once per kind: the peer chooses the
@@ -963,13 +976,7 @@ async fn exchange<C: DatagramChannel>(
                     // (RFC 6347 section 4.1.2.7).
                     Err(e) => match (&e, foreign_record(&d)) {
                         (dimpl::Error::UnexpectedMessage(UnexpectedMessageError::UnrecognizedAutoServerResponse), Some(what)) => {
-                            notes.once(
-                                facts,
-                                format!(
-                                    "{what} arrived before the server's first handshake flight; \
-                                     it cannot answer this ClientHello and was discarded"
-                                ),
-                            );
+                            notes.foreign(facts, what);
                         }
                         _ => break Err(classify_dimpl(&e, hs_ms)),
                     },
