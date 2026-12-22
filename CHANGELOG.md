@@ -202,6 +202,17 @@ and the [security and support policy](SECURITY.md#supported-versions).
   word (`Bearer`, `Basic`, `Token`, `Digest`, …) is now redacted
   (`Bearer {{secret_…}}`); `Proxy-Authorization` likewise. Reimporting an
   earlier import shows the new placeholder as a change (#696).
+- **Redaction finds a secret that decoding changes:** The effective-request
+  preview replaced secret variables in a JSON body, a GraphQL request's
+  variables, MCP arguments or a gRPC message only after the JSON was
+  decoded, so a value that was part of a number or of an escape sequence was
+  no longer recognised. Values are now replaced in the text as it is written.
+  A host or port that a URL's parser rewrites (an integer IPv4 host) is
+  withheld in the preview and in the stored record when a secret variable is
+  part of it, and a parser's error message that quotes only part of a secret
+  is left out. GraphQL variables are now sent exactly as they are written
+  (whitespace, key order and number spelling), not re-serialized, so large
+  integers keep their digits.
 - **`anvil spec-drift` names the operation and status that showed a
   difference:** A finding about a declaration several operations or statuses
   share (a Path Item parameter, a `components.responses` entry, a `2XX`

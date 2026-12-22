@@ -9,6 +9,7 @@ use anvil_domain::execution::{FailureKind, Phase, TransportFailure};
 use anvil_domain::request::{Body, LintSendPolicy, MultipartContent, RequestSpec, SoapVersion};
 use anvil_domain::settings::EffectiveSettings;
 use bytes::Bytes;
+use serde_json::value::RawValue;
 
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -301,6 +302,16 @@ fn may_name_host_as_resolved(raw: &str, resolve: impl Fn(&str) -> Option<String>
     ends[TARGET.len()]
 }
 
+/// A GraphQL request body, with the variables as they are written.
+#[derive(serde::Serialize)]
+struct GraphQlRequest<'a> {
+    query: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variables: Option<&'a RawValue>,
+    #[serde(rename = "operationName", skip_serializing_if = "Option::is_none")]
+    operation_name: Option<&'a str>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PreparedHttp {
     pub method: String,
@@ -313,8 +324,8 @@ pub struct PreparedHttp {
     /// Whether the body holds a secret: resolving it substituted a secret
     /// variable, or it has a form field the user marked sensitive (whatever
     /// its value, literal or not). Decided structurally, before encoding: a
-    /// form-urlencoded or re-serialized GraphQL body holds the secret in a
-    /// form a byte scan does not find.
+    /// form-urlencoded body holds the secret in a form a byte scan does not
+    /// find.
     pub body_uses_secret: bool,
     pub content_type: Option<String>,
     pub inferred: Vec<String>,
@@ -326,7 +337,7 @@ fn local(kind: FailureKind, msg: impl Into<String>, field: &str) -> TransportFai
 }
 
 /// Characters that are not valid unencoded in a request-target.
-fn encode_target_part(s: &str) -> String {
+pub(crate) fn encode_target_part(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -580,8 +591,10 @@ pub(crate) fn prepare_http_with_redaction_names(
     if method.is_empty() || !method.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-' || b == b'_') {
         return Err(local(FailureKind::InvalidHeader, format!("'{method}' is not a valid HTTP method token"), "method"));
     }
+    let secrets_before_url = r.used_secrets.lock().len();
     let url = r.resolve(&spec.url, "url")?;
     let mut target = parse_target(&url, allowed_schemes, &mut inferred)?;
+    crate::redact::note_secret_origin(r, secrets_before_url, &url, &target);
     let mut extra_query = Vec::new();
     for (i, p) in spec.params.iter().enumerate().filter(|(_, p)| p.enabled) {
         let k = r.resolve(&p.name, &format!("params[{i}].name"))?;
@@ -739,11 +752,13 @@ pub(crate) fn prepare_http_with_redaction_names(
         Body::GraphQl { query, variables, operation_name } => {
             let q = r.resolve(query, "body.query")?;
             let vars_text = r.resolve(variables, "body.variables")?;
+            // Checked here and sent as they are written: numbers, key order
+            // and whitespace are the user's.
             let vars = if vars_text.trim().is_empty() {
-                serde_json::Value::Null
+                None
             } else {
                 match serde_json::from_str::<serde_json::Value>(&vars_text) {
-                    Ok(v) if v.is_object() => v,
+                    Ok(v) if v.is_object() => serde_json::from_str::<&RawValue>(&vars_text).ok(),
                     Ok(_) => {
                         return Err(local(FailureKind::BodySerialization, "GraphQL variables must be a JSON object", "body.variables"));
                     }
@@ -755,19 +770,13 @@ pub(crate) fn prepare_http_with_redaction_names(
                         // The text cannot go in a JSON body, so the request is
                         // sent without `variables`; the record says so.
                         graphql_bypass = Some(format!("{problem}; the request was sent without variables"));
-                        serde_json::Value::Null
+                        None
                     }
                 }
             };
-            let mut obj = serde_json::Map::new();
-            obj.insert("query".into(), q.into());
-            if !vars.is_null() {
-                obj.insert("variables".into(), vars);
-            }
-            if let Some(op) = operation_name {
-                obj.insert("operationName".into(), r.resolve(op, "body.operation_name")?.into());
-            }
-            (serde_json::to_vec(&serde_json::Value::Object(obj)).unwrap_or_default(), Some("application/json".into()), None)
+            let operation_name = operation_name.as_ref().map(|op| r.resolve(op, "body.operation_name")).transpose()?;
+            let request = GraphQlRequest { query: &q, variables: vars, operation_name: operation_name.as_deref() };
+            (serde_json::to_vec(&request).unwrap_or_default(), Some("application/json".into()), None)
         }
         Body::Soap { version, envelope, action } => {
             let t = r.resolve(envelope, "body")?;
@@ -817,6 +826,7 @@ pub(crate) fn prepare_http_with_redaction_names(
             lint_bypassed = Some(msg);
         }
     }
+    let lint_bypassed = lint_bypassed.map(|msg| crate::redact::parser_message(r, msg));
 
     if body.len() as u64 > settings.limits.max_request_body_bytes {
         return Err(local(
@@ -1193,7 +1203,7 @@ mod tests {
         let graphql = prepared(&spec);
         assert!(graphql.body_uses_secret);
         let secret = r#"{ "user": "alice", "password": "tok-SENSITIVE-gql-9z8y7x" }"#;
-        assert!(!holds(&graphql.body, secret), "the re-serialized variables do not hold the secret byte for byte");
+        assert!(holds(&graphql.body, secret), "the variables are sent as they are written");
 
         // A secret used outside the body does not mark the body.
         spec.headers.push(KeyValue::new("Authorization", "Basic {{password}}"));
@@ -1254,6 +1264,20 @@ mod tests {
         assert_eq!(ok.lint_bypassed, None);
         let body: serde_json::Value = serde_json::from_slice(&ok.body).unwrap();
         assert_eq!(body["variables"], serde_json::json!({"id": 1}));
+    }
+
+    #[test]
+    fn graphql_variables_are_sent_as_they_are_written() {
+        let mut spec = RequestSpec::http("POST", "https://api.example.com/graphql");
+        let sent = |spec: &RequestSpec| String::from_utf8(prepared(spec).body.to_vec()).unwrap();
+        spec.body = Body::GraphQl {
+            query: "query \"Q\"".into(),
+            variables: "\n { \"b\" : 12345678901234567890123, \"a\": 1.0 }\n".into(),
+            operation_name: Some("Q".into()),
+        };
+        assert_eq!(sent(&spec), r#"{"query":"query \"Q\"","variables":{ "b" : 12345678901234567890123, "a": 1.0 },"operationName":"Q"}"#);
+        spec.body = Body::GraphQl { query: "{ a }".into(), variables: "  ".into(), operation_name: None };
+        assert_eq!(sent(&spec), r#"{"query":"{ a }"}"#);
     }
 
     #[test]

@@ -193,6 +193,15 @@ against it).
     whole, so no reversible encoding of it is kept. A URL that still reveals
     one once decoded keeps only its scheme and authority. Userinfo is always
     replaced, in scheme-relative URLs (`//user:pw@host`) too.
+  - In a JSON body, message or variables object shown by the
+    effective-request preview, a secret is replaced in the text as it is
+    written, before it is decoded: a value that is part of a number, an
+    escape sequence or the structure is replaced with the whole tokens it
+    touches, and a body that is then no longer JSON is withheld. The host and
+    port a URL was parsed to are known secrets too when a secret variable is
+    part of them and parsing rewrote it (an integer IPv4 host, for example).
+    A parser's error message that still quotes four or more consecutive
+    characters of a secret is replaced by a fixed sentence.
   - URLs inside headers (`Location`, `Content-Location`, `Referer`, `Link`
     targets and `anchor` parameters, the `Refresh` target) and URL-valued
     diagnostic evidence (the authorization endpoint of a login redirect, also

@@ -569,6 +569,31 @@ async fn grpc_preview_shows_the_message_as_redacted_json_never_the_framed_or_bas
     }
 }
 
+/// A secret that decoding the message changes is redacted where it is written,
+/// and a message that does not fit the schema is refused without quoting it.
+#[tokio::test]
+async fn grpc_preview_redacts_a_secret_that_decoding_the_message_changes() {
+    init();
+    let e = Engine::new();
+    let secret = "9f86d081".repeat(4);
+    let with_message = |message: &str| {
+        let mut c = grpc_login("grpc://grpc.example.test:50051", GrpcWire::Grpc, HttpVersionPolicy::Auto);
+        c.spec.grpc.as_mut().unwrap().messages = vec![message.into()];
+        let planted = VarEntry { name: "planted".into(), value: secret.clone(), secret: true, literal: false };
+        c.var_layers = vec![VarLayer { label: "environment:lab".into(), vars: vec![planted] }];
+        c
+    };
+    let p = e.preview(&with_message(r#"{"user":"u","note":"\u004{{planted}}"}"#)).expect("preview");
+    assert_eq!(p.body_preview, format!(r#"{{"user":"u","note":"{REDACTED}"}}"#));
+    assert!(!serde_json::to_string(&p).unwrap().contains(&secret[1..]));
+
+    let f = e.preview(&with_message(r#"{"\u004{{planted}}":"x"}"#)).expect_err("an unknown field");
+    assert_eq!((f.kind, f.field.as_deref()), (FailureKind::BodySerialization, Some("grpc.messages[0]")), "{f:?}");
+    assert!(f.message.contains("preview.v1.Login") && !f.message.contains("f86d"), "{}", f.message);
+    let f = e.preview(&with_message(r#"{"nope":"{{planted}}"}"#)).expect_err("an unknown field");
+    assert!(f.message.contains("nope"), "the parser's message is kept: {}", f.message);
+}
+
 /// With server reflection the session encodes the message, and signs the
 /// call over it, once the schema is resolved: the preview shows the message
 /// as JSON and says that a digest or signature it shows covers an empty body.

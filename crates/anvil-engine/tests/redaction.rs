@@ -1773,3 +1773,166 @@ fn derived_www_authenticate_schemes_evidence_is_preserved_while_raw_headers_stay
     let json = serde_json::to_string(&f).unwrap();
     assert!(!reveals(&json, "SecretScheme77"), "{json}");
 }
+
+/// `spec` with `s` as a secret variable holding `secret`.
+fn with_secret(spec: RequestSpec, secret: &str) -> ExecutionContext {
+    let mut c = ExecutionContext::standalone(spec);
+    let vars = vec![VarEntry { name: "s".into(), value: secret.into(), secret: true, literal: true }];
+    c.var_layers = vec![VarLayer { label: "environment:test".into(), vars }];
+    c
+}
+
+/// Secrets, each with a JSON object that decoding changes it in: it completes
+/// an escape that starts before it, is a part of a number, is a JSON value
+/// itself or holds an escape. The last is written where decoding leaves it.
+const SECRETS_IN_JSON: [(&str, &str); 8] = [
+    ("9f86d081884c7d659a2feaa0c55ad015", r#"{"v":"\u004{{s}}"}"#),
+    ("9f86d081884c7d659a2feaa0c55ad015", r#"{"v":"\ud83d\ude0{{s}}"}"#),
+    ("npm-7c1e5b90a2f4", r#"{"v":"\{{s}}"}"#),
+    ("48213377", r#"{"v":{{s}}e-3}"#),
+    ("12345678901234567890123456", r#"{"v":{{s}}}"#),
+    (r#"{ "acct": "svc-81", "zpin": "rT5x9Q2m" }"#, r#"{"v":{{s}}}"#),
+    (r"part\/one-7f3a91c2", r#"{"v":"{{s}}"}"#),
+    ("9f86d081884c7d659a2feaa0c55ad015", r#"{"v":"{{s}}"}"#),
+];
+
+/// No five consecutive characters of `secret` are in `text`.
+fn assert_no_part(text: &str, secret: &str, label: &str) {
+    for i in 0..=secret.len() - 5 {
+        assert!(!text.contains(&secret[i..i + 5]), "{label}: a part of the secret is shown: {text}");
+    }
+}
+
+#[tokio::test]
+async fn a_secret_that_decoding_json_changes_is_redacted_in_every_json_body_preview() {
+    use anvil_domain::request::{Body, McpOperation, McpSpec, Protocol};
+    anvil_transport::init();
+    let engine = Engine::new();
+    let shown = format!(r#"{{"v":"{REDACTED}"}}"#);
+    for (secret, json) in SECRETS_IN_JSON {
+        let mut spec = RequestSpec::http("POST", "http://127.0.0.1:9/x");
+        spec.body = Body::Json { text: json.into() };
+        let p = engine.preview(&with_secret(spec.clone(), secret)).expect("preview");
+        assert_eq!(p.body_preview, shown, "{json}");
+        assert_no_part(&serde_json::to_string(&p).unwrap(), secret, json);
+
+        spec.body = Body::GraphQl { query: "{ a }".into(), variables: json.into(), operation_name: None };
+        let p = engine.preview(&with_secret(spec.clone(), secret)).expect("preview");
+        assert_eq!(p.body_preview, format!(r#"{{"query":"{{ a }}","variables":{shown}}}"#), "{json}");
+        assert_no_part(&serde_json::to_string(&p).unwrap(), secret, json);
+
+        let call = McpOperation::ToolsCall { name: "t".into(), arguments: json.into() };
+        let mcp: McpSpec = serde_json::from_value(serde_json::json!({ "operation": serde_json::to_value(call).unwrap() })).unwrap();
+        spec.protocol = Protocol::Mcp;
+        spec.body = Body::None;
+        spec.mcp = Some(mcp);
+        let p = engine.preview(&with_secret(spec, secret)).expect("preview");
+        assert!(p.body_preview.contains(&format!(r#""arguments":{shown}"#)), "{json}: {}", p.body_preview);
+        assert_no_part(&serde_json::to_string(&p).unwrap(), secret, json);
+    }
+}
+
+#[test]
+fn json_redaction_keeps_the_rest_of_the_body_and_its_field_names() {
+    let r = Redactor::new(vec!["48213377".into(), r#"x":"y1"#.into()], vec![]);
+    // A number is replaced whole; sensitive names are still found around it.
+    assert_eq!(
+        r.json_text(r#"{ "id": 48213377, "n": -148213377.5, "password": "literal-pw", "at": "id 48213377, \u00e9", "ok": [1, true] }"#),
+        format!(r#"{{"id":"{REDACTED}","n":"{REDACTED}","password":"{REDACTED}","at":"id {REDACTED}, é","ok":[1,true]}}"#)
+    );
+    // A key is replaced as a key.
+    assert_eq!(r.json_text(r#"{"48213377":1}"#), format!(r#"{{"{REDACTED}":1}}"#));
+    // A value that holds a part of the structure leaves no JSON: withheld.
+    assert_eq!(r.json_text(r#"{"x":"y1","password":"literal-pw"}"#), REDACTED);
+    // What is not JSON is redacted as text.
+    assert_eq!(r.json_text(r#"{"id":48213377"#), format!(r#"{{"id":{REDACTED}"#));
+    // A value written with escapes is found once it is decoded.
+    assert_eq!(r.json_text(r#"{"id":"\u0034\u0038213377"}"#), format!(r#"{{"id":"{REDACTED}"}}"#));
+    assert_eq!(r.json_text(r#"{"id":"plain", "n": 1}"#), r#"{"id":"plain","n":1}"#);
+}
+
+/// A URL's host and port are shown as they were parsed: where that changes a
+/// secret that is part of them, they are withheld everywhere.
+#[tokio::test]
+async fn a_secret_in_a_host_or_port_that_parsing_rewrites_is_not_shown() {
+    anvil_transport::init();
+    let engine = Engine::new();
+    for (secret, url, forms) in [
+        ("48213377", "http://{{s}}/p", vec!["2.223.173.129"]),
+        ("48213377", "http://0x{{s}}/p", vec!["72.33.51.119"]),
+        ("48213377", "http://{{s}}:8081/p", vec!["2.223.173.129"]),
+        ("08443", "http://api.example.test:{{s}}/p", vec!["8443"]),
+        // The host ends inside the value.
+        ("kdfj7a/x9-2b", "http://{{s}}/p", vec!["kdfj7a", "x9-2b"]),
+        ("https://internal-7f3a.example.test/base", "{{s}}/p", vec!["internal-7f3a"]),
+    ] {
+        let p = engine.preview(&with_secret(RequestSpec::http("GET", url), secret)).unwrap_or_else(|f| panic!("{url}: {f:?}"));
+        for (field, value) in [("url", &p.url), ("destination", &p.destination), ("authority", &p.authority)] {
+            assert!(value.contains(REDACTED), "{url}: {field} is {value}");
+        }
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains(secret), "{url}: {json}");
+        for form in forms {
+            assert!(!json.contains(form), "{url}: {form} is shown: {json}");
+        }
+    }
+    // A value that is still there is replaced alone, and other hosts are kept.
+    let p = engine.preview(&with_secret(RequestSpec::http("GET", "https://{{s}}.api.example.test/p"), "Tenant-7f3a")).unwrap();
+    assert_eq!(p.destination, format!("{REDACTED}.api.example.test:443"));
+    assert_eq!(p.url, format!("https://{REDACTED}.api.example.test/p"));
+    let p = engine.preview(&with_secret(RequestSpec::http("GET", "http://127.1/{{s}}"), "path-7f3a91")).unwrap();
+    assert_eq!((p.destination.as_str(), p.authority.as_str()), ("127.0.0.1:80", "127.0.0.1"));
+    assert_eq!(p.url, format!("http://127.0.0.1/{REDACTED}"));
+}
+
+#[tokio::test]
+async fn a_sent_requests_record_withholds_a_host_parsed_from_a_secret() {
+    anvil_transport::init();
+    anvil_fixtures::init();
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let port = f.url("").rsplit(':').next().unwrap().trim_end_matches('/').to_string();
+    // 127.0.0.1 as an integer.
+    let c = with_secret(RequestSpec::http("GET", &format!("http://{{{{s}}}}:{port}/status/200")), "2130706433");
+    let o = Engine::new().execute(&c, EventCtx::none(), CancellationToken::new()).await;
+    assert_eq!(o.record.response.as_ref().unwrap().status, 200);
+    assert_eq!(o.record.prepared.url, REDACTED);
+    assert_eq!(o.record.attempts[0].url, REDACTED);
+}
+
+/// A value written into a URL is percent-encoded only where it has to be; an
+/// escape that starts before it does not hide it.
+#[tokio::test]
+async fn a_partly_encoded_secret_after_an_unfinished_escape_is_redacted_from_the_url() {
+    anvil_transport::init();
+    let secret = "9f+a^b=7c1e5b90";
+    let p = Engine::new().preview(&with_secret(RequestSpec::http("GET", "http://127.0.0.1:9/%4{{s}}?q=%4{{s}}"), secret)).unwrap();
+    assert!(!p.url.contains("7c1e5b90") && !p.url.contains("f+a"), "{}", p.url);
+    assert!(p.url.starts_with("http://127.0.0.1:9/"), "{}", p.url);
+}
+
+/// A parser's message can quote the piece of a value it stopped in.
+#[tokio::test]
+async fn a_parser_message_that_quotes_part_of_a_secret_is_left_out() {
+    use anvil_domain::execution::FailureKind;
+    use anvil_domain::request::{Body, LintSendPolicy};
+    anvil_transport::init();
+    let engine = Engine::new();
+    let c = with_secret(RequestSpec::http("GET", "http://{{s}}"), "hunt^er7x/tail-part");
+    let f = engine.preview(&c).expect_err("an invalid host");
+    assert_eq!((f.kind, f.field.as_deref()), (FailureKind::InvalidUrl, Some("url")));
+    assert!(!f.message.contains("er7x"), "{}", f.message);
+
+    let mut spec = RequestSpec::http("POST", "http://127.0.0.1:9/xml");
+    spec.body = Body::Xml { text: "<{{s}}/>".into() };
+    let f = engine.preview(&with_secret(spec.clone(), "acct7391:tail-b2")).expect_err("a lint refusal");
+    assert_eq!(f.kind, FailureKind::LintBlocked);
+    assert!(!f.message.contains("acct7391"), "{}", f.message);
+    spec.lint_policy = LintSendPolicy::Warn;
+    let p = engine.preview(&with_secret(spec, "acct7391:tail-b2")).expect("preview");
+    let warning = p.lint_warning.expect("a lint warning");
+    assert!(!warning.contains("acct7391"), "{warning}");
+
+    // A message that quotes nothing secret is kept.
+    let f = engine.preview(&with_secret(RequestSpec::http("{{s}}", "http://not^valid/"), "ZQXJ-KVBW")).expect_err("an invalid host");
+    assert!(f.message.contains("not^valid"), "{}", f.message);
+}
