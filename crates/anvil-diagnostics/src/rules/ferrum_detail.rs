@@ -84,7 +84,7 @@ fn failure_text(d: &Detail) -> String {
     if let Some(c) = &d.error_class {
         let detail = if c == "request_header_too_large" {
             Some(
-                "request headers or trailers exceeded the HTTP/3 backend's advertised SETTINGS_MAX_FIELD_SECTION_SIZE; HTTP 431 or native gRPC RESOURCE_EXHAUSTED, non-retryable and backend-health-neutral"
+                "the request headers or trailers exceed the HTTP/3 backend's advertised SETTINGS_MAX_FIELD_SECTION_SIZE, so the gateway did not send them; it answers HTTP 431 or gRPC RESOURCE_EXHAUSTED, does not retry, and does not count this against the backend's health"
                     .into(),
             )
         } else {
@@ -98,7 +98,7 @@ fn failure_text(d: &Detail) -> String {
     }
     if let Some(c) = &d.body_error_class {
         let detail = if c == "request_header_too_large" {
-            " (client request trailers exceeded the HTTP/3 backend's advertised SETTINGS_MAX_FIELD_SECTION_SIZE; native gRPC RESOURCE_EXHAUSTED or stream reset, backend-health-neutral)"
+            " (the request trailers exceed the HTTP/3 backend's advertised SETTINGS_MAX_FIELD_SECTION_SIZE, so the gateway did not send them; it ends the gRPC call with RESOURCE_EXHAUSTED or a stream reset and does not count this against the backend's health)"
         } else {
             ""
         };
@@ -207,8 +207,13 @@ fn resolved(view: &RefView, ceiling: Confidence, status: u16) -> Draft {
         if x.error_class.as_deref() == Some("request_header_too_large") || x.body_error_class.as_deref() == Some("request_header_too_large")
         {
             d.extra_remediation.push(Remediation {
-                text: "Reduce the size of the request headers or request trailers (for example cookies, tokens, or custom metadata), or raise the HTTP/3 backend's SETTINGS_MAX_FIELD_SECTION_SIZE limit.".into(),
+                text: "Reduce the size of the request headers or request trailers (for example cookies, tokens, or custom metadata)."
+                    .into(),
                 owner: Owner::Caller,
+            });
+            d.extra_remediation.push(Remediation {
+                text: "If requests this large are expected, raise the HTTP/3 backend's SETTINGS_MAX_FIELD_SECTION_SIZE limit.".into(),
+                owner: Owner::ApiOwner,
             });
         }
     }
@@ -594,7 +599,8 @@ mod tests {
         assert!(d.explanation.contains("RESOURCE_EXHAUSTED"), "{}", d.explanation);
         assert!(!d.does_not_prove.iter().any(|x| x.contains("not in the Ferrum Edge vocabulary")), "{:?}", d.does_not_prove);
         assert!(
-            d.remediation.iter().any(|r| r.owner == Owner::Caller && r.text.contains("SETTINGS_MAX_FIELD_SECTION_SIZE")),
+            d.remediation.iter().any(|r| r.owner == Owner::Caller && r.text.contains("Reduce the size of the request headers"))
+                && d.remediation.iter().any(|r| r.owner == Owner::ApiOwner && r.text.contains("SETTINGS_MAX_FIELD_SECTION_SIZE")),
             "{:?}",
             d.remediation
         );
@@ -616,7 +622,8 @@ mod tests {
         assert!(d.explanation.contains("response body error class request_header_too_large"), "{}", d.explanation);
         assert!(d.explanation.contains("SETTINGS_MAX_FIELD_SECTION_SIZE"), "{}", d.explanation);
         assert!(
-            d.remediation.iter().any(|r| r.owner == Owner::Caller && r.text.contains("SETTINGS_MAX_FIELD_SECTION_SIZE")),
+            d.remediation.iter().any(|r| r.owner == Owner::Caller && r.text.contains("Reduce the size of the request headers"))
+                && d.remediation.iter().any(|r| r.owner == Owner::ApiOwner && r.text.contains("SETTINGS_MAX_FIELD_SECTION_SIZE")),
             "{:?}",
             d.remediation
         );
