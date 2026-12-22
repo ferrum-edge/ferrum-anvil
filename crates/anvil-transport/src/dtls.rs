@@ -39,7 +39,7 @@
 //!   destination, the outer leg failed). Either way no DTLS is attempted.
 
 use crate::certs::summarize;
-use crate::datagram::{DatagramChannel, Inbound, Sent, SocketChannel};
+use crate::datagram::{DatagramChannel, Discarded, Inbound, Sent, SocketChannel};
 use crate::dns::DnsConfig;
 use crate::errors::classify_rustls;
 use crate::http::{AttemptOutput, sleep_until_opt};
@@ -54,6 +54,7 @@ use bytes::Bytes;
 use dimpl::{Config, Dtls, DtlsCertificate, Output, ProtocolVersion, SecurityError, UnexpectedMessageError};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 use std::collections::HashSet;
+use std::mem::{Discriminant, discriminant};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
@@ -384,11 +385,17 @@ fn version_label(v: Option<ProtocolVersion>) -> Option<String> {
     }
 }
 
+/// Different notes about the sends of a datagram path that are kept; they say
+/// how long the datagram was.
+const MAX_SEND_NOTES: usize = 16;
+
 /// Notes from the datagram path, each recorded once, and whether a send the
 /// path had not taken was interrupted.
 #[derive(Default)]
 struct PathNotes {
     seen: HashSet<String>,
+    /// The kinds of discarded input noted so far.
+    discarded: HashSet<Discriminant<Discarded>>,
     /// A flight, a datagram or the closing `close_notify` was still being
     /// handed to the path when cancellation or a deadline stopped it: it may
     /// have been partly written, so a tunnel is reset instead of finished.
@@ -398,9 +405,24 @@ struct PathNotes {
 }
 
 impl PathNotes {
-    fn once(&mut self, facts: &mut SessionFacts, note: String) {
-        if self.seen.insert(note.clone()) {
-            facts.notes.push(note);
+    /// Note what the path said about a send, once per text.
+    fn send(&mut self, facts: &mut SessionFacts, note: String) {
+        if self.seen.len() > MAX_SEND_NOTES || self.seen.contains(&note) {
+            return;
+        }
+        facts.notes.push(if self.seen.len() < MAX_SEND_NOTES {
+            note.clone()
+        } else {
+            "further notes about sending datagrams are left out".into()
+        });
+        self.seen.insert(note);
+    }
+
+    /// Note what the path discarded, once per kind: the peer chooses the
+    /// numbers. The tunnel's facts count every item.
+    fn discarded(&mut self, facts: &mut SessionFacts, what: Discarded) {
+        if self.discarded.insert(discriminant(&what)) {
+            facts.notes.push(format!("the datagram path dropped {what}; later items of this kind are only counted"));
         }
     }
 }
@@ -418,7 +440,7 @@ async fn send_all<C: DatagramChannel>(
         if let Out::Packet(p) = o {
             match chan.send(p).await? {
                 Sent::Sent(None) => {}
-                Sent::Sent(Some(n)) | Sent::NotSent(n) => notes.once(facts, n),
+                Sent::Sent(Some(n)) | Sent::NotSent(n) => notes.send(facts, n),
             }
         }
     }
@@ -972,7 +994,7 @@ async fn exchange<C: DatagramChannel>(
                 f.io_error_kind = Some(format!("{:?}", e.kind()));
                 break Err(f);
             }
-            HsEv::In(Inbound::Dropped(what)) => notes.once(facts, format!("the datagram path dropped {what}")),
+            HsEv::In(Inbound::Dropped(what)) => notes.discarded(facts, what),
             HsEv::In(Inbound::Ended { failure: Some(mut f), .. }) => {
                 f.phase = Phase::DtlsHandshake;
                 f.message = format!("{} (during the DTLS handshake)", f.message);
@@ -1137,7 +1159,7 @@ async fn exchange<C: DatagramChannel>(
                 }
             }
             Ev::In(Inbound::Error(e)) => tr.note("error", &format!("receive error: {e}")),
-            Ev::In(Inbound::Dropped(what)) => notes.once(facts, format!("the datagram path dropped {what}")),
+            Ev::In(Inbound::Dropped(what)) => notes.discarded(facts, what),
             Ev::In(Inbound::Ended { failure: f, note }) => {
                 path_ended = true;
                 match f {
@@ -1277,6 +1299,30 @@ mod tests {
         async fn recv(&mut self) -> Inbound {
             std::future::pending().await
         }
+    }
+
+    #[test]
+    fn notes_about_the_path_are_limited_whatever_the_peer_sends() {
+        let (mut notes, mut facts) = (PathNotes::default(), SessionFacts::default());
+        for id in 0..10_000 {
+            notes.discarded(&mut facts, Discarded::CapsuleType(1 + id));
+            notes.discarded(&mut facts, Discarded::CapsuleContext(1 + id));
+            notes.discarded(&mut facts, Discarded::DatagramContext(1 + id));
+            notes.discarded(&mut facts, Discarded::OtherStream(1 + id));
+            notes.discarded(&mut facts, Discarded::MalformedDatagram);
+        }
+        assert_eq!(facts.notes.len(), 5, "{:?}", facts.notes);
+        assert_eq!(facts.notes[0], "the datagram path dropped a capsule of unknown type 0x1; later items of this kind are only counted");
+        facts.notes.clear();
+        for len in 0..1_000 {
+            for _ in 0..2 {
+                notes.send(&mut facts, format!("a {len}-byte datagram was not sent"));
+            }
+        }
+        assert_eq!(facts.notes.len(), MAX_SEND_NOTES + 1);
+        assert_eq!(facts.notes[MAX_SEND_NOTES - 1], "a 15-byte datagram was not sent");
+        assert_eq!(facts.notes[MAX_SEND_NOTES], "further notes about sending datagrams are left out");
+        assert_eq!(notes.seen.len(), MAX_SEND_NOTES + 1);
     }
 
     fn flight() -> Vec<Out> {

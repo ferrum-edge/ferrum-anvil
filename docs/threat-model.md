@@ -327,6 +327,11 @@ against it).
     4 KiB as a local limit, shares one last-event-id buffer across events
     instead of copying it into each, and parses a chunk only until
     `max_events` events are in hand.
+  - What a MASQUE tunnel drops (capsules of unknown types, unregistered
+    context IDs, other streams' datagrams) is noted once per kind with the
+    first number seen, and the rest is only counted. Capsules are decoded one
+    at a time as the session takes them. A DTLS session keeps at most 16
+    different notes about datagrams its path did not send as asked.
   - Once a session is open, these writes are raced against cancellation
     and the deadline that applies to them (the total deadline for
     automation, the DTLS handshake deadline, the raw TCP write deadline):

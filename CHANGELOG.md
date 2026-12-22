@@ -214,6 +214,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   body was not checked against its schema and a request body of an
   undeclared media type was not reported. A blank `mimeType` now counts as
   missing and the header decides (#707).
+- **DTLS through a MASQUE proxy notes dropped items once per kind:** Each
+  capsule type or context ID the tunnel dropped was added to the request's
+  notes as a separate line, in memory and in the saved record, without a
+  limit. The notes now name the first item of each kind, and the total is
+  counted as before. Capsules are also decoded one at a time instead of a
+  whole chunk ahead.
 
 - **Postman collection and folder `protocolProfileBehavior`:** Settings set
   on the collection or a folder were ignored: `followRedirects: false`,

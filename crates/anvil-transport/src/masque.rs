@@ -34,7 +34,7 @@
 //!   UDP payloads.
 
 use crate::connection_fields::ConnectionSpecific;
-use crate::datagram::{DatagramChannel, Inbound, Sent};
+use crate::datagram::{DatagramChannel, Discarded, Inbound, Sent};
 use crate::dns::DnsConfig;
 use crate::h3::{H3_NO_ERROR, H3ClientOptions, QuicConnected};
 use crate::http::{AttemptOutput, sleep_until_opt};
@@ -282,6 +282,42 @@ impl CapsuleDecoder {
     }
 }
 
+/// The capsules of the CONNECT stream, decoded one at a time: a chunk can hold
+/// half as many capsules as it has bytes, so they are not all listed at once.
+#[derive(Default)]
+struct CapsuleReader {
+    decoder: CapsuleDecoder,
+    /// What the decoder has not been given of the last chunk.
+    unread: Bytes,
+}
+
+impl CapsuleReader {
+    /// Take the stream's next chunk, once [`decode_next`](Self::decode_next)
+    /// asked for more bytes.
+    fn push(&mut self, chunk: Bytes) {
+        debug_assert!(self.unread.is_empty());
+        self.unread = chunk;
+    }
+
+    /// The next complete capsule, or `None` when more bytes are needed.
+    fn decode_next(&mut self) -> Result<Option<Capsule>, CapsuleError> {
+        loop {
+            if let Some(capsule) = self.decoder.decode_next()? {
+                return Ok(Some(capsule));
+            }
+            if self.unread.is_empty() {
+                return Ok(None);
+            }
+            let part = self.unread.split_to(self.unread.len().min(CapsuleDecoder::feed_limit()));
+            self.decoder.push(&part);
+        }
+    }
+
+    fn finish(&self) -> Result<(), CapsuleError> {
+        self.decoder.finish()
+    }
+}
+
 // ----------------------------------------------------------------- tunnel ---
 
 async fn next_cmd(rx: &mut Option<CommandRx>) -> Option<SessionCommand> {
@@ -347,7 +383,7 @@ pub struct MasqueChannel {
     quarter: u64,
     mode: MasqueDatagramMode,
     status: MasqueTunnel,
-    decoder: CapsuleDecoder,
+    capsules: CapsuleReader,
     queue: VecDeque<Queued>,
     stream_open: bool,
     ended: bool,
@@ -362,7 +398,7 @@ pub struct MasqueChannel {
 /// Decoded input waiting to be delivered, in arrival order.
 enum Queued {
     Udp(Bytes, MasqueEncoding),
-    Dropped(String),
+    Dropped(Discarded),
     Ended(Option<TransportFailure>, String),
 }
 
@@ -410,13 +446,9 @@ impl MasqueChannel {
         match d {
             Ok(d) => match decode_quic_datagram(&d, self.quarter) {
                 QuicDatagram::Udp(p) => self.queue.push_back(Queued::Udp(p, MasqueEncoding::QuicDatagram)),
-                QuicDatagram::UnregisteredContext(c) => {
-                    self.queue.push_back(Queued::Dropped(format!("an HTTP Datagram with unregistered context ID {c}")))
-                }
-                QuicDatagram::OtherStream(q) => {
-                    self.queue.push_back(Queued::Dropped(format!("a QUIC DATAGRAM frame for another request stream (quarter ID {q})")))
-                }
-                QuicDatagram::Malformed => self.queue.push_back(Queued::Dropped("a malformed QUIC DATAGRAM frame".into())),
+                QuicDatagram::UnregisteredContext(c) => self.queue.push_back(Queued::Dropped(Discarded::DatagramContext(c))),
+                QuicDatagram::OtherStream(q) => self.queue.push_back(Queued::Dropped(Discarded::OtherStream(q))),
+                QuicDatagram::Malformed => self.queue.push_back(Queued::Dropped(Discarded::MalformedDatagram)),
             },
             Err(e) => {
                 let mut f = crate::h3::quic_failure(&e, false, None);
@@ -427,39 +459,30 @@ impl MasqueChannel {
         }
     }
 
+    /// Queue the next capsule of the stream; `false` when more bytes are needed.
+    fn queue_capsule(&mut self) -> bool {
+        match self.capsules.decode_next() {
+            Ok(Some(Capsule::Udp(p))) => self.queue.push_back(Queued::Udp(p, MasqueEncoding::Capsule)),
+            Ok(Some(Capsule::UnregisteredContext(c))) => self.queue.push_back(Queued::Dropped(Discarded::CapsuleContext(c))),
+            Ok(Some(Capsule::Unknown(ty))) => self.queue.push_back(Queued::Dropped(Discarded::CapsuleType(ty))),
+            Ok(None) => return false,
+            Err(e) => {
+                // A length-framed stream cannot be resynchronized.
+                let f = TransportFailure::new(
+                    Phase::Session,
+                    FailureKind::HttpProtocolError,
+                    format!("the proxy's capsule stream is malformed: {}", e.describe()),
+                );
+                self.end(Some(f), "the proxy's capsule stream is malformed");
+            }
+        }
+        true
+    }
+
     fn on_stream(&mut self, c: Result<Option<Bytes>, h3::error::StreamError>) {
         match c {
-            Ok(Some(bytes)) => {
-                let mut rest: &[u8] = &bytes;
-                while !rest.is_empty() {
-                    let n = rest.len().min(CapsuleDecoder::feed_limit());
-                    self.decoder.push(&rest[..n]);
-                    rest = &rest[n..];
-                    loop {
-                        match self.decoder.decode_next() {
-                            Ok(Some(Capsule::Udp(p))) => self.queue.push_back(Queued::Udp(p, MasqueEncoding::Capsule)),
-                            Ok(Some(Capsule::UnregisteredContext(c))) => {
-                                self.queue.push_back(Queued::Dropped(format!("a DATAGRAM capsule with unregistered context ID {c}")))
-                            }
-                            Ok(Some(Capsule::Unknown(ty))) => {
-                                self.queue.push_back(Queued::Dropped(format!("a capsule of unknown type 0x{ty:x}")))
-                            }
-                            Ok(None) => break,
-                            Err(e) => {
-                                // A length-framed stream cannot be resynchronized.
-                                let f = TransportFailure::new(
-                                    Phase::Session,
-                                    FailureKind::HttpProtocolError,
-                                    format!("the proxy's capsule stream is malformed: {}", e.describe()),
-                                );
-                                self.end(Some(f), "the proxy's capsule stream is malformed");
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(None) => match self.decoder.finish() {
+            Ok(Some(bytes)) => self.capsules.push(bytes),
+            Ok(None) => match self.capsules.finish() {
                 Ok(()) => self.end(None, "the proxy closed the tunnel (FIN on the CONNECT stream)"),
                 Err(e) => {
                     let f = TransportFailure::new(
@@ -598,7 +621,7 @@ impl DatagramChannel for MasqueChannel {
     }
 
     /// The next UDP payload (either encoding), a dropped item, or the end of
-    /// the tunnel. Decoded input is queued in `self` before anything else is
+    /// the tunnel. What was read is kept in `self` before anything else is
     /// awaited, so dropping this future loses nothing.
     async fn recv(&mut self) -> Inbound {
         enum Ev {
@@ -629,6 +652,9 @@ impl DatagramChannel for MasqueChannel {
                 return std::future::pending().await;
             }
             let stream_open = self.stream_open;
+            if stream_open && self.queue_capsule() {
+                continue;
+            }
             let ev = tokio::select! {
                 d = self.quic.read_datagram() => Ev::Quic(d),
                 c = self.rx.recv_data(), if stream_open => Ev::Stream(c.map(|o| o.map(|mut b| { let n = b.remaining(); b.copy_to_bytes(n) }))),
@@ -990,7 +1016,7 @@ pub(crate) async fn open(
         quarter,
         mode: plan.mode,
         status: tunnel,
-        decoder: CapsuleDecoder::new(),
+        capsules: CapsuleReader::default(),
         queue: VecDeque::new(),
         stream_open: true,
         ended: false,
@@ -1309,6 +1335,37 @@ mod tests {
             );
             assert_eq!(d.finish(), Ok(()));
         }
+    }
+
+    #[test]
+    fn a_chunk_full_of_small_capsules_is_decoded_one_at_a_time() {
+        // Empty capsules of unknown type 1, two bytes each, around a payload.
+        let empty = [1u8, 0].repeat(200_000);
+        let mut chunk = BytesMut::from(&empty[..]);
+        chunk.extend_from_slice(&encode_capsule(b"one"));
+        chunk.extend_from_slice(&empty);
+        let mut r = CapsuleReader::default();
+        r.push(chunk.freeze());
+        let (mut unknown, mut payloads) = (0, vec![]);
+        while let Some(c) = r.decode_next().unwrap() {
+            assert!(r.decoder.buf.len() <= 2 * CapsuleDecoder::feed_limit());
+            match c {
+                Capsule::Unknown(1) => unknown += 1,
+                Capsule::Udp(p) => payloads.push((unknown, p)),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!((unknown, payloads), (400_000, vec![(200_000, Bytes::from_static(b"one"))]));
+        assert_eq!(r.finish(), Ok(()));
+
+        // A capsule split over two chunks, and what ends the stream early.
+        let c = encode_capsule(b"split");
+        r.push(c.slice(..3));
+        assert_eq!(r.decode_next(), Ok(None));
+        assert_eq!(r.finish(), Err(CapsuleError::EndedInsideCapsule));
+        r.push(c.slice(3..));
+        assert_eq!(r.decode_next(), Ok(Some(Capsule::Udp(Bytes::from_static(b"split")))));
+        assert_eq!(r.decode_next(), Ok(None));
     }
 
     #[test]
