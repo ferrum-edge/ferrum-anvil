@@ -1,16 +1,16 @@
 # Source-audited default for the Anvil failure lab; its hosted Anvil qualification
 # status is recorded in docs/audit/gateway-1.2.0-delta.md.
-# Published Edge v1.2.0, release @@EDGE_RELEASE_ID@@ (published @@EDGE_RELEASE_DATE@@), immutable source below.
+# Published Edge v1.2.0, release 492974993 (published 2026-12-22), immutable source below.
 # Asset names and SHA-256 are the GitHub API asset digests of the published
-# release, matching its .sha256 sidecars (verified @@RELEASE_DATE@@).
+# release, matching its .sha256 sidecars (verified 2026-12-22).
 # https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.2.0
 # This release-specific copy and RELEASE.lock have identical pins.
 # Supported 1.x releases: v1.0.1 (releases/v1.0.1.lock), v1.1.0 (releases/v1.1.0.lock)
 # and v1.2.0 (the default).
 release v1.2.0
 source_sha 409d89d65fa3df52f014e669d43735337dbd9865
-ferrum-edge-macos-aarch64 @@EDGE_SHA256_MACOS_AARCH64@@
-ferrum-edge-linux-aarch64 @@EDGE_SHA256_LINUX_AARCH64@@
-ferrum-edge-linux-x86_64 @@EDGE_SHA256_LINUX_X86_64@@
-ferrum-edge-macos-x86_64 @@EDGE_SHA256_MACOS_X86_64@@
-ferrum-edge-windows-x86_64.exe @@EDGE_SHA256_WINDOWS_X86_64@@
+ferrum-edge-macos-aarch64 25bffd6e282ddec5fed7fbb0d94c05cb4aec68a8439e13cf5fe91d63b22991b1
+ferrum-edge-linux-aarch64 807f0d5e0f804e04a59e8edd4a3d7d46607e4d150f54ecac5722417febaee041
+ferrum-edge-linux-x86_64 25896c9a86553d36b2c591834fcb799909bf028cc179dfc09ce348834dc6122e
+ferrum-edge-macos-x86_64 dcc66af5952f480dc483e654927da5ab722c90bb5a9f61ac1cc31e52561d9268
+ferrum-edge-windows-x86_64.exe 02845145a12c0bdb8d76702a9c7a2ee8d8b2fb2f2a31e7c669af9b693252f012

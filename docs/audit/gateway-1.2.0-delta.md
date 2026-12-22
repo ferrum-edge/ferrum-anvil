@@ -1,7 +1,7 @@
 # Ferrum Edge v1.2.0 source delta audit
 
 Audited target:
-- **Ferrum Edge `v1.2.0`**: immutable commit `409d89d65fa3df52f014e669d43735337dbd9865` (GitHub release `@@EDGE_RELEASE_ID@@`, published `@@EDGE_RELEASE_DATE@@`)
+- **Ferrum Edge `v1.2.0`**: immutable commit `409d89d65fa3df52f014e669d43735337dbd9865` (GitHub release `492974993`, published `2026-12-22`)
 - **Ferrum Contracts `contracts-edge-1.2.0`**: tag `contracts-edge-1.2.0`, commit `119cafd9bb306fb0bad461cd97b5189134538935`
 
 Baseline: Ferrum Edge `v1.1.0` (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) and `contracts-edge-1.1.0` (`d773575ae688a5c66f5a0b36949c52700d8a871c`).
