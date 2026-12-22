@@ -169,6 +169,11 @@ pub struct VaultPayload {
     /// revision that names any linked file then keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zero_digest_revisions: Option<Vec<usize>>,
+    /// The hash in the import link (`source.generated_hash`) of each request
+    /// and revision that `objects.json` has a zero digest for instead, by its
+    /// place there (`/requests/3`), so an import can restore it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub import_hashes: BTreeMap<String, String>,
 }
 
 /// The content hash of the stored data of every dataset with sensitive
@@ -451,12 +456,14 @@ pub fn prepare_redacting(
     // A revision that already has a zero digest keeps it.
     let mut zero_digest: BTreeSet<usize> =
         graph.revisions.iter().enumerate().filter(|(_, r)| r.spec_sha256 == ZERO_DIGEST).map(|(i, _)| i).collect();
+    // The requests and revisions whose exported spec is not the stored one.
+    let mut changed: HashSet<SpecAt> = HashSet::new();
     if !dropped.is_empty() {
         // Each request's spec, and each dataset's attachment, on its own.
         for (list, field) in [("requests", "spec"), ("datasets", "attachment")] {
-            for item in objects.get_mut(list).and_then(|l| l.as_array_mut()).into_iter().flatten() {
-                if let Some(v) = item.get_mut(field) {
-                    unlink_dropped(v, &dropped);
+            for (i, item) in objects.get_mut(list).and_then(|l| l.as_array_mut()).into_iter().flatten().enumerate() {
+                if item.get_mut(field).is_some_and(|v| unlink_dropped(v, &dropped)) && list == "requests" {
+                    changed.insert(SpecAt::Request(i));
                 }
             }
         }
@@ -466,6 +473,7 @@ pub fn prepare_redacting(
             if item.get_mut("spec").is_some_and(|v| unlink_dropped(v, &dropped)) {
                 item["spec_sha256"] = serde_json::Value::String(ZERO_DIGEST.into());
                 zero_digest.insert(i);
+                changed.insert(SpecAt::Revision(i));
             }
         }
     }
@@ -476,9 +484,26 @@ pub fn prepare_redacting(
     // a later save of the original spec, which then records no revision.
     // The sanitizer records every value it takes out, so the revisions it
     // changed are the ones its records point into.
-    let changed: HashSet<usize> = san.extracted.iter().filter_map(|e| sanitized_revision(&e.pointer)).collect();
+    changed.extend(san.extracted.iter().filter_map(|e| SpecAt::of(&e.pointer)));
+    // The hash in an import link is such a digest too, of the spec as it was
+    // imported. It stays only where that is the spec the bundle carries: a
+    // request edited since then has another one, whose old values the bundle
+    // does not have. A revision's own digest covers its link.
+    let mut import_hashes = BTreeMap::new();
+    let specs = graph.requests.iter().enumerate().map(|(i, r)| (SpecAt::Request(i), &r.spec));
+    for (at, spec) in specs.chain(graph.revisions.iter().enumerate().map(|(i, r)| (SpecAt::Revision(i), &r.spec))) {
+        let Some(source) = spec.source.as_ref().filter(|s| s.generated_hash != ZERO_DIGEST) else { continue };
+        if !changed.contains(&at) && anvil_import::spec_hash(spec) == source.generated_hash {
+            continue;
+        }
+        if let Some(hash) = objects.pointer_mut(&at.import_hash()) {
+            *hash = serde_json::Value::String(ZERO_DIGEST.into());
+            import_hashes.insert(at.to_string(), source.generated_hash.clone());
+            changed.insert(at);
+        }
+    }
     for (i, item) in objects.get_mut("revisions").and_then(|l| l.as_array_mut()).into_iter().flatten().enumerate() {
-        if changed.contains(&i) {
+        if changed.contains(&SpecAt::Revision(i)) {
             item["spec_sha256"] = serde_json::Value::String(ZERO_DIGEST.into());
         }
     }
@@ -528,6 +553,7 @@ pub fn prepare_redacting(
         vault.secrets = graph.secrets.clone();
         vault.literals = san.extracted.clone();
         vault.zero_digest_revisions = Some(zero_digest.into_iter().collect());
+        vault.import_hashes = import_hashes;
         // Each sealed file stays an empty string here: the preflight charges
         // its base64 length ([`sealed_overhead`]), and only the writer encodes
         // it, after the preflight passed.
@@ -826,6 +852,7 @@ fn exported_history<'g>(
             }
             None => Cow::Borrowed(h),
         };
+        let record = sanitize::without_body_digest(record);
         serde_json::to_writer(&mut budget, &record)
             .map_err(|e| if e.is_io() { export_size_error(name, limits) } else { BundleError::Json(e) })?;
         budget.write_all(b"\n").map_err(|_| export_size_error(name, limits))?;
@@ -1460,8 +1487,8 @@ fn open_archive<R: Read + Seek>(
     let mut secrets_restored = false;
     let mut secrets = BTreeMap::new();
     let mut sealed_attachments = BTreeMap::new();
-    // Revisions whose spec the vault restored (see the digest below).
-    let mut restored_revisions: HashSet<usize> = HashSet::new();
+    // The specs the vault restored (see the revisions' digest below).
+    let mut restored_specs: HashSet<SpecAt> = HashSet::new();
     let mut zero_digest_revisions: Option<HashSet<usize>> = None;
     if let Some(v) = &manifest.vault {
         let salt = vault_salt.as_ref().ok_or_else(|| BundleError::Invalid("vault salt".into()))?;
@@ -1483,7 +1510,18 @@ fn open_archive<R: Read + Seek>(
             return Err(BundleError::Invalid("the encrypted vault does not match the manifest's placeholders".into()));
         }
         sanitize::restore(&mut objects, &payload.literals).map_err(BundleError::Invalid)?;
-        restored_revisions = payload.literals.iter().filter_map(|l| sanitized_revision(&l.pointer)).collect();
+        restored_specs = payload.literals.iter().filter_map(|l| SpecAt::of(&l.pointer)).collect();
+        // So does each import link's hash, only in place of the zero digest
+        // the export put there.
+        for (at, hash) in payload.import_hashes {
+            let at = SpecAt::of(&format!("{at}/spec"));
+            let link = at.and_then(|at| objects.pointer_mut(&at.import_hash())).filter(|held| held.as_str() == Some(ZERO_DIGEST));
+            let (Some(at), Some(held)) = (at, link) else {
+                return Err(BundleError::Invalid("the encrypted vault does not match the bundle's import links".into()));
+            };
+            *held = serde_json::Value::String(hash);
+            restored_specs.insert(at);
+        }
         zero_digest_revisions = payload.zero_digest_revisions.map(|listed| listed.into_iter().collect());
         secrets = payload.secrets;
         sealed_attachments = payload.attachments;
@@ -1501,7 +1539,7 @@ fn open_archive<R: Read + Seek>(
     // digest when exported. The vault lists those; a bundle written before
     // it did counts any restored revision naming a linked file.
     for (i, rev) in graph.revisions.iter_mut().enumerate() {
-        if !restored_revisions.contains(&i) || rev.spec_sha256 != ZERO_DIGEST {
+        if !restored_specs.contains(&SpecAt::Revision(i)) || rev.spec_sha256 != ZERO_DIGEST {
             continue;
         }
         let keep = match &zero_digest_revisions {
@@ -1563,15 +1601,48 @@ fn open_archive<R: Read + Seek>(
     Ok(Opened { manifest, graph, warnings, secrets_restored, sealed_attachments: sealed })
 }
 
-/// The digest the export writes for a revision whose spec it changed.
+/// The digest the export writes for a revision whose spec it changed, and in
+/// an import link whose hash it leaves out.
 const ZERO_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-/// The index of the revision whose spec a sanitizer record at `pointer`
-/// (`/revisions/<i>/spec` or below it) changed, if it is one.
-fn sanitized_revision(pointer: &str) -> Option<usize> {
-    let rest = pointer.strip_prefix("/revisions/")?;
-    let (index, field) = rest.split_once('/')?;
-    (field == "spec" || field.starts_with("spec/")).then(|| index.parse().ok()).flatten()
+/// The place in `objects.json` of an object that has a request spec, as a
+/// JSON Pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SpecAt {
+    Request(usize),
+    Revision(usize),
+}
+
+impl SpecAt {
+    /// The object whose spec `pointer` (`/revisions/<i>/spec` or below it)
+    /// is in, if there is one.
+    fn of(pointer: &str) -> Option<SpecAt> {
+        let (list, rest) = pointer.strip_prefix('/')?.split_once('/')?;
+        let (index, field) = rest.split_once('/')?;
+        if field != "spec" && !field.starts_with("spec/") {
+            return None;
+        }
+        let index = index.parse().ok()?;
+        match list {
+            "requests" => Some(SpecAt::Request(index)),
+            "revisions" => Some(SpecAt::Revision(index)),
+            _ => None,
+        }
+    }
+
+    /// The hash in the import link of its spec.
+    fn import_hash(self) -> String {
+        format!("{self}/spec/source/generated_hash")
+    }
+}
+
+impl std::fmt::Display for SpecAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SpecAt::Request(i) => write!(f, "/requests/{i}"),
+            SpecAt::Revision(i) => write!(f, "/revisions/{i}"),
+        }
+    }
 }
 
 #[cfg(test)]

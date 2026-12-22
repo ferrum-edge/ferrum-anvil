@@ -19,6 +19,7 @@ name = "anvil_portability"
 
 [dependencies]
 anvil-domain.workspace = true
+anvil-import.workspace = true
 anvil-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true

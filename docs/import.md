@@ -624,6 +624,13 @@ updated loses its `revision_id`, since that revision holds the old spec.
 Changing the sample mode or seed between imports changes generated hashes;
 every operation then shows up as changed upstream.
 
+A share-safely bundle leaves out `generated_hash` (writes zeros) for a
+request edited since its import or with a value replaced by a placeholder
+(see [storage-and-recovery.md](storage-and-recovery.md#what-a-bundle-carries)).
+Whether its spec changed upstream is then unknown: a reimport after that
+bundle's import lists it under `conflicts` when its spec differs from the
+fresh one, and keeps it unless you approve it.
+
 A credential placeholder is bound to the literal it replaced (#584, see
 [Credential redaction](#credential-redaction)), so reimport needs no special
 case for it: a request, folder or scope unit takes the fresh import's
