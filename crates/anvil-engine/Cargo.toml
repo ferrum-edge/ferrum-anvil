@@ -40,7 +40,6 @@ uuid.workspace = true
 regex.workspace = true
 aho-corasick.workspace = true
 roxmltree.workspace = true
-serde_json_path.workspace = true
 jsonschema.workspace = true
 zeroize.workspace = true
 parking_lot.workspace = true

@@ -14,12 +14,14 @@
 //!   supplies, under the importer's bounds. External `$ref`s are never
 //!   fetched; `extends` names built-in rulesets only.
 //! * **Bounded.** Input size, node count, nesting, `$ref` chains and
-//!   resolutions, rules, example validations and findings are capped.
+//!   resolutions, rules, the steps of their JSONPaths, example validations
+//!   and findings are capped.
 //! * **Deterministic.** The same spec and rules give the same report.
 
 pub mod checks;
 pub mod drift;
 pub mod infer;
+pub mod json_path;
 pub mod lint;
 pub mod locate;
 pub mod model;

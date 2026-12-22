@@ -97,6 +97,21 @@ against it).
   from bytes, and malformed escapes are preserved without slicing UTF-8 at
   arbitrary offsets.
 
+### JSON responses
+
+- **A body or a path that multiplies JSONPath work:** a path with several `..`
+  (from an imported request) can select far more values than a small, deeply
+  nested body has, and nested values selected by one `..` can each hold the
+  same large text. JSONPath assertions, extractions and the `given` of a
+  linter rule use one evaluator (`anvil_contract::json_path`) that keeps no
+  list between segments and charges each value it looks at, inside filters
+  too, and the text it compares to a budget. The number of selected values,
+  the size of several values as JSON, the length and nesting of a path and
+  the compiled size of a regular expression are limited as well
+  ([runner.md](runner.md#jsonpath-limits)). Over a limit the assertion or
+  extraction fails with an error that names it, and a linter rule reports a
+  finding and leaves the report `incomplete`.
+
 ### XML responses and bodies
 
 - **XML that multiplies parser work** (GHSA-mvjp-hhjj-mh63): the XML parser
@@ -400,7 +415,8 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   and in schema patterns) use the linear-time `regex` crate with a size
   limit, `extends` names built-in rulesets only and nothing is fetched or
   read; specs are parsed under the import bounds plus a member-name budget,
-  `$ref` resolution is internal and depth-capped, and every walk is linear
+  `$ref` resolution is internal and depth-capped, and every walk is linear,
+  except that of a rule's JSONPath, which has a budget for the whole lint
   ([contract.md](contract.md#guarantees)). Text output escapes control
   characters and breaks workflow-command introducers (`::` as `:\:`, `##[`
   as `#\#[`), so a spec cannot inject CI workflow commands or terminal

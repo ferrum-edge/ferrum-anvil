@@ -24,6 +24,7 @@
 //! option is checked on load; unknown keys are errors.
 
 use crate::checks::Function;
+use crate::json_path::JsonPath;
 use crate::model::TargetKind;
 use anvil_import::{Dialect, ImportOptions, Syntax};
 use schemars::JsonSchema;
@@ -104,7 +105,7 @@ impl RulesetError {
 #[derive(Debug)]
 pub enum Given {
     Targets(Vec<TargetKind>),
-    JsonPath { path: Box<serde_json_path::JsonPath>, source: String },
+    JsonPath { path: JsonPath, source: String },
 }
 
 /// A field path: dot-separated names, `*` for every item of a list or map,
@@ -519,8 +520,8 @@ fn given_of(s: &str) -> Result<Given, String> {
 }
 
 fn jsonpath(s: &str) -> Result<Given, String> {
-    let path = serde_json_path::JsonPath::parse(s).map_err(|e| format!("invalid JSONPath '{s}': {e}"))?;
-    Ok(Given::JsonPath { path: Box::new(path), source: s.to_string() })
+    let path = JsonPath::parse(s).map_err(|e| format!("invalid JSONPath '{s}': {e}"))?;
+    Ok(Given::JsonPath { path, source: s.to_string() })
 }
 
 fn assertions(v: Option<&Value>) -> Result<Vec<Assertion>, String> {
