@@ -100,7 +100,10 @@ fn paused_production_callbacks_and_ipc_responses_revalidate_at_enqueue() {
             ready_tx.send(()).unwrap();
             release_rx.recv_timeout(BOUND).unwrap();
             session(event.clone());
+            // A manual send's view does not show the messages of a stream.
             send(event);
+            let url = "https://payload-canary.test/".into();
+            send(ExecutionEvent::Started { execution_id: Id::new(), method: "GET".into(), url });
             for event in events {
                 run(event);
             }

@@ -26,7 +26,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 // Confirmations are answered here; ./Confirm.test.tsx covers the in-window prompt itself.
 vi.mock("./Confirm", () => ({ useConfirm: () => ({ confirm: (...a: unknown[]) => ask(...a), prompt: null, open: false }) }));
 
-import type { ExecutionView, NativeExecutionEvent, StreamMessage, TreeNode } from "./api";
+import type { ExecutionView, NativeExecutionEvent, SessionMessages, StreamMessage, TreeNode } from "./api";
 import type { Environment, LoadPlan, RequestDefinition, RequestSpec, TlsProfile, Workspace } from "./generated/contracts";
 import { newSpec } from "./RequestEditor";
 import { Workbench } from "./Workbench";
@@ -524,14 +524,15 @@ describe("session controls", () => {
       ids.mockReturnValueOnce(executionId).mockReturnValueOnce(oldAttempt);
       fireEvent.click(screen.getByRole("button", { name: "Connect" }));
       await waitFor(() => expect(calls("session_open")).toHaveLength(1));
-      const packet: NativeExecutionEvent = {
-        event: "message",
+      const packet: SessionMessages = {
         execution_id: executionId,
         attempt_id: oldAttempt,
-        message: sessionMessage("queued old payload"),
+        batch: 1,
+        messages: [sessionMessage("queued old payload")],
+        left_out: 0,
       };
       const release = deferred<void>();
-      const delivery = release.promise.then(() => emit("execution-event", packet));
+      const delivery = release.promise.then(() => emit("session-messages", packet));
       if (transition === "same epoch") {
         ask.mockResolvedValueOnce(true);
         fireEvent.click(screen.getByRole("button", { name: "Close Socket" }));
@@ -559,16 +560,54 @@ describe("session controls", () => {
       expect(screen.queryByText("queued old payload")).toBeNull();
       expect(screen.queryByText("unattributed legacy payload")).toBeNull();
       expect(screen.getByText(/session · 0 messages/)).toBeTruthy();
-      emit("execution-event", {
+      // Confirmed all the same: it is off the window's queue.
+      expect(calls("session_messages_shown")).toEqual([{ executionId, attemptId: oldAttempt, batch: 1 }]);
+      emit("session-messages", {
         ...packet,
         attempt_id: newAttempt,
-        message: sessionMessage("fresh payload"),
-      });
+        messages: [sessionMessage("fresh payload")],
+      } satisfies SessionMessages);
       expect(screen.getByText("fresh payload")).toBeTruthy();
       expect(screen.getByText(/session · 1 messages/)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Abort" })).toBeTruthy();
     },
   );
+
+  it("confirms each batch of session messages once it is shown", async () => {
+    const shown: string[] = [];
+    backend({
+      session_open: ({ executionId }) => executionId,
+      session_messages_shown: ({ batch }) => {
+        shown.push(`${batch}: ${screen.queryByText(`payload ${batch}`) ? "on screen" : "missing"}`);
+        return null;
+      },
+    });
+    await boot();
+    await openTab("Socket");
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(calls("session_open")).toHaveLength(1));
+    const { executionId, attemptId } = cancelArgs();
+    const batch = (n: number, left_out = 0) =>
+      emit("session-messages", {
+        execution_id: executionId as string,
+        attempt_id: attemptId as string,
+        batch: n,
+        messages: [sessionMessage(`payload ${n}`)],
+        left_out,
+      } satisfies SessionMessages);
+    batch(1);
+    batch(2);
+    expect(shown).toEqual(["1: on screen", "2: on screen"]);
+    expect(calls("session_messages_shown")).toEqual([1, 2].map((n) => ({ executionId, attemptId, batch: n })));
+    expect(screen.getByText(/session · 2 messages/)).toBeTruthy();
+    // The backend left messages out before this batch: they are counted.
+    batch(3, 40);
+    expect(screen.getByText(/session · 43 messages/)).toBeTruthy();
+    expect(screen.getByText(/^42 earlier messages left out/)).toBeTruthy();
+    expect(screen.queryByText("payload 2")).toBeNull();
+    expect(screen.getByText("payload 3")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Abort" })).toBeTruthy();
+  });
 
   it.each([false, true])(
     "drops queued session progress from a reused manual ID (remount=%s)",

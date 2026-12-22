@@ -392,6 +392,13 @@ against it).
     cancel), and dropping the handle cancels the session and aborts its
     task. An aborted task is dropped at its next await point, together with
     its connection.
+  - The desktop window shows a session's messages in batches, and gets the
+    next batch only after it has drawn the last. Meanwhile the newest 5,000
+    messages wait, at most 4 MiB of text, and older ones are counted and left
+    out, so a peer that sends faster than the window draws does not fill the
+    window's event queue. The console keeps the newest 5,000 messages, draws
+    500 rows at a time and shows how many were left out. Abort and the end of
+    a session do not wait for the messages before them.
 - **Accidental load against third parties:** explicit preflight
   acknowledgement, destination list, imported plans untrusted, bounded
   arrivals and abort rules.

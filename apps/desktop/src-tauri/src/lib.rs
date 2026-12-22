@@ -18,6 +18,7 @@ mod payload_tests;
 mod persistence_authority;
 mod presence;
 mod run_values;
+mod session_messages;
 mod state;
 
 pub use cmd_load::LOAD_WORKER_FLAG;
@@ -242,6 +243,7 @@ pub fn run() {
             commands::storage_undecodable_revisions,
             commands::storage_revisions_remove,
             commands::cancel_execution,
+            cmd_sessions::session_messages_shown,
             commands::history_list,
             commands::history_get,
             commands::history_clear,

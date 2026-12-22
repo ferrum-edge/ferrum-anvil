@@ -1,9 +1,9 @@
 // Main workspace window: collection tree + history, open request tabs, and
 // the request/response split.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, onExecutionEvent, onLocked, onSessionEnded, type ExecutionView, type HistoryItem, type StreamMessage, type TreeNode } from "./api";
+import { api, onExecutionEvent, onLocked, onSessionEnded, onSessionMessages, type ExecutionView, type HistoryItem, type SessionMessages, type TreeNode } from "./api";
 import { useConfirm } from "./Confirm";
-import { SessionConsole } from "./SessionConsole";
+import { NO_MESSAGES, SessionConsole, addMessages, type SessionLog } from "./SessionConsole";
 import { ScopeSettingsDialog } from "./ScopeSettings";
 import mark from "./assets/ferrum-anvil-mark.png";
 import type { Environment, Folder, Protocol, RequestDefinition, Workspace } from "./generated/contracts";
@@ -29,7 +29,7 @@ interface OpenTab {
   running: boolean;
   execId: string | null;
   progress: number | null;
-  session?: { execId: string; attemptId: string; messages: StreamMessage[] } | null;
+  session?: ({ execId: string; attemptId: string } & SessionLog) | null;
 }
 
 type Dialog =
@@ -159,6 +159,16 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
   // Attempts whose tab closed while they ran: their completion has no tab to
   // update, but still refreshes history and forgets the attempt's stop.
   const detachedAttempts = useRef(new Map<string, string>());
+  // Batches of session messages to confirm once the window has shown them; the
+  // backend sends a session's next batch only then. The count makes every
+  // batch commit, also one whose tab is gone.
+  const batches = useRef<SessionMessages[]>([]);
+  const [batchCount, setBatchCount] = useState(0);
+  useEffect(() => {
+    for (const b of batches.current.splice(0)) {
+      void api.sessionMessagesShown(b.execution_id, b.attempt_id, b.batch).catch(() => {});
+    }
+  }, [batchCount]);
 
   const notify = (m: string) => setToast(m);
   const fail = (e: unknown) => setToast(String((e as Error).message ?? e));
@@ -249,21 +259,18 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
     const un = onExecutionEvent((ev) => {
       if (ev.event === "body_progress" && ev.attempt_id === undefined) {
         setTabs((ts) => ts.map((t) => (t.execId === ev.execution_id ? { ...t, progress: ev.bytes } : t)));
-      } else if (ev.event === "message") {
-        setTabs((ts) =>
-          ts.map((t) =>
-            t.session?.execId === ev.execution_id && t.session.attemptId === ev.attempt_id
-              ? {
-                  ...t,
-                  session: {
-                    ...t.session,
-                    messages: [...t.session.messages, ev.message].slice(-5000),
-                  },
-                }
-              : t,
-          ),
-        );
       }
+    });
+    const messages = onSessionMessages((b) => {
+      setTabs((ts) =>
+        ts.map((t) =>
+          t.session?.execId === b.execution_id && t.session.attemptId === b.attempt_id
+            ? { ...t, session: { ...t.session, ...addMessages(t.session, b) } }
+            : t,
+        ),
+      );
+      batches.current.push(b);
+      setBatchCount((n) => n + 1);
     });
     const ended = onSessionEnded((e) => {
       const matches = (t: OpenTab) =>
@@ -300,6 +307,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
     window.addEventListener("anvil-locked", forget);
     return () => {
       void un.then((f) => f());
+      void messages.then((f) => f());
       void ended.then((f) => f());
       void locked.then((f) => f());
       window.removeEventListener("anvil-locked", forget);
@@ -546,7 +554,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
     const execId = uid();
     const attemptId = uid();
     sessionAttempts.current.set(attemptId, execId);
-    updateTab(t.req.id, { session: { execId, attemptId, messages: [] }, view: null });
+    updateTab(t.req.id, { session: { execId, attemptId, ...NO_MESSAGES }, view: null });
     opening.current.add(attemptId);
     try {
       await api.sessionOpen(
@@ -1158,6 +1166,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
                   <SessionConsole
                     protocol={tab.req.spec.protocol ?? "http"}
                     messages={tab.session.messages}
+                    leftOut={tab.session.leftOut}
                     onSend={(c) => api.sessionSend(tab.session!.execId, tab.session!.attemptId, c)}
                     onCancel={() => void cancelSession(tab.session!.execId, tab.session!.attemptId)}
                   />

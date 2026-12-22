@@ -108,10 +108,22 @@ CLI (`anvil`) = same anvil-app services without a webview.
   execution id suppresses both the full completion and the scalar `LOCKED`
   fallback. A retired, unreplaced attempt still completes normally,
   including the scalar packet after a lock or profile switch. Interactive
-  `execution-event` packets and every `session-ended` packet carry
-  `attempt_id` beside `execution_id`; Workbench matches both before showing
-  messages, retiring controls or showing a result. Manual-send events and the
-  domain and CLI event shapes are unchanged.
+  `execution-event` and `session-messages` packets and every `session-ended`
+  packet carry `attempt_id` beside `execution_id`; Workbench matches both
+  before showing messages, retiring controls or showing a result. Manual-send
+  events and the domain and CLI event shapes are unchanged.
+- **Session messages wait for the window.** An event to the webview goes onto
+  a queue without a limit, so a session's messages first wait in a queue of
+  its slot (`session_messages.rs`): the newest 5,000, and at most 4 MiB of
+  text. They go out as `session-messages`, one batch at a time. Workbench
+  confirms a batch once it has drawn it (`session_messages_shown`), and the
+  next one follows 50 ms later with the number of messages left out in
+  between. The session never waits for the window, and its record does not
+  depend on it. A confirmation takes no payload admission, so it does not
+  count as activity for the idle lock. `session-ended` and the events of a
+  connection attempt are few and are sent at once, and abort is a command of
+  its own, so neither waits behind messages. A manual send of a scripted
+  stream sends the window no messages: its record has them.
 - **Session cancellation cannot wait behind its own send.** Each slot has its
   own cancellation token. Cancellation signals it under the gate before
   waiting for the slot, which interrupts a send blocked on the bounded

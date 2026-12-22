@@ -1,9 +1,11 @@
 //! Interactive sessions (WebSocket, TCP/TLS, UDP/DTLS, streaming gRPC, SSE).
-//! Messages stream to the webview as `execution-event`s; when the session
-//! ends its record is stored in history like any other execution.
+//! Messages go to the webview in batches (`session-messages`, see
+//! [`crate::session_messages`]), other events as `execution-event`s; when the
+//! session ends its record is stored in history like any other execution.
 
 use crate::commands::{ExecutionView, R, SendInput, body_view, e, execution_sink, id};
 use crate::presence::NativePresence;
+use crate::session_messages::{BATCH_PAUSE, MessageQueue, SessionMessages};
 use crate::state::{DesktopState, PayloadFence, PayloadState, PendingEntry};
 use anvil_app::AppError;
 use anvil_domain::events::{ExecutionEvent, SessionCommand};
@@ -12,7 +14,7 @@ use anvil_transport::recorder::EventCtx;
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, Window};
+use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 pub type SessionSlot = Arc<OpenSession>;
 
@@ -24,6 +26,8 @@ pub struct OpenSession {
     /// Interrupts a send waiting on the bounded command queue BEFORE any
     /// canceler tries to take `session`. It cannot be trapped by that wait.
     pub cancel: tokio_util::sync::CancellationToken,
+    /// Messages that wait for the webview.
+    pub messages: MessageQueue,
 }
 
 impl OpenSession {
@@ -84,6 +88,7 @@ fn register_session<'a>(
             session: tokio::sync::Mutex::new(None),
             authority: parking_lot::Mutex::new(None),
             cancel: pending.token().clone(),
+            messages: MessageQueue::default(),
         });
         sessions.insert(execution_id.into(), (fence.clone(), slot.clone()));
         Ok((pending, SessionRegistration { st, execution_id: execution_id.into(), slot, published: false }))
@@ -151,6 +156,8 @@ pub struct SessionEvent {
 
 /// Tag every real transport callback with its immutable registered attempt.
 /// The shared payload gate and exact-slot mutex stay held through enqueue.
+/// Messages, which the peer can send without end, only join the slot's
+/// bounded queue here: [`send_batches`] takes them on.
 fn session_sink<S: PayloadState>(
     source: S,
     fence: PayloadFence,
@@ -164,9 +171,92 @@ fn session_sink<S: PayloadState>(
             if !sessions.get(&execution_id).is_some_and(|(_, current)| Arc::ptr_eq(current, &slot)) {
                 return;
             }
-            emit(SessionEvent { attempt_id: slot.attempt_id.clone(), event: event.clone() });
+            match event {
+                ExecutionEvent::Message { message, .. } => slot.messages.push(message.clone()),
+                event => emit(SessionEvent { attempt_id: slot.attempt_id.clone(), event: event.clone() }),
+            }
         });
     })
+}
+
+/// Send the messages of `slot` to the webview in batches, each once the
+/// webview confirmed the one before it. Ends when the slot retires or the
+/// profile locks; stopped with the session otherwise ([`BatchTask`]).
+async fn send_batches<S: PayloadState>(
+    source: S,
+    fence: PayloadFence,
+    execution_id: String,
+    slot: SessionSlot,
+    emit: impl Fn(SessionMessages) + Send + Sync + 'static,
+) {
+    let emit = Arc::new(emit);
+    loop {
+        slot.messages.ready().await;
+        let (source, fence, execution_id, current, emit) =
+            (source.clone(), fence.clone(), execution_id.clone(), slot.clone(), emit.clone());
+        let sent = tauri::async_runtime::spawn_blocking(move || send_batch(&source, &fence, execution_id, &current, &*emit)).await;
+        if !matches!(sent, Ok(true)) {
+            return;
+        }
+        slot.messages.confirmed().await;
+        tokio::time::sleep(BATCH_PAUSE).await;
+    }
+}
+
+/// Send the next batch under the same guards as [`session_sink`]'s events.
+/// Returns whether the slot is still the session's.
+fn send_batch<S: PayloadState>(
+    source: &S,
+    fence: &PayloadFence,
+    execution_id: String,
+    slot: &SessionSlot,
+    emit: &impl Fn(SessionMessages),
+) -> bool {
+    source.with_state(|st| {
+        let sent = st.deliver_payload(fence, || {
+            let sessions = st.sessions.lock();
+            if !sessions.get(&execution_id).is_some_and(|(_, current)| Arc::ptr_eq(current, slot)) {
+                return false;
+            }
+            if let Some(batch) = slot.messages.take() {
+                emit(SessionMessages {
+                    execution_id,
+                    attempt_id: slot.attempt_id.clone(),
+                    batch: batch.number,
+                    messages: batch.messages,
+                    left_out: batch.left_out,
+                });
+            }
+            true
+        });
+        sent.unwrap_or(false)
+    })
+}
+
+/// A session's [`send_batches`] task, stopped when this is dropped: when the
+/// session ended or did not open.
+struct BatchTask(tauri::async_runtime::JoinHandle<()>);
+
+impl Drop for BatchTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The webview has shown a batch of a session's messages, so the next may be
+/// sent. It is the window's own answer, not a sign of the user: it takes no
+/// payload admission, which would restart the idle lock's time while a peer
+/// keeps sending.
+#[tauri::command]
+pub fn session_messages_shown(st: State<'_, DesktopState>, execution_id: String, attempt_id: String, batch: u64) {
+    confirm_batch(st.inner(), &execution_id, &attempt_id, batch);
+}
+
+fn confirm_batch(st: &DesktopState, execution_id: &str, attempt_id: &str, batch: u64) {
+    let slot = st.sessions.lock().get(execution_id).map(|(_, slot)| slot.clone());
+    if let Some(slot) = slot.filter(|slot| slot.attempt_id == attempt_id) {
+        slot.messages.confirm(batch);
+    }
 }
 
 /// Open a session. Returns the execution id used by message events. A draft
@@ -209,6 +299,11 @@ pub(crate) async fn session_open(
     let sink = session_sink(handle.clone(), fence.clone(), execution_id.clone(), slot.clone(), move |ev| {
         let _ = h2.emit("execution-event", ev);
     });
+    let h2 = handle.clone();
+    let batches = send_batches(handle.clone(), fence.clone(), execution_id.clone(), slot.clone(), move |batch| {
+        let _ = h2.emit("session-messages", batch);
+    });
+    let batches = BatchTask(tauri::async_runtime::spawn(batches));
     st.check_context_authority(&app, ctx.secrets.as_ref())?;
     *slot.authority.lock() = Some(ctx.secrets.clone());
     let open = app.engine.open_session(ctx, EventCtx { execution_id: exec_id, sink: Some(sink) });
@@ -233,6 +328,9 @@ pub(crate) async fn session_open(
                 break;
             }
         }
+        // The console closes with the session: what it has not shown yet is
+        // in the record, as far as that keeps it.
+        drop(batches);
         let taken = slot.session.lock().await.take();
         let st = handle.state::<DesktopState>();
         remove_slot(st.inner(), &key, &slot);
@@ -369,6 +467,7 @@ pub(crate) async fn session_cancel(st: &DesktopState, control: SessionControl) -
 mod tests {
     use super::*;
     use crate::commands::tests::payload_view;
+    use crate::session_messages::MAX_HELD_MESSAGES;
     use crate::state::tests::{PASSPHRASE, TempRoot, create};
     use anvil_app::profiles::{ProfileManager, Unlock};
     use anvil_domain::Id;
@@ -382,6 +481,78 @@ mod tests {
     use tokio::sync::oneshot;
 
     const BOUND: Duration = Duration::from_secs(10);
+
+    /// The protocols of [`flooding_peer`]. The WebSocket handshake needs a
+    /// digest the tests have on macOS and Linux only.
+    const FLOODS: &[Protocol] = if cfg!(any(target_os = "macos", target_os = "linux")) {
+        &[Protocol::Tcp, Protocol::Sse, Protocol::WebSocket]
+    } else {
+        &[Protocol::Tcp, Protocol::Sse]
+    };
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn websocket_answer(request: &str) -> String {
+        use base64::Engine as _;
+        let header = request.lines().filter_map(|l| l.split_once(':')).find(|(n, _)| n.eq_ignore_ascii_case("sec-websocket-key"));
+        let nonce = header.unwrap().1.trim();
+        let sha1 = &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY;
+        let digest = aws_lc_rs::digest::digest(sha1, format!("{nonce}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
+        let accept = base64::engine::general_purpose::STANDARD.encode(digest.as_ref());
+        format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n")
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    fn websocket_answer(_: &str) -> String {
+        unreachable!("not in FLOODS")
+    }
+
+    /// A peer that sends the shortest messages of its protocol for as long as
+    /// the session reads, and the request that opens a session to it.
+    async fn flooding_peer(protocol: Protocol) -> (RequestSpec, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (scheme, message) = match protocol {
+            Protocol::Tcp => ("tcp", &b"a\n"[..]),
+            Protocol::Sse => ("http", &b"data:a\n\n"[..]),
+            Protocol::WebSocket => ("ws", &b"\x81\x00"[..]),
+            other => unreachable!("{other:?}"),
+        };
+        let mut spec = RequestSpec::http("GET", &format!("{scheme}://{addr}/"));
+        spec.protocol = protocol;
+        match protocol {
+            Protocol::Tcp => {
+                spec.tcp = Some(TcpSpec {
+                    tls: false,
+                    framing: TcpFraming::NewlineDelimited,
+                    payloads: vec![],
+                    half_close_after_send: false,
+                    read_idle_ms: 10_000,
+                    max_read_bytes: 1 << 30,
+                    expect_frames: 0,
+                    proxy_protocol: None,
+                });
+            }
+            Protocol::Sse => spec.sse = Some(serde_json::from_value(serde_json::json!({})).unwrap()),
+            _ => spec.websocket = Some(serde_json::from_value(serde_json::json!({})).unwrap()),
+        }
+        let messages = message.repeat(4_096);
+        let peer = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            if protocol != Protocol::Tcp {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(stream.read_u8().await.unwrap());
+                }
+                let answer = match protocol {
+                    Protocol::Sse => "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".to_string(),
+                    _ => websocket_answer(std::str::from_utf8(&head).unwrap()),
+                };
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+            while stream.write_all(&messages).await.is_ok() {}
+        });
+        (spec, peer)
+    }
 
     fn history_contains(app: &anvil_app::App, record_id: &str) -> bool {
         app.store.get_history::<ExecutionRecord>(record_id).unwrap().is_some()
@@ -435,6 +606,80 @@ mod tests {
         let session = slot.session.lock().await.take();
         if let Some(session) = session {
             tokio::time::timeout(BOUND, session.finish()).await.expect("engine cancellation must finish");
+        }
+    }
+
+    /// A peer sends short messages without end and the webview does not say
+    /// that it has shown any: one batch is on its way, the newest messages
+    /// wait and the rest are counted. Once the webview answers, the next
+    /// batch goes out, and a cancel does not wait for its answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn messages_wait_for_the_webview_in_a_bounded_queue() {
+        let max = MAX_HELD_MESSAGES as u64;
+        for protocol in FLOODS {
+            let root = TempRoot::new();
+            let st = Arc::new(DesktopState::new(root.0.clone()));
+            let (app, _) = create(&st, "flood");
+            st.set_app_since(app, st.epoch()).unwrap();
+            let fence = st.admit_payload().unwrap();
+            let execution_id = Id::new().to_string();
+            let (pending, mut registration) = register_session(&st, &fence, &execution_id, &Id::new().to_string()).unwrap();
+            let slot = registration.slot.clone();
+            let received = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let log = received.clone();
+            let batches = send_batches(st.clone(), fence.clone(), execution_id.clone(), slot.clone(), move |batch| log.lock().push(batch));
+            let batches = BatchTask(tauri::async_runtime::spawn(batches));
+            let sink = session_sink(st.clone(), fence.clone(), execution_id.clone(), slot.clone(), |event| {
+                assert!(!matches!(event.event, ExecutionEvent::Message { .. }), "messages go in batches only");
+            });
+            let (spec, peer) = flooding_peer(*protocol).await;
+            let events = EventCtx { execution_id: id(&execution_id).unwrap(), sink: Some(sink) };
+            let open = fence.app.engine.open_session(ExecutionContext::standalone(spec), events);
+            let (session, canceled) = pending.open(open, |session| session).await.unwrap();
+            publish_handle(&st, &fence, &slot, session, canceled).await;
+            registration.published = true;
+
+            let flooded = async {
+                while slot.messages.waiting().1 < 3 * max {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            if tokio::time::timeout(3 * BOUND, flooded).await.is_err() {
+                panic!("{protocol:?}: the peer did not send enough: {:?}", slot.messages.waiting());
+            }
+            assert_eq!(slot.messages.waiting().0 as u64, max, "{protocol:?}");
+            // No answer for another attempt or batch lets the next one go.
+            confirm_batch(&st, &execution_id, &Id::new().to_string(), 1);
+            confirm_batch(&st, &execution_id, &slot.attempt_id, 2);
+            tokio::time::sleep(3 * BATCH_PAUSE).await;
+            assert_eq!(received.lock().len(), 1, "{protocol:?}: one batch waits for the webview");
+
+            let active = *st.last_activity.lock();
+            confirm_batch(&st, &execution_id, &slot.attempt_id, 1);
+            assert_eq!(*st.last_activity.lock(), active, "an answer of the webview is not the user");
+            let next = async {
+                while received.lock().len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(BOUND, next).await.expect("the next batch goes out");
+            {
+                let received = received.lock();
+                let [first, second] = &received[..] else { panic!("{protocol:?}: {} batches", received.len()) };
+                assert_eq!((first.batch, second.batch), (1, 2));
+                assert!(first.messages.len() as u64 <= max);
+                assert_eq!(second.messages.len() as u64, max, "{protocol:?}");
+                assert!(second.left_out >= 3 * max, "{protocol:?}: {}", second.left_out);
+                assert!(second.messages.is_sorted_by_key(|m| m.offset_us), "{protocol:?}: in order");
+            }
+
+            let control = admit_cancel(&st, fence.clone(), &execution_id, &slot.attempt_id).unwrap();
+            tokio::time::timeout(BOUND, session_cancel(&st, control)).await.unwrap().unwrap();
+            finish_slot(&slot).await;
+            remove_slot(&st, &execution_id, &slot);
+            assert_eq!(received.lock().len(), 2, "{protocol:?}");
+            drop(batches);
+            peer.abort();
         }
     }
 
@@ -719,16 +964,16 @@ mod tests {
         let received = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let log = received.clone();
         let state = st.clone();
-        let (message_tx, mut message_rx) = tokio::sync::mpsc::unbounded_channel();
         let sink = session_sink(st.clone(), fence.clone(), execution_id.clone(), slot.clone(), move |packet| {
             assert!(state.sessions.try_lock().is_none(), "enqueue must exclude registration");
-            let message = matches!(&packet.event, ExecutionEvent::Message { .. });
-            let value = serde_json::to_value(packet).unwrap();
-            log.lock().push(value.clone());
-            if message {
-                message_tx.send(value).unwrap();
-            }
+            log.lock().push(serde_json::to_value(packet).unwrap());
         });
+        let state = st.clone();
+        let (batch_tx, mut batch_rx) = tokio::sync::mpsc::unbounded_channel();
+        let batches = tokio::spawn(send_batches(st.clone(), fence.clone(), execution_id.clone(), slot.clone(), move |batch| {
+            assert!(state.sessions.try_lock().is_none(), "enqueue must exclude registration");
+            batch_tx.send(serde_json::to_value(batch).unwrap()).unwrap();
+        }));
         let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("tcp://{}", peer.local_addr().unwrap());
         let mut spec = RequestSpec::http("GET", &url);
@@ -751,11 +996,11 @@ mod tests {
         let send = admit_control(&st, fence.clone(), &execution_id, &slot.attempt_id).unwrap();
         let command = SessionCommand::SendText { text: "real packet payload".into() };
         session_send(&st, send, command).await.unwrap();
-        let packet = tokio::time::timeout(BOUND, message_rx.recv()).await.unwrap().unwrap();
-        assert_eq!(packet["event"], "message");
+        let packet = tokio::time::timeout(BOUND, batch_rx.recv()).await.unwrap().unwrap();
         assert_eq!(packet["execution_id"], execution_id);
         assert_eq!(packet["attempt_id"], old_attempt);
-        assert!(packet["message"]["preview"].as_str().unwrap().contains("real packet payload"));
+        assert_eq!((&packet["batch"], &packet["left_out"]), (&serde_json::json!(1), &serde_json::json!(0)));
+        assert!(packet["messages"][0]["preview"].as_str().unwrap().contains("real packet payload"));
         finish_slot(&slot).await;
         remove_slot(&st, &execution_id, &slot);
         let new_attempt = Id::new().to_string();
@@ -772,7 +1017,14 @@ mod tests {
             event_id: None,
             event_type: None,
         };
+        // A batch that is due once the slot has retired is not sent either.
+        slot.messages.push(message.clone());
+        slot.messages.confirm(1);
+        tokio::time::timeout(BOUND, batches).await.expect("the slot's batches end with it").unwrap();
+        assert!(batch_rx.try_recv().is_err());
+        let waiting = slot.messages.waiting();
         sink(ExecutionEvent::Message { execution_id: id(&execution_id).unwrap(), message });
+        assert_eq!(slot.messages.waiting(), waiting);
         sink(ExecutionEvent::BodyProgress { execution_id: id(&execution_id).unwrap(), bytes: 999 });
         assert_eq!(received.lock().len(), count, "retired callbacks cannot enqueue under the same epoch");
         let log = received.clone();
