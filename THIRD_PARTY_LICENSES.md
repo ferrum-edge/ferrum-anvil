@@ -16,12 +16,12 @@ reviewed per-crate exception. `cargo deny check licenses` enforces the same list
 
 ## Summary
 
-615 Rust crates, 4 npm packages.
+610 Rust crates, 4 npm packages.
 
 | License expression | Components |
 | --- | --- |
-| MIT OR Apache-2.0 | 265 |
-| MIT | 148 |
+| MIT OR Apache-2.0 | 264 |
+| MIT | 144 |
 | Apache-2.0 OR MIT | 86 |
 | MIT/Apache-2.0 | 24 |
 | Unicode-3.0 | 18 |
@@ -69,7 +69,7 @@ the modified file under MPL-2.0.
 | option-ext | 0.2.0 | MPL-2.0 | https://github.com/soc/option-ext.git |
 | selectors | 0.41.0 | MPL-2.0 | https://github.com/servo/stylo |
 
-## Rust crates (615)
+## Rust crates (610)
 
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
@@ -318,7 +318,6 @@ the modified file under MPL-2.0.
 | indexmap | 2.14.2 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/indexmap |
 | infer | 0.22.0 | MIT | https://github.com/bojand/infer |
 | inout | 0.2.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
-| inventory | 0.3.24 | MIT OR Apache-2.0 | https://github.com/dtolnay/inventory |
 | ipconfig | 0.3.4 | MIT/Apache-2.0 | https://github.com/liranringel/ipconfig |
 | ipnet | 2.12.2 | MIT OR Apache-2.0 | https://github.com/krisprice/ipnet |
 | is_terminal_polyfill | 1.70.2 | MIT OR Apache-2.0 | https://github.com/polyfill-rs/is_terminal_polyfill |
@@ -506,10 +505,6 @@ the modified file under MPL-2.0.
 | serde_derive_internals | 0.29.1 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | serde_derive_internals | 0.30.0 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
-| serde_json_path | 0.7.2 | MIT | https://github.com/hiltontj/serde_json_path |
-| serde_json_path_core | 0.2.2 | MIT | https://github.com/hiltontj/serde_json_path |
-| serde_json_path_macros | 0.1.6 | MIT | https://github.com/hiltontj/serde_json_path |
-| serde_json_path_macros_internal | 0.1.2 | MIT | https://github.com/hiltontj/serde_json_path |
 | serde_norway | 0.9.42 | MIT OR Apache-2.0 | https://github.com/cafkafk/serde-yaml |
 | serde_repr | 0.1.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/serde-repr |
 | serde_spanned | 1.1.1 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |

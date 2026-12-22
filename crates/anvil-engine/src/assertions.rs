@@ -2,10 +2,12 @@
 //! separate outcome dimension from transport and application status.
 
 use crate::redact::Redactor;
+use anvil_contract::json_path::{JsonPath, MAX_STEPS, Work};
 use anvil_domain::assertions::*;
 use anvil_domain::diagnostics::DiagnosticFinding;
 use anvil_domain::execution::{ResponseRecord, StreamTranscript};
 use anvil_domain::outcome::{ProtocolStatus, TransportState};
+use anvil_domain::secret::redacted_excerpt;
 use anvil_transport::session::{REDACT_LOOKAHEAD_BYTES, redact_then_cut};
 use anvil_xml_limits::{XmlLimits, check_xml_limits};
 
@@ -36,6 +38,15 @@ const XPATH_XML_LIMITS: XmlLimits = XmlLimits {
 };
 /// How a body over those bounds is reported.
 const TOO_COMPLEX: &str = "XML too complex to evaluate safely";
+
+/// JSON text of the values a JSONPath selects when there are several. A body
+/// over this size has its own size as the limit, which values that do not
+/// contain each other stay under.
+const JSON_PATH_MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
+/// Characters of a body's value kept in an assertion's result, which is stored
+/// with the execution and holds it twice (`actual` and `message`).
+/// Comparisons read the whole value.
+const MAX_ACTUAL_CHARS: usize = 64 * 1024;
 
 pub struct Observed<'a> {
     pub response: Option<&'a ResponseRecord>,
@@ -73,18 +84,53 @@ fn compare(c: Comparison, actual: Option<&str>, expected: &str) -> Result<bool, 
     })
 }
 
+/// The value `path` selects in a JSON body as text: a string as its content,
+/// anything else as JSON, several values as one JSON array. The work of the
+/// path and the size of such an array are limited.
 pub fn json_path(body: &[u8], path: &str) -> Result<Option<String>, String> {
     let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("body is not JSON: {e}"))?;
-    let p = serde_json_path::JsonPath::parse(path).map_err(|e| format!("invalid JSONPath: {e}"))?;
-    let nodes = p.query(&v).all();
+    let p = JsonPath::parse(path).map_err(|e| format!("invalid JSONPath: {e}"))?;
+    let nodes = p.select(&v, &mut Work::new(MAX_STEPS)).map_err(|e| format!("the JSONPath asks too much of this body: {e}"))?;
     Ok(match nodes.as_slice() {
         [] => None,
-        [one] => Some(match one {
-            serde_json::Value::String(s) => s.clone(),
-            other => other.to_string(),
-        }),
-        many => Some(serde_json::Value::Array(many.iter().map(|x| (*x).clone()).collect()).to_string()),
+        [serde_json::Value::String(s)] => Some(s.clone()),
+        [one] => Some(one.to_string()),
+        many => Some(json_list(many, JSON_PATH_MAX_LIST_BYTES.max(body.len()))?),
     })
+}
+
+/// `values` as a JSON array of at most `max` bytes. Written from references:
+/// a value inside another selected one is there in both.
+fn json_list(values: &[&serde_json::Value], max: usize) -> Result<String, String> {
+    struct Limited {
+        text: Vec<u8>,
+        max: usize,
+    }
+    impl std::io::Write for Limited {
+        fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
+            if part.len() > self.max - self.text.len() {
+                return Err(std::io::ErrorKind::OutOfMemory.into());
+            }
+            self.text.extend_from_slice(part);
+            Ok(part.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut out = Limited { text: vec![], max };
+    serde_json::to_writer(&mut out, values)
+        .map_err(|_| format!("the {} values the JSONPath selects take more than {max} bytes as JSON", values.len()))?;
+    String::from_utf8(out.text).map_err(|e| e.to_string())
+}
+
+/// `value` of the body as evidence in a result: redacted, then cut.
+fn evidence(value: &str, redactor: &Redactor) -> String {
+    let mut text = redacted_excerpt(Some(&|s: &str| redactor.text_any_case(s)), value, MAX_ACTUAL_CHARS);
+    if value.chars().nth(MAX_ACTUAL_CHARS).is_some() {
+        text.push_str(&format!("… (cut, {} bytes in all)", value.len()));
+    }
+    text
 }
 
 /// One location step of the supported XPath subset. `descendant` is true
@@ -434,11 +480,11 @@ pub fn evaluate(assertions: &[Assertion], o: &Observed<'_>, redactor: &Redactor)
                 }
                 AssertionKind::JsonPath { path, comparison, value } => {
                     let v = json_path(o.body, path)?;
-                    (compare(*comparison, v.as_deref(), value)?, v.map(|x| redactor.text_any_case(&x)))
+                    (compare(*comparison, v.as_deref(), value)?, v.map(|x| evidence(&x, redactor)))
                 }
                 AssertionKind::XPath { path, comparison, value } => {
                     let v = xpath(o.body, path)?;
-                    (compare(*comparison, v.as_deref(), value)?, v.map(|x| redactor.text_any_case(&x)))
+                    (compare(*comparison, v.as_deref(), value)?, v.map(|x| evidence(&x, redactor)))
                 }
                 AssertionKind::JsonSchema { schema } => {
                     let schema: serde_json::Value = serde_json::from_str(schema).map_err(|e| format!("schema is not JSON: {e}"))?;
@@ -467,7 +513,7 @@ pub fn evaluate(assertions: &[Assertion], o: &Observed<'_>, redactor: &Redactor)
                             let errors: Vec<String> =
                                 validator.iter_errors(&instance).take(5).map(|e| format!("{} at {}", e, e.instance_path())).collect();
                             // Validator messages quote the offending instance values.
-                            (errors.is_empty(), if errors.is_empty() { None } else { Some(redactor.text_any_case(&errors.join("; "))) })
+                            (errors.is_empty(), if errors.is_empty() { None } else { Some(evidence(&errors.join("; "), redactor)) })
                         }
                     }
                 }
@@ -708,9 +754,58 @@ mod tests {
         assert_eq!(json_path(body, "$.items[0].id").unwrap().as_deref(), Some("7"));
         assert_eq!(json_path(body, "$.token").unwrap().as_deref(), Some("t"));
         assert_eq!(json_path(body, "$.missing").unwrap(), None);
+        assert_eq!(json_path(body, "$.items[0]").unwrap().as_deref(), Some(r#"{"id":7,"name":"a"}"#));
+        assert_eq!(json_path(body, "$..id").unwrap().as_deref(), Some("[7,9]"));
+        assert_eq!(json_path(body, "$..[?@.name]").unwrap().as_deref(), Some(r#"{"id":7,"name":"a"}"#));
         let xml = br#"<s:Envelope xmlns:s="x"><s:Body><r a="1"><v>one</v><v>two</v></r></s:Body></s:Envelope>"#;
         assert_eq!(xpath(xml, "//v[2]").unwrap().as_deref(), Some("two"));
         assert_eq!(xpath(xml, "/Envelope/Body/r/@a").unwrap().as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn a_json_path_that_selects_too_much_is_an_error_not_a_result() {
+        // 200 bytes, of which the path selects 3.9 million nested arrays.
+        let body = format!("{}{}", "[".repeat(100), "]".repeat(100));
+        let e = json_path(body.as_bytes(), "$..*..*..*..*").unwrap_err();
+        assert!(e.contains("selects more than 1000000 values"), "{e}");
+        let kind = AssertionKind::JsonPath { path: "$..*..*..*..*".into(), comparison: Comparison::Exists, value: String::new() };
+        let r = check(kind, &body);
+        assert!(!r.passed && r.actual.is_none(), "{r:?}");
+        assert!(r.message.starts_with("could not evaluate: the JSONPath asks too much of this body"), "{}", r.message);
+        // Two descendant segments on such a body are fine.
+        assert_eq!(json_path(body.as_bytes(), "$..*..*").unwrap().unwrap().matches("[]").count(), 98 * 99 / 2);
+    }
+
+    #[test]
+    fn the_values_a_json_path_selects_are_limited_in_size_together() {
+        let nested = |bytes: usize| format!("{}\"{}\"{}", r#"{"data":"#.repeat(120), "x".repeat(bytes), "}".repeat(120));
+        let e = json_path(nested(1_000_000).as_bytes(), "$..data").unwrap_err();
+        assert!(e.contains("the 120 values the JSONPath selects take more than 16777216 bytes as JSON"), "{e}");
+        assert_eq!(json_path(nested(100_000).as_bytes(), "$..data").unwrap().unwrap().matches("xx\"").count(), 120);
+        let extraction =
+            Extraction { variable: "d".into(), source: ExtractionSource::JsonPath { path: "$..data".into() }, sensitive: false };
+        let results = extract(std::slice::from_ref(&extraction), None, nested(1_000_000).as_bytes(), None);
+        assert!(results[0].as_ref().unwrap_err().starts_with("extraction for 'd': the 120 values"), "{results:?}");
+        // Values side by side are selected whole from a body of any size.
+        let wide = format!("[{}]", vec![format!("\"{}\"", "y".repeat(999_998)); 18].join(","));
+        assert!(wide.len() > JSON_PATH_MAX_LIST_BYTES);
+        assert_eq!(json_path(wide.as_bytes(), "$[*]").unwrap().unwrap(), wide);
+    }
+
+    #[test]
+    fn a_long_value_is_compared_whole_and_cut_in_the_result() {
+        let secret = "tok-SENSITIVE-4b1e";
+        // The secret crosses the cut.
+        let long = format!("{}{secret}{}", "é".repeat(MAX_ACTUAL_CHARS - 5), "z".repeat(1_000));
+        let body = serde_json::json!({ "v": long }).to_string();
+        let kind = |comparison, value: &str| AssertionKind::JsonPath { path: "$.v".into(), comparison, value: value.into() };
+        assert!(check(kind(Comparison::Equals, &long), &body).passed);
+        let a = Assertion { enabled: true, label: String::new(), kind: kind(Comparison::Contains, "absent") };
+        let r = evaluate(&[a], &observed(&body), &Redactor::new(vec![secret.into()], vec![])).remove(0);
+        let actual = r.actual.unwrap();
+        assert!(actual.starts_with("éé") && actual.ends_with(&format!("… (cut, {} bytes in all)", long.len())));
+        assert!(!actual.contains("tok-") && !r.message.contains("tok-"));
+        assert!(actual.chars().count() < MAX_ACTUAL_CHARS + 60);
     }
 
     /// The `id` attributes of the elements `path` (element steps only) selects.

@@ -28,12 +28,13 @@ hex.workspace = true
 thiserror.workspace = true
 regex.workspace = true
 jsonschema.workspace = true
-serde_json_path.workspace = true
 serde_norway.workspace = true
 base64.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# Another JSONPath implementation, to compare `json_path` with.
+serde_json_path.workspace = true
 
 [lints]
 workspace = true

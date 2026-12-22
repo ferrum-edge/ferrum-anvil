@@ -1,6 +1,7 @@
 //! Running a [`RuleSet`] over a [`Spec`].
 
 use crate::checks::show;
+use crate::json_path::{TooMuch, Work};
 use crate::locate::ptr;
 use crate::model::{Direction, Media, Model, Target, TargetKind};
 use crate::ruleset::{Assertion, FieldToken, Given, Rule, RuleSet, RulesetSummary, Severity};
@@ -27,6 +28,9 @@ pub const MAX_EXAMPLE_SCAN: Scanned = Scanned { steps: MAX_EXAMPLE_SCAN_STEPS, b
 /// Bytes that following the `$ref`s of named examples may cost in all (see
 /// [`Spec::resolve_within`]); examples past it are counted, not checked.
 const MAX_EXAMPLE_REF_BYTES: usize = crate::model::MAX_MODEL_VIEW_BYTES;
+/// Steps the JSONPaths of all the rules of a lint may take together,
+/// including the copy of each selected node that a rule looks at.
+pub const MAX_JSON_PATH_STEPS: u64 = 2 * crate::json_path::MAX_STEPS;
 /// Findings collected before sorting; later ones are only counted.
 const MAX_COLLECTED: usize = 100_000;
 
@@ -158,6 +162,11 @@ impl LintReport {
 
 /// Lint `spec` with `rules`.
 pub fn lint(spec: &Spec, rules: &RuleSet, opts: &LintOptions) -> LintReport {
+    lint_within(spec, rules, opts, MAX_JSON_PATH_STEPS)
+}
+
+/// [`lint`] with `json_path_steps` in place of [`MAX_JSON_PATH_STEPS`].
+fn lint_within(spec: &Spec, rules: &RuleSet, opts: &LintOptions, json_path_steps: u64) -> LintReport {
     let mut checker = ExampleChecker {
         budget: if opts.validate_examples { MAX_EXAMPLE_CHECKS } else { 0 },
         not_checked: 0,
@@ -171,6 +180,7 @@ pub fn lint(spec: &Spec, rules: &RuleSet, opts: &LintOptions) -> LintReport {
     let model = Model::build(spec, &mut examples);
     let mut out =
         Collector { spec, findings: vec![], counts: SeverityCounts::default(), seen: HashSet::new(), dropped: 0, incomplete: false };
+    let mut paths = Work::new(json_path_steps);
     let (mut run, mut skipped) = (0, 0);
     for rule in &rules.rules {
         if !rule.applies_to(spec.dialect) {
@@ -186,10 +196,13 @@ pub fn lint(spec: &Spec, rules: &RuleSet, opts: &LintOptions) -> LintReport {
                     }
                 }
             }
-            Given::JsonPath { path, .. } => {
-                for node in path.query_located(&spec.root).all() {
-                    let pointer = node.location().to_json_pointer();
-                    let view = match node.node() {
+            Given::JsonPath { path, source } => {
+                // The view, and what each check reads of it.
+                let copies = 1 + rule.conditions.len() as u64 + rule.then.len() as u64;
+                let checked = path.for_each(&spec.root, &mut paths, |pointer, node, paths| {
+                    paths.text(pointer.len())?;
+                    charge_copies(node, copies, paths)?;
+                    let view = match node {
                         Value::Object(o) => o.clone(),
                         other => {
                             let mut m = Map::new();
@@ -197,8 +210,14 @@ pub fn lint(spec: &Spec, rules: &RuleSet, opts: &LintOptions) -> LintReport {
                             m
                         }
                     };
-                    let t = Target { kind: TargetKind::Node, label: pointer_label(&pointer), pointer, view };
+                    let t = Target { kind: TargetKind::Node, label: pointer_label(pointer), pointer: pointer.to_string(), view };
                     apply(spec, rule, &t, &mut out);
+                    Ok(())
+                });
+                if let Err(e) = checked {
+                    out.incomplete = true;
+                    let t = Target { kind: TargetKind::Node, label: pointer_label(""), pointer: String::new(), view: Map::new() };
+                    out.push(rule, &t, String::new(), format!("the rule was not checked everywhere: `given: {source}`: {e}"));
                 }
             }
         }
@@ -242,6 +261,21 @@ pub fn lint(spec: &Spec, rules: &RuleSet, opts: &LintOptions) -> LintReport {
         examples_not_checked,
         skipped_operations,
         incomplete,
+    }
+}
+
+/// Charge `copies` copies of `v`: a copied value takes longer than one that
+/// is only looked at.
+fn charge_copies(v: &Value, copies: u64, work: &mut Work) -> Result<(), TooMuch> {
+    work.charge(4 * copies)?;
+    match v {
+        Value::String(s) => work.text(s.len().saturating_mul(copies as usize)),
+        Value::Array(items) => items.iter().try_for_each(|v| charge_copies(v, copies, work)),
+        Value::Object(fields) => fields.iter().try_for_each(|(k, v)| {
+            work.text(k.len().saturating_mul(copies as usize))?;
+            charge_copies(v, copies, work)
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -590,6 +624,47 @@ mod tests {
         let Some(Cow::Borrowed(v)) = &selected[0].value else { panic!("the raw value was copied") };
         assert!(std::ptr::eq(*v, spec.root.pointer("/paths/~1a/get/responses").unwrap()));
         assert_eq!(selected[0].pointer.as_deref(), Some("/paths/~1a/get/responses"));
+    }
+
+    fn json_path_rule(id: &str, given: &str) -> String {
+        format!("  {id}:\n    severity: warn\n    given: \"{given}\"\n    then: {{ field: zzz, function: defined }}\n")
+    }
+
+    #[test]
+    fn a_json_path_rule_over_its_budget_is_reported_and_the_report_incomplete() {
+        let nested = (0..60).fold(json!(1), |inner, _| json!([inner]));
+        let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": {}, "x-n": nested});
+        let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+        let rules = |text: String| RuleSet::load(&[("t.yaml".into(), format!("anvil_ruleset: 1\nrules:\n{text}").into_bytes())]).unwrap();
+        let of = |r: &LintReport, rule: &str| r.findings.iter().filter(|f| f.rule == rule).cloned().collect::<Vec<_>>();
+
+        let wide = rules(json_path_rule("ok", "$.info") + &json_path_rule("wide", "$..*..*..*..*") + &json_path_rule("later", "$.info"));
+        let r = lint_within(&spec, &wide, &LintOptions::default(), 100_000);
+        assert!(r.incomplete);
+        assert_eq!(of(&r, "ok").len(), 1);
+        let stopped = of(&r, "wide").into_iter().find(|f| f.pointer.is_empty()).expect("no finding says that the rule stopped");
+        assert!(stopped.message.contains("not checked everywhere: `given: $..*..*..*..*`"), "{}", stopped.message);
+        assert!(stopped.message.contains("stopped after 100000 steps"), "{}", stopped.message);
+        // The budget is the lint's: nothing is left for a later rule.
+        let later = of(&r, "later");
+        assert_eq!(later.len(), 1);
+        assert!(later[0].message.contains("not checked everywhere"), "{}", later[0].message);
+
+        // An ordinary use of `..` stays far below it.
+        let r = lint_within(&spec, &rules(json_path_rule("deep", "$..*")), &LintOptions::default(), 100_000);
+        assert!(!r.incomplete, "{:?}", r.findings);
+        assert_eq!(of(&r, "deep").len(), 4 + 60 + 2);
+    }
+
+    #[test]
+    fn what_a_rule_copies_of_a_selected_node_is_charged() {
+        let doc = json!({"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": {}, "x-n": {"text": "y".repeat(320_000)}});
+        let spec = Spec::parse(doc.to_string().as_bytes()).unwrap();
+        let text = format!("anvil_ruleset: 1\nrules:\n{}", json_path_rule("copy", "$['x-n','x-n','x-n']"));
+        let rules = RuleSet::load(&[("t.yaml".into(), text.into_bytes())]).unwrap();
+        // Three times two copies of 10,000 steps.
+        assert!(lint_within(&spec, &rules, &LintOptions::default(), 50_000).incomplete);
+        assert!(!lint_within(&spec, &rules, &LintOptions::default(), 70_000).incomplete);
     }
 
     #[test]

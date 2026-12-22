@@ -208,6 +208,21 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `| grep -q` and other readers that stop early made `anvil` panic with
   "failed printing to stdout: Broken pipe" and exit 101. Output to a closed
   pipe now stops quietly and the command exits with its own status (#687).
+- **JSONPath assertions, extractions and linter rules have a work and size
+  limit:** A path with several `..` on a deeply nested document, or one `..`
+  that selects large values inside each other, could take gigabytes of memory
+  on a small body. Anvil now evaluates JSONPath itself, without a list per
+  segment, and stops at 100,000,000 steps, 1,000,000 selected values, or 16 MiB
+  of JSON (or the size of the body, if larger) for several values. The
+  assertion or extraction then fails with an error that names the limit. The
+  JSONPath rules of a lint share 200,000,000 steps; a rule that is stopped
+  reports a finding and makes the report `incomplete`. A path may be 16 KiB
+  long with 64 segments and nest filters, parentheses and functions 8 deep. The
+  result of an assertion on the body shows at most 65,536 characters of the
+  value. Filters now follow RFC 9535 where they did not: a negative index in a
+  comparison (`@[-1] == 3`) counts from the end, `<=` and `>=` hold for equal
+  values of any kind and otherwise, like `>`, only between numbers or texts
+  ([docs/runner.md](docs/runner.md#jsonpath-limits)).
 - **`anvil spec-drift` reads the `Content-Type` header behind a blank HAR
   `mimeType`:** A HAR entry whose `postData.mimeType` was `""` (or, for either
   side, only whitespace) hid its `Content-Type` header, so a JSON response

@@ -37,7 +37,8 @@ company ruleset.
   fetched; `extends` names built-in rulesets only.
 - **Bounded.** `$ref` chains, rule sets, examples and findings are capped
   (see [Limits](#limits)), property nesting is capped at 24 levels, and
-  every walk over the document is linear in its size. A member name longer
+  every walk over the document is linear in its size, except that of a rule's
+  JSONPath, which has a budget (see [Limits](#limits)). A member name longer
   than 4 KiB, or member names whose JSON Pointers add up to more than
   64 MiB, refuse the spec. Regular expressions, in rules and in the
   `pattern`/`patternProperties` of schemas, use the linear-time `regex`
@@ -121,6 +122,8 @@ company ruleset.
 | `$ref` chain | 32 references | the `$ref` is not followed (`unresolved_refs`); an example schema is not used |
 | Rules in one merged rule set | 2,000 | the ruleset is refused |
 | Stored ruleset size | 1 MiB | the ruleset is refused |
+| A rule's JSONPath | 16 KiB, 64 segments, filters, parentheses and functions 8 deep | the ruleset is refused |
+| Steps of all JSONPath rules of a lint | 200,000,000 | the rule and later JSONPath rules are not checked everywhere: each has a finding that says so, and the report is `incomplete` |
 | Example validations per lint | 1,000 | later examples are counted in `examples_not_checked` |
 | Lint findings kept (`max_findings`, configurable) | default 5,000 | the most severe are kept, the rest counted (`dropped`) |
 | Drift HAR capture size | 64 MiB | the capture is refused |
@@ -130,7 +133,8 @@ company ruleset.
 Unchecked examples and dropped findings are counted but do not make a lint
 report `incomplete`. A report is `incomplete` when targets were left out
 (parameters, responses, schemas, properties or security schemes past the
-budgets above) or a custom schema check was skipped (see
+budgets above, or nodes of a JSONPath rule) or a custom schema check was
+skipped (see
 [Checks](#checks)). `anvil lint-spec` exits with 3 when operations were
 skipped (`skipped_operations`) or the report is `incomplete`, unless
 `--allow-incomplete` is passed. A drift limit adds a note.
@@ -277,6 +281,14 @@ reference.
 { jsonpath: … }`) selects raw nodes with an RFC 9535 JSONPath. Fields then
 read the selected node (`type`), a scalar node is `value`, and findings point
 at the node (or the member a field names).
+
+Every node a path looks at is a step, and so is every 32 bytes of text it
+compares; the copy of a selected node that the rule's checks read takes four
+steps per value. A path with one `..` looks at each node of the document once.
+Each further `..` looks again at everything below each node the one before
+selected, so on a deeply nested document `$..*..*..*` can take far more steps
+than the document has nodes. A regular expression in `match()` or `search()`
+may take 4 MiB once compiled.
 
 ### Schemas
 

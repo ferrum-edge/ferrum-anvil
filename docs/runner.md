@@ -190,7 +190,7 @@ What the value is depends on the kind:
   and `$.active equals true` for both `true` and `"true"`. To check a type,
   use a JSON Schema assertion (`{"properties":{"id":{"type":"integer"}}}`). A
   path that selects several nodes is compared as their JSON array; one that
-  selects nothing is an absent value.
+  selects nothing is an absent value. See [JSONPath limits](#jsonpath-limits).
 - **Header** and **trailer**: the **first** value of the field (names are
   case-insensitive). Later lines of a repeated field (a second `Set-Cookie`,
   a second `X-Mode`) are not read, so `not_contains` and `not_exists` do not
@@ -203,6 +203,29 @@ What the value is depends on the kind:
 
 `status_in`, `latency_ms`, JSON Schema and the protocol-specific kinds (gRPC
 status, message counts) compare their own values as their names say.
+
+The result of a JSONPath, XPath or JSON Schema assertion shows at most 65,536
+characters of the value; the comparison reads all of it.
+
+## JSONPath limits
+
+JSONPath assertions and extractions follow RFC 9535, with limits on what one
+evaluation may do:
+
+| Limit | Value |
+|---|---|
+| The path | 16 KiB, 64 segments (also for each path in a filter), filters, parentheses and functions 8 deep |
+| Steps (a value looked at, or 32 bytes of text compared) | 100,000,000 |
+| Selected values | 1,000,000 |
+| Several selected values as a JSON array | 16 MiB, or the size of the body if that is larger |
+| A regular expression in `match()` or `search()`, compiled | 4 MiB |
+
+A path with one `..` looks at each value of the body once, whatever its size.
+Each further `..` looks again at everything below each value the one before
+selected, and a value selected twice counts twice, so `$..*..*..*..*` can reach
+a limit on a small but deeply nested body. A path over a limit is an evaluation
+error that names the limit: the assertion fails whatever its comparison, and an
+extraction fails.
 
 ## XPath subset
 
