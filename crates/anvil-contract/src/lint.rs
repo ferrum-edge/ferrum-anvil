@@ -167,6 +167,7 @@ pub fn lint(spec: &Spec, rules: &RuleSet, opts: &LintOptions) -> LintReport {
 
 /// [`lint`] with `json_path_steps` in place of [`MAX_JSON_PATH_STEPS`].
 fn lint_within(spec: &Spec, rules: &RuleSet, opts: &LintOptions, json_path_steps: u64) -> LintReport {
+    let mut paths = Work::new(json_path_steps);
     let mut checker = ExampleChecker {
         budget: if opts.validate_examples { MAX_EXAMPLE_CHECKS } else { 0 },
         not_checked: 0,
@@ -180,7 +181,6 @@ fn lint_within(spec: &Spec, rules: &RuleSet, opts: &LintOptions, json_path_steps
     let model = Model::build(spec, &mut examples);
     let mut out =
         Collector { spec, findings: vec![], counts: SeverityCounts::default(), seen: HashSet::new(), dropped: 0, incomplete: false };
-    let mut paths = Work::new(json_path_steps);
     let (mut run, mut skipped) = (0, 0);
     for rule in &rules.rules {
         if !rule.applies_to(spec.dialect) {
