@@ -86,6 +86,13 @@ against it).
   all reflection requests. Its own 30-second absolute deadline is shortened
   by the call's total deadline, including for interactive sessions, so a peer
   cannot extend the attempt by continuing to send data.
+- The decoded form of a protobuf message can be hundreds of times its wire
+  form, so it has a limit of its own next to the byte limits. Anvil estimates
+  it from the wire form before it decodes: at most 256 MiB and 100 levels of
+  nesting for one received message, `google.protobuf.Any` payloads included
+  (a larger one is shown as hex with a note), and at most 256 MiB and 5,000
+  files for the descriptors of one schema, whether server reflection or a
+  `FileDescriptorSet` supplies them (a larger one is refused).
 - gRPC-Web trailer values are untrusted UTF-8. Percent escapes are decoded
   from bytes, and malformed escapes are preserved without slicing UTF-8 at
   arbitrary offsets.

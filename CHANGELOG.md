@@ -204,6 +204,16 @@ and the [security and support policy](SECURITY.md#supported-versions).
   gets its own finding and count; a suggested patch for the shared
   declaration is still made once (#709).
 
+- **gRPC messages and schemas have a limit on their decoded size:** Anvil
+  limited the bytes of a gRPC message, but not the memory its decoded form
+  takes, which can be hundreds of times more for a long list of small
+  messages. The decoded size is now estimated first. A received message that
+  would take more than 256 MiB, or that nests deeper than 100 levels
+  (`google.protobuf.Any` payloads included), is shown as hex with a
+  `decode_error` note, and the call goes on. A schema from server reflection
+  or a descriptor set is refused past 256 MiB or 5,000 files, or when it
+  redefines a well-known type. A descriptor set's source info is no longer
+  kept, and public imports are followed through any number of files.
 - **A closed output pipe no longer crashes the CLI:** `anvil send … | head -1`,
   `| grep -q` and other readers that stop early made `anvil` panic with
   "failed printing to stdout: Broken pipe" and exit 101. Output to a closed

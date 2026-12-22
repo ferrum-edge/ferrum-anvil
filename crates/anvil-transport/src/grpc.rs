@@ -34,12 +34,15 @@
 //!   selected mode must match the method descriptor (checked before the call).
 //! * Received messages compressed with `gzip` (`grpc-encoding`) are
 //!   decompressed with a bound; Anvil does not compress what it sends.
+//! * The decoded form of a message or schema is bounded as well as its wire
+//!   form (`grpc_limits`); a message over that bound is shown as hex.
 
 use crate::connection_fields::ConnectionSpecific;
 use crate::connector::{ProxyPlan, Target};
 use crate::dns::DnsConfig;
 use crate::errors::{HyperStage, classify_hyper};
 use crate::fence::{Generations, in_isolation};
+use crate::grpc_limits::{SchemaError, SchemaFiles, decode_to_json};
 use crate::grpc_web::{self, FrameError, WireFrame};
 use crate::http::{AttemptOutput, sleep_until_opt};
 use crate::recorder::{EventCtx, Recorder};
@@ -59,7 +62,7 @@ use hyper::body::{Body, Frame, SizeHint};
 use hyper::client::conn::{http1, http2};
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, MethodDescriptor};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
 use std::io::Read;
@@ -105,7 +108,12 @@ pub fn pool_from_proto_sources(files: &[(String, String)]) -> Result<DescriptorP
 
 /// Load a serialized `FileDescriptorSet`.
 pub fn pool_from_descriptor_set(bytes: &[u8]) -> Result<DescriptorPool, String> {
-    DescriptorPool::decode(bytes).map_err(|e| format!("the descriptor set could not be loaded: {e}"))
+    let mut schema = SchemaFiles::new();
+    let loaded = match schema.read(bytes) {
+        Ok(files) => files.into_iter().collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string()).and_then(|files| schema.pool(files)),
+        Err(e) => Err(e.to_string()),
+    };
+    loaded.map_err(|e| format!("the descriptor set could not be loaded: {e}"))
 }
 
 fn mode_of(m: &MethodDescriptor) -> GrpcMode {
@@ -160,11 +168,6 @@ pub fn encode_json(desc: &MessageDescriptor, json: &str) -> Result<Bytes, String
         DynamicMessage::deserialize(desc.clone(), &mut de).map_err(|e| format!("not a valid {} JSON message: {e}", desc.full_name()))?;
     de.end().map_err(|e| format!("trailing characters after the JSON message: {e}"))?;
     Ok(Bytes::from(msg.encode_to_vec()))
-}
-
-fn decode_to_json(desc: &MessageDescriptor, bytes: &[u8]) -> Result<String, String> {
-    let msg = DynamicMessage::decode(desc.clone(), bytes).map_err(|e| e.to_string())?;
-    serde_json::to_string(&msg).map_err(|e| e.to_string())
 }
 
 /// 5-byte gRPC length prefix + message (uncompressed).
@@ -247,12 +250,6 @@ struct ReflRequest {
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
-struct FileDescriptorResponse {
-    #[prost(bytes = "vec", repeated, tag = "1")]
-    file_descriptor_proto: Vec<Vec<u8>>,
-}
-
-#[derive(Clone, PartialEq, prost::Message)]
 struct ErrorResponse {
     #[prost(int32, tag = "1")]
     error_code: i32,
@@ -262,8 +259,9 @@ struct ErrorResponse {
 
 #[derive(Clone, PartialEq, prost::Message)]
 struct ReflResponse {
-    #[prost(message, optional, tag = "4")]
-    file_descriptor_response: Option<FileDescriptorResponse>,
+    /// A `FileDescriptorResponse`, read by [`SchemaFiles`].
+    #[prost(bytes = "bytes", optional, tag = "4")]
+    file_descriptor_response: Option<Bytes>,
     #[prost(message, optional, tag = "7")]
     error_response: Option<ErrorResponse>,
 }
@@ -1132,6 +1130,9 @@ struct OneShot {
 
 const REFLECTION_TIMEOUT_MS: u64 = 30_000;
 
+/// Requests one reflection attempt may send.
+const MAX_REFLECTION_REQUESTS: usize = 64;
+
 fn reflection_deadline(total_deadline: Option<Instant>, now: Instant) -> (Instant, u64) {
     let cap = now + Duration::from_millis(REFLECTION_TIMEOUT_MS);
     let deadline = total_deadline.map(|deadline| deadline.min(cap)).unwrap_or(cap);
@@ -1377,16 +1378,17 @@ async fn reflect(
             file_containing_symbol: symbol,
             file_by_filename: file,
         };
+        let mut schema = SchemaFiles::new();
         let mut files: HashMap<String, prost_reflect::prost_types::FileDescriptorProto> = HashMap::new();
         let mut queue: VecDeque<ReflRequest> = VecDeque::from([ask(Some(plan.service.clone()), None)]);
         let mut requests = 0;
         while let Some(q) = queue.pop_front() {
             requests += 1;
-            if requests > 64 {
+            if requests > MAX_REFLECTION_REQUESTS {
                 break;
             }
             let request = q.encode_to_vec();
-            let r =
+            let mut r =
                 one_shot(conn, plan, &path, &request, stats, cancel, Some(reflection_deadline), reflection_deadline_ms, &mut budget).await;
             let outcome = |problem: String, r: &OneShot| ReflectionOutcome {
                 service: svc.trim_end_matches(".ServerReflection").to_string(),
@@ -1426,7 +1428,7 @@ async fn reflect(
                 let o = outcome("the reflection call returned no response message".into(), &r);
                 return Err(ReflectError::Refused(Box::new(r), o));
             };
-            let resp = match ReflResponse::decode(m.as_ref()) {
+            let resp = match ReflResponse::decode(m.clone()) {
                 Ok(x) => x,
                 Err(e) => {
                     let o = outcome(format!("the reflection response could not be decoded: {e}"), &r);
@@ -1440,20 +1442,37 @@ async fn reflect(
                 let o = outcome(format!("reflection error {}: {}", er.error_code, er.error_message), &r);
                 return Err(ReflectError::Refused(Box::new(r), o));
             }
-            for raw in resp.file_descriptor_response.map(|f| f.file_descriptor_proto).unwrap_or_default() {
-                let Ok(fd) = prost_reflect::prost_types::FileDescriptorProto::decode(raw.as_slice()) else { continue };
-                for dep in &fd.dependency {
-                    if !files.contains_key(dep) && !queue.iter().any(|x| x.file_by_filename.as_deref() == Some(dep.as_str())) {
-                        queue.push_back(ask(None, Some(dep.clone())));
-                    }
+            let answered = match schema.read(&resp.file_descriptor_response.unwrap_or_default()) {
+                Ok(answered) => answered,
+                Err(SchemaError::Malformed(e)) => {
+                    let o = outcome(format!("the reflection response could not be decoded: {e}"), &r);
+                    return Err(ReflectError::Refused(Box::new(r), o));
                 }
+                Err(e @ SchemaError::TooLarge(_)) => {
+                    let problem = format!("the reflected schema was not loaded: {e}");
+                    let o = outcome(problem.clone(), &r);
+                    r.failure = Some(TransportFailure::new(Phase::ResponseBody, FailureKind::ResponseTooLargeLocal, problem));
+                    return Err(ReflectError::Refused(Box::new(r), o));
+                }
+            };
+            let mut imports = Vec::new();
+            for fd in answered.into_iter().flatten() {
+                imports.extend(fd.dependency.iter().cloned());
                 files.insert(fd.name().to_string(), fd);
             }
             queue.retain(|x| x.file_by_filename.as_ref().map(|f| !files.contains_key(f)).unwrap_or(true));
+            for dep in imports {
+                if queue.len() >= MAX_REFLECTION_REQUESTS {
+                    break; // more than may still be asked for
+                }
+                if !files.contains_key(&dep) && !queue.iter().any(|x| x.file_by_filename.as_deref() == Some(dep.as_str())) {
+                    queue.push_back(ask(None, Some(dep)));
+                }
+            }
         }
         // Well-known imports the server did not return come from protox's bundle.
         let google = protox::file::GoogleFileResolver::new();
-        let missing: Vec<String> = files
+        let missing: HashSet<String> = files
             .values()
             .flat_map(|f| f.dependency.clone())
             .filter(|d| !files.contains_key(d) && d.starts_with("google/protobuf/"))
@@ -1463,7 +1482,6 @@ async fn reflect(
                 files.insert(d.clone(), f.file_descriptor_proto().clone());
             }
         }
-        let mut pool = DescriptorPool::new();
         let outcome = ReflectionOutcome {
             service: svc.trim_end_matches(".ServerReflection").to_string(),
             http_status: Some(200),
@@ -1473,11 +1491,15 @@ async fn reflect(
             problem: None,
             auth_failed: false,
         };
-        return match pool.add_file_descriptor_protos(files.into_values()) {
-            Ok(()) => Ok((pool, outcome)),
+        return match schema.pool(files.into_values().collect()) {
+            Ok(pool) => Ok((pool, outcome)),
             Err(e) => Err(ReflectError::Refused(
                 Box::new(OneShot::empty(Some(200), Some(0))),
-                ReflectionOutcome { succeeded: false, problem: Some(format!("the reflected descriptors are incomplete: {e}")), ..outcome },
+                ReflectionOutcome {
+                    succeeded: false,
+                    problem: Some(format!("the reflected descriptors could not be loaded: {e}")),
+                    ..outcome
+                },
             )),
         };
     }
