@@ -2,13 +2,13 @@
   "$schema": "https://github.com/ferrum-edge/ferrum-contracts/schemas/vocabulary-gateway-errors/v1.schema.json",
   "vocabulary": "gateway-errors",
   "version": 1,
-  "edge_release": "v1.1.0",
+  "edge_release": "v1.2.0",
   "description": "Ferrum Edge's closed error vocabularies: the granular ErrorClass (access-log error_class, ferrum_requests_total{error_class}, stream disconnect metrics) and the nine coarse client-facing X-Gateway-Error tokens. The header token is a stable contract and must not change spelling.",
   "provenance": [
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.0",
-      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
+      "ref": "v1.2.0",
+      "commit": "@@EDGE_COMMIT@@",
       "path": "src/retry.rs",
       "symbols": [
         "ErrorClass",
@@ -22,6 +22,7 @@
         "x_gateway_error_token_for_class",
         "token_for_rejection_phase",
         "request_reached_wire",
+        "transport_failure_reached_wire",
         "error_class_log_kind",
         "classify_body_error",
         "classify_reqwest_error",
@@ -31,11 +32,12 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.0",
-      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
+      "ref": "v1.2.0",
+      "commit": "@@EDGE_COMMIT@@",
       "path": "docs/error_classification.md",
       "sections": [
         "Canonical taxonomy (ErrorClass)",
+        "HTTP version mismatch",
         "HTTP observability vocabulary (X-Gateway-Error)",
         "Header tokens (X-Gateway-Error)",
         "Granular class to header token",
@@ -43,27 +45,27 @@
         "HTTP/1.1 parse-layer 400 contract",
         "Client-abort terminal"
       ],
-      "note": "v0.9.17 adds loop_detected for the pre-routing proxy_hop_limit HTTP 508 fence; proxy_hops_invalid and route_protocol_admission map to no token. The closed header vocabulary has nine tokens, the reserved HTTP metrics vocabulary 25 labels, and ErrorClass 19 values. The hop fence emits status counters and bounded warnings, not a transaction summary or loop_detected metric row. Timeout descriptions clarify existing behavior: the backend handoff is marked immediately before send(), including connection setup, rather than after remote acceptance. Re-read at v0.9.19: the same nine tokens, 19 ErrorClass values and 25 reserved HTTP metric labels remain; no token-mapped phase is added. Transcribed connection_failure statuses widen from 502 to 502/504/503: connect timeouts answer 504 (Edge #6770), and pooled-transport DestinationRule maxConnections refusals answer 503 (Edge #6771), retaining their pre-wire class and token. The TLS meaning also includes typed setup errors without an underlying rustls source. Re-read at v0.9.20: the same nine tokens, 19 ErrorClass values, 25 reserved HTTP metric labels, class-to-token mapping and transcribed dispatch-failure statuses remain; src/retry.rs and http_backend_failure_status_and_body are unchanged from v0.9.19. The HTTP/1.1 parse-layer 400 contract now says duplicate Host and combined Content-Length + Transfer-Encoding that reach the handler keep their JSON 400 for ordinary HTTP requests and WebSocket handshakes, while native gRPC and gRPC-Web receive the handler's framed INVALID_ARGUMENT refusal (Edge #6965, issue #6943). A gRPC backend failure, a CANCEL reset included, that the gateway observes at or after the client RPC deadline is settled as that deadline (DEADLINE_EXCEEDED, health-neutral) instead of being charged to the backend; one observed before the deadline keeps its class (Edge #6973 and #6979, issues #6022 and #6976). The connection_timeout transaction-summary example now records 504, matching the status that shipped in v0.9.19. Re-read at v0.9.21: the same nine tokens, 19 ErrorClass values, 25 reserved HTTP metric labels, class-to-token mapping and transcribed dispatch-failure statuses remain. token_for_rejection_phase drops the circuit_breaker alias (Edge #7158): HTTP/3 now logs circuit_breaker_open, so circuit_breaker_open has only rejection phase circuit_breaker_open. Post-connect classification is phase-gated in the boxed-error substring fallback, the tungstenite Io arm and classify_body_error, so pre-wire classes (connection_timeout, connection_refused, tls_error, port_exhaustion) are not issued after connect, and UDP session failures classify from typed io::Error (Edge #7213). StreamSetupKind adds L4RouteRefused (dispatch_policy_rejected) and BackendFirstBytesForward (post-wire io class, fallback request_error; Edge #7185). Eight raw diagnostic_ref phases are added with no token mapping: invalid_backend_path, websocket_upgrade_unavailable, mesh_transport_dispatch_required, request_body_refused_before_{authenticate,authorize,before_proxy,dispatch}, and grpc_post_required (Edge #7156, #7157, #7163, #7411). On HTTP/1.1 and HTTP/2, gRPC-Web receives framed HTTP 200 trailer-frame refusals for route-protocol admission, circuit-breaker-open (keeping X-Gateway-Error: circuit_breaker_open) and remaining native-gRPC branch refusals (Edge #7155), and in all mode gRPC-Web rejections resolve with status 200 (Edge #7411). A backend's 3xx-5xx answer to a WebSocket upgrade is relayed without X-Gateway-Error or error_class instead of a 502 backend_error (Edge #7414). H3AttemptHandoff decides H3 connection_error (Edge #7023), and TCP relay idle-window and half-close-cap endings settle the breaker as a success (Edge #7084). Re-read at v1.0.0: the same nine tokens, 19 ErrorClass values, 25 reserved HTTP metric labels, class-to-token mapping, rejection-phase mapping and transcribed dispatch-failure statuses remain; src/retry.rs, docs/error_classification.md, docs/size_limits.md and http_backend_failure_status_and_body are unchanged from v0.9.21, and a WebSocket tunnel whose socket cannot be handed to a per-core relay shard (Edge #7506) reports the existing ConnectionClosed class to on_ws_disconnect hooks. Re-read at v1.0.1: unchanged from v1.0.0 (no Rust source or docs changes). Re-read at v1.1.0: the same nine tokens, 19 ErrorClass values, 25 reserved HTTP metric labels, class-to-token mapping, rejection-phase mapping and transcribed dispatch-failure statuses remain; src/retry.rs, docs/error_classification.md and docs/size_limits.md are unchanged from v1.0.1, and src/proxy/mod.rs changes leave http_backend_failure_status_and_body unchanged. The repeated query credential refusal (401, Ambiguous API key query parameter / Ambiguous token query parameter) and the ai_rate_limiter oversized-reservation 400 are plugin rejections that carry no X-Gateway-Error token or error_class."
+      "note": "v0.9.17 adds loop_detected for the pre-routing proxy_hop_limit HTTP 508 fence; proxy_hops_invalid and route_protocol_admission map to no token. The closed header vocabulary has nine tokens, the reserved HTTP metrics vocabulary 25 labels, and ErrorClass 19 values. The hop fence emits status counters and bounded warnings, not a transaction summary or loop_detected metric row. Timeout descriptions clarify existing behavior: the backend handoff is marked immediately before send(), including connection setup, rather than after remote acceptance. Re-read at v0.9.19: the same nine tokens, 19 ErrorClass values and 25 reserved HTTP metric labels remain; no token-mapped phase is added. Transcribed connection_failure statuses widen from 502 to 502/504/503: connect timeouts answer 504 (Edge #6770), and pooled-transport DestinationRule maxConnections refusals answer 503 (Edge #6771), retaining their pre-wire class and token. The TLS meaning also includes typed setup errors without an underlying rustls source. Re-read at v0.9.20: the same nine tokens, 19 ErrorClass values, 25 reserved HTTP metric labels, class-to-token mapping and transcribed dispatch-failure statuses remain; src/retry.rs and http_backend_failure_status_and_body are unchanged from v0.9.19. The HTTP/1.1 parse-layer 400 contract now says duplicate Host and combined Content-Length + Transfer-Encoding that reach the handler keep their JSON 400 for ordinary HTTP requests and WebSocket handshakes, while native gRPC and gRPC-Web receive the handler's framed INVALID_ARGUMENT refusal (Edge #6965, issue #6943). A gRPC backend failure, a CANCEL reset included, that the gateway observes at or after the client RPC deadline is settled as that deadline (DEADLINE_EXCEEDED, health-neutral) instead of being charged to the backend; one observed before the deadline keeps its class (Edge #6973 and #6979, issues #6022 and #6976). The connection_timeout transaction-summary example now records 504, matching the status that shipped in v0.9.19. Re-read at v0.9.21: the same nine tokens, 19 ErrorClass values, 25 reserved HTTP metric labels, class-to-token mapping and transcribed dispatch-failure statuses remain. token_for_rejection_phase drops the circuit_breaker alias (Edge #7158): HTTP/3 now logs circuit_breaker_open, so circuit_breaker_open has only rejection phase circuit_breaker_open. Post-connect classification is phase-gated in the boxed-error substring fallback, the tungstenite Io arm and classify_body_error, so pre-wire classes (connection_timeout, connection_refused, tls_error, port_exhaustion) are not issued after connect, and UDP session failures classify from typed io::Error (Edge #7213). StreamSetupKind adds L4RouteRefused (dispatch_policy_rejected) and BackendFirstBytesForward (post-wire io class, fallback request_error; Edge #7185). Eight raw diagnostic_ref phases are added with no token mapping: invalid_backend_path, websocket_upgrade_unavailable, mesh_transport_dispatch_required, request_body_refused_before_{authenticate,authorize,before_proxy,dispatch}, and grpc_post_required (Edge #7156, #7157, #7163, #7411). On HTTP/1.1 and HTTP/2, gRPC-Web receives framed HTTP 200 trailer-frame refusals for route-protocol admission, circuit-breaker-open (keeping X-Gateway-Error: circuit_breaker_open) and remaining native-gRPC branch refusals (Edge #7155), and in all mode gRPC-Web rejections resolve with status 200 (Edge #7411). A backend's 3xx-5xx answer to a WebSocket upgrade is relayed without X-Gateway-Error or error_class instead of a 502 backend_error (Edge #7414). H3AttemptHandoff decides H3 connection_error (Edge #7023), and TCP relay idle-window and half-close-cap endings settle the breaker as a success (Edge #7084). Re-read at v1.0.0: the same nine tokens, 19 ErrorClass values, 25 reserved HTTP metric labels, class-to-token mapping, rejection-phase mapping and transcribed dispatch-failure statuses remain; src/retry.rs, docs/error_classification.md, docs/size_limits.md and http_backend_failure_status_and_body are unchanged from v0.9.21, and a WebSocket tunnel whose socket cannot be handed to a per-core relay shard (Edge #7506) reports the existing ConnectionClosed class to on_ws_disconnect hooks. Re-read at v1.0.1: unchanged from v1.0.0 (no Rust source or docs changes). Re-read at v1.1.0: the same nine tokens, 19 ErrorClass values, 25 reserved HTTP metric labels, class-to-token mapping, rejection-phase mapping and transcribed dispatch-failure statuses remain; src/retry.rs, docs/error_classification.md and docs/size_limits.md are unchanged from v1.0.1, and src/proxy/mod.rs changes leave http_backend_failure_status_and_body unchanged. The repeated query credential refusal (401, Ambiguous API key query parameter / Ambiguous token query parameter) and the ai_rate_limiter oversized-reservation 400 are plugin rejections that carry no X-Gateway-Error token or error_class. Re-read at v1.1.1: unchanged from v1.1.0 (src/retry.rs, docs/error_classification.md, docs/size_limits.md and http_backend_failure_status_and_body are byte-identical; src/proxy/mod.rs changes only native HTTP/3 backend Host synthesis and deduplication in #7594). Re-read at v1.2.0: ErrorClass has 21 values (request_header_too_large from Edge #8082 and backend_protocol_mismatch from Edge #8170 are new) and the reserved HTTP metrics vocabulary has 27 labels; the nine header tokens and token_for_rejection_phase are unchanged. x_gateway_error_token_for_class maps dispatch_policy_rejected to connection_failure instead of backend_error (Edge #7732). transport_failure_reached_wire records request_on_wire false for dispatch_policy_rejected and request_header_too_large while request_reached_wire stays true for both. StreamSetupKind adds TargetTransportRequired (dispatch_policy_rejected; Edge #8201). A native gRPC call that the client cancels after the response headers is recorded as CANCELLED instead of UNKNOWN (Edge #8045). backend_read_timeout_ms stays armed under a client grpc-timeout on streamed native gRPC, so a backend that stalls is read_write_timeout (Edge #8043). GrpcProxyError::InvalidArgument is request_error (Edge #8073). A backend DNS failure answers the generic 502 body {\"error\":\"Backend unavailable\"} (Edge #7907). Two raw diagnostic_ref phases are added with no token mapping: no_upstream_target, the 503 of a proxy whose upstream has no target to select (Edge #7971), and request_body_refused_during_dispatch (Edge #7605). detail.rejection.plugin is present on a missing-credential 401 only when exactly one authentication plugin applied (Edge #7900). diagnostic_ref created_at and expires_at keep the recorded precision of 0, 3, 6 or 9 fractional digits instead of always three (Edge #7629). A WebSocket upgrade to an h2c Unix-socket backend uses Extended CONNECT and answers 502 when the backend does not enable it (Edge #7622)."
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.0",
-      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
+      "ref": "v1.2.0",
+      "commit": "@@EDGE_COMMIT@@",
       "path": "docs/size_limits.md",
       "sections": [
         "gRPC and gRPC-Web framing of pre-routing refusals"
       ],
-      "note": "Transcribed the pre-routing refusal framing that ships in v0.9.20 (Edge #6965 and #6969, issue #6943), unchanged in v0.9.21. HTTP/1.1 and HTTP/2 frame these refusals as HTTP/3 already did: native gRPC gets HTTP 200 Trailers-Only grpc-status and gRPC-Web a status in its body trailer frame, except that gRPC-Web keeps the JSON 431 for the header limits and the plain HTTP answer at the hop limit and at the connection-level admission fences (overload, stale configuration, withdrawn client-certificate trust). A WebSocket Upgrade or Extended CONNECT carrying a gRPC or gRPC-Web Content-Type keeps its HTTP refusal, and every other CONNECT keeps its HTTP status and JSON body whatever its Content-Type. The framed HTTP 200 refusals carry no X-Gateway-Error token; the plain HTTP answers keep theirs (loop_detected on the hop-limit 508, config_stale and overload on the stale-configuration and overload 503s), including for gRPC-Web and WebSocket clients, and loop_detected keeps its HTTP 508 / native-gRPC FAILED_PRECONDITION meaning. No ErrorClass value, token, metric label or class-to-token mapping changes."
+      "note": "Transcribed the pre-routing refusal framing that ships in v0.9.20 (Edge #6965 and #6969, issue #6943), unchanged in v0.9.21. HTTP/1.1 and HTTP/2 frame these refusals as HTTP/3 already did: native gRPC gets HTTP 200 Trailers-Only grpc-status and gRPC-Web a status in its body trailer frame, except that gRPC-Web keeps the JSON 431 for the header limits and the plain HTTP answer at the hop limit and at the connection-level admission fences (overload, stale configuration, withdrawn client-certificate trust). A WebSocket Upgrade or Extended CONNECT carrying a gRPC or gRPC-Web Content-Type keeps its HTTP refusal, and every other CONNECT keeps its HTTP status and JSON body whatever its Content-Type. The framed HTTP 200 refusals carry no X-Gateway-Error token; the plain HTTP answers keep theirs (loop_detected on the hop-limit 508, config_stale and overload on the stale-configuration and overload 503s), including for gRPC-Web and WebSocket clients, and loop_detected keeps its HTTP 508 / native-gRPC FAILED_PRECONDITION meaning. No ErrorClass value, token, metric label or class-to-token mapping changes. Re-read at v1.2.0: the section is unchanged."
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.0",
-      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
+      "ref": "v1.2.0",
+      "commit": "@@EDGE_COMMIT@@",
       "path": "src/proxy/mod.rs",
       "symbols": [
         "http_backend_failure_status_and_body"
       ],
-      "note": "Transcribed HTTP-family dispatch-failure status mapping: ReadWriteTimeout answers 504; ConnectionTimeout also answers 504 (Edge #6770); BackendConnectionLimit answers 503 (Edge #6771); other classes answer 502. src/retry.rs retains connection_failure for pre-wire classes regardless of status."
+      "note": "Transcribed HTTP-family dispatch-failure status mapping: ReadWriteTimeout answers 504; ConnectionTimeout also answers 504 (Edge #6770); BackendConnectionLimit answers 503 (Edge #6771); other classes answer 502. src/retry.rs retains connection_failure for pre-wire classes regardless of status. From v1.2.0 RequestHeaderTooLarge answers 431 (Edge #8082); BackendProtocolMismatch answers 502 with the other classes."
     }
   ],
   "header": "X-Gateway-Error",
@@ -76,13 +78,13 @@
     {
       "surface": "access-log error_class",
       "values": "error_classes",
-      "cardinality": 19,
+      "cardinality": 21,
       "note": "Omitted when unset."
     },
     {
       "surface": "ferrum_requests_total{error_class}",
       "values": "error_classes plus the tokens whose metric_label_without_error_class is true",
-      "cardinality": 25,
+      "cardinality": 27,
       "note": "Omitted on 2xx, 3xx and 4xx. loop_detected is reserved; the hop-limit fence currently emits no error-class metric row."
     }
   ],
@@ -101,7 +103,7 @@
       "request_reached_wire": false,
       "log_kind": "connect_failure",
       "x_gateway_error": "connection_failure",
-      "meaning": "TCP connect refused (port not listening, firewall RST), including connect-phase RSTs. A TLS handshake failure after TCP connect is not this class. One carrying a typed rustls error is tls_error when the gateway independently knew it was still setting up, and otherwise connection_reset (issue #4536); a backend mTLS rejection that reqwest surfaces only as a canceled request is connection_pool_error (issue #4406)."
+      "meaning": "TCP connect refused (port not listening, firewall RST), including connect-phase RSTs. A TLS handshake failure after TCP connect is not this class. One carrying a typed rustls error is tls_error when the gateway independently knew it was still setting up, and otherwise connection_reset (issue #4536); a backend mTLS rejection that reqwest surfaces only as a canceled request is connection_pool_error (issue #4406). From v1.2.0 a cleartext HTTP/2 setup failure on a gRPC dial is this class only when the backend has completed one before or had already sent its SETTINGS; otherwise it is backend_protocol_mismatch."
     },
     {
       "value": "connection_reset",
@@ -149,7 +151,7 @@
       "request_reached_wire": true,
       "log_kind": "client_disconnect",
       "x_gateway_error": "backend_error",
-      "meaning": "A client-side, backend-health-neutral terminal: client departure, malformed or stalled upload, client RPC deadline, or authorization expiry. This class alone does not prove client departure. Only a typed proven client abort justifies the 499 log/metric terminal (native gRPC CANCELLED under HTTP 200); other terminals retain their own statuses. After response headers are committed, the committed HTTP status stands.",
+      "meaning": "A client-side, backend-health-neutral terminal: client departure, malformed or stalled upload, client RPC deadline, or authorization expiry. This class alone does not prove client departure. Only a typed proven client abort justifies the 499 log/metric terminal (native gRPC CANCELLED under HTTP 200); other terminals retain their own statuses. After response headers are committed, the committed HTTP status stands. From v1.2.0 a response-header bound that fires while the backend still waits for the client's next request-body frame is this class (408; native gRPC DEADLINE_EXCEEDED) instead of read_write_timeout, native HTTP/3 backends included (Edge #8036, #8155), and a failed client upload is this class on every dispatch path; native gRPC answers CANCELLED when the client left and INVALID_ARGUMENT when its upload was malformed or ended early (Edge #8117, #8147).",
       "x_gateway_error_note": "Only when the public status is 5xx."
     },
     {
@@ -185,12 +187,21 @@
       "meaning": "The request body exceeded the configured maximum size."
     },
     {
+      "value": "request_header_too_large",
+      "rust_variant": "RequestHeaderTooLarge",
+      "request_reached_wire": true,
+      "log_kind": "request_header_too_large",
+      "x_gateway_error": "backend_error",
+      "meaning": "The request's header section, or the trailer section the client sent, exceeds the field-section limit that a native HTTP/3 backend advertises (SETTINGS_MAX_FIELD_SECTION_SIZE), so the gateway's HTTP/3 client does not send it (Edge #8082 at v1.2.0). Before the response starts it answers 431 {\"error\":\"Request header fields too large\"}, or native gRPC Trailers-Only RESOURCE_EXHAUSTED under HTTP 200. A full-duplex native HTTP/3 gRPC call whose response headers are already committed ends with RESOURCE_EXHAUSTED trailers, or with a stream reset once response DATA was offered. Oversized headers are refused before the request stream opens; oversized trailers after it opened. Non-retryable and neutral to backend health.",
+      "x_gateway_error_note": "Only when the public status is 5xx. The 431 carries no token."
+    },
+    {
       "value": "connection_pool_error",
       "rust_variant": "ConnectionPoolError",
       "request_reached_wire": false,
       "log_kind": "pool_error",
       "x_gateway_error": "connection_failure",
-      "meaning": "Could not acquire or create an HTTP client from the pool, including a hyper is_canceled() request that was never dispatched (issues #3578, #4406)."
+      "meaning": "Could not acquire or create an HTTP client from the pool, including a hyper is_canceled() request that was never dispatched (issues #3578, #4406). Also a request the backend refused without processing it: an HTTP/2 protocol NACK on native gRPC and, from v1.2.0, HTTP/3 H3_REQUEST_REJECTED (Edge #8124)."
     },
     {
       "value": "port_exhaustion",
@@ -206,15 +217,15 @@
       "request_reached_wire": true,
       "log_kind": "graceful_remote_close",
       "x_gateway_error": "backend_error",
-      "meaning": "The peer closed the session cleanly: HTTP/3 H3_NO_ERROR or GOAWAY at the response read boundary, or a WebSocket Close frame."
+      "meaning": "The peer closed the session cleanly: HTTP/3 H3_NO_ERROR or GOAWAY at the response read boundary, or a WebSocket Close frame. From v1.2.0 also one HTTP/3 request stream that the backend ended before the response head with H3_NO_ERROR or with a code HTTP/3 does not define, and a QUIC close with NO_ERROR before the response head (Edge #8069, #8124)."
     },
     {
       "value": "dispatch_policy_rejected",
       "rust_variant": "DispatchPolicyRejected",
       "request_reached_wire": true,
       "log_kind": "dispatch_policy_rejected",
-      "x_gateway_error": "backend_error",
-      "meaning": "Terminal gateway policy decision: pre-dial egress or SNI policy, opaque-TLS SNI admission refusal, admission overflow, final request-body hook rejection, or response-transformer output above the response ceiling. Non-retryable and neutral to backend health.",
+      "x_gateway_error": "connection_failure",
+      "meaning": "Terminal gateway policy decision: pre-dial egress or SNI policy, opaque-TLS SNI admission refusal, admission overflow, final request-body hook rejection, or response-transformer output above the response ceiling. Non-retryable and neutral to backend health. From v1.2.0 the default token is connection_failure (Edge #7732); earlier releases mapped it to backend_error. A refusal recorded before any backend dial, such as a backend egress policy denial, answers 502 with connection_failure while connection_error stays false, so retry_on_connect_failure and connect-class circuit-breaker accounting do not apply. An egress policy denial is recognized by its type, never by error text (Edge #8048).",
       "x_gateway_error_overrides": [
         {
           "token": "overload",
@@ -232,7 +243,7 @@
       "request_reached_wire": false,
       "log_kind": "backend_connection_limit",
       "x_gateway_error": "connection_failure",
-      "meaning": "The gateway refused to open a new backend connection because the destination is at its DestinationRule connectionPool.tcp.maxConnections ceiling. HTTP-family terminal refusals answer 503 (Edge #6771 at v0.9.19); pooled transports retain connection_failure. Native gRPC uses UNAVAILABLE under HTTP 200. The reqwest/HTTP-1.1 and WebSocket lanes also answer 503 but use DispatchPolicyRejected because they do not rotate. Pre-wire and neutral to backend health."
+      "meaning": "The gateway refused to open a new backend connection because the destination is at its DestinationRule connectionPool.tcp.maxConnections ceiling. HTTP-family terminal refusals answer 503 (Edge #6771 at v0.9.19); pooled transports retain connection_failure. Native gRPC uses UNAVAILABLE under HTTP 200. The reqwest/HTTP-1.1 and WebSocket lanes also answer 503 but use DispatchPolicyRejected because they do not rotate. Pre-wire and neutral to backend health, as are trust_withdrawn and a gRPC backend_protocol_mismatch."
     },
     {
       "value": "trust_withdrawn",
@@ -241,6 +252,20 @@
       "log_kind": "trust_withdrawn",
       "x_gateway_error": "connection_failure",
       "meaning": "An accepted gateway trust publication withdrew an authority, so a gateway-to-mesh TLS transport was refused (issue #3859). Pre-wire and neutral to backend health."
+    },
+    {
+      "value": "backend_protocol_mismatch",
+      "rust_variant": "BackendProtocolMismatch",
+      "request_reached_wire": false,
+      "log_kind": "backend_protocol_mismatch",
+      "x_gateway_error": "connection_failure",
+      "meaning": "The backend accepted the connection but did not serve the HTTP version the request selected, and has never shown that it does: a gRPC Content-Type sent to a backend that serves HTTP/1.1, or a request without one (a WebSocket upgrade included) sent to a backend that serves only HTTP/2 (Edge #8170 at v1.2.0). Answers 502; native gRPC receives UNIMPLEMENTED when the backend is known not to speak HTTP/2 and UNAVAILABLE while that is not proven. Neutral to backend health. A gRPC dial fails before any stream opens, so retry_on_connect_failure may select another target; an HTTP/1.1 dispatch or WebSocket upgrade fails after its request head was written and is not replayed as a connect failure. A backend that has served the version before is charged with its ordinary transport class, and so is a refused, timed-out or unauthenticated connection.",
+      "x_gateway_error_overrides": [
+        {
+          "token": "backend_error",
+          "when": "An HTTP/1.1 dispatch or a WebSocket upgrade, whose request head was already written."
+        }
+      ]
     },
     {
       "value": "request_error",
@@ -261,7 +286,7 @@
       ],
       "metric_label_without_error_class": false,
       "rejection_phases": [],
-      "meaning": "Pre-wire connect-refused, DNS, TLS or pool failure (502), connect timeout (504; Edge #6770), or a pooled-transport (direct H2, native H3, HBONE, sidecar mTLS) DestinationRule maxConnections refusal before dialing (503; Edge #6771). Also the token for every ErrorClass whose request_reached_wire is false."
+      "meaning": "Pre-wire connect-refused, DNS, TLS or pool failure (502), connect timeout (504; Edge #6770), or a pooled-transport (direct H2, native H3, HBONE, sidecar mTLS) DestinationRule maxConnections refusal before dialing (503; Edge #6771). From v1.2.0 also a dispatch-policy refusal recorded before any backend dial (502; Edge #7732). Also the token for every ErrorClass whose request_reached_wire is false."
     },
     {
       "token": "backend_timeout",
@@ -350,7 +375,7 @@
   "main_branch_delta": {
     "repo": "ferrum-edge/ferrum-edge",
     "ref": "main",
-    "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
-    "summary": "No contract-visible changes beyond v1.1.0 (2835498fa6b0f270ea3e1110553fed55e2fc3c0c) at Edge main 2835498fa6b0f270ea3e1110553fed55e2fc3c0c."
+    "commit": "@@EDGE_MAIN_COMMIT@@",
+    "summary": "No contract-visible changes beyond v1.2.0 (@@EDGE_COMMIT@@) at Edge main @@EDGE_MAIN_COMMIT@@."
   }
 }

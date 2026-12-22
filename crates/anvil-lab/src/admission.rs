@@ -14,7 +14,7 @@ use crate::fixtures_policy::{
     AdmissionFixtures, Target, body_text, catalog_ids, catalog_outcome, caveat, codes, enc, header, no_claim, no_scope, op_log_class,
     request, send, skips,
 };
-use crate::gateway::Gateway;
+use crate::gateway::{Gateway, current_lock};
 use crate::harness::{self, LabEnv, Outcome, RunCtx};
 use crate::profiles::{BoxFut, Profile, RunArgs};
 use crate::scenario::{CheckKind, Checks, ScenarioResult};
@@ -327,7 +327,8 @@ async fn hold_and_probe(
 /// The gateway dispatches this bodyless GET on its direct HTTP/1.1 pool
 /// (from v0.9.11), whose connection ceiling is its own 503 with
 /// connection_failure, one catalog outcome (from v0.9.19, #6777); the
-/// v0.9.20 source audit found the lane unchanged.
+/// v0.9.20 source audit found the lane unchanged. From v1.2.0 the reqwest
+/// lane answers the same signal (#7732) and that outcome covers both lanes.
 fn up018(env: &Env) -> Fut<'_> {
     Box::pin(async move {
         let mut c = Checks::new();
@@ -426,7 +427,8 @@ fn up018(env: &Env) -> Fut<'_> {
         );
         // Lookalike B: the same status/body authored by the application. An
         // application 503 with the limit body, stamped backend_error, is the
-        // reqwest lane's full signal, so attribution remains at most likely.
+        // reqwest lane's full signal before v1.2.0, and the signal of a
+        // refused retry from v1.2.0, so attribution remains at most likely.
         let same_path = format!("/status/{status}?body={}", enc(body));
         let before = log.count_requests();
         let same = send(&env.engine, &mesh::request(m, &H1_LANE, env.trusted, &same_path)).await;
@@ -444,10 +446,12 @@ fn up018(env: &Env) -> Fut<'_> {
         c.max_confidence(&same, "ferrum.outcome", Confidence::Likely);
         if env.trusted {
             c.has(&same, "ferrum.outcome");
+            let expected =
+                if current_lock().is_at_least("v1.2.0") { "upstream.connection_limit.pooled" } else { "upstream.connection_limit.reqwest" };
             c.add(
                 CheckKind::Diagnosis,
-                "identical reqwest lookalike retains the same catalog outcome",
-                catalog_outcome(&same).as_deref() == Some("upstream.connection_limit.reqwest"),
+                format!("identical lookalike matches the catalog outcome {expected}"),
+                catalog_outcome(&same).as_deref() == Some(expected),
                 format!("{:?}", catalog_ids(&same)),
             );
             caveat(&mut c, &same, "ferrum.outcome", "identical");

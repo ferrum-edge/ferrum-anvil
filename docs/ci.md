@@ -230,8 +230,8 @@ It refuses to keep a binary whose SHA-256 differs from its lock:
 
 - `lab/gateway/RELEASE.lock`: the default pin (its release and hosted Anvil
   qualification are recorded in the matching `docs/audit/gateway-<release>-delta.md`);
-- `lab/gateway/releases/<release>.lock`: every supported release (only the
-  default pin; earlier releases were retired, see [lab/README.md](lab/README.md)).
+- `lab/gateway/releases/<release>.lock`: every supported release (v1.2.0,
+  v1.1.0 and v1.0.1; pre-1.0 releases were retired, see [lab/README.md](lab/README.md)).
 
 Each lock pins macOS (arm64, x86_64), Linux (x86_64, arm64) and Windows
 (x86_64) assets. The workflow passes the release in `ANVIL_LAB_RELEASE`: pull

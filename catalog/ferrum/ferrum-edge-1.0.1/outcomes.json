@@ -1491,6 +1491,10 @@
       },
       "backend_error": {
         "explanation": "On Ferrum Edge 1.0.1 it is attached to 5xx responses the backend returned itself (over every protocol, including HTTP/3 and gRPC backends, and a 508 relayed from an inner Ferrum hop), to failures the gateway observed talking to the backend after the request was sent, and to some gateway-only refusals (response-buffer capacity, HTTP/1.1 in-flight limits, egress-policy denials, response-phase policy rejections).",
+        "alternatives": [
+          "The gateway's HTTP/1.1 in-flight request limit was reached.",
+          "Gateway egress policy refused the backend address."
+        ],
         "source": "src/retry.rs:282-292; src/retry.rs:228 (relayed 508); outcomes gateway.capacity.response_buffer, generic.response_phase_5xx.x_gateway_error"
       },
       "loop_detected": {

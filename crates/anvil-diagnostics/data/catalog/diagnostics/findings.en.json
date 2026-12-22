@@ -1,5 +1,5 @@
 {
-  "version": "2026.11.27-1",
+  "version": "2026.12.22-1",
   "locale": "en",
   "note": "User-facing wording for diagnostic finding codes. Classification lives in anvil-diagnostics rules; this file never decides confidence. Placeholders use {name}.",
   "findings": {
@@ -1687,7 +1687,7 @@
     },
     "ferrum.token.connection_failure": {
       "title": "Gateway could not prepare a connection to the backend",
-      "explanation": "Ferrum Edge reports ({token}, status {status}) that it could not set up a connection to the configured backend. This coarse value combines DNS, TCP connect, TLS, connection-pool and related setup failures; it does not say which step failed. Your own connection to the gateway completed.",
+      "explanation": "Ferrum Edge reports ({token}, status {status}) that it could not set up a connection to the configured backend. This coarse value combines DNS, TCP connect, TLS, connection-pool and related setup failures; it does not say which step failed. Your own connection to the gateway completed. {release_detail}",
       "alternatives": [
         "The gateway could not resolve the backend host.",
         "The backend refused or did not accept the connection.",
@@ -1764,9 +1764,8 @@
       "alternatives": [
         "The application returned this 5xx itself.",
         "The backend reset or closed the connection.",
-        "A gateway-local limit was reached (retained-buffer capacity or in-flight request limit).",
-        "A gateway response policy (for example an AI response guard or a response validator) rejected a response the backend had delivered.",
-        "Gateway egress policy refused the backend address."
+        "A gateway-local limit was reached (retained-buffer capacity).",
+        "A gateway response policy (for example an AI response guard or a response validator) rejected a response the backend had delivered."
       ],
       "does_not_prove": [
         "That the application itself produced this error.",

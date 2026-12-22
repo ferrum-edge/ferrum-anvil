@@ -76,13 +76,13 @@ pub const REJECTION_PHASES: [&str; 5] = ["circuit_breaker_open", "concurrency_li
 pub const ROUTE_TIMEOUT_PHASES: [&str; 3] = ["before_dispatch", "dispatch", "retry_backoff"];
 /// `detail.rejection.source`.
 pub const REJECTION_SOURCES: [&str; 3] = ["plugin", "gateway", "routing"];
-/// `error_class`, `body_error_class` and `attempts[].error_class`: the 19
+/// `error_class`, `body_error_class` and `attempts[].error_class`: the 21
 /// classes of the pinned `vocabularies/gateway-errors.json` (Ferrum Edge draws
 /// all three from its `ErrorClass`). Unreleased classes added on Ferrum Edge
 /// `main` that Anvil already accepts ahead of the next Edge release live in
 /// [`UPCOMING_ERROR_CLASSES`]. A record naming any other class is read, but
 /// never confirmed.
-pub const ERROR_CLASSES: [&str; 19] = [
+pub const ERROR_CLASSES: [&str; 21] = [
     "connection_timeout",
     "connection_refused",
     "connection_reset",
@@ -95,25 +95,23 @@ pub const ERROR_CLASSES: [&str; 19] = [
     "response_body_too_large",
     "gateway_buffer_capacity",
     "request_body_too_large",
+    "request_header_too_large",
     "connection_pool_error",
     "port_exhaustion",
     "graceful_remote_close",
     "dispatch_policy_rejected",
     "backend_connection_limit",
     "trust_withdrawn",
+    "backend_protocol_mismatch",
     "request_error",
 ];
 /// `ErrorClass` labels added on unreleased Ferrum Edge `main` beyond the
 /// pinned `vocabularies/gateway-errors.json` that Anvil already accepts and
 /// explains ahead of the Edge release (folded into [`ERROR_CLASSES`] when the
-/// contracts pin advances):
-///
-/// - `request_header_too_large` (Ferrum Edge PR #8082): initial request header
-///   section or client-supplied request trailers exceeded a native HTTP/3
-///   backend's advertised `SETTINGS_MAX_FIELD_SECTION_SIZE` (HTTP `431` /
-///   native gRPC `RESOURCE_EXHAUSTED`, no `X-Gateway-Error`, non-retryable and
-///   backend-health-neutral).
-pub const UPCOMING_ERROR_CLASSES: [&str; 1] = ["request_header_too_large"];
+/// contracts pin advances). None at the pinned release: Ferrum Edge v1.2.0
+/// has `request_header_too_large` and `backend_protocol_mismatch`, and both
+/// are in [`ERROR_CLASSES`].
+pub const UPCOMING_ERROR_CLASSES: [&str; 0] = [];
 /// Keys every record carries (some may be `null`).
 pub const REQUIRED_KEYS: [&str; 10] =
     ["schema_version", "ref", "namespace", "created_at", "expires_at", "protocol", "status", "gateway_error", "detail_available", "detail"];
@@ -780,12 +778,16 @@ mod tests {
     fn error_classes_outside_the_pinned_vocabulary_are_named() {
         let good = record(&Timestamp::now().to_rfc3339());
         assert!(unknown_error_classes(&parse_view(good.as_bytes()).unwrap()).is_empty());
-        assert!(known_error_class("request_header_too_large"));
-        let upcoming_header = good.replace("connection_refused", "request_header_too_large");
-        assert!(unknown_error_classes(&parse_view(upcoming_header.as_bytes()).unwrap()).is_empty());
-        let upcoming_body = good.replace("\"body_error_class\":null", "\"body_error_class\":\"request_header_too_large\"");
-        assert_ne!(upcoming_body, good);
-        assert!(unknown_error_classes(&parse_view(upcoming_body.as_bytes()).unwrap()).is_empty());
+        // The two classes Ferrum Edge v1.2.0 added.
+        for class in ["request_header_too_large", "backend_protocol_mismatch"] {
+            assert!(known_error_class(class), "{class}");
+            let header = good.replace("connection_refused", class);
+            assert_ne!(header, good);
+            assert!(unknown_error_classes(&parse_view(header.as_bytes()).unwrap()).is_empty(), "{class}");
+            let body = good.replace("\"body_error_class\":null", &format!("\"body_error_class\":\"{class}\""));
+            assert_ne!(body, good);
+            assert!(unknown_error_classes(&parse_view(body.as_bytes()).unwrap()).is_empty(), "{class}");
+        }
         let future = good.replace("connection_refused", "quantum_tunnel_collapse");
         let view = parse_view(future.as_bytes()).expect("a label outside the vocabulary is still a well-formed record");
         assert_eq!(unknown_error_classes(&view), ["quantum_tunnel_collapse"]);

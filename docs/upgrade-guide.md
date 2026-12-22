@@ -1,6 +1,59 @@
 # Upgrade guide
 
-## Unreleased
+## 1.2.0
+
+`1.2.0` reads every `1.1.0` profile, bundle and backup as it is. After
+upgrading, review the admin URL and the hosts of every Ferrum gateway profile
+that has a diagnostic lookup: profiles saved before this release are not asked
+about again. These behaviors change:
+
+- **Gateway compatibility:** New Ferrum gateway profiles, and the profile
+  `anvil send --trust-ferrum` creates, use `ferrum-edge-1.2.0`. Existing
+  profiles keep the compatibility id they name, and `ferrum-edge-1.1.0` and
+  `ferrum-edge-1.0.1` stay embedded. Switch a profile to `ferrum-edge-1.2.0`
+  once its gateway runs Edge `v1.2.0`. That release has two new error classes
+  and new refusals, and a policy refusal before connecting carries
+  `X-Gateway-Error: connection_failure` instead of `backend_error`; each
+  catalog explains its own release only. A gateway on Edge `v1.1.1` uses
+  `ferrum-edge-1.1.0`.
+- **`anvil spec-drift` in CI:** It exits with `3` when it could not check a
+  response body against its declared schema; pass `--allow-incomplete` to
+  accept that. A body that is not valid JSON under a JSON media type, and an
+  empty body where JSON is declared, are now `response_schema_mismatch`
+  errors. A body without a `Content-Type`, where content is declared, is a
+  warning. A path is matched
+  after the server's declared base path is removed.
+- **A request that never reached the API is not a success:** A redirect chain
+  that stops at the limit, or at a `Location` Anvil cannot follow, fails an
+  `anvil run` step. In a load run, a redirect that was not followed and a stop
+  at an interactive login count as application failures, so `anvil load run`
+  exits with `1` where it exited with `0`.
+- **cURL imports follow redirects only with `-L`:** A command without
+  `-L`/`--location` is imported with `redirects.follow = false`. Reimporting an
+  earlier cURL import shows this as a settings change.
+- **Postman imports apply collection and folder settings:**
+  `followRedirects`, `maxRedirects` and `disableCookies` set on a collection or
+  folder now reach the requests below it.
+- **Imported `Authorization` headers keep their scheme:** The placeholder is
+  `Bearer {{secret_…}}` instead of `{{secret_…}}`. Fill in the token without
+  the scheme word. Reimporting an earlier import shows the new placeholder as a
+  change.
+- **WebSocket requests obey the HTTP version policy:** A bootstrap the
+  effective policy forbids (the HTTP/1.1 Upgrade under forced HTTP/3 or
+  HTTP/2-only) is refused before traffic. Change `settings.http_version` or
+  the bootstrap of such a request.
+- **Report paths are checked first:** `anvil load run` with an unwritable
+  `--json`, `--html` or `--csv` path exits with `3` before it sends anything.
+- **Limits:** JSONPath queries, linter messages and findings, and decoded gRPC
+  messages and schemas have work and size limits; what goes past one fails with
+  an error that names it, or is shortened (see
+  [runner.md](runner.md#jsonpath-limits)). A ruleset whose `description`,
+  `message`, `how_to_fix` or `docs_url` is longer than 8,000 characters is
+  refused. JSONPath filters follow RFC 9535: `<` and `>` compare only two
+  numbers or two texts, `<=` and `>=` also hold for equal values, and a
+  negative index counts from the end.
+- **GraphQL variables are sent as they are written**, with their whitespace,
+  key order and number spelling.
 
 ### More native confirmations in the desktop app
 

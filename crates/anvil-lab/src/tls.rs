@@ -1173,7 +1173,10 @@ fn up008_http_to_tls(env: &Env) -> Fut<'_> {
         let o = go(env, &up_request(env, "/up/scheme-http-to-tls/")).await;
         upstream_setup_failure(&mut c, env, &o, &["ferrum.token.backend_error", "ferrum.token.connection_failure"]);
         c.no_confirmed_claim(&o, "expired");
-        let allowed = ["request_error", "connection_closed", "connection_reset", "protocol_error"];
+        // The backend answers with a TLS alert, which is not HTTP/1.x: from
+        // v1.2.0 that is backend_protocol_mismatch (#8170), still a 502 with
+        // backend_error.
+        let allowed = ["request_error", "connection_closed", "connection_reset", "protocol_error", "backend_protocol_mismatch"];
         let lines = crate::fixtures_policy::op_log_class(&env.gw, from, "up008-http-to-tls", &allowed).await;
         c.operator_class(&lines, "up008-http-to-tls", &allowed);
         fixture_saw_failed_handshake(&mut c, &env.fx.tls_for_plain, before);

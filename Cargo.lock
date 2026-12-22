@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-desktop"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-fixtures"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "anvil-lab"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anvil-fixtures",
  "anyhow",
@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-app"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anvil-fixtures",
  "base64 0.23.1",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-auth"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -1840,7 +1840,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anvil-fixtures",
  "anyhow",
@@ -1872,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-contract"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.23.1",
  "ferrum-anvil-domain",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-diagnostics"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ferrum-anvil-domain",
  "ferrum-anvil-xml-limits",
@@ -1908,7 +1908,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-domain"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-engine"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aho-corasick",
  "anvil-fixtures",
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-identity"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anvil-fixtures",
  "bytes",
@@ -2003,7 +2003,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-import"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.23.1",
  "ferrum-anvil-domain",
@@ -2024,7 +2024,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-jmeter"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anvil-fixtures",
  "csv",
@@ -2051,7 +2051,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-load"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anvil-fixtures",
  "base64 0.23.1",
@@ -2078,7 +2078,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-portability"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
@@ -2100,7 +2100,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-runner"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aho-corasick",
  "anvil-fixtures",
@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-storage"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -2157,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-transport"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anvil-fixtures",
  "base64 0.23.1",
@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-anvil-xml-limits"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "ff"

@@ -308,17 +308,20 @@ body.
 
 ## Ferrum Edge catalogs (`catalog/ferrum/<compatibility-id>/outcomes.json`)
 
-Anvil embeds one source-audited catalog per supported gateway release. v1.1.0 (the
-default) and v1.0.1 are supported; pre-1.0 (`0.9.x`) catalogs have been retired.
+Anvil embeds one source-audited catalog per supported gateway release. v1.2.0 (the
+default), v1.1.0 and v1.0.1 are supported; pre-1.0 (`0.9.x`) catalogs have been retired.
+Ferrum Edge v1.1.1 has no catalog of its own: it changed no outcome of the v1.1.0
+inventory, so a gateway on v1.1.1 uses `ferrum-edge-1.1.0`.
 
 | Compatibility id | Release | Outcomes | Audit |
 |---|---|---|---|
-| `ferrum-edge-1.1.0` (default) | v1.1.0, `2835498` | **632** (verified across `v1.0.1` → `v1.1.0` delta) | [audit/gateway-1.1.0-delta.md](audit/gateway-1.1.0-delta.md) (source delta; [qualification status](audit/gateway-1.1.0-delta.md#qualification-status)) |
+| `ferrum-edge-1.2.0` (default) | v1.2.0, `@@EDGE_COMMIT_7@@` | **643** (verified across `v1.1.0` → `v1.2.0` delta) | [audit/gateway-1.2.0-delta.md](audit/gateway-1.2.0-delta.md) (source delta; [qualification status](audit/gateway-1.2.0-delta.md#qualification-status)) |
+| `ferrum-edge-1.1.0` | v1.1.0, `2835498` | **632** (verified across `v1.0.1` → `v1.1.0` delta) | [audit/gateway-1.1.0-delta.md](audit/gateway-1.1.0-delta.md) (source delta; [qualification status](audit/gateway-1.1.0-delta.md#qualification-status)) |
 | `ferrum-edge-1.0.1` | v1.0.1, `a2974b9` | **630** (verified across `v0.9.21` → `v1.0.1` delta) | [audit/gateway-1.0.1-delta.md](audit/gateway-1.0.1-delta.md) (source delta; [qualification status](audit/gateway-1.0.1-delta.md#qualification-status)) |
 
 Each catalog inventories the release's client-observable outcomes, the **9** public
-`X-Gateway-Error` tokens, the **19**
-internal error classes, the gateway-written headers, and each outcome's
+`X-Gateway-Error` tokens, the internal error classes (**21** from v1.2.0,
+**19** before), the gateway-written headers, and each outcome's
 `shared_signal_with` siblings. Its `drift` section records the reconciliation
 with the previous release, and `marker_semantics` holds the release-specific
 sentences Anvil adds to token findings.
@@ -480,10 +483,10 @@ it. A "(gateway error: …)" class in the result text is content, not proof.
 
 | Token | What Anvil says | What Anvil never claims from the token alone |
 |---|---|---|
-| `connection_failure` | The gateway could not set up a connection to the configured backend (DNS, TCP, TLS, pool, …). | That TLS failed; that DNS failed; that your client certificate is wrong (the gateway uses its own identity). |
+| `connection_failure` | The gateway could not set up a connection to the configured backend (DNS, TCP, TLS, pool, …). From v1.2.0 also a gateway policy that refused the attempt before connecting (egress policy, a connection or in-flight limit). | That TLS failed; that DNS failed; that your client certificate is wrong (the gateway uses its own identity). |
 | `backend_timeout` | The gateway's backend deadline elapsed (any 504 gets this token, except a route timeout that no backend held — `request_timeout` — and a backend connect timeout — `connection_failure`). | That the backend received the request (a route total that expires after dispatch began counts even during connection setup); that the backend is slow rather than unreachable. |
 | `request_timeout` (0.9.8 and later) | The route's total request timeout expired before any backend held the attempt (upload, gateway processing or admission, retry backoff). | That the backend is slow; which phase used the time; that no earlier attempt reached a backend. |
-| `backend_error` | The backend path failed or the gateway refused locally (buffer capacity, in-flight limit, egress policy, …). | That the backend returned this error. |
+| `backend_error` | The backend path failed or the gateway refused locally (buffer capacity, in-flight limit, egress policy, …; from v1.2.0 a policy refusal before any attempt reached a backend is `connection_failure`). | That the backend returned this error. |
 | `circuit_breaker_open` | The gateway's breaker for this backend is open. | That the backend is down right now. |
 | `overload` | The gateway shed load, was draining, or hit the response-transform ceiling (502). | CPU pressure. |
 | `config_stale` | The data plane's configuration fence is stale. | Which configuration change is missing. |
@@ -618,7 +621,7 @@ response**: the same reference (and replica), status, `X-Gateway-Error` value
 or none, a known client protocol and, when the profile names one, namespace,
 created while the recorded attempt was in flight (five minutes of clock
 difference allowed). A record whose error class is not in Anvil's known
-vocabulary (the pinned Edge release plus accepted upcoming Edge classes) is
+vocabulary (the pinned Edge release plus any accepted upcoming Edge classes) is
 shown but capped at *likely*. Its finding cites the record as
 `gateway_detail` evidence and is `confirmed` only when both the request and
 the lookup used verified TLS or a direct loopback connection (nothing else
@@ -627,7 +630,7 @@ catalog findings stay beside it with their own ceiling, for comparison.
 
 | Code | When | Confidence |
 |---|---|---|
-| `ferrum.detail.failure` | The record classifies the failure: an `error_class` (scope and owner from the class: gateway to upstream for connection, TLS, DNS and timeout classes; caller-owned for `client_disconnect`, `request_body_too_large` and `request_header_too_large`), a body-streaming class or a route-timeout phase. Names the TLS failure when an attempt has one, explains `request_header_too_large` (oversized HTTP/3 request headers or trailers against the backend's `SETTINGS_MAX_FIELD_SECTION_SIZE`, HTTP `431` / native gRPC `RESOURCE_EXHAUSTED`), and lists the dispatch and every attempt. | confirmed (likely off verified TLS or loopback) |
+| `ferrum.detail.failure` | The record classifies the failure: an `error_class` (scope and owner from the class: gateway to upstream for connection, TLS, DNS and timeout classes; caller-owned for `client_disconnect`, `request_body_too_large` and `request_header_too_large`), a body-streaming class or a route-timeout phase. Names the TLS failure when an attempt has one, explains `request_header_too_large` (oversized HTTP/3 request headers or trailers against the backend's `SETTINGS_MAX_FIELD_SECTION_SIZE`, HTTP `431` / native gRPC `RESOURCE_EXHAUSTED`) and `backend_protocol_mismatch` (the backend does not serve the HTTP version the request needs), both from v1.2.0, and lists the dispatch and every attempt. | confirmed (likely off verified TLS or loopback) |
 | `ferrum.detail.rejected` | A plugin (with its phase), a gateway policy, admission control or routing refused the request. | as above |
 | `ferrum.detail.backend_response` | A backend answered and the gateway relayed its outcome. | as above |
 | `ferrum.detail.authored` | The record names no failure, refusal or backend answer (for example, detail not recorded yet). | as above |
@@ -700,12 +703,14 @@ only presentation; every card shows its own confidence.
   confidence unless a bound reference names the gateway's rejection.
   Release notes follow the profile's release, and an unknown or retired release
   gets no catalog and only the 7 release-independent baseline tokens. The
-  1.1.0 catalog alone matches the repeated `oidc_relying_party` callback
-  parameter 400.
+  repeated `oidc_relying_party` callback parameter 400 matches in the 1.1.0 and
+  1.2.0 catalogs, not in 1.0.1. The outcomes v1.2.0 added match only in the
+  1.2.0 catalog, and a refusal before connecting names `connection_failure`
+  there and `backend_error` in the earlier catalogs.
 - Engine scenario tests over real sockets (`crates/anvil-engine/tests`).
 - The real-gateway lab ([lab/](lab/)), run against every supported release
   (`anvil-lab --release <tag> …`; the default is the `RELEASE.lock` pin,
-  v1.1.0, source-audited; [qualification status](audit/gateway-1.1.0-delta.md#qualification-status)). Every lab profile's trusted profile declares the running release's
+  v1.2.0, source-audited; [qualification status](audit/gateway-1.2.0-delta.md#qualification-status)). Every lab profile's trusted profile declares the running release's
   compatibility id, and the lab refuses to run a release without its own
   catalog. Every scenario runs trusted and untrusted: no `ferrum.*`
   gateway attribution may appear when the destination is untrusted, and

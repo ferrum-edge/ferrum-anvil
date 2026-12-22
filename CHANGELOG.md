@@ -6,148 +6,50 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
-### Security
+## [1.2.0] - @@RELEASE_DATE@@
 
-- **Gateway diagnostic lookups could send a vault secret to a renderer-chosen
-  URL without confirmation.** `integration_save` wrote any Ferrum gateway
-  profile the webview sent, so a compromised renderer could create (or
-  redirect) a profile whose diagnostic reference lookup sends a vault secret
-  to a server it controls. Saving a gateway profile now asks in the backend's
-  native dialog when its lookup would send a vault secret or a credential
-  template to a new or changed admin URL, for other frontend hosts, or for
-  another gateway namespace; the dialog names the admin URL (its full
-  `scheme://host:port` and path), the secret by its stored label, each host
-  whole and the namespace, and the save is re-checked under the persistence
-  lock. A vault-backed lookup whose admin URL is not a valid http or https URL
-  without a query is refused. A draft send, or a request being saved, whose
-  response can start the lookup (HTTP, MCP, WebSocket, gRPC, SSE, or UDP
-  through a MASQUE proxy, to a profile's host) now counts as carrying vault
-  authority, like auth or a secret variable, and its confirmation names the
-  lookup, its admin URL, the request's DNS overrides for the gateway's hosts
-  (each whole) and whether its TLS profile adds trust roots. Interactive
-  sessions and OAuth sign-ins, which never look a reference up, run without
-  the lookup and are not asked about it.
-  Workspace, folder, environment, TLS-profile, proxy-profile and app-default
-  saves, and now request and folder moves, ask when they alter a request to a
-  gateway profile's host, and a request whose origin does not resolve in some
-  reachable environment is asked about. A move that changes nothing a request
-  inherits is not asked about.
-  Deleting the active environment, isolating an imported collection from its
-  workspace again, importing a spec or collection into an existing workspace
-  (whose environments the workspace's own requests can be sent with), and
-  applying a spec or drift reimport now ask the same way
-  when they change where, or with what, a saved request that carries vault
-  authority connects (for example a reimport whose new server URL would
-  receive auth the user kept on the collection). Deleting any other
-  environment, an import into a new workspace or whose environments define
-  nothing such a request uses, and a reimport that only adds operations going
-  where the collection's requests already go, are not asked about. Every save is also
-  checked as each request resolves with no environment, which an environment
-  that defines none of its variables resolves too, so a workspace or folder
-  variable that the active environment shadows is asked about when such a
-  request uses it; saving a new environment asks when its own variables would
-  send such a request elsewhere, or with something else, than it goes today
-  with the active environment or with none. These questions list every new
-  or changed destination the change would send such authority to, each once
-  with the number of requests going there, and count in one line the saved
-  requests that keep their destinations (a timeout, an app default or a
-  shared TLS or proxy profile change only how they connect). They also name
-  each distinct change to how any affected request connects (its proxy, DNS
-  overrides, DNS resolver, TLS profile, including a server name (SNI)
-  override, and whether credentials follow a redirect to another origin), not
-  just one request's, with proxy addresses and DNS overrides named whole and
-  the overrides for the hosts a request resolves (its own, its proxy's, its
-  MASQUE proxy's and its OAuth endpoints') listed first, also when only those
-  hosts change. A change that would reach more than 12 new or changed
-  destinations, or change how requests connect in more than 24 different
-  ways, is refused, to be made where it reaches fewer requests, such as on a
-  folder, and so is one that would use such authority with a proxy address,
-  DNS override, resolver or server name past the limit the confirmation
-  shows (a host name past 253 characters, an address past 64, a proxy address
-  past 261, more than 16 addresses), whether the change sets that value or
-  only reaches a request that inherits it. Saving or creating a single
-  request asks the same way: its question lists the destination the request
-  would send such authority to under every environment it can be sent with,
-  each with the environments that send it there, not only the active
-  environment's, and the same limits apply.
-  In the desktop app, a collection run or a load run now asks in the same
-  native dialog, before it sends anything, when a value the run supplies (a
-  dataset column, or a value a step extracts from a response) is named like a
-  variable that decides where, or with what, a saved request that carries
-  vault authority connects; the dialog groups those requests by where they go
-  today and names the run values that can change it. A run whose values reach
-  only paths, queries, ordinary headers or bodies is not asked about (unless
-  such a request sees more than 64 run values, or the run's check has used up
-  its budget of 4,096 bindings, which is asked about without the check), and
-  the command-line runner is unchanged.
-  A lookup now starts only when the request was sent to a host of the same
-  gateway profile that answered: a request redirected into a gateway from
-  another origin (including `http://` to `https://` when the profile's host
-  binding pins one port) no longer starts one, and its record says why. A
-  scenario or load step whose run values (extracted, dataset or load-plan
-  variables) send it to another origin than its saved request, or give it
-  other connection settings, runs without the lookup, its record says why,
-  and the run's report carries one note saying that lookups were not run for
-  some steps. A lookup whose request selects a TLS profile with trust roots of its
-  own still trusts those roots, but now resolves the admin host with the
-  system resolver and connects without the request's proxy: it no longer
-  uses the request's DNS overrides, custom resolver or proxy for the admin
-  host. Profiles saved before this release are not asked about again: after
-  upgrading, review the admin URL and the hosts of every Ferrum gateway
-  profile in each workspace.
-- **The desktop app no longer contains glib 0.18 (RUSTSEC-2024-0429,
-  GHSA-wrw7-89jp-8q8g).** Tauri moves from 2.12 to 2.13.1, whose Linux stack
-  is gtk-rs 0.19 / glib 0.22 with webkit2gtk 3, so the unsound glib 0.18
-  `VariantStrIter` code is out of the dependency graph and `deny.toml` no
-  longer ignores the advisory. With it move tauri-build 2.8.1,
-  tauri-plugin-dialog 2.9.0, tauri-plugin-opener 2.7.3, `@tauri-apps/api`
-  2.13.0, `@tauri-apps/cli` 2.13.1 (and the NSIS template, refreshed from that
-  CLI), and the test-only E2E driver, `tauri-plugin-wdio-webdriver` 2.0.0 with
-  `@wdio/tauri-service` 2.0.0, the first stable releases built for the new
-  stack. The Linux system libraries the packages need are unchanged. Building
-  the desktop app now needs Rust 1.94, and CI uses Node.js 22.23.5 (#233,
-  #752).
-
-### Changed
-
-- **`anvil spec-drift` fails closed when it could not check response bodies.**
-  A report now counts, in `unchecked_bodies`, the responses whose body went
-  unchecked against a declared schema (a schema in another file or using an
-  unsupported feature, a body that was not captured or kept, past a work
-  limit). The CLI then exits with `3` and no longer prints "No drift: every
-  exchange matches the description", unless `--allow-incomplete` is passed;
-  the desktop Live traffic badge says how many bodies were not checked. A
-  body sent under a JSON media type that is not valid JSON (an HTML error
-  page from a proxy, say) is now a `response_schema_mismatch` error instead
-  of a note ([#685](https://github.com/ferrum-edge/ferrum-anvil/issues/685)).
-- **Smaller desktop app and CLI.** Release builds compile each crate as one
-  codegen unit (`codegen-units = 1`, thin LTO kept). The macOS arm64
-  `anvil-desktop` binary measured 54.7 MiB instead of 62.8 MiB and its `.dmg`
-  25.5 MiB instead of 27.3 MiB on the same source. Where the size since
-  September comes from (product code and embedded Ferrum Edge catalogs, not
-  debug info or the toolchain) is in `docs/performance.md`
-  ([#744](https://github.com/ferrum-edge/ferrum-anvil/issues/744)).
-- **The release workflow fails a macOS build over its size budget.** Each
-  macOS `.dmg` (32 MiB) and the raw `anvil-desktop` binary (64 MiB arm64,
-  70 MiB x64) are checked against `scripts/release/size-budget.json`, the
-  ceilings `docs/performance.md` documents; raising one is a reviewed change
-  to both
-  ([#744](https://github.com/ferrum-edge/ferrum-anvil/issues/744)).
+Minor release: Anvil `1.2.0` adds the `ferrum-edge-1.2.0` gateway
+compatibility catalog and pins to Ferrum Edge `v1.2.0`
+(`@@EDGE_COMMIT@@`) and `contracts-edge-1.2.0`
+(`@@CONTRACTS_COMMIT@@`); `ferrum-edge-1.1.0` and
+`ferrum-edge-1.0.1` stay embedded and supported. The desktop app asks before
+more actions that would send a saved request's credentials or vault secrets to
+another destination, `anvil spec-drift` fails when it could not check a
+response body, and a request that never reached the API no longer counts as a
+success in a collection or load run. It adds a Microsoft Store build
+and the Homebrew install channel, moves the desktop app
+to Tauri 2.13, and bounds the work and memory of JSONPath queries, linter
+reports and gRPC messages. Read the [upgrade guide](docs/upgrade-guide.md#120)
+for the behavior changes.
 
 ### Added
+
+- **Ferrum Edge `v1.2.0` compatibility:** The `ferrum-edge-1.2.0` catalog
+  (643 outcomes, source-audited against Edge `v1.2.0`; see
+  [docs/audit/gateway-1.2.0-delta.md](docs/audit/gateway-1.2.0-delta.md)) is
+  embedded beside `ferrum-edge-1.1.0` and `ferrum-edge-1.0.1` and offered in
+  the desktop's compatibility list. It adds 12 outcomes, among them an HTTP
+  version the backend does not serve, request headers above an HTTP/3
+  backend's limit, a route whose upstream has no selectable target, and gRPC
+  bodies that are not complete frames. It records that a policy refusal before
+  connecting carries `connection_failure` instead of `backend_error`, that a
+  failed backend name lookup answers with the general `Backend unavailable`
+  body, and that an upload the client stalls is a `408`. A gateway on Edge
+  `v1.1.1` uses `ferrum-edge-1.1.0`.
 
 - **Homebrew install channel:** a desktop build compiled with
   `ANVIL_INSTALL_CHANNEL=homebrew` (the `ferrum-anvil-desktop` Homebrew
   formula) never installs updates in the app; its update dialog says
   "Managed by Homebrew — run `brew upgrade ferrum-edge/tap/ferrum-anvil-desktop`". Builds
   without the variable (the DMG and other release downloads) behave as before.
-- **Anvil explains Ferrum Edge's new `request_header_too_large` error class.**
-  Ferrum Edge `main` records it when a request's headers or trailers exceed an
-  HTTP/3 backend's `SETTINGS_MAX_FIELD_SECTION_SIZE` (HTTP `431`, or gRPC
-  `RESOURCE_EXHAUSTED`). A diagnostic-reference lookup now confirms the class
-  instead of capping it at *likely*, says that the request was too large, and
-  names the caller as its owner. The pinned Edge release and its contracts are
-  unchanged ([#757](https://github.com/ferrum-edge/ferrum-anvil/issues/757)).
+- **Anvil explains Ferrum Edge's new error classes.** Ferrum Edge `v1.2.0`
+  records `request_header_too_large` when a request's headers or trailers
+  exceed an HTTP/3 backend's `SETTINGS_MAX_FIELD_SECTION_SIZE` (HTTP `431`, or
+  gRPC `RESOURCE_EXHAUSTED`), and `backend_protocol_mismatch` when the backend
+  does not serve the HTTP version the request needs. A diagnostic-reference
+  lookup confirms both instead of capping them at *likely*. For the first it
+  says that the request was too large and names the caller as its owner
+  ([#757](https://github.com/ferrum-edge/ferrum-anvil/issues/757)).
 - **`anvil load trust <workspace> <plan>`:** marks a reviewed load plan as
   yours so `anvil load run` can start it. Imported plans arrive untrusted and
   could only be trusted by saving them in the desktop app, so an imported plan
@@ -179,6 +81,44 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `anvil load export-jmx` refused every plan built from CLI-created requests
   (`redirect_destination_policy`) with no CLI way to apply its remedy; the
   refusal now names the option (#692).
+
+### Changed
+
+- **Default gateway compatibility and pins:** New Ferrum integration profiles
+  default to `ferrum-edge-1.2.0`; existing profiles keep the compatibility id
+  they name. The vendored contracts are re-pinned to `contracts-edge-1.2.0`
+  (two added error classes, the token of `dispatch_policy_rejected`, and two
+  diagnostic-reference fixtures; the nine tokens are unchanged), and the
+  real-gateway Lab runs against the published Edge `v1.2.0` binaries
+  (`lab/gateway/RELEASE.lock`), keeping `lab/gateway/releases/v1.1.0.lock` and
+  `lab/gateway/releases/v1.0.1.lock`.
+- **Token explanations follow the gateway's release.** The text beside
+  `connection_failure` and `backend_error` names a policy refusal before
+  connecting where the profile's release reports it.
+
+- **`anvil spec-drift` fails closed when it could not check response bodies.**
+  A report now counts, in `unchecked_bodies`, the responses whose body went
+  unchecked against a declared schema (a schema in another file or using an
+  unsupported feature, a body that was not captured or kept, past a work
+  limit). The CLI then exits with `3` and no longer prints "No drift: every
+  exchange matches the description", unless `--allow-incomplete` is passed;
+  the desktop Live traffic badge says how many bodies were not checked. A
+  body sent under a JSON media type that is not valid JSON (an HTML error
+  page from a proxy, say) is now a `response_schema_mismatch` error instead
+  of a note ([#685](https://github.com/ferrum-edge/ferrum-anvil/issues/685)).
+- **Smaller desktop app and CLI.** Release builds compile each crate as one
+  codegen unit (`codegen-units = 1`, thin LTO kept). The macOS arm64
+  `anvil-desktop` binary measured 54.7 MiB instead of 62.8 MiB and its `.dmg`
+  25.5 MiB instead of 27.3 MiB on the same source. Where the size since
+  September comes from (product code and embedded Ferrum Edge catalogs, not
+  debug info or the toolchain) is in `docs/performance.md`
+  ([#744](https://github.com/ferrum-edge/ferrum-anvil/issues/744)).
+- **The release workflow fails a macOS build over its size budget.** Each
+  macOS `.dmg` (32 MiB) and the raw `anvil-desktop` binary (64 MiB arm64,
+  70 MiB x64) are checked against `scripts/release/size-budget.json`, the
+  ceilings `docs/performance.md` documents; raising one is a reviewed change
+  to both
+  ([#744](https://github.com/ferrum-edge/ferrum-anvil/issues/744)).
 
 ### Fixed
 
@@ -409,6 +349,106 @@ and the [security and support policy](SECURITY.md#supported-versions).
   cURL import shows the change as a source-driven settings change (#693).
 
 ### Security
+
+- **Gateway diagnostic lookups could send a vault secret to a renderer-chosen
+  URL without confirmation.** `integration_save` wrote any Ferrum gateway
+  profile the webview sent, so a compromised renderer could create (or
+  redirect) a profile whose diagnostic reference lookup sends a vault secret
+  to a server it controls. Saving a gateway profile now asks in the backend's
+  native dialog when its lookup would send a vault secret or a credential
+  template to a new or changed admin URL, for other frontend hosts, or for
+  another gateway namespace; the dialog names the admin URL (its full
+  `scheme://host:port` and path), the secret by its stored label, each host
+  whole and the namespace, and the save is re-checked under the persistence
+  lock. A vault-backed lookup whose admin URL is not a valid http or https URL
+  without a query is refused. A draft send, or a request being saved, whose
+  response can start the lookup (HTTP, MCP, WebSocket, gRPC, SSE, or UDP
+  through a MASQUE proxy, to a profile's host) now counts as carrying vault
+  authority, like auth or a secret variable, and its confirmation names the
+  lookup, its admin URL, the request's DNS overrides for the gateway's hosts
+  (each whole) and whether its TLS profile adds trust roots. Interactive
+  sessions and OAuth sign-ins, which never look a reference up, run without
+  the lookup and are not asked about it.
+  Workspace, folder, environment, TLS-profile, proxy-profile and app-default
+  saves, and now request and folder moves, ask when they alter a request to a
+  gateway profile's host, and a request whose origin does not resolve in some
+  reachable environment is asked about. A move that changes nothing a request
+  inherits is not asked about.
+  Deleting the active environment, isolating an imported collection from its
+  workspace again, importing a spec or collection into an existing workspace
+  (whose environments the workspace's own requests can be sent with), and
+  applying a spec or drift reimport now ask the same way
+  when they change where, or with what, a saved request that carries vault
+  authority connects (for example a reimport whose new server URL would
+  receive auth the user kept on the collection). Deleting any other
+  environment, an import into a new workspace or whose environments define
+  nothing such a request uses, and a reimport that only adds operations going
+  where the collection's requests already go, are not asked about. Every save is also
+  checked as each request resolves with no environment, which an environment
+  that defines none of its variables resolves too, so a workspace or folder
+  variable that the active environment shadows is asked about when such a
+  request uses it; saving a new environment asks when its own variables would
+  send such a request elsewhere, or with something else, than it goes today
+  with the active environment or with none. These questions list every new
+  or changed destination the change would send such authority to, each once
+  with the number of requests going there, and count in one line the saved
+  requests that keep their destinations (a timeout, an app default or a
+  shared TLS or proxy profile change only how they connect). They also name
+  each distinct change to how any affected request connects (its proxy, DNS
+  overrides, DNS resolver, TLS profile, including a server name (SNI)
+  override, and whether credentials follow a redirect to another origin), not
+  just one request's, with proxy addresses and DNS overrides named whole and
+  the overrides for the hosts a request resolves (its own, its proxy's, its
+  MASQUE proxy's and its OAuth endpoints') listed first, also when only those
+  hosts change. A change that would reach more than 12 new or changed
+  destinations, or change how requests connect in more than 24 different
+  ways, is refused, to be made where it reaches fewer requests, such as on a
+  folder, and so is one that would use such authority with a proxy address,
+  DNS override, resolver or server name past the limit the confirmation
+  shows (a host name past 253 characters, an address past 64, a proxy address
+  past 261, more than 16 addresses), whether the change sets that value or
+  only reaches a request that inherits it. Saving or creating a single
+  request asks the same way: its question lists the destination the request
+  would send such authority to under every environment it can be sent with,
+  each with the environments that send it there, not only the active
+  environment's, and the same limits apply.
+  In the desktop app, a collection run or a load run now asks in the same
+  native dialog, before it sends anything, when a value the run supplies (a
+  dataset column, or a value a step extracts from a response) is named like a
+  variable that decides where, or with what, a saved request that carries
+  vault authority connects; the dialog groups those requests by where they go
+  today and names the run values that can change it. A run whose values reach
+  only paths, queries, ordinary headers or bodies is not asked about (unless
+  such a request sees more than 64 run values, or the run's check has used up
+  its budget of 4,096 bindings, which is asked about without the check), and
+  the command-line runner is unchanged.
+  A lookup now starts only when the request was sent to a host of the same
+  gateway profile that answered: a request redirected into a gateway from
+  another origin (including `http://` to `https://` when the profile's host
+  binding pins one port) no longer starts one, and its record says why. A
+  scenario or load step whose run values (extracted, dataset or load-plan
+  variables) send it to another origin than its saved request, or give it
+  other connection settings, runs without the lookup, its record says why,
+  and the run's report carries one note saying that lookups were not run for
+  some steps. A lookup whose request selects a TLS profile with trust roots of its
+  own still trusts those roots, but now resolves the admin host with the
+  system resolver and connects without the request's proxy: it no longer
+  uses the request's DNS overrides, custom resolver or proxy for the admin
+  host. Profiles saved before this release are not asked about again: after
+  upgrading, review the admin URL and the hosts of every Ferrum gateway
+  profile in each workspace.
+- **The desktop app no longer contains glib 0.18 (RUSTSEC-2024-0429,
+  GHSA-wrw7-89jp-8q8g).** Tauri moves from 2.12 to 2.13.1, whose Linux stack
+  is gtk-rs 0.19 / glib 0.22 with webkit2gtk 3, so the unsound glib 0.18
+  `VariantStrIter` code is out of the dependency graph and `deny.toml` no
+  longer ignores the advisory. With it move tauri-build 2.8.1,
+  tauri-plugin-dialog 2.9.0, tauri-plugin-opener 2.7.3, `@tauri-apps/api`
+  2.13.0, `@tauri-apps/cli` 2.13.1 (and the NSIS template, refreshed from that
+  CLI), and the test-only E2E driver, `tauri-plugin-wdio-webdriver` 2.0.0 with
+  `@wdio/tauri-service` 2.0.0, the first stable releases built for the new
+  stack. The Linux system libraries the packages need are unchanged. Building
+  the desktop app now needs Rust 1.94, and CI uses Node.js 22.23.5 (#233,
+  #752).
 
 - **Release builds compile without a restored build cache.** Every
   `release.yml` job and the Microsoft Store package build restored the shared
