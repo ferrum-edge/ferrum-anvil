@@ -575,11 +575,11 @@ async fn grpc_preview_shows_the_message_as_redacted_json_never_the_framed_or_bas
 async fn grpc_preview_redacts_a_secret_that_decoding_the_message_changes() {
     init();
     let e = Engine::new();
-    let secret = "9f86d081884c7d659a2feaa0c55ad015";
+    let secret = "9f86d081".repeat(4);
     let with_message = |message: &str| {
         let mut c = grpc_login("grpc://grpc.example.test:50051", GrpcWire::Grpc, HttpVersionPolicy::Auto);
         c.spec.grpc.as_mut().unwrap().messages = vec![message.into()];
-        let planted = VarEntry { name: "planted".into(), value: secret.into(), secret: true, literal: false };
+        let planted = VarEntry { name: "planted".into(), value: secret.clone(), secret: true, literal: false };
         c.var_layers = vec![VarLayer { label: "environment:lab".into(), vars: vec![planted] }];
         c
     };
