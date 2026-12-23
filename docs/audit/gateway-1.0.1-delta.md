@@ -85,8 +85,9 @@ release binaries and multi-arch container images.
   (`fe3d0661d5262fb920fe44c481b73f1bd1c5df7d`).
 - **Hosted Lab:** Ran against the published Edge `v1.0.1` binary pin in
   `.github/workflows/lab.yml` on the `anvil-v1.0.0` release PR (all profiles on
-  Linux, `core` on macOS). Since `anvil-v1.1.0` the default pin is `v1.1.0`, so
-  the scheduled Lab (Tuesday and Friday) no longer exercises `v1.0.1`; it stays
-  a supported pin (`lab/gateway/releases/v1.0.1.lock`) and runs only when the
+  Linux, `core` on macOS). Since `anvil-v1.1.0` the default pin is a later
+  release (`v1.2.0` since `anvil-v1.2.0`), so the scheduled Lab (Tuesday and
+  Friday) no longer exercises `v1.0.1`; it stays a supported pin
+  (`lab/gateway/releases/v1.0.1.lock`) and runs only when the
   Lab workflow is dispatched with `release: v1.0.1` or locally with
   `anvil-lab --release v1.0.1`.
