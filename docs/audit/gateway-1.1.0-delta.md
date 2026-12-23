@@ -101,9 +101,11 @@ reload PID lookup) have no failure-signal outcome and are not recorded.
   `contracts-edge-1.1.0` (`d773575ae688a5c66f5a0b36949c52700d8a871c`). The
   catalog's `qualification` block (`live_1_1_0_evidence: false`) has not yet
   been moved to record the hosted runs below.
-- **Hosted Lab:** Runs against the published Edge `v1.1.0` binary pin in
-  `.github/workflows/lab.yml` on PRs that touch the engine, diagnostics or lab
-  (all profiles on Linux, `core` on macOS) and on the schedule (Tuesday and
-  Friday, all profiles on both systems). Hosted runs against this pin passed
-  on the `anvil-v1.1.0` release PR (Lab run 47794967519, head `6c128dc4`) and
-  on the release commit (scheduled Lab run 47858602894, `d1b05166`).
+- **Hosted Lab:** Hosted runs against the published Edge `v1.1.0` binary pin
+  passed on the `anvil-v1.1.0` release PR (Lab run 47794967519, head
+  `6c128dc4`) and on the release commit (scheduled Lab run 47858602894,
+  `d1b05166`). Since `anvil-v1.2.0` the default pin is `v1.2.0`, so pull
+  requests and the scheduled Lab no longer exercise `v1.1.0`; it stays a
+  supported pin (`lab/gateway/releases/v1.1.0.lock`) and runs only when the Lab
+  workflow is dispatched with `release: v1.1.0` or locally with
+  `anvil-lab --release v1.1.0`.

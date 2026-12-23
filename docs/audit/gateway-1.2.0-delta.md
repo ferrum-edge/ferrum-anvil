@@ -186,8 +186,21 @@ profile's own catalog:
 
 - **Catalog state:** `source_audited_pending_hosted_lab`. Source-audited against
   immutable Edge `v1.2.0` (`409d89d65fa3df52f014e669d43735337dbd9865`) and
-  `contracts-edge-1.2.0` (`119cafd9bb306fb0bad461cd97b5189134538935`).
+  `contracts-edge-1.2.0` (`119cafd9bb306fb0bad461cd97b5189134538935`). The
+  catalog's `qualification` block (`live_1_2_0_evidence: false`) has not yet
+  been moved to record the hosted runs below.
 - **Hosted Lab:** Runs against the published Edge `v1.2.0` binary pin in
-  `.github/workflows/lab.yml` on the release pull request (all profiles on
-  Linux, `core` on macOS) and on the release commit (all profiles on both
-  systems).
+  `.github/workflows/lab.yml` on PRs that touch the engine, diagnostics or lab
+  (all profiles on Linux, `core` on macOS) and on the schedule (Tuesday and
+  Friday, all profiles on both systems). Hosted runs against this pin passed
+  on the `anvil-v1.2.0` release PR (Lab run 51160979148, head `8e609ab0`) and
+  on the release commit (dispatched Lab run 51171320581, `b311d797`: macOS 594
+  passed, 0 failed, 19 skipped; Linux 592 passed, 0 failed, 20 skipped).
+- **Edge `v1.2.1`:** It has no catalog and no lab lock of its own; a gateway
+  profile for it uses `ferrum-edge-1.2.0`. Lab run 51220068203 (2026-12-23) ran
+  every profile of `main` at `b311d797` with the published `v1.2.1` binaries in
+  place of the `v1.2.0` ones and this catalog: macOS 594 passed, 0 failed, 19
+  skipped; Linux 592 passed, 0 failed, 20 skipped. The counts and the skipped
+  scenarios are those of run 51171320581. The run used a temporary branch, since
+  deleted, that changed only which gateway binary the lab downloads and its
+  checksums. This is lab evidence, not a source audit of `v1.2.1`.

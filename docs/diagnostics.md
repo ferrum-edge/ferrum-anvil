@@ -311,7 +311,9 @@ body.
 Anvil embeds one source-audited catalog per supported gateway release. v1.2.0 (the
 default), v1.1.0 and v1.0.1 are supported; pre-1.0 (`0.9.x`) catalogs have been retired.
 Ferrum Edge v1.1.1 has no catalog of its own: it changed no outcome of the v1.1.0
-inventory, so a gateway on v1.1.1 uses `ferrum-edge-1.1.0`.
+inventory, so a gateway on v1.1.1 uses `ferrum-edge-1.1.0`. v1.2.1 has none either: for a
+gateway on it, use `ferrum-edge-1.2.0`
+([lab run](audit/gateway-1.2.0-delta.md#qualification-status)).
 
 | Compatibility id | Release | Outcomes | Audit |
 |---|---|---|---|
