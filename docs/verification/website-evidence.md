@@ -26,7 +26,9 @@ change it, which is how a new pin is tried.
 and the website's Anvil fixtures (`tests/fixtures/anvil-capabilities.json`, `tests/fixtures/release-audit.json`)
 describe the published `anvil-v1.2.0`.
 
-The pull request that moves the pin runs the check; its run is added here once it has finished.
+| Run | Event | Anvil commit | Result |
+|---|---|---|---|
+| [51222686868](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/51222686868) | pull_request, 2026-12-23 | `d6cdecf4` (the pin change; the run tests the pull request's merge into `main`) | `pass`: 684 tests, 682 pass, 0 fail, 0 cancelled, 2 skipped |
 
 The 2 skipped tests are the live highlight.js CDN checks in `tests/components.test.js`
 (`skip: RUN_LIVE_ASSET_CHECKS !== '1'`, the only two skips in the suite), which do not concern Anvil.
