@@ -29107,7 +29107,7 @@
         "other_headers": {
           "Content-Type": "application/json (proxy default)"
         },
-        "body_shape": "{\"error\":\"Request body uninspectable\",\"details\":\"{JSON request body is empty|JSON request body is not valid UTF-8|Malformed JSON request body|Ambiguous JSON request body (duplicate object member names or an over-budget document)|Compressed request body could not be inspected|Request body could not be inspected}\"}",
+        "body_shape": "{\"error\":\"Request body uninspectable\",\"details\":\"JSON request body is empty\"} | {\"error\":\"Request body uninspectable\",\"details\":\"JSON request body is not valid UTF-8\"} | {\"error\":\"Request body uninspectable\",\"details\":\"Malformed JSON request body\"} | {\"error\":\"Request body uninspectable\",\"details\":\"Ambiguous JSON request body (duplicate object member names or an over-budget document)\"} | {\"error\":\"Request body uninspectable\",\"details\":\"Compressed request body could not be inspected\"} | {\"error\":\"Request body uninspectable\",\"details\":\"Request body could not be inspected\"}",
         "grpc_status": null,
         "ws_close_code": null,
         "transport": "Pre-request."

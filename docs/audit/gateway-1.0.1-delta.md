@@ -90,4 +90,5 @@ release binaries and multi-arch container images.
   Friday) no longer exercises `v1.0.1`; it stays a supported pin
   (`lab/gateway/releases/v1.0.1.lock`) and runs only when the
   Lab workflow is dispatched with `release: v1.0.1` or locally with
-  `anvil-lab --release v1.0.1`.
+  `anvil-lab --release v1.0.1 run all --untrusted-pass` (see
+  [Running](../lab/README.md#running)).

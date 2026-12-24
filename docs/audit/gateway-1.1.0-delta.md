@@ -108,4 +108,5 @@ reload PID lookup) have no failure-signal outcome and are not recorded.
   requests and the scheduled Lab no longer exercise `v1.1.0`; it stays a
   supported pin (`lab/gateway/releases/v1.1.0.lock`) and runs only when the Lab
   workflow is dispatched with `release: v1.1.0` or locally with
-  `anvil-lab --release v1.1.0`.
+  `anvil-lab --release v1.1.0 run all --untrusted-pass` (see
+  [Running](../lab/README.md#running)).

@@ -121,6 +121,13 @@ pub struct Outcome {
     /// trailers after no message, or a gRPC-Web trailer frame alone. Such an
     /// outcome has no body to compare ([`grpc_status_only`]).
     pub grpc_status_only: bool,
+    /// The gRPC status arrives in a gRPC-Web trailer frame only, never as
+    /// native trailers or in the response headers.
+    pub grpc_web_frame_only: bool,
+    /// Response messages can come before the gRPC status
+    /// (`public_signal.grpc_after_messages`). Every other gRPC outcome with a
+    /// [`Self::grpc_messages`] text ends the call before any message.
+    pub grpc_after_messages: bool,
     /// The `grpc-message` values (percent-decoded) the outcome's gRPC
     /// rendering carries (`public_signal.grpc_message`, alternatives split on
     /// ` | `). A gRPC response with the outcome's grpc-status and one of these
@@ -390,6 +397,11 @@ pub fn load(raw: &str) -> Result<FerrumCatalog, serde_json::Error> {
             let statuses = parse_statuses(sig.get("http_status").unwrap_or(&serde_json::Value::Null));
             let grpc_status = sig.get("grpc_status").and_then(|g| g.as_i64()).map(|g| g as i32);
             let grpc_status_only = grpc_status_only(sig, &statuses, grpc_status);
+            let grpc_web_frame_only = sig
+                .get("body_shape")
+                .and_then(|b| b.as_str())
+                .is_some_and(|b| b.trim_start_matches('(').to_ascii_lowercase().starts_with("grpc-web trailer frame"));
+            let grpc_after_messages = sig.get("grpc_after_messages").and_then(|v| v.as_bool()).unwrap_or(false);
             Outcome {
                 id: o.id.clone(),
                 family: o.family.clone(),
@@ -399,6 +411,8 @@ pub fn load(raw: &str) -> Result<FerrumCatalog, serde_json::Error> {
                 body_passthrough,
                 grpc_status,
                 grpc_status_only,
+                grpc_web_frame_only,
+                grpc_after_messages,
                 grpc_messages: strings(sig.get("grpc_message").unwrap_or(&serde_json::Value::Null))
                     .iter()
                     .flat_map(|m| m.split(" | ").map(|x| x.trim().to_string()).collect::<Vec<_>>())
@@ -654,6 +668,8 @@ pub struct Signal<'a> {
     /// The gRPC call ended with its status and no message before it
     /// (`Ctx::grpc_status_without_message`).
     pub grpc_no_message: bool,
+    /// The status arrived in a gRPC-Web trailer frame.
+    pub grpc_web_frame: bool,
     /// The call's percent-decoded `grpc-message`, if any.
     pub grpc_message: Option<&'a str>,
 }
@@ -677,6 +693,18 @@ pub struct JsonRpcMatch<'c> {
     /// list), not the message: a server behind the gateway can answer with
     /// the same standard code.
     pub code_only: Vec<&'c Outcome>,
+}
+
+impl Outcome {
+    /// Whether the outcome can answer with the observed `X-Gateway-Error`
+    /// token (`None`: the response has none). `None` when its catalog token
+    /// could not be parsed.
+    pub fn allows_token(&self, observed: Option<&str>) -> Option<bool> {
+        self.tokens.as_ref().map(|t| match observed {
+            Some(obs) => t.iter().any(|x| x == obs),
+            None => t.is_empty(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -713,17 +741,8 @@ impl FerrumCatalog {
             if o.statuses.is_empty() || !o.statuses.contains(&s.status) {
                 continue;
             }
-            match &o.tokens {
-                None => continue,
-                Some(t) if t.is_empty() => {
-                    if s.token.is_some() {
-                        continue;
-                    }
-                }
-                Some(t) => match s.token {
-                    Some(obs) if t.iter().any(|x| x == obs) => {}
-                    _ => continue,
-                },
+            if o.allows_token(s.token) != Some(true) {
+                continue;
             }
             if let (Some(g), Some(og)) = (s.grpc_status, o.grpc_status)
                 && g != og
@@ -738,9 +757,16 @@ impl FerrumCatalog {
                 && s.grpc_status.is_some()
                 && s.grpc_status == o.grpc_status
                 && s.grpc_message.is_some_and(|m| o.grpc_messages.iter().any(|x| x == m.trim()))
+                && (s.grpc_no_message || o.grpc_after_messages)
+                && (s.grpc_web_frame || !o.grpc_web_frame_only)
             {
                 out.push((o, MatchStrength::Exact));
-            } else if o.grpc_status_only && s.grpc_no_message && s.grpc_status.is_some() && s.grpc_status == o.grpc_status {
+            } else if o.grpc_status_only
+                && s.grpc_no_message
+                && s.grpc_status.is_some()
+                && s.grpc_status == o.grpc_status
+                && (s.grpc_web_frame || !o.grpc_web_frame_only)
+            {
                 out.push((o, MatchStrength::GrpcStatusOnly));
             }
         }
@@ -861,8 +887,16 @@ mod tests {
     fn catalog_1_1_0_adds_the_repeated_callback_parameter_outcome() {
         let text = r#"{"error":"Repeated callback parameter"}"#;
         let bf = body_facts(Some("application/json"), text.as_bytes());
-        let signal =
-            Signal { status: 400, token: None, body_text: text, body: &bf, grpc_status: None, grpc_no_message: false, grpc_message: None };
+        let signal = Signal {
+            status: 400,
+            token: None,
+            body_text: text,
+            body: &bf,
+            grpc_status: None,
+            grpc_no_message: false,
+            grpc_web_frame: false,
+            grpc_message: None,
+        };
         let ids =
             |id: &str| -> Vec<String> { catalog_for(id).unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect() };
         for id in ["ferrum-edge-1.1.0", "ferrum-edge-1.2.0"] {
@@ -887,11 +921,24 @@ mod tests {
                 r#"{"error":"AI batch spans several model budgets","details":"model_limits requires every request of a batch to use models of one token budget; send one batch per budget"}"#,
                 "plugin.ai_rate_limiter.batch_mixed_models",
             ),
+            (
+                400,
+                r#"{"error":"Request body uninspectable","details":"JSON request body declares a charset other than UTF-8"}"#,
+                "plugin.ai_request_guard.body_uninspectable",
+            ),
         ];
         for (status, text, expected) in http {
             let bf = body_facts(Some("application/json"), text.as_bytes());
-            let signal =
-                Signal { status, token: None, body_text: text, body: &bf, grpc_status: None, grpc_no_message: false, grpc_message: None };
+            let signal = Signal {
+                status,
+                token: None,
+                body_text: text,
+                body: &bf,
+                grpc_status: None,
+                grpc_no_message: false,
+                grpc_web_frame: false,
+                grpc_message: None,
+            };
             assert_eq!(ids("ferrum-edge-1.2.0", &signal), [expected], "{text}");
             assert!(ids("ferrum-edge-1.1.0", &signal).is_empty(), "{text}");
         }
@@ -913,10 +960,50 @@ mod tests {
                 body: &bf,
                 grpc_status: Some(code),
                 grpc_no_message: true,
+                grpc_web_frame: expected == "plugin.grpc_web.backend_trailer_frame_refused",
                 grpc_message: Some(message),
             };
             assert_eq!(ids("ferrum-edge-1.2.0", &signal), [expected], "{message}");
             assert!(ids("ferrum-edge-1.1.0", &signal).is_empty(), "{message}");
+        }
+    }
+
+    /// How a gRPC status arrived rules outcomes out: a refusal before dispatch
+    /// has no message before it, and a refusal Edge writes as a gRPC-Web
+    /// trailer frame never arrives as native trailers. Only the outcomes that
+    /// can end a stream match after a message.
+    #[test]
+    fn a_grpc_outcome_matches_only_the_shape_it_is_sent_in() {
+        let c = catalog_for("ferrum-edge-1.2.0").unwrap();
+        let bf = body_facts(Some("application/grpc"), b"");
+        let ids = |code: i32, message: Option<&'static str>, no_message: bool, web_frame: bool| -> Vec<String> {
+            let signal = Signal {
+                status: 200,
+                token: None,
+                body_text: "",
+                body: &bf,
+                grpc_status: Some(code),
+                grpc_no_message: no_message,
+                grpc_web_frame: web_frame,
+                grpc_message: message,
+            };
+            let wanted = if message.is_some() { MatchStrength::Exact } else { MatchStrength::GrpcStatusOnly };
+            c.match_signal(&signal).into_iter().filter(|(_, m)| *m == wanted).map(|(o, _)| o.id.clone()).collect()
+        };
+        let no_target = Some("Service unavailable (no upstream target available)");
+        assert_eq!(ids(14, no_target, true, false), ["gateway.routing.no_upstream_target.grpc"]);
+        assert!(ids(14, no_target, false, false).is_empty(), "a backend answered before the status");
+        let frame = "plugin.grpc_web.backend_trailer_frame_refused";
+        let refused = Some("backend response carried a trailer frame in the message stream");
+        assert_eq!(ids(13, refused, false, true), [frame], "it can follow messages");
+        assert!(ids(13, refused, true, false).is_empty(), "native trailers");
+        assert!(!ids(13, None, true, false).iter().any(|x| x == frame), "native trailers without a message text");
+        assert!(ids(13, None, true, true).iter().any(|x| x == frame));
+        for (code, message, id) in [
+            (8, "Request header fields too large", "upstream.request_header_too_large.grpc"),
+            (3, "Invalid gRPC framing", "protocol.grpc.request_framing_invalid"),
+        ] {
+            assert_eq!(ids(code, Some(message), false, false), [id]);
         }
     }
 
@@ -926,8 +1013,16 @@ mod tests {
     fn catalog_1_0_1_outcomes_match_from_public_signals() {
         let ids_for = |id: &str, status: u16, token: Option<&'static str>, text: &str| {
             let bf = body_facts(Some("application/json"), text.as_bytes());
-            let signal =
-                Signal { status, token, body_text: text, body: &bf, grpc_status: None, grpc_no_message: false, grpc_message: None };
+            let signal = Signal {
+                status,
+                token,
+                body_text: text,
+                body: &bf,
+                grpc_status: None,
+                grpc_no_message: false,
+                grpc_web_frame: false,
+                grpc_message: None,
+            };
             let mut ids: Vec<String> = catalog_for(id).unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect();
             ids.sort();
             ids
@@ -1017,6 +1112,7 @@ mod tests {
                 body: &bf,
                 grpc_status: Some(grpc_status),
                 grpc_no_message: true,
+                grpc_web_frame: true,
                 grpc_message: message,
             };
             let mut ids: Vec<(String, MatchStrength)> =
@@ -1073,6 +1169,7 @@ mod tests {
                 body: &bf,
                 grpc_status: None,
                 grpc_no_message: false,
+                grpc_web_frame: false,
                 grpc_message: None,
             };
             let ids: Vec<String> =
@@ -1112,6 +1209,7 @@ mod tests {
                 body: &bf,
                 grpc_status: None,
                 grpc_no_message: false,
+                grpc_web_frame: false,
                 grpc_message: None,
             });
             assert!(
@@ -1219,6 +1317,7 @@ mod tests {
             body: &bf,
             grpc_status: Some(grpc_status),
             grpc_no_message,
+            grpc_web_frame: false,
             grpc_message: None,
         };
         let ids = |m: Vec<(&Outcome, MatchStrength)>| {
@@ -1255,6 +1354,7 @@ mod tests {
                 body: &bf,
                 grpc_status: None,
                 grpc_no_message: false,
+                grpc_web_frame: false,
                 grpc_message: None,
             });
             assert!(

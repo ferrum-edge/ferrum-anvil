@@ -280,7 +280,7 @@
       "should_retry": "never",
       "client_side_no_backend_signal": true,
       "error_kind_log": "request_header_too_large",
-      "note": "New in v1.2.0 (#8082). Nothing was sent to the backend; request_reached_wire is the conservative class default."
+      "note": "New in v1.2.0 (#8082). The gateway did not send the oversized headers or trailers. Before oversized trailers, the headers and body data may have reached the backend, so request_reached_wire is true for the class."
     },
     {
       "class": "connection_pool_error",
@@ -1641,7 +1641,7 @@
       "error_class": "dispatch_policy_rejected",
       "public_signal": {
         "http_status": 502,
-        "x_gateway_error": "connection_failure",
+        "x_gateway_error": "connection_failure | backend_error",
         "other_headers": {},
         "body_shape": "{\"error\":\"Backend unavailable\"}",
         "grpc_status": null,
@@ -4695,7 +4695,7 @@
           "sha": "409d89d"
         }
       ],
-      "condition": "The request's header section, as the gateway would send it, is larger than the field-section limit an HTTP/3 backend advertises (SETTINGS_MAX_FIELD_SECTION_SIZE); also the trailers of a gRPC request.",
+      "condition": "The request's header section or its trailers, as the gateway would send them, are larger than the field-section limit an HTTP/3 backend advertises (SETTINGS_MAX_FIELD_SECTION_SIZE).",
       "error_class": "request_header_too_large",
       "public_signal": {
         "http_status": 431,
@@ -4708,8 +4708,8 @@
       },
       "evidence_visibility": "public",
       "shared_signal_with": [],
-      "minimum_truthful_diagnosis": "Ferrum Edge did not send the request because its headers are larger than the backend accepts.",
-      "must_not_claim": "That the gateway's own header limits were exceeded, or that the backend failed.",
+      "minimum_truthful_diagnosis": "Ferrum Edge did not complete the request because its headers or trailers are larger than the backend accepts.",
+      "must_not_claim": "That the gateway's own header limits were exceeded, that the backend failed, or that nothing reached the backend: before oversized trailers, the headers and body may have.",
       "remediation": "Caller: send fewer or smaller headers (cookies and tokens are the usual cause); gateway operator: check headers the gateway adds and the backend's field-section limit.",
       "owner": "caller",
       "fixture_ids": [],
@@ -4750,6 +4750,7 @@
         "body_shape": "empty (trailers-only) for native gRPC; gRPC-Web trailer frame for gRPC-Web",
         "grpc_status": 8,
         "grpc_message": "Request header fields too large",
+        "grpc_after_messages": true,
         "ws_close_code": null,
         "transport": "native gRPC: HTTP 200 Trailers-Only; gRPC-Web: HTTP 200 with one body trailer frame"
       },
@@ -7313,6 +7314,7 @@
         "body_shape": null,
         "grpc_status": 3,
         "grpc_message": "gRPC request body is not a valid sequence of gRPC frames | Invalid gRPC framing",
+        "grpc_after_messages": true,
         "ws_close_code": null,
         "transport": "trailers-only 200 grpc-status 3"
       },
@@ -25701,6 +25703,7 @@
         "body_shape": "gRPC-Web trailer frame",
         "grpc_status": 13,
         "grpc_message": "backend response carried a trailer frame in the message stream",
+        "grpc_after_messages": true,
         "ws_close_code": null,
         "transport": "the messages before it, then one gRPC-Web trailer frame written by the gateway"
       },
@@ -29783,7 +29786,7 @@
         "other_headers": {
           "Content-Type": "application/json (proxy default)"
         },
-        "body_shape": "{\"error\":\"Request body uninspectable\",\"details\":\"{JSON request body is empty|JSON request body is not valid UTF-8|JSON request body declares a charset other than UTF-8|Malformed JSON request body|Ambiguous JSON request body (duplicate object member names or an over-budget document)|Compressed request body could not be inspected|Request body is not a complete sequence of gRPC frames|Compressed gRPC request message could not be inspected|Request body could not be inspected}\"}",
+        "body_shape": "{\"error\":\"Request body uninspectable\",\"details\":\"JSON request body is empty\"} | {\"error\":\"Request body uninspectable\",\"details\":\"JSON request body is not valid UTF-8\"} | {\"error\":\"Request body uninspectable\",\"details\":\"JSON request body declares a charset other than UTF-8\"} | {\"error\":\"Request body uninspectable\",\"details\":\"Malformed JSON request body\"} | {\"error\":\"Request body uninspectable\",\"details\":\"Ambiguous JSON request body (duplicate object member names or an over-budget document)\"} | {\"error\":\"Request body uninspectable\",\"details\":\"Compressed request body could not be inspected\"} | {\"error\":\"Request body uninspectable\",\"details\":\"Request body is not a complete sequence of gRPC frames\"} | {\"error\":\"Request body uninspectable\",\"details\":\"Compressed gRPC request message could not be inspected\"} | {\"error\":\"Request body uninspectable\",\"details\":\"Request body could not be inspected\"}",
         "grpc_status": null,
         "ws_close_code": null,
         "transport": "Pre-request."
