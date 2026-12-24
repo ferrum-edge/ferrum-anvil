@@ -359,7 +359,7 @@
     }
   ],
   "grpc_reject_status_mapping": {
-    "source": "src/proxy/grpc_proxy.rs:3899@2835498 http_reject_status_to_grpc_status",
+    "source": "src/proxy/grpc_proxy.rs:3899@409d89d http_reject_status_to_grpc_status",
     "map": {
       "400": 3,
       "405": 12,
