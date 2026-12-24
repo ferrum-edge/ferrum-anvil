@@ -356,6 +356,19 @@ fn pre_dial_policy_refusals_follow_the_profile_release() {
         for id in ["upstream.dns.resolution_failed.reqwest_preflight", "upstream.dns.egress_policy_denied_hostname"] {
             assert_eq!(ids.iter().any(|i| i == id), from_1_2, "{compat}: {id} in {ids:?}");
         }
+        // A denial on a retry keeps backend_error when an earlier attempt
+        // reached a backend. The setup failures that share its other token
+        // are no candidates then.
+        let r = response(
+            502,
+            &[("content-type", "application/json"), ("x-gateway-error", "backend_error"), ("via", "1.1 ferrum-edge")],
+            BACKEND_UNAVAILABLE,
+        );
+        let retried = diagnose_http(&r, BACKEND_UNAVAILABLE, trusted_verified(compat));
+        let (_, ids) = ambiguous_candidates(&retried);
+        assert_eq!(ids.iter().any(|i| i == "upstream.dns.egress_policy_denied_hostname"), from_1_2, "{compat}: {ids:?}");
+        assert!(ids.iter().any(|i| i == "upstream.reset_before_headers"), "{compat}: {ids:?}");
+        assert!(!ids.iter().any(|i| i == "upstream.connect.refused"), "{compat}: {ids:?}");
         // The token's own finding says what it means on the profile's release.
         let tok = shared.findings.iter().find(|f| f.code == "ferrum.token.connection_failure").expect("coarse token finding");
         assert_eq!(tok.explanation.contains("a gateway policy that refused the dial"), from_1_2, "{compat}: {}", tok.explanation);

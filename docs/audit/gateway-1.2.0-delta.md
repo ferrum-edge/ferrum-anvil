@@ -88,7 +88,7 @@ outcomes.
 | Outcome | `v1.1.0` | `v1.2.0` | Edge PR |
 |---|---|---|---|
 | `upstream.dns.resolution_failed.reqwest_preflight` | body `Backend DNS resolution failed` | body `Backend unavailable` | #7907 |
-| `upstream.dns.egress_policy_denied_hostname` | `backend_error`, body `Backend DNS resolution failed` | `connection_failure`, body `Backend unavailable` | #7732, #7907 |
+| `upstream.dns.egress_policy_denied_hostname` | `backend_error`, body `Backend DNS resolution failed` | `connection_failure`, or `backend_error` after an earlier attempt had reached a backend; body `Backend unavailable` | #7732, #7907 |
 | `upstream.tls_sni_requires_direct_h2` | `backend_error` | `connection_failure` | #7732 |
 | `upstream.egress_denied_literal_ip`, `upstream.dns_override_literal_conflict`, `upstream.h1_pending_limit.reqwest`, `upstream.mesh_dispatch_unavailable` | `backend_error` | `connection_failure`; `backend_error` only after an earlier attempt had reached a backend | #7732 |
 | `upstream.connection_limit.pooled` | `connection_failure` | the same, and `backend_error` after an earlier attempt had reached a backend | #7732 |

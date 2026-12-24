@@ -6,6 +6,21 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Ferrum Edge diagnoses match the response more closely:** A `431` for
+  oversized headers or trailers no longer says that nothing was sent: before
+  oversized trailers, the headers and body may have reached the backend. A
+  backend hostname that the egress policy refuses on a retry is a candidate of
+  the `502` with `backend_error`. A refusal that Edge sends before it contacts a
+  backend no longer matches a gRPC call that already received a message, and a
+  gRPC-Web trailer frame refusal no longer matches native trailers. Each detail
+  text of the `ai_request_guard` "Request body uninspectable" refusal is
+  recognized, in all three catalogs.
+- **Upgrade guide for `1.2.0`:** It names `--location-trusted`, `Authorization`
+  schemes Anvil does not know, report paths that are only opened after a load
+  run, and the schema an empty JSON response needs to count as drift.
+
 ## [1.2.0] - 2026-12-22
 
 Minor release: Anvil `1.2.0` adds the `ferrum-edge-1.2.0` gateway

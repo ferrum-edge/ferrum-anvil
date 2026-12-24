@@ -387,6 +387,10 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
         body: ctx.body,
         grpc_status,
         grpc_no_message: ctx.grpc_status_without_message(),
+        grpc_web_frame: matches!(
+            ctx.input.protocol_status,
+            anvil_domain::outcome::ProtocolStatus::Grpc { source: anvil_domain::outcome::GrpcStatusSource::TrailerFrame, .. }
+        ),
         grpc_message,
     });
     let exact: Vec<_> = matches.iter().filter(|(_, s)| *s == MatchStrength::Exact).map(|(o, _)| *o).collect();
@@ -440,12 +444,14 @@ pub fn rules(ctx: &Ctx<'_>, out: &mut Vec<Draft>, warnings: &mut Vec<OutcomeWarn
     let before = exact.len();
     let (exact, challenge_applies) = ferrum::narrow_by_challenge(exact, &offered);
     // The authored look-alikes of the matches (`shared_signal_with`) are
-    // candidates too, unless the challenge rules them out as it does matches.
+    // candidates too, unless the challenge rules them out as it does matches,
+    // or they never answer with the observed token: a match with two tokens
+    // has look-alikes for each.
     let mut ids: Vec<String> = exact.iter().map(|o| o.id.clone()).collect();
     let mut sibling_ruled_out = false;
     for o in &exact {
         for s in &o.shared_signal_with {
-            if ids.contains(s) {
+            if ids.contains(s) || cat.outcome(s).is_some_and(|x| x.allows_token(token.as_deref()) == Some(false)) {
                 continue;
             }
             if challenge_applies && cat.outcome(s).is_some_and(|x| !ferrum::challenge_consistent(x, &offered)) {

@@ -19,8 +19,8 @@ about again. These behaviors change:
 - **`anvil spec-drift` in CI:** It exits with `3` when it could not check a
   response body against its declared schema; pass `--allow-incomplete` to
   accept that. A body that is not valid JSON under a JSON media type, and an
-  empty body where JSON is declared, are now `response_schema_mismatch`
-  errors. A body without a `Content-Type`, where content is declared, is a
+  empty body where JSON with a schema is declared, are now
+  `response_schema_mismatch` errors. A body without a `Content-Type`, where content is declared, is a
   warning. A path is matched
   after the server's declared base path is removed.
 - **A request that never reached the API is not a success:** A redirect chain
@@ -29,14 +29,16 @@ about again. These behaviors change:
   at an interactive login count as application failures, so `anvil load run`
   exits with `1` where it exited with `0`.
 - **cURL imports follow redirects only with `-L`:** A command without
-  `-L`/`--location` is imported with `redirects.follow = false`. Reimporting an
+  `-L`/`--location`/`--location-trusted` is imported with `redirects.follow = false`. Reimporting an
   earlier cURL import shows this as a settings change.
 - **Postman imports apply collection and folder settings:**
   `followRedirects`, `maxRedirects` and `disableCookies` set on a collection or
   folder now reach the requests below it.
-- **Imported `Authorization` headers keep their scheme:** The placeholder is
+- **Imported `Authorization` headers keep a known scheme:** The placeholder is
   `Bearer {{secret_…}}` instead of `{{secret_…}}`. Fill in the token without
-  the scheme word. Reimporting an earlier import shows the new placeholder as a
+  the scheme word. A header with a scheme that Anvil does not know still becomes
+  one `{{secret_…}}`: fill in its whole value (see [import.md](import.md)).
+  Reimporting an earlier import shows the new placeholder as a
   change.
 - **WebSocket requests obey the HTTP version policy:** A bootstrap the
   effective policy forbids (the HTTP/1.1 Upgrade under forced HTTP/3 or
@@ -44,6 +46,7 @@ about again. These behaviors change:
   the bootstrap of such a request.
 - **Report paths are checked first:** `anvil load run` with an unwritable
   `--json`, `--html` or `--csv` path exits with `3` before it sends anything.
+  A pipe, a device or a symlink to a missing file is only opened after the run.
 - **Limits:** JSONPath queries, linter messages and findings, and decoded gRPC
   messages and schemas have work and size limits; what goes past one fails with
   an error that names it, or is shortened (see
