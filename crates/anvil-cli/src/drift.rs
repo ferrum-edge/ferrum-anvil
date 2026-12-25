@@ -255,10 +255,15 @@ pub fn spec_drift_files(a: &SpecDriftArgs) -> Result<i32> {
     let spec_path = a.spec.as_ref().ok_or_else(|| anyhow!("a spec file is required"))?;
     let har_path = a.har.as_ref().ok_or_else(|| anyhow!("pass the traffic with --har FILE, or use --import for history"))?;
     let mut inputs = Vec::new();
-    let spec = read(spec_path, "the spec", 32 << 20, &mut inputs)?;
-    let spec = Spec::parse(&spec).map_err(|e| anyhow!("{}: {}", spec_path.display(), t(&e.to_string())))?;
-    let har = read(har_path, "the HAR file", anvil_contract::observe::MAX_HAR_BYTES as u64, &mut inputs)?;
-    let har = anvil_contract::observe::from_har(&har).map_err(|e| anyhow!("{}: {}", har_path.display(), t(&e)))?;
+    // The bytes of each file are freed once it is parsed.
+    let spec = {
+        let bytes = read(spec_path, "the spec", 32 << 20, &mut inputs)?;
+        Spec::parse(&bytes).map_err(|e| anyhow!("{}: {}", spec_path.display(), t(&e.to_string())))?
+    };
+    let har = {
+        let bytes = read(har_path, "the HAR file", anvil_contract::observe::MAX_HAR_BYTES as u64, &mut inputs)?;
+        anvil_contract::observe::from_har(&bytes).map_err(|e| anyhow!("{}: {}", har_path.display(), t(&e)))?
+    };
     let mut report = anvil_contract::analyze(&spec, &har.observations, &DriftOptions::default());
     report.notes.extend(har.note());
     finish(a, &spec, &report, &spec_path.display().to_string(), &inputs)

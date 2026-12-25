@@ -53,8 +53,10 @@ const JSON_PATH_MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 /// Comparisons read the whole value.
 const MAX_ACTUAL_CHARS: usize = 64 * 1024;
 
-/// Bytes the rules a [`CompiledRules`] keeps may take together. Each is
-/// charged its worst case before it is compiled, so this is never exceeded.
+/// Bytes the rules a [`CompiledRules`] keeps may be charged together, each
+/// before it is compiled. The charges are estimates on the high side for the
+/// default runtime, which has a worker thread per core, not a hard limit: see
+/// [`schema_pattern_cost`] for what can take more.
 /// 64 MiB holds about 35 patterns with groups, or 80 without; schemas with 20
 /// to 40 patterns (at 10 cores); or some hundred small schemas without any:
 /// more than an ordinary plan has, for a modest use of memory.
@@ -86,15 +88,17 @@ fn text_cost(text: &str) -> usize {
     text.len().saturating_mul(256).saturating_add(1024)
 }
 
-/// What a schema's pattern takes at most in a kept validator. A validator
-/// also keeps what its patterns allocate while they match, once for each
-/// thread that used them: three lazy DFAs, and for a text they give up on the
-/// sets of states and the group offsets of each state. (Not counted: the
-/// stack of the backtracking matcher, which only runs after they gave up, on
-/// a text of at most 128 bytes.)
+/// What a schema's pattern is estimated to take in a kept validator. A
+/// validator also keeps what its patterns allocate while they match, once for
+/// each thread that used them: three lazy DFAs, and for a text they give up on
+/// the sets of states and the group offsets of each state. Not counted: the
+/// threads of a runtime set to more than one per core and 8 (such as with
+/// `TOKIO_WORKER_THREADS`), and the stack of the backtracking matcher, which
+/// only runs without a lazy DFA, on a text of at most 128 bytes.
 fn schema_pattern_cost(pattern: &str) -> usize {
     static THREADS: OnceLock<usize> = OnceLock::new();
-    // A regex keeps its scratch by thread, in 8 stacks and one slot.
+    // A regex keeps its scratch by thread, in 8 stacks and one slot. The
+    // cores are those of the default runtime, not a limit on the threads.
     let threads = *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(16, |n| n.get()) + 8);
     let states = KEPT_SCHEMA_PATTERN_SIZE / 24;
     let groups = pattern.matches('(').count().saturating_add(1);
@@ -274,21 +278,25 @@ impl CompiledRules {
 
     /// The validator to keep for a usable `schema`, or its error; `None` when
     /// there is no room for it or a pattern of it is larger than what is kept.
-    fn kept_validator(&self, schema: &serde_json::Value) -> Option<Result<jsonschema::Validator, String>> {
+    /// In the last case also the validator, for the evaluation that asked.
+    fn kept_validator(&self, schema: &serde_json::Value) -> (Option<Result<jsonschema::Validator, String>>, Option<jsonschema::Validator>) {
         let cost = validator_cost(schema);
         if !self.kept.lock().charge(cost) {
-            return None;
+            return (None, None);
         }
         self.count_compiled();
         let small = linear_patterns().size_limit(KEPT_SCHEMA_PATTERN_SIZE).dfa_size_limit(KEPT_SCHEMA_PATTERN_SIZE);
         if let Ok(validator) = compile_schema(schema, small) {
-            return Some(Ok(validator));
+            return (Some(Ok(validator)), None);
         }
         self.kept.lock().bytes -= cost;
         // Too large to keep, or not valid whatever the limit (an error is
         // text of the schema, which is charged).
         self.count_compiled();
-        compile_schema(schema, linear_patterns()).err().map(Err)
+        match compile_schema(schema, linear_patterns()) {
+            Ok(validator) => (None, Some(validator)),
+            Err(e) => (Some(Err(e)), None),
+        }
     }
 }
 
@@ -772,13 +780,20 @@ fn json_schema(text: &str, body: &ParsedBody<'_>, rules: &CompiledRules, redacto
     if mode == CheckMode::Skip {
         return Err("schema check exceeded the validation-work limit and was not checked".into());
     }
-    let compiled;
-    let validator = match rule.validator.get_or_init(|| kept.as_ref().and_then(|_| rules.kept_validator(schema))) {
-        Some(validator) => validator.as_ref().map_err(String::clone)?,
-        None => {
+    // The validator of this evaluation alone, when it is not kept.
+    let mut compiled = None;
+    let kept_validator = rule.validator.get_or_init(|| {
+        kept.as_ref()?;
+        let (keep, too_large) = rules.kept_validator(schema);
+        compiled = too_large;
+        keep
+    });
+    let validator = match (kept_validator, &mut compiled) {
+        (Some(validator), _) => validator.as_ref().map_err(String::clone)?,
+        (None, Some(validator)) => &*validator,
+        (None, none) => {
             rules.count_compiled();
-            compiled = compile_schema(schema, linear_patterns())?;
-            &compiled
+            &*none.insert(compile_schema(schema, linear_patterns())?)
         }
     };
     Ok(match mode {
@@ -1400,9 +1415,20 @@ mod tests {
         let before = compiled(&rules);
         compare_alone(schema(many));
         assert_eq!(compiled(&rules), before + 2, "at each use only");
-        // A large pattern: tried within the kept size once, then at each use.
+        // A large pattern: tried within the kept size once, by the first
+        // evaluation, which uses the validator it then compiles. Later ones
+        // compile it once each.
         for i in 0..3 {
-            compare_alone(schema(vec![format!("^a{{2000}}x{i}$")]));
+            let text = schema(vec![format!("^a{{2000}}x{i}$")]);
+            let checks = all(vec![AssertionKind::JsonSchema { schema: text.clone() }]);
+            for builds in [2, 1, 1] {
+                let before = compiled(&rules);
+                let body = format!("\"{}x{i}\"", "a".repeat(2000));
+                let r = evaluate_with(&checks, &observed(&body), &Redactor::default(), &ParsedBody::new(body.as_bytes()), &rules);
+                assert!(r[0].passed, "{:?}", r[0]);
+                assert_eq!(compiled(&rules) - before, builds);
+            }
+            compare_alone(text);
         }
         assert_eq!(kept_validators(), 0);
         assert!(bytes(&rules) < 4 << 20, "a validator that is not kept gives its charge back");

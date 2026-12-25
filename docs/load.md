@@ -52,9 +52,12 @@ iterations (see [architecture.md](architecture.md#connection-pools)).
 All slots also share the run's compiled assertion and extraction rules
 (patterns, JSONPaths, JSON Schemas): each is compiled when a response first
 needs it and evaluated against every later one. No response data is kept with
-them. Together they take at most 64 MiB: a rule is charged its worst case
+them. Together they have a budget of 64 MiB: a rule is charged a high estimate
 before it is compiled, and one there is no room for, or with a very large
-pattern, is compiled at each use instead, with the same result.
+pattern, is compiled at each use instead, with the same result. So are the
+patterns in a JSONPath filter (`match()`, `search()`). The estimate is for the
+default of one worker thread per core. With more threads (for example through
+`TOKIO_WORKER_THREADS`), schemas with patterns can take more than the budget.
 
 ## Load units per protocol (LOAD-013)
 
