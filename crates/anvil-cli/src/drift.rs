@@ -9,6 +9,7 @@
 
 use crate::lint::FailOn;
 use anvil_app::App;
+use anvil_app::file_grants::{PinnedFileId, open_regular_file, opened_file_id};
 use anvil_contract::drift::SuggestionKind;
 use anvil_contract::{DriftOptions, DriftReport, Spec, terminal_safe as t};
 use anvil_domain::Id;
@@ -87,10 +88,72 @@ fn read(path: &Path, what: &str, max: u64) -> Result<Vec<u8>> {
     Ok(v)
 }
 
+/// The path a write to `p` ends at, links followed: also when the file is
+/// not there yet, or `p` is a link to one that is not.
+fn resolved(p: &Path) -> PathBuf {
+    let mut at = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    // As many links in a row as an open follows, so a link loop ends.
+    for _ in 0..40 {
+        if let Ok(real) = std::fs::canonicalize(&at) {
+            return real;
+        }
+        let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else { break };
+        let parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        let entry = parent.join(name);
+        match std::fs::read_link(&entry) {
+            Ok(target) => at = parent.join(target),
+            Err(_) => return entry,
+        }
+    }
+    at
+}
+
+/// The identity of the regular file `p` leads to, if there is one.
+fn file_id(p: &Path) -> Option<PinnedFileId> {
+    if !std::fs::metadata(p).ok()?.is_file() {
+        return None;
+    }
+    let (file, meta) = open_regular_file(p).ok()??;
+    opened_file_id(&file, &meta).ok()
+}
+
+/// Whether writing `a` and writing `b` write one file. Files that are both
+/// there are compared by identity (so a hard link counts), others by the path
+/// they resolve to, without case where file names usually ignore it.
+fn same_file(a: &Path, b: &Path) -> bool {
+    if let (Some(a), Some(b)) = (file_id(a), file_id(b)) {
+        return a == b;
+    }
+    let (a, b) = (resolved(a), resolved(b));
+    if cfg!(any(windows, target_os = "macos")) { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() } else { a == b }
+}
+
+/// Refuse, before anything is read or written, an output that is the other
+/// output or one of `inputs`.
+fn check_outputs(a: &SpecDriftArgs, inputs: &[(&str, &Path)]) -> Result<()> {
+    if let (Some(revised), Some(patch)) = (&a.revised, &a.patch)
+        && same_file(revised, patch)
+    {
+        bail!("--revised ({}) and --patch ({}) name the same file; nothing was written", revised.display(), patch.display());
+    }
+    for (option, out) in [("--revised", &a.revised), ("--patch", &a.patch)] {
+        let Some(out) = out else { continue };
+        for (what, input) in inputs {
+            // Only a regular file can be overwritten: not standard input
+            // (`-`), a pipe or a terminal.
+            if input.as_os_str() != "-" && input.is_file() && same_file(out, input) {
+                bail!("{option} ({}) is the same file as {what} ({}); nothing was written", out.display(), input.display());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// HAR mode: no profile.
 pub fn spec_drift_files(a: &SpecDriftArgs) -> Result<i32> {
     let spec_path = a.spec.as_ref().ok_or_else(|| anyhow!("a spec file is required"))?;
     let har_path = a.har.as_ref().ok_or_else(|| anyhow!("pass the traffic with --har FILE, or use --import for history"))?;
+    check_outputs(a, &[("the spec", spec_path.as_path()), ("--har", har_path.as_path())])?;
     let spec = Spec::parse(&read(spec_path, "spec", 32 << 20)?).map_err(|e| anyhow!("{}: {}", spec_path.display(), t(&e.to_string())))?;
     let har = anvil_contract::observe::from_har(&read(har_path, "HAR file", anvil_contract::observe::MAX_HAR_BYTES as u64)?)
         .map_err(|e| anyhow!("{}: {}", har_path.display(), t(&e)))?;
@@ -102,6 +165,7 @@ pub fn spec_drift_files(a: &SpecDriftArgs) -> Result<i32> {
 /// History mode: an import of the open profile.
 pub fn spec_drift_import(app: &App, a: &SpecDriftArgs) -> Result<i32> {
     let id: Id = a.import.as_deref().unwrap_or_default().parse().map_err(|_| anyhow!("--import takes an import id"))?;
+    check_outputs(a, &[])?;
     let report = app.drift_report(&id, a.limit)?;
     let bytes = app.spec_original(&id)?;
     let spec = Spec::parse(&bytes).map_err(|e| anyhow!("{e}"))?;
@@ -118,6 +182,13 @@ fn finish(a: &SpecDriftArgs, spec: &Spec, report: &DriftReport, name: &str) -> R
             eprintln!("wrote the revised description to {} ({} suggestion(s) applied)", p.display(), rev.applied.len());
         }
         if let Some(p) = &a.patch {
+            // Names a file system takes for one although `check_outputs`
+            // could not tell before the first of them was there.
+            if let Some(revised) = &a.revised
+                && same_file(revised, p)
+            {
+                bail!("--patch ({}) names the file --revised was just written to; the JSON Patch was not written", p.display());
+            }
             std::fs::write(p, anvil_contract::json_safe(&serde_json::to_string_pretty(&rev.json_patch)?) + "\n")
                 .with_context(|| format!("cannot write {}", p.display()))?;
             eprintln!("wrote {} JSON Patch operation(s) to {}", rev.json_patch.len(), p.display());

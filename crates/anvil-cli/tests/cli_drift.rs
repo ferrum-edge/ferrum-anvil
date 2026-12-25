@@ -222,3 +222,85 @@ fn spec_drift_checks_the_mixed_segment_with_encoded_text() {
     assert_eq!(errors, ["response_schema_mismatch GET /files/report%20{id}.json"]);
     assert_eq!(code, Some(2));
 }
+
+/// `--revised` and `--patch` that lead to one file, or an output that is a
+/// file the command reads, is refused before anything is written (#779).
+#[test]
+fn spec_drift_refuses_outputs_that_would_overwrite_each_other_or_an_input() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path();
+    std::fs::copy(repo("samples/contract/shop.yaml"), dir.join("spec.yaml")).unwrap();
+    std::fs::copy(repo("samples/contract/shop-traffic.har"), dir.join("traffic.har")).unwrap();
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("old"), "kept").unwrap();
+    std::fs::hard_link(dir.join("old"), dir.join("old-link")).unwrap();
+    std::fs::hard_link(dir.join("spec.yaml"), dir.join("spec-link")).unwrap();
+    let full = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let run = |revised: Option<&str>, patch: Option<&str>| {
+        let mut args = vec!["spec-drift", "spec.yaml", "--har", "traffic.har", "--fail-on", "never"];
+        args.extend(revised.into_iter().flat_map(|p| ["--revised", p]));
+        args.extend(patch.into_iter().flat_map(|p| ["--patch", p]));
+        Command::new(env!("CARGO_BIN_EXE_anvil"))
+            .current_dir(dir)
+            .arg("--data-dir")
+            .arg(dir)
+            .args(args)
+            .env_remove("ANVIL_PASSPHRASE")
+            .env_remove("ANVIL_PROFILE")
+            .output()
+            .unwrap()
+    };
+    // Every file here with its content, links followed.
+    let files = || {
+        let mut all: Vec<(String, Option<Vec<u8>>)> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).ok()))
+            .collect();
+        all.sort();
+        all
+    };
+    let result = full("result");
+    let mut refused = vec![
+        (Some("result"), Some("result"), "name the same file"),
+        (Some("result"), Some("./sub/../result"), "name the same file"),
+        (Some("result"), Some(result.as_str()), "name the same file"),
+        (Some("old"), Some("old-link"), "name the same file"),
+        (Some("spec.yaml"), None, "the same file as the spec"),
+        (None, Some("spec-link"), "the same file as the spec"),
+        (Some("result"), Some("./traffic.har"), "the same file as --har"),
+    ];
+    if cfg!(any(windows, target_os = "macos")) {
+        refused.push((Some("result"), Some("RESULT"), "name the same file"));
+        refused.push((Some("SPEC.yaml"), None, "the same file as the spec"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        // A link to a file that is not there yet, one to the folder and one
+        // to an input.
+        symlink("result", dir.join("dangling")).unwrap();
+        symlink(".", dir.join("here")).unwrap();
+        symlink("traffic.har", dir.join("capture")).unwrap();
+        refused.push((Some("result"), Some("dangling"), "name the same file"));
+        refused.push((Some("here/result"), Some("result"), "name the same file"));
+        refused.push((None, Some("capture"), "the same file as --har"));
+    }
+    let before = files();
+    for (revised, patch, why) in refused {
+        let out = run(revised, patch);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{revised:?} {patch:?}: {err}");
+        assert!(err.contains(why) && err.contains("nothing was written"), "{revised:?} {patch:?}: {err}");
+        assert!(files() == before, "{revised:?} {patch:?} changed a file");
+    }
+
+    // Two files are written as before, also over earlier ones.
+    for _ in 0..2 {
+        let out = run(Some("result"), Some("sub/result"));
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(std::fs::read_to_string(dir.join("result")).unwrap().starts_with("openapi: 3.1.0"));
+        let ops: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("sub/result")).unwrap()).unwrap();
+        assert!(!ops.as_array().unwrap().is_empty());
+    }
+}
