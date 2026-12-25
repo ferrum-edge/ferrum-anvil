@@ -371,15 +371,37 @@ pub const RUN_LOOKUPS_LIMITED_NOTE: &str = "Diagnostic reference lookups were no
 /// to the step's notes when it took a lookup out, and returns whether it did;
 /// the caller adds [`RUN_LOOKUPS_LIMITED_NOTE`] to the run's report then.
 pub fn limit_run_step_lookups(saved: &ExecutionContext, step: &mut ExecutionContext) -> bool {
-    let has_lookup = step.integrations.iter().any(|i| {
+    has_lookup(step) && limit_run_step_lookups_from(&SavedRoute(StepRoute::of(saved)), step)
+}
+
+/// Where a run step's saved request connects, for
+/// [`limit_run_step_lookups_from`]: what is kept of the saved context when
+/// the run's values are layered over that same context. Not known when the
+/// origin does not resolve, or (as nothing reads it then) when the context
+/// configures no lookup.
+pub struct SavedRoute(Option<StepRoute>);
+
+impl SavedRoute {
+    pub fn of(saved: &ExecutionContext) -> SavedRoute {
+        SavedRoute(if has_lookup(saved) { StepRoute::of(saved) } else { None })
+    }
+}
+
+fn has_lookup(ctx: &ExecutionContext) -> bool {
+    ctx.integrations.iter().any(|i| {
         let IntegrationKind::FerrumGateway { detail, .. } = &i.kind;
         detail.is_some()
-    });
-    if !has_lookup {
+    })
+}
+
+/// [`limit_run_step_lookups`] for a step whose saved context was turned into
+/// the step's own, with the route taken from it before.
+pub fn limit_run_step_lookups_from(saved: &SavedRoute, step: &mut ExecutionContext) -> bool {
+    if !has_lookup(step) {
         return false;
     }
-    let before = StepRoute::of(saved);
-    if before.is_some() && before == StepRoute::of(step) {
+    let before = &saved.0;
+    if before.is_some() && *before == StepRoute::of(step) {
         return false;
     }
     for i in &mut step.integrations {
@@ -775,6 +797,28 @@ mod tests {
         assert!(limit_run_step_lookups(&saved, &mut elsewhere));
         assert!(!looks_up(&elsewhere));
         assert_eq!(elsewhere.notes, vec![RUN_STEP_LOOKUP_NOTE.to_string()]);
+
+        // The same answers from the route alone, taken before the run's
+        // values were layered over the one context.
+        let route = SavedRoute::of(&saved);
+        let mut step = saved.clone();
+        step.var_layers.push(var("id", "42"));
+        assert!(!limit_run_step_lookups_from(&route, &mut step), "an unchanged route");
+        assert!(looks_up(&step) && step.notes.is_empty());
+        step.var_layers.push(var("h", "gw.example"));
+        assert!(limit_run_step_lookups_from(&route, &mut step), "a changed route");
+        assert_eq!((looks_up(&step), step.notes), (false, elsewhere.notes.clone()));
+        let mut unknown = saved.clone();
+        unknown.var_layers.clear();
+        let route = SavedRoute::of(&unknown);
+        unknown.var_layers.push(var("h", "api.example"));
+        assert!(limit_run_step_lookups_from(&route, &mut unknown), "a saved route that is not known");
+        assert_eq!((looks_up(&unknown), unknown.notes), (false, vec![RUN_STEP_UNKNOWN_ORIGIN_LOOKUP_NOTE.to_string()]));
+        let mut off = elsewhere.clone();
+        off.notes.clear();
+        let route = SavedRoute::of(&off);
+        off.var_layers.push(var("h", "other.example"));
+        assert!(!limit_run_step_lookups_from(&route, &mut off) && off.notes.is_empty(), "no lookup configured, no note");
 
         let mut unresolved = saved.clone();
         unresolved.var_layers.clear();
