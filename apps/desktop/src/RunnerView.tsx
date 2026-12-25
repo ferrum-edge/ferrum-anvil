@@ -1,7 +1,7 @@
 // Collection runner: scenarios (ordered saved requests with chaining) and
 // folder runs, live progress, and saved reports with per-step outcomes.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, onRunEvent, onRunFinished, type RunEvent, type RunReport, type Scenario, type TreeNode } from "./api";
+import { api, onRunEvent, onRunFinished, type RunEvent, type RunReport, type RunReportSummary, type Scenario, type TreeNode } from "./api";
 import type { Environment } from "./generated/contracts";
 import { Modal, SidebarResizer, fmtAgo, fmtUs, humanize } from "./ui";
 import { Icon } from "./icons";
@@ -46,7 +46,7 @@ export function RunnerView(props: {
   onLiveChange?: (live: boolean) => void;
 }) {
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
-  const [reports, setReports] = useState<RunReport[]>([]);
+  const [reports, setReports] = useState<RunReportSummary[]>([]);
   const [sel, setSel] = useState<Sel>(null);
   const [live, setLive] = useState<Live | null>(null);
   const [folderPick, setFolderPick] = useState("");
@@ -77,7 +77,7 @@ export function RunnerView(props: {
   /** The workspace's reports, or null when the workspace changed meanwhile or the lists could not be read (said). */
   const reload = async () => {
     const w = props.workspaceId;
-    let s: Scenario[], r: RunReport[];
+    let s: Scenario[], r: RunReportSummary[];
     try {
       [s, r] = await Promise.all([api.scenarios(w), api.runReports(w)]);
     } catch (e) {
