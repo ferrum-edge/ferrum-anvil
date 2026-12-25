@@ -18,13 +18,21 @@ import { UpdateDialog, UpdatePrompt, useLaunchUpdate } from "./Update";
 import { Icon } from "./icons";
 import { Keys, Modal, SidebarContext, SidebarResizer, Toast, drag, fmtAgo, modalOpen, shortcut, uid } from "./ui";
 
+/** The stored version of an open tab's request. */
+interface Baseline {
+  /** JSON of the saved spec and name; empty when the stored request is gone. */
+  text: string;
+  /** The URL the request was saved with, or undefined when it is gone. */
+  url?: string;
+}
+
 // Open tabs live for the whole unlocked session, across workspaces: switching
 // workspaces hides a workspace's tabs (with their drafts, in-flight sends and
 // sessions) and switching back restores them.
 interface OpenTab {
   wsId: string;
   req: RequestDefinition;
-  saved: string; // JSON of the last saved spec+name, for dirty tracking
+  saved: Baseline; // the last saved spec+name, for dirty tracking
   view: ExecutionView | null;
   running: boolean;
   execId: string | null;
@@ -48,14 +56,20 @@ type Dialog =
   | { kind: "folder"; id: string };
 
 const snap = (r: RequestDefinition) => JSON.stringify({ n: r.name, s: r.spec });
-const isDirty = (t: OpenTab) => snap(t.req) !== t.saved;
-/** The URL the tab's request was last saved with, or undefined before it is known. */
-const savedUrl = (t: OpenTab): string | undefined => {
-  try {
-    return (JSON.parse(t.saved) as { s?: { url?: string } }).s?.url;
-  } catch {
-    return undefined;
-  }
+const baseline = (r: RequestDefinition): Baseline => ({ text: snap(r), url: r.spec.url });
+/** The last dirty check of each request object, with the baseline it was compared to. */
+const dirtyChecks = new WeakMap<RequestDefinition, { saved: Baseline; dirty: boolean }>();
+/**
+ * Whether the tab has unsaved edits. Requests and baselines are replaced, never
+ * changed in place, so a tab is serialized again only once either is a new
+ * object: progress and session events serialize nothing.
+ */
+const isDirty = (t: OpenTab): boolean => {
+  const known = dirtyChecks.get(t.req);
+  if (known?.saved === t.saved) return known.dirty;
+  const dirty = snap(t.req) !== t.saved.text;
+  dirtyChecks.set(t.req, { saved: t.saved, dirty });
+  return dirty;
 };
 /** What is still running for a tab in the backend, if anything. */
 const liveWork = (t: OpenTab): "session" | "request" | null => (t.session ? "session" : t.running ? "request" : null);
@@ -325,6 +339,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
   }, []);
 
   const wsTabs = tabs.filter((t) => t.wsId === ws?.id);
+  const wsNotes = workspaceNotes(tabs);
   const tab = wsTabs.find((t) => t.req.id === active) ?? null;
   const updateTab = (id: string, patch: Partial<OpenTab>) => setTabs((ts) => ts.map((t) => (t.req.id === id ? { ...t, ...patch } : t)));
 
@@ -359,7 +374,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
         return;
       }
       // A second open may have added the tab while this read was in flight.
-      setTabs((ts) => (ts.some((t) => t.req.id === id) ? ts : [...ts, { wsId: req.workspace_id, req, saved: snap(req), view: null, running: false, execId: null, progress: null }]));
+      setTabs((ts) => (ts.some((t) => t.req.id === id) ? ts : [...ts, { wsId: req.workspace_id, req, saved: baseline(req), view: null, running: false, execId: null, progress: null }]));
     }
     setActive(id);
   };
@@ -376,7 +391,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
     // Created: open it even if the tree does not refresh (said).
     await loadTree().catch(fail);
     if (folderId) setExpanded((s) => new Set(s).add(folderId));
-    setTabs((ts) => [...ts, { wsId: ws.id, req, saved: snap(req), view: null, running: false, execId: null, progress: null }]);
+    setTabs((ts) => [...ts, { wsId: ws.id, req, saved: baseline(req), view: null, running: false, execId: null, progress: null }]);
     setActive(req.id);
   };
 
@@ -408,7 +423,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
     try {
       const saved = await run;
       setTabs((ts) =>
-        ts.map((x) => (x.req.id !== id ? x : { ...x, req: x.req === submitted ? saved : { ...saved, name: x.req.name, spec: x.req.spec }, saved: snap(saved) })),
+        ts.map((x) => (x.req.id !== id ? x : { ...x, req: x.req === submitted ? saved : { ...saved, name: x.req.name, spec: x.req.spec }, saved: baseline(saved) })),
       );
       await loadTree();
     } catch (e) {
@@ -424,7 +439,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
   // saved from here anyway.
   const reloadSaved = async (id: string) => {
     const req = await api.getRequest(id);
-    setTabs((ts) => ts.map((x) => (x.req.id !== id ? x : { ...x, req, saved: snap(req) })));
+    setTabs((ts) => ts.map((x) => (x.req.id !== id ? x : { ...x, req, saved: baseline(req) })));
   };
 
   // Imports can replace saved requests while their tabs remain open. Refresh
@@ -458,13 +473,13 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
         const req = byId.get(t.req.id);
         if (req === undefined) return [t];
         if (!req) {
-          if (isDirty(t)) return [{ ...t, saved: "" }];
+          if (isDirty(t)) return [{ ...t, saved: { text: "" } }];
           return [];
         }
         if (isDirty(t)) {
-          return [{ ...t, saved: snap(t.req) === snap(req) ? t.saved : snap(req) }];
+          return [{ ...t, saved: snap(t.req) === snap(req) ? t.saved : baseline(req) }];
         }
-        return [{ ...t, req, saved: snap(req) }];
+        return [{ ...t, req, saved: baseline(req) }];
       }),
     );
     const running = affected.length - refreshable.length;
@@ -856,7 +871,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
               >
                 {workspaces.map((w) => (
                   <option key={w.id} value={w.id}>
-                    {w.name + wsNote(tabs.filter((t) => t.wsId === w.id))}
+                    {w.name + (wsNotes.get(w.id) ?? "")}
                   </option>
                 ))}
                 <option value="__new">+ New workspace…</option>
@@ -1142,7 +1157,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
                     profilesLoaded={profilesLoaded}
                     onReload={() => reloadSaved(tab.req.id)}
                     confirmReload={() => confirmReload(tab.req.id)}
-                    savedUrl={savedUrl(tab)}
+                    savedUrl={tab.saved.url}
                     onTreeChanged={() => void loadTree().catch(fail)}
                   />
                 </div>
@@ -1314,7 +1329,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
                   if (!open) {
                     await api.saveRequest({ ...(await api.getRequest(dialog.id)), name });
                   } else {
-                    const baseline = JSON.parse(open.saved) as {
+                    const stored = JSON.parse(open.saved.text) as {
                       n: string;
                       s: RequestDefinition["spec"];
                     };
@@ -1327,7 +1342,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
                         return api.saveRequest({
                           ...source,
                           name,
-                          spec: lastSaved?.spec ?? baseline.s,
+                          spec: lastSaved?.spec ?? stored.s,
                         });
                       });
                     saving.current.set(open.req.id, run);
@@ -1336,7 +1351,7 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
                       setTabs((ts) =>
                         ts.map((t) =>
                           t.req.id === saved.id
-                            ? { ...t, req: { ...saved, spec: t.req.spec }, saved: snap(saved) }
+                            ? { ...t, req: { ...saved, spec: t.req.spec }, saved: baseline(saved) }
                             : t,
                         ),
                       );
@@ -1419,12 +1434,21 @@ export function Workbench(props: { onLock: () => void; profileName: string }) {
   );
 }
 
-/** Shown in the workspace switcher: what that workspace's open tabs still hold. */
-function wsNote(ts: OpenTab[]): string {
-  const unsaved = ts.filter(isDirty).length;
-  const live = ts.filter((t) => liveWork(t)).length;
-  const parts = [unsaved ? `${unsaved} unsaved` : "", live ? `${live} live` : ""].filter(Boolean);
-  return parts.length ? ` (${parts.join(", ")})` : "";
+/** Shown in the workspace switcher: what each workspace's open tabs still hold, by workspace id. */
+function workspaceNotes(ts: OpenTab[]): Map<string, string> {
+  const counts = new Map<string, { unsaved: number; live: number }>();
+  for (const t of ts) {
+    const c = counts.get(t.wsId) ?? { unsaved: 0, live: 0 };
+    if (isDirty(t)) c.unsaved += 1;
+    if (liveWork(t)) c.live += 1;
+    counts.set(t.wsId, c);
+  }
+  const notes = new Map<string, string>();
+  for (const [id, { unsaved, live }] of counts) {
+    const parts = [unsaved ? `${unsaved} unsaved` : "", live ? `${live} live` : ""].filter(Boolean);
+    if (parts.length) notes.set(id, ` (${parts.join(", ")})`);
+  }
+  return notes;
 }
 
 function findNode(nodes: TreeNode[], id: string): TreeNode | null {
