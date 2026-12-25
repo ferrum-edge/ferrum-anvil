@@ -1099,8 +1099,16 @@ only with `-L`/`--location`/`--location-trusted`, as curl does; without them
 the imported request has `redirects.follow = false`, so it answers with the
 3xx. With `-L` it follows up to `--max-redirs` (curl's default, 50).
 `--max-redirs -1` (unlimited) follows up to 255 redirects (reported). Literal data keeps its
-bytes, line breaks included (curl strips CR/LF only from `@file` data);
-`--form-string` values are literal (no `;type=` metadata, no file reads).
+bytes, line breaks included (curl strips CR/LF only from `@file` data), and
+several data options are joined as curl joins them (with `&`, except before
+`--json` data). `--data-urlencode` content is encoded as curl encodes it.
+URL-encoded form data becomes editable fields only when sending them gives the
+same bytes back; other data (`word=caf%E9`, `mail=a@b.example`) is kept as text
+and sent as written. With `-G`, data that parameters would send differently
+stays in the URL as written, along with the URL's own query.
+`--form-string` values are literal (no `;type=` metadata, no file reads); a
+`-F` value is read as curl reads it (outer spaces dropped, a value in double
+quotes, `;type=` with its parameters).
 SOAP requests (`SOAPAction` + XML, or `application/soap+xml`) become SOAP
 bodies; a SOAP 1.2 `action` media-type parameter becomes the SOAP action.
 For SOAP 1.1, the `Content-Type` is dropped only when it contains exactly
@@ -1112,10 +1120,18 @@ header is kept as explicit, matching what curl sends. A bare
 JSON-looking data sent without a `Content-Type` stays form-typed, as curl
 sends it (reported).
 
-Reported: `-k`/`--insecure` (inactive, never applied), `--location-trusted`
-(inactive), `--digest`/`--ntlm`/`--negotiate`/`--aws-sigv4`, proxies, client
+Not sent byte for byte, and reported: form or `-G` data that holds a credential,
+or a variable in `--data-urlencode`, beside text Anvil encodes differently from
+curl (`curl_data_reencoded`: such data always becomes fields or parameters, so
+that the credential policy applies and a supplied value is encoded); `-G` data
+with quotes, braces, `|` or non-ASCII characters, which Anvil percent-encodes
+(`curl_query_reencoded`); and a `$'…'` string whose escapes write bytes that are
+not UTF-8, which become U+FFFD (`curl_not_utf8`).
+
+Reported: `-k`/`--insecure` (inactive,
+never applied), `--location-trusted` (inactive), `--digest`/`--ntlm`/`--negotiate`/`--aws-sigv4`, proxies, client
 certificates and CA files, `--resolve`/`--connect-to`, `-T` uploads, `@file`
-data, cookie-jar files, `-K`/`--config` files, unknown options, extra URLs.
+data, `-F` attributes other than `type=` and nested `-F` forms, cookie-jar files, `-K`/`--config` files, unknown options, extra URLs.
 Output-only flags (`-s`, `-v`, `-o`, …) are ignored. The value of an option
 that is not imported is never read as the URL: about 80 more of curl's
 value-taking options (`--unix-socket`, `--retry-max-time`, `--proxy-header`,

@@ -1127,9 +1127,37 @@ fn decode_keeping_references(s: &str) -> Option<String> {
     same_references(s, &decoded).then(|| decoded.into_owned())
 }
 
+/// `s` with `f` applied to the text around its `{{…}}` references
+/// ([`template_tokens`]), which are kept.
+pub fn map_literal_text(s: &str, mut f: impl FnMut(&str) -> String) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(open) = rest.find("{{") {
+        let Some(close) = rest[open + 2..].find("}}") else { break };
+        let end = open + 2 + close + 2;
+        out.push_str(&f(&rest[..open]));
+        out.push_str(&rest[open..end]);
+        rest = &rest[end..];
+    }
+    out.push_str(&f(rest));
+    out
+}
+
+/// Whether the engine, encoding the stored text `decoded` with `encode`,
+/// sends exactly `source`, the text it was decoded from, with the same
+/// `{{references}}` ([`same_references`]).
+pub fn encodes_back(source: &str, decoded: &str, encode: fn(&str) -> String) -> bool {
+    same_references(source, decoded) && map_literal_text(decoded, encode) == source
+}
+
+/// What the engine sends for the name or value of a URL-encoded form field.
+pub fn engine_form_encode(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
 /// What the engine sends for a stored query parameter name or value: every
 /// byte outside `A-Za-z0-9-._~` percent-encoded (`anvil_auth::encode_query_component`).
-fn engine_query_encode(s: &str) -> String {
+pub fn engine_query_encode(s: &str) -> String {
     const QUERY_COMPONENT: &percent_encoding::AsciiSet =
         &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
     percent_encoding::utf8_percent_encode(s, QUERY_COMPONENT).to_string()

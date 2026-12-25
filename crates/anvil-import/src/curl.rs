@@ -4,13 +4,17 @@
 //! `--data-binary`/`--data-urlencode`/`--json`, `-F`/`--form`/
 //! `--form-string`, `-G`, `-u`, `-A`, `-e`, `-b`, `-I`, `-L`,
 //! `--max-redirs`, `--compressed`, `--oauth2-bearer`, HTTP-version flags,
-//! `--connect-timeout`, `-m`, `--url`. `-k`/`--insecure` is reported and
+//! `--connect-timeout`, `-m`, `--url`. Literal data is imported so that the engine sends curl's own
+//! bytes; what cannot be is reported. `-k`/`--insecure` is reported and
 //! never applied (imports never weaken TLS). File references (`@file`,
 //! `-T`, `<file`) are reported, never read. Shell `$VAR` references become
 //! `{{VAR}}` placeholders.
 
 use crate::builder::Builder;
-use crate::common::{auth_credential, body_from_text, dedupe_content_type, maybe_redact, parse_form, redact_raw_query, split_query};
+use crate::common::{
+    auth_credential, body_from_text, dedupe_content_type, encodes_back, engine_form_encode, engine_query_encode, map_literal_text,
+    maybe_redact, parse_form, redact_raw_query, split_query, strip_fragment,
+};
 use crate::report::Message;
 use crate::util::is_json_media;
 use crate::{Dialect, ImportError};
@@ -25,6 +29,9 @@ const MAX_ARGS: usize = 10_000;
 struct Word {
     text: String,
     vars: Vec<String>,
+    /// A `$'…'` string of the word holds bytes that are not UTF-8, replaced
+    /// by U+FFFD in `text`.
+    lossy: bool,
 }
 
 /// Tokenize one command line with POSIX shell quoting rules: single quotes,
@@ -36,11 +43,12 @@ fn tokenize(input: &str) -> Result<(Vec<Word>, Option<String>), String> {
     let mut words = vec![];
     let mut cur = String::new();
     let mut vars = vec![];
+    let mut lossy = false;
     let mut in_word = false;
     let mut i = 0;
-    let push = |cur: &mut String, vars: &mut Vec<String>, in_word: &mut bool, words: &mut Vec<Word>| {
+    let push = |cur: &mut String, vars: &mut Vec<String>, lossy: &mut bool, in_word: &mut bool, words: &mut Vec<Word>| {
         if *in_word {
-            words.push(Word { text: std::mem::take(cur), vars: std::mem::take(vars) });
+            words.push(Word { text: std::mem::take(cur), vars: std::mem::take(vars), lossy: std::mem::take(lossy) });
             *in_word = false;
         }
     };
@@ -56,7 +64,7 @@ fn tokenize(input: &str) -> Result<(Vec<Word>, Option<String>), String> {
                 i += 2;
             }
             ' ' | '\t' | '\n' | '\r' => {
-                push(&mut cur, &mut vars, &mut in_word, &mut words);
+                push(&mut cur, &mut vars, &mut lossy, &mut in_word, &mut words);
                 i += 1;
             }
             '#' if !in_word => {
@@ -80,6 +88,8 @@ fn tokenize(input: &str) -> Result<(Vec<Word>, Option<String>), String> {
             '$' if chars.get(i + 1) == Some(&'\'') => {
                 in_word = true;
                 i += 2;
+                // The escapes write bytes, which need not be UTF-8.
+                let mut bytes: Vec<u8> = vec![];
                 loop {
                     let Some(&ch) = chars.get(i) else { return Err("unterminated $'…' string".into()) };
                     i += 1;
@@ -89,30 +99,56 @@ fn tokenize(input: &str) -> Result<(Vec<Word>, Option<String>), String> {
                             let Some(&e) = chars.get(i) else { return Err("unterminated $'…' string".into()) };
                             i += 1;
                             match e {
-                                'n' => cur.push('\n'),
-                                't' => cur.push('\t'),
-                                'r' => cur.push('\r'),
-                                '0' => cur.push('\0'),
-                                'e' | 'E' => cur.push('\u{1b}'),
+                                'n' => bytes.push(b'\n'),
+                                't' => bytes.push(b'\t'),
+                                'r' => bytes.push(b'\r'),
+                                'a' => bytes.push(0x07),
+                                'b' => bytes.push(0x08),
+                                'v' => bytes.push(0x0b),
+                                'f' => bytes.push(0x0c),
+                                'e' | 'E' => bytes.push(0x1b),
+                                '0'..='7' => {
+                                    let octal: String = chars[i - 1..].iter().take(3).take_while(|c| ('0'..='7').contains(*c)).collect();
+                                    i += octal.len() - 1;
+                                    // Three octal digits keep their low byte, as in the shell.
+                                    bytes.push((u32::from_str_radix(&octal, 8).unwrap_or(0) & 0xff) as u8);
+                                }
                                 'x' => {
                                     let hex: String = chars[i..].iter().take(2).take_while(|c| c.is_ascii_hexdigit()).collect();
                                     i += hex.len();
-                                    if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                                        cur.push(ch);
+                                    match u8::from_str_radix(&hex, 16) {
+                                        Ok(byte) => bytes.push(byte),
+                                        Err(_) => bytes.extend_from_slice(b"\\x"),
                                     }
                                 }
                                 'u' | 'U' => {
                                     let max = if e == 'u' { 4 } else { 8 };
                                     let hex: String = chars[i..].iter().take(max).take_while(|c| c.is_ascii_hexdigit()).collect();
                                     i += hex.len();
-                                    if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                                        cur.push(ch);
+                                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                                        match char::from_u32(code) {
+                                            Some(ch) => push_utf8(&mut bytes, ch),
+                                            // A surrogate, say: no UTF-8 text holds it.
+                                            None => bytes.push(0xff),
+                                        }
                                     }
                                 }
-                                other => cur.push(other),
+                                '\\' | '\'' | '"' | '?' => push_utf8(&mut bytes, e),
+                                // Not an escape: the shell keeps the backslash.
+                                other => {
+                                    bytes.push(b'\\');
+                                    push_utf8(&mut bytes, other);
+                                }
                             }
                         }
-                        other => cur.push(other),
+                        other => push_utf8(&mut bytes, other),
+                    }
+                }
+                match String::from_utf8(bytes) {
+                    Ok(text) => cur.push_str(&text),
+                    Err(e) => {
+                        lossy = true;
+                        cur.push_str(&String::from_utf8_lossy(e.as_bytes()));
                     }
                 }
             }
@@ -142,7 +178,7 @@ fn tokenize(input: &str) -> Result<(Vec<Word>, Option<String>), String> {
                 i = read_var(&chars, i + 1, &mut cur, &mut vars);
             }
             '|' | ';' | '&' | '>' | '<' => {
-                push(&mut cur, &mut vars, &mut in_word, &mut words);
+                push(&mut cur, &mut vars, &mut lossy, &mut in_word, &mut words);
                 let rest: String = chars[i..].iter().collect();
                 return Ok((words, Some(rest)));
             }
@@ -156,8 +192,12 @@ fn tokenize(input: &str) -> Result<(Vec<Word>, Option<String>), String> {
             return Err(format!("more than {MAX_ARGS} arguments"));
         }
     }
-    push(&mut cur, &mut vars, &mut in_word, &mut words);
+    push(&mut cur, &mut vars, &mut lossy, &mut in_word, &mut words);
     Ok((words, None))
+}
+
+fn push_utf8(bytes: &mut Vec<u8>, ch: char) {
+    bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
 }
 
 /// `$NAME` / `${NAME}` after the `$` at `i`: emit a `{{NAME}}` placeholder.
@@ -187,9 +227,39 @@ fn read_var(chars: &[char], mut i: usize, cur: &mut String, vars: &mut Vec<Strin
     i
 }
 
-enum Data {
-    Text(String),
-    UrlEncode(String),
+/// One data option's contribution to the request data, as curl sends it.
+struct Data {
+    text: String,
+    /// `--json`: appended without the `&` that separates other data.
+    json: bool,
+    /// `--data-urlencode`: curl percent-encodes the content.
+    encoded: bool,
+}
+
+impl Data {
+    fn literal(text: String) -> Self {
+        Data { text, json: false, encoded: false }
+    }
+
+    /// Whether this is `--data-urlencode` content with a `{{reference}}`,
+    /// whose value curl would encode too.
+    fn encodes_a_reference(&self) -> bool {
+        self.encoded && self.text.contains("{{")
+    }
+}
+
+/// The data as curl puts it together: each option's text after a `&`, except
+/// `--json` data, which follows directly, and data before which nothing was
+/// given.
+fn join_data(data: &[Data]) -> String {
+    let mut out = String::new();
+    for d in data {
+        if !out.is_empty() && !d.json {
+            out.push('&');
+        }
+        out.push_str(&d.text);
+    }
+    out
 }
 
 pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
@@ -216,7 +286,14 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
     }
     b.workspace.name = "cURL import".into();
     b.workspace.auth = AuthConfig::None;
-    for w in &words {
+    for (n, w) in words.iter().enumerate() {
+        if w.lossy {
+            b.report.warn(
+                "curl_not_utf8",
+                &format!("/args/{n}"),
+                "a $'…' string holds bytes that are not UTF-8, which cannot be imported; they were replaced by U+FFFD: edit it before sending",
+            );
+        }
         // References written with shell quoting (`'{{a'"b}}"`) are reserved
         // by the word they make.
         crate::common::reserve_string_references(b, &w.text);
@@ -307,13 +384,13 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
                     } else {
                         // cURL strips CR/LF only from data it reads from a
                         // file; a literal argument is sent byte for byte.
-                        data.push(Data::Text(d));
+                        data.push(Data::literal(d));
                     }
                 }
             }
             "--data-raw" => {
                 if let Some(d) = value(&mut i) {
-                    data.push(Data::Text(d));
+                    data.push(Data::literal(d));
                 }
             }
             "--json" => {
@@ -324,18 +401,20 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
                         b.report.external_ref(file, &at);
                         b.report.unsupported("curl_data_file", &at, "request data read from a file is not imported");
                     } else {
-                        data.push(Data::Text(d));
+                        data.push(Data { text: d, json: true, encoded: false });
                     }
                 }
             }
             "--data-urlencode" => {
                 if let Some(d) = value(&mut i) {
-                    if d.contains('@') && d.split_once('@').is_some_and(|(n, _)| !n.contains('=')) {
+                    // An `=` anywhere wins over an `@`: `a@b=c` is the name
+                    // `a@b`, not a file.
+                    if d.contains('@') && !d.contains('=') {
                         file_data = true;
                         b.report.external_ref(d.split_once('@').map(|x| x.1).unwrap_or(""), &at);
                         b.report.unsupported("curl_data_file", &at, "URL-encoded data read from a file is not imported");
                     } else {
-                        data.push(Data::UrlEncode(d));
+                        data.push(Data { text: urlencode_arg(&d), json: false, encoded: true });
                     }
                 }
             }
@@ -359,10 +438,28 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
                         i += 1;
                         continue;
                     }
-                    let mut parts = val.split(';');
-                    let content = parts.next().unwrap_or("").to_string();
-                    let ctype = parts.find_map(|p| p.trim().strip_prefix("type=").map(str::to_string));
-                    if content.starts_with('@') || content.starts_with('<') {
+                    if val.starts_with('(') || (name.is_empty() && val == ")") {
+                        b.report.unsupported("curl_form", &at, "a nested multipart form (`=(` … `=)`) is not imported");
+                        i += 1;
+                        continue;
+                    }
+                    // Only an unquoted `@` or `<` right after the `=` reads a file.
+                    let file = val.starts_with(['@', '<']);
+                    let (content, attributes) = if file {
+                        let end = val.find(';').unwrap_or(val.len());
+                        (val[..end].to_string(), &val[end..])
+                    } else {
+                        form_word(val)
+                    };
+                    let (ctype, ignored) = form_attributes(attributes);
+                    if ignored {
+                        b.report.warn(
+                            "curl_form",
+                            &at,
+                            "a form field has attributes other than `type=` (a file name, headers, an encoder or an unknown one); they are not imported",
+                        );
+                    }
+                    if file {
                         b.report.external_ref(&content[1..], &at);
                         b.report.warn("file_part_requires_attachment", &at, "a form part reads a file: attach it before sending (imported disabled)");
                         form.push(MultipartPart { name: name.into(), enabled: false, content: MultipartContent::Text { value: String::new() }, content_type: ctype });
@@ -862,8 +959,32 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
         crate::common::TakenUrl::Ambiguous => (url.clone(), None, true),
     };
     let source_url = std::mem::replace(&mut url, taken);
+    let joined = join_data(&data);
+    let encoded_reference = data.iter().any(Data::encodes_a_reference);
+    // `-G` puts the data in the query.
+    let query_data =
+        if get && form.is_empty() { QueryData::of(&joined, encoded_reference || quarantined) } else { QueryData::Params(vec![]) };
+    // What the request is named after: never the query data.
+    let mut shown = None;
     // A quarantined URL is stored as returned.
-    let (base, pairs) = if quarantined { (url.clone(), vec![]) } else { split_query(&url) };
+    let (base, pairs) = if quarantined {
+        (url.clone(), vec![])
+    } else if matches!(query_data, QueryData::Verbatim) {
+        // The URL's own query stays as written too, so the order holds.
+        shown = strip_fragment(&url).split('?').next().map(str::to_string);
+        url = append_query(&url, &joined);
+        if changed_in_a_query(&joined) {
+            b.report.warn(
+                "curl_query_reencoded",
+                "/args",
+                "the query data has characters (quotes, braces, `|`, non-ASCII text) that curl sends as written and Anvil sends percent-encoded",
+            );
+        }
+        // Data after a `#` is a fragment, which curl does not send either.
+        (strip_fragment(&url).to_string(), vec![])
+    } else {
+        split_query(&url)
+    };
     if !quarantined {
         crate::common::warn_query_conversions(b, !pairs.is_empty(), &url, &url_at);
     }
@@ -880,6 +1001,18 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
         })
         .collect();
     params.extend(verbatim_credentials);
+    let data_pairs = match query_data {
+        QueryData::Verbatim => vec![],
+        QueryData::Params(pairs) => pairs,
+        QueryData::Reencoded(pairs) => {
+            warn_reencoded(b);
+            pairs
+        }
+    };
+    for (k, v) in data_pairs {
+        let (value, sensitive) = maybe_redact(b, &k, &v, "/args", "query");
+        params.push(KeyValue { name: k, value, enabled: true, description: String::new(), sensitive });
+    }
 
     let has_ct = headers.iter().any(|h| h.name.eq_ignore_ascii_case("content-type"));
     if json {
@@ -892,40 +1025,16 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
     }
     let ct = crate::common::header_content_type(&headers);
     let mut body = Body::None;
+    // Whether a verbatim body's field names were checked for credentials.
+    let mut scanned = false;
     if !form.is_empty() {
         body = Body::Multipart { parts: form };
         if !data.is_empty() {
             b.report.warn("curl_data_and_form", "/args", "both -d and -F were given (curl refuses this); the form is imported");
         }
     } else if !data.is_empty() {
-        let all_encoded = data.iter().all(|d| matches!(d, Data::UrlEncode(_)));
-        let joined = data
-            .iter()
-            .map(|d| match d {
-                Data::Text(t) => t.clone(),
-                Data::UrlEncode(e) => urlencode_arg(e),
-            })
-            .collect::<Vec<_>>()
-            .join(if json { "" } else { "&" });
-        if get {
-            // Pairs become parameters; a segment without `=` (a bare flag)
-            // becomes a parameter of that name, so the credential policy
-            // still sees every `name=value` beside it.
-            let pairs = parse_form(&joined).map(|f| f.into_iter().map(|kv| (kv.name, kv.value)).collect::<Vec<_>>()).unwrap_or_else(|| {
-                joined
-                    .split('&')
-                    .filter(|seg| !seg.is_empty())
-                    .map(|seg| match seg.split_once('=') {
-                        Some((k, v)) => (crate::common::form_decode(k), crate::common::form_decode(v)),
-                        None => (crate::common::form_decode(seg), String::new()),
-                    })
-                    .collect()
-            });
-            for (k, v) in pairs {
-                let (value, sensitive) = maybe_redact(b, &k, &v, "/args", "query");
-                params.push(KeyValue { name: k, value, enabled: true, description: String::new(), sensitive });
-            }
-        } else {
+        let all_encoded = data.iter().all(|d| d.encoded);
+        if !get {
             let mime = ct.clone().unwrap_or_else(|| "application/x-www-form-urlencoded".into());
             let is_form = crate::util::media_essence(&mime) == "application/x-www-form-urlencoded";
             if is_form && ct.is_none() && !all_encoded && joined.trim_start().starts_with(['{', '[']) {
@@ -973,7 +1082,11 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
                     .retain(|h| !h.name.eq_ignore_ascii_case("SOAPAction") && !(derivable && h.name.eq_ignore_ascii_case("content-type")));
                 body = Body::Soap { version: SoapVersion::Soap11, envelope: joined, action: Some(action) };
             } else {
-                let (mut bd, _) = body_from_text(Some(&mime), joined);
+                let mut bd = if is_form {
+                    form_body(b, joined, mime, encoded_reference, &mut scanned)
+                } else {
+                    body_from_text(Some(&mime), joined).0
+                };
                 if let Body::FormUrlEncoded { fields } = &mut bd {
                     for (n, f) in fields.iter_mut().enumerate() {
                         let (value, sensitive) = maybe_redact(b, &f.name, &f.value, &format!("/args#data{n}"), "form field");
@@ -987,10 +1100,16 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
                 }
                 body = bd;
             }
+            // Only a form field's value is encoded once its reference resolves.
+            if encoded_reference && !matches!(body, Body::FormUrlEncoded { .. }) {
+                warn_reencoded(b);
+            }
         }
     }
     // XML, SOAP and other text data cannot be scanned for credentials.
-    crate::common::warn_unscanned(b, &body, "/args#data");
+    if !scanned {
+        crate::common::warn_unscanned(b, &body, "/args#data");
+    }
     dedupe_content_type(&mut headers, &body);
     if json && is_json_media(ct.as_deref().unwrap_or("")) {
         headers.retain(|h| !(h.name.eq_ignore_ascii_case("content-type") && h.value == "application/json"));
@@ -1014,7 +1133,7 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
     spec.settings = settings;
     // The title, name and operation key never come from a quarantined URL's
     // text (with include_credentials it is kept as written).
-    let shown = if quarantined { crate::common::QUARANTINED_URL_NAME.to_string() } else { base };
+    let shown = if quarantined { crate::common::QUARANTINED_URL_NAME.to_string() } else { shown.unwrap_or(base) };
     let host = shown.split("://").nth(1).and_then(|r| r.split(['/', '?']).next()).unwrap_or(&shown).to_string();
     let path = shown.split("://").nth(1).and_then(|r| r.find('/').map(|p| &r[p..])).unwrap_or("/");
     b.title = Some(format!("{method} {host}"));
@@ -1029,9 +1148,175 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
     Ok(())
 }
 
-/// `--data-urlencode` forms: `content`, `=content`, `name=content`.
+/// How `-G` data is stored.
+enum QueryData {
+    /// As parameters, which the engine encodes back to the data's own bytes.
+    Params(Vec<(String, String)>),
+    /// In the URL as written: as parameters it would be sent differently.
+    Verbatim,
+    /// As parameters although they are sent differently (reported): a
+    /// credential is never left in URL text ([`redact_raw_query`]), and the
+    /// value of a reference that curl encodes must be encoded.
+    Reencoded(Vec<(String, String)>),
+}
+
+impl QueryData {
+    fn of(joined: &str, never_verbatim: bool) -> Self {
+        let mut exact = true;
+        let mut pairs = vec![];
+        for segment in joined.split('&').filter(|_| !joined.is_empty()) {
+            // A segment without `=` (a bare flag) becomes a parameter of that
+            // name, so the credential policy still sees every `name=value`
+            // beside it.
+            let (k, v) = segment.split_once('=').unwrap_or((segment, ""));
+            let (name, value) = (crate::common::form_decode(k), crate::common::form_decode(v));
+            exact &= segment.contains('=') && encodes_back(k, &name, engine_query_encode) && encodes_back(v, &value, engine_query_encode);
+            if !segment.is_empty() {
+                pairs.push((name, value));
+            }
+        }
+        if exact {
+            QueryData::Params(pairs)
+        } else if never_verbatim || pairs.iter().any(|(k, v)| holds_credential(k, v)) {
+            QueryData::Reencoded(pairs)
+        } else {
+            QueryData::Verbatim
+        }
+    }
+}
+
+fn holds_credential(name: &str, value: &str) -> bool {
+    crate::util::is_credential_name(name) && !value.trim().is_empty()
+}
+
+/// `url` with `data` added to its query as curl's `-G` adds it: before a
+/// fragment, which is dropped, and without doubling a `?` or `&` that ends
+/// the URL.
+fn append_query(url: &str, data: &str) -> String {
+    let url = strip_fragment(url);
+    let separator = match url.split_once('?') {
+        None => "?",
+        Some((_, query)) if query.is_empty() || query.ends_with('&') => "",
+        Some(_) => "&",
+    };
+    format!("{url}{separator}{data}")
+}
+
+/// Whether the engine percent-encodes some literal character of a query
+/// that curl sends as written.
+fn changed_in_a_query(data: &str) -> bool {
+    let mut changed = false;
+    map_literal_text(data, |text| {
+        changed |= text.chars().any(|c| !c.is_ascii() || c.is_ascii_control() || " \"<>\\^`{|}".contains(c));
+        String::new()
+    });
+    changed
+}
+
+/// The body for URL-encoded form data. Fields are kept only when the engine
+/// encodes them back to the data's own bytes; other data (`caf%E9`,
+/// `a@b.example`, a `%20`) is kept as text and sent as written. Data with a
+/// credential, or with a reference whose value curl encodes, always becomes
+/// fields: there the credential policy applies and a supplied value is
+/// encoded. What that changes on the wire is reported.
+fn form_body(b: &mut Builder, joined: String, mime: String, encoded_reference: bool, scanned: &mut bool) -> Body {
+    let Some(fields) = parse_form(&joined) else {
+        return Body::Raw { text: joined, content_type: Some(mime) };
+    };
+    let exact = fields.is_empty()
+        || joined.split('&').zip(&fields).all(|(pair, field)| {
+            pair.split_once('=')
+                .is_some_and(|(k, v)| encodes_back(k, &field.name, engine_form_encode) && encodes_back(v, &field.value, engine_form_encode))
+        });
+    if !exact {
+        if !encoded_reference && !fields.iter().any(|f| holds_credential(&f.name, &f.value)) {
+            *scanned = true;
+            return Body::Raw { text: joined, content_type: Some(mime) };
+        }
+        warn_reencoded(b);
+    }
+    Body::FormUrlEncoded { fields }
+}
+
+fn warn_reencoded(b: &mut Builder) {
+    b.report.warn(
+        "curl_data_reencoded",
+        "/args",
+        "the data is not sent byte for byte: it cannot be kept as written beside a credential, a variable or a URL that is not \
+         imported, and Anvil encodes some of it differently from curl (an escape that is not UTF-8 is replaced by U+FFFD): check it before sending",
+    );
+}
+
+/// curl trims these around an unquoted `-F` value.
+fn is_form_space(c: char) -> bool {
+    matches!(c, ' ' | '\t'..='\r')
+}
+
+/// The first word of a `-F` value and what follows it (empty, or from the
+/// next `;`), as curl reads them: spaces around it are dropped, and a word in
+/// double quotes keeps its spaces and `;`, with `\"` and `\\` unescaped.
+fn form_word(text: &str) -> (String, &str) {
+    let text = text.trim_start_matches(is_form_space);
+    if let Some(quoted) = text.strip_prefix('"') {
+        let mut word = String::new();
+        let mut chars = quoted.char_indices().peekable();
+        while let Some((at, c)) = chars.next() {
+            match c {
+                '"' => {
+                    let rest = &quoted[at + 1..];
+                    return (word, &rest[rest.find(';').unwrap_or(rest.len())..]);
+                }
+                '\\' => word.push(chars.next_if(|(_, next)| matches!(*next, '"' | '\\')).map_or(c, |(_, next)| next)),
+                _ => word.push(c),
+            }
+        }
+        // No closing quote: curl reads it as an unquoted word.
+    }
+    let end = text.find(';').unwrap_or(text.len());
+    (text[..end].trim_end_matches(is_form_space).to_string(), &text[end..])
+}
+
+/// The `type=` of a `-F` value's attributes (`;type=text/plain;charset=x`,
+/// parameters included), and whether there are attributes that are not
+/// imported.
+fn form_attributes(mut rest: &str) -> (Option<String>, bool) {
+    let mut ctype: Option<String> = None;
+    // A segment after `type=` that is no attribute is a parameter of it.
+    let mut in_type = false;
+    let mut ignored = false;
+    while let Some(raw) = rest.strip_prefix(';') {
+        let attribute = raw.trim_start_matches(is_form_space);
+        let named = |name: &str| attribute.get(..name.len()).is_some_and(|start| start.eq_ignore_ascii_case(name));
+        let known = ["filename=", "headers=", "encoder="].into_iter().find(|name| named(name));
+        let end = raw.find(';').unwrap_or(raw.len());
+        if ctype.is_none() && named("type=") {
+            let value = &attribute["type=".len()..];
+            let value = &value[..value.find(';').unwrap_or(value.len())];
+            ctype = Some(value.trim_matches(is_form_space).to_string());
+            in_type = true;
+            rest = &raw[end..];
+        } else if in_type && known.is_none() {
+            let parameter = raw[..end].trim_end_matches(is_form_space);
+            if let Some(ctype) = ctype.as_mut().filter(|_| !parameter.is_empty()) {
+                ctype.push(';');
+                ctype.push_str(parameter);
+            }
+            rest = &raw[end..];
+        } else {
+            in_type = false;
+            ignored |= !raw[..end].trim_matches(is_form_space).is_empty();
+            // A quoted value may hold a `;`.
+            rest = form_word(&attribute[known.map_or(0, str::len)..]).1;
+        }
+    }
+    (ctype, ignored)
+}
+
+/// `--data-urlencode` forms: `content`, `=content`, `name=content`. As curl
+/// does, the content is encoded (all but letters, digits and `-._~`, a space
+/// as `+`) and the name is not. A `{{reference}}` stays one.
 fn urlencode_arg(e: &str) -> String {
-    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let enc = |s: &str| map_literal_text(s, |text| engine_query_encode(text).replace("%20", "+"));
     match e.split_once('=') {
         Some(("", content)) => enc(content),
         Some((name, content)) => format!("{name}={}", enc(content)),

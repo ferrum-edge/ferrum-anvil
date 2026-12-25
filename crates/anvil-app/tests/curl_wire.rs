@@ -1,0 +1,139 @@
+//! An imported cURL command puts the bytes curl sends on the wire (#787). Real loopback sockets, no mocks. The
+//! expected bytes are what curl 8.7.1 sent for the same command.
+
+use anvil_engine::{Engine, ExecutionContext};
+use anvil_import::{ImportOptions, ImportResult, import};
+use anvil_transport::recorder::EventCtx;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
+
+/// One request as it arrived.
+struct Wire {
+    line: String,
+    content_type: Option<String>,
+    body: Vec<u8>,
+}
+
+async fn receive(listener: tokio::net::TcpListener) -> Wire {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 4096];
+    let head_end = loop {
+        if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        let n = socket.read(&mut buf).await.unwrap();
+        assert!(n > 0, "the connection closed inside the request head");
+        bytes.extend_from_slice(&buf[..n]);
+    };
+    let head = String::from_utf8(bytes[..head_end].to_vec()).unwrap();
+    let header = |name: &str| {
+        head.lines()
+            .skip(1)
+            .filter_map(|l| l.split_once(':'))
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim().to_string())
+    };
+    let length = header("content-length").map_or(0, |v| v.parse::<usize>().unwrap());
+    while bytes.len() < head_end + length {
+        let n = socket.read(&mut buf).await.unwrap();
+        assert!(n > 0, "the connection closed inside the request body");
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+    Wire { line: head.lines().next().unwrap().to_string(), content_type: header("content-type"), body: bytes[head_end..].to_vec() }
+}
+
+/// Import `curl <args>` with `URL` standing for a loopback server's
+/// `/wire`, send it, and return what arrived.
+async fn replay(args: &str) -> (ImportResult, Wire) {
+    anvil_transport::init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/wire", listener.local_addr().unwrap());
+    let imported = import(format!("curl {}", args.replace("URL", &url)).as_bytes(), &ImportOptions::default()).unwrap();
+    let context = ExecutionContext::standalone(imported.requests[0].spec.clone());
+    let engine = Engine::new();
+    let exchange = async { tokio::join!(engine.execute(&context, EventCtx::none(), CancellationToken::new()), receive(listener)) };
+    let (sent, wire) = tokio::time::timeout(std::time::Duration::from_secs(20), exchange).await.expect("the request arrives");
+    assert!(sent.record.attempts[0].failure.is_none(), "{args}: {:?}", sent.record.attempts[0].failure);
+    (imported, wire)
+}
+
+const FORM: &str = "application/x-www-form-urlencoded";
+
+#[tokio::test]
+async fn literal_data_arrives_byte_for_byte() {
+    for (args, content_type, body) in [
+        // The report's case, and its ASCII control.
+        (
+            "-H 'Content-Type: application/x-www-form-urlencoded; charset=iso-8859-1' --data-raw 'word=caf%E9' URL",
+            "application/x-www-form-urlencoded; charset=iso-8859-1",
+            "word=caf%E9",
+        ),
+        (
+            "-H 'Content-Type: application/x-www-form-urlencoded; charset=iso-8859-1' --data-raw 'word=cafe' URL",
+            "application/x-www-form-urlencoded; charset=iso-8859-1",
+            "word=cafe",
+        ),
+        ("-d 'mail=a@b.example&t=10:30&s=a%20b&l=%c3%a9' URL", FORM, "mail=a@b.example&t=10:30&s=a%20b&l=%c3%a9"),
+        ("--data 'a=b c&d=é' URL", FORM, "a=b c&d=é"),
+        ("--data-ascii 'a=b+c' URL", FORM, "a=b+c"),
+        ("--data-binary $'a=1\\r\\n' URL", FORM, "a=1\r\n"),
+        ("--data-raw '@x' URL", FORM, "@x"),
+        ("-d 'q=%7B%7Bid%7D%7D' URL", FORM, "q=%7B%7Bid%7D%7D"),
+        // curl encodes --data-urlencode content, not its name; an '=' wins
+        // over an '@'.
+        ("--data-urlencode 'q=a b~*é&(x)' URL", FORM, "q=a+b~%2A%C3%A9%26%28x%29"),
+        ("--data-urlencode 'a@b=c d' URL", FORM, "a@b=c+d"),
+        ("--data-urlencode 'a%20b=c' URL", FORM, "a%20b=c"),
+        ("--data-urlencode '=c d' --data-urlencode 'x y' URL", FORM, "c+d&x+y"),
+        // How several options are joined.
+        ("-d '' -d b URL", FORM, "b"),
+        ("-d a -d '' URL", FORM, "a&"),
+        ("-H 'Content-Type: text/plain' -d a -d b --json c -d d URL", "text/plain", "a&bc&d"),
+        ("--json '{\"a\": 1.0}' URL", "application/json", "{\"a\": 1.0}"),
+        ("--data-raw 'x=%E9' --data-urlencode 'y=1 2' -d z=3 URL", FORM, "x=%E9&y=1+2&z=3"),
+        // Bytes written by shell escapes.
+        ("-d $'a=\\xc3\\xa9\\101' URL", FORM, "a=éA"),
+    ] {
+        let (_, wire) = replay(args).await;
+        assert_eq!(wire.line, "POST /wire HTTP/1.1", "{args}");
+        assert_eq!(wire.content_type.as_deref(), Some(content_type), "{args}");
+        assert_eq!(String::from_utf8_lossy(&wire.body), body, "{args}");
+    }
+}
+
+#[tokio::test]
+async fn get_data_arrives_byte_for_byte_in_the_query() {
+    for (args, target) in [
+        ("-G -d a=1 -d b=2 URL", "/wire?a=1&b=2"),
+        ("-G -d 'word=caf%E9' URL", "/wire?word=caf%E9"),
+        ("-G -d 'a=b+c&f' -d \"x='\" --data-urlencode 'q=a b' 'URL?z=1#frag'", "/wire?z=1&a=b+c&f&x='&q=a+b"),
+        ("-G -d 'a=1&b' 'URL?x=%2f&'", "/wire?x=%2f&a=1&b"),
+        ("-G -d 'a=b#c' URL", "/wire?a=b"),
+        ("-G -d '' URL", "/wire"),
+    ] {
+        let (_, wire) = replay(args).await;
+        assert_eq!(wire.line, format!("GET {target} HTTP/1.1"), "{args}");
+        assert!(wire.body.is_empty(), "{args}");
+    }
+}
+
+#[tokio::test]
+async fn form_parts_arrive_as_curl_sends_them() {
+    let (_, wire) = replay(
+        "-F 'a= x ;type=text/plain;charset=utf-8' -F 'b=\"p;q\\\"r\" ;type=text/html' -F 'c=caf%E9 é+&' --form-string 'd= x;type=a/b ' URL",
+    )
+    .await;
+    let content_type = wire.content_type.unwrap();
+    let boundary = content_type.strip_prefix("multipart/form-data; boundary=").unwrap();
+    let expected = [
+        "name=\"a\"\r\nContent-Type: text/plain;charset=utf-8\r\n\r\nx",
+        "name=\"b\"\r\nContent-Type: text/html\r\n\r\np;q\"r",
+        "name=\"c\"\r\n\r\ncaf%E9 é+&",
+        "name=\"d\"\r\n\r\n x;type=a/b ",
+    ]
+    .map(|part| format!("--{boundary}\r\nContent-Disposition: form-data; {part}\r\n"))
+    .concat();
+    assert_eq!(String::from_utf8(wire.body).unwrap(), format!("{expected}--{boundary}--\r\n"));
+}
