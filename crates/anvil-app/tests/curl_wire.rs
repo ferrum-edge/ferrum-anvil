@@ -1,6 +1,7 @@
 //! An imported cURL command puts the bytes curl sends on the wire (#787), and
 //! says so when it cannot (#788). Real loopback sockets, no mocks. The
-//! expected bytes are what curl 8.7.1 sent for the same command.
+//! expected bytes follow curl 8.7.1, observed on loopback for the joining,
+//! encoding, `-G` and `-F` rules.
 
 use anvil_engine::{Engine, ExecutionContext};
 use anvil_import::{ImportOptions, ImportResult, import};
