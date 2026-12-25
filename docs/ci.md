@@ -254,7 +254,7 @@ artifact per OS and release.
 | azure/login | v3.1.0 `a641126d1b8aa4d1fa005f4f92df94a3a4c4c906` (release workflow, Artifact Signing OIDC route only) |
 | Microsoft.ArtifactSigning.Client | 1.0.151, nuget.org SHA-512 pinned in `release.yml` (Artifact Signing routes only) |
 | actions/setup-java | v6.3.0 `d1374f8ac74474200d16ef8ecee22c7ae7a51880` (JMeter round trip only) |
-| Java (Temurin) | 21.0.13+9 (JMeter round trip only) |
+| Java (Azul Zulu) | 21.0.13+1.2 (JMeter round trip only) |
 | Apache JMeter | 5.6.3 (`jmeter.yml`; `apache-jmeter-5.6.3.tgz` from archive.apache.org, SHA-512 `5978a1a3…e689083` as Apache publishes it) |
 | Microsoft Store Developer CLI | v0.4.4 (`MSStoreCLI-win-x64.zip`, SHA-256 `d288a324…6017f1447`, Microsoft Authenticode signature checked; `microsoft-store-publish.yml` only) |
 | Node.js | 22.23.5 |
