@@ -1107,7 +1107,9 @@ same bytes back; other data (`word=caf%E9`, `mail=a@b.example`) is kept as text
 and sent as written. With `-G`, data that parameters would send differently
 stays in the URL as written, along with the URL's own query. (curl itself
 lowercases the hex digits of escapes in `-G` data, `%E9` to `%e9`; Anvil keeps
-them as written, which names the same byte.)
+them as written, which names the same byte.) The value of a variable in
+`--data-urlencode` data is encoded when the request is sent; with `-G` a space
+in it is sent as `%20`, where curl sends `+`.
 `--form-string` values are literal (no `;type=` metadata, no file reads); a
 `-F` value is read as curl reads it (outer spaces dropped, a value in double
 quotes, `;type=` with its parameters).
