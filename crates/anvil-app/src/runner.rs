@@ -441,9 +441,7 @@ impl App {
                 if steps.contains_key(&st.request_id) {
                     continue;
                 }
-                let built = match read
-                    .get::<anvil_domain::workspace::RequestDefinition>(kind::REQUEST, &st.request_id)
-                    .map_err(AppError::from)
+                let built = match crate::exec::read_request(read, &st.request_id)
                     .and_then(|r| r.ok_or_else(|| AppError::NotFound("request".into())))
                 {
                     Ok(r) if r.workspace_id != ws.meta.id => Err(format!("request '{}' belongs to another workspace", r.name)),

@@ -325,6 +325,20 @@ pub(crate) enum SavedRequest {
     Read(Box<RequestDefinition>),
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Request definitions read on this thread, through [`read_request`] and
+    /// `App::request`.
+    pub(crate) static REQUESTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The saved request `id` as this snapshot has it.
+pub(crate) fn read_request(read: &ContextRead<'_, '_>, id: &Id) -> Result<Option<RequestDefinition>> {
+    #[cfg(test)]
+    REQUESTS_READ.with(|n| n.set(n.get() + 1));
+    Ok(read.get(kind::REQUEST, id)?)
+}
+
 /// Options for one send.
 #[derive(Default, Clone)]
 pub struct SendOptions {
@@ -430,9 +444,7 @@ impl App {
         }
         let ws = read.get::<Workspace>(kind::WORKSPACE, ws_id)?.ok_or_else(|| AppError::NotFound("workspace".into()))?;
         let req = match request {
-            Some(SavedRequest::Id(id)) => {
-                Some(read.get::<RequestDefinition>(kind::REQUEST, &id)?.ok_or_else(|| AppError::NotFound("request".into()))?)
-            }
+            Some(SavedRequest::Id(id)) => Some(read_request(read, &id)?.ok_or_else(|| AppError::NotFound("request".into()))?),
             Some(SavedRequest::Read(r)) => Some(*r),
             None => None,
         };

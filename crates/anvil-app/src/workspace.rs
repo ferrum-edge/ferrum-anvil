@@ -405,6 +405,8 @@ impl App {
     }
 
     pub fn request(&self, id: &Id) -> Result<RequestDefinition> {
+        #[cfg(test)]
+        crate::exec::REQUESTS_READ.with(|n| n.set(n.get() + 1));
         self.store.get(kind::REQUEST, id)?.ok_or_else(|| AppError::NotFound("request".into()))
     }
 
