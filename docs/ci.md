@@ -108,6 +108,23 @@ libraries (`libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`,
 toolchain from `rust-toolchain.toml`, a Rust build cache, Node.js 22.23.5,
 the pinned npm and the desktop npm dependencies.
 
+### Node.js versions
+
+Use 22.23.5, the version CI uses: it runs every task below. Other versions
+work where the locked tools accept them:
+
+| Task in `apps/desktop` | Node.js | Set by |
+| --- | --- | --- |
+| Build only (`npm run build`, `npx tauri dev`) | 22.12 or later | Vite |
+| Frontend tests (`npm test`) | `^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0` | jsdom |
+| Native E2E (`npm run e2e`) | `>=22.23.4 <23 \|\| >=24.22.1 <25 \|\| >=26.12.1` | `@wdio/cli` |
+
+`engines.node` in `apps/desktop/package.json` declares the last range, which
+covers every task. `npm ci` installs the tools of all three, so on a version
+outside that range it warns (and fails with `engine-strict`), also when you only
+build. When an update of jsdom or WebdriverIO moves its range, update this table
+and `engines.node`.
+
 ### npm version
 
 Every job that runs npm uses the one version that `packageManager` pins in
@@ -154,7 +171,7 @@ Build settings that keep the Rust lanes fast:
 
 ## Reproducing locally
 
-Prerequisites: rustup, Node.js ≥ 22.12 (≥ 22.23.4 for the native E2E tooling), npm 11.21.3 (see [npm version](#npm-version)), and on Linux the libraries listed above.
+Prerequisites: rustup, Node.js (see [Node.js versions](#nodejs-versions)), npm 11.21.3 (see [npm version](#npm-version)), and on Linux the libraries listed above.
 
 One engine test, `matrix_local_tls::local_010_connect_deadline_does_not_claim_firewall_or_backend`,
 needs a loopback listener whose full backlog drops new connections, so that a dial can only time out.

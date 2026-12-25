@@ -82,8 +82,9 @@ license (see [License](#license)).
 ## Getting started
 
 You need [Rust](https://rustup.rs) (stable; the desktop app needs 1.94 or
-later), Node.js 22.12 or later (the native E2E tooling needs 22.23.4 or later;
-CI uses 22.23.5) and npm 11.21.3, the version `packageManager` pins in
+later), Node.js (22.23.5, the version CI uses, is recommended; building alone
+works from 22.12, and the tests need the [versions listed for
+them](docs/ci.md#nodejs-versions)) and npm 11.21.3, the version `packageManager` pins in
 `apps/desktop/package.json` (`npm install --global npm@11.21.3`). On Linux, also install
 [Tauri's WebKitGTK dependencies](https://tauri.app/start/prerequisites/).
 
