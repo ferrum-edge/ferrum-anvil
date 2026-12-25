@@ -64,7 +64,8 @@ fn altered_missing_and_unreadable_rows_fail_every_read_in_the_transaction() {
     let integrity = |e: &StoreError| matches!(e, StoreError::Integrity);
     // A column of another type is a database error, as reading it always was.
     let database = |e: &StoreError| matches!(e, StoreError::Db(_));
-    let edits: [(&str, &dyn Fn(&StoreError) -> bool); 5] = [
+    type Expected<'a> = &'a dyn Fn(&StoreError) -> bool;
+    let edits: [(&str, Expected); 5] = [
         ("UPDATE objects SET sort_key=sort_key+1 WHERE id=?1", &integrity),
         ("UPDATE objects SET updated_at=updated_at+1 WHERE id=?1", &integrity),
         ("DELETE FROM objects WHERE id=?1", &integrity),
