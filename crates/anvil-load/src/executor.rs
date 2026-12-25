@@ -878,10 +878,10 @@ async fn sleep_or_stop(sh: &Shared, d: Duration) -> bool {
 async fn drive_closed(sh: Arc<Shared>, stages: Vec<Stage>, think: Duration, total_secs: u64) -> (Instant, JoinSet<()>) {
     let end = sh.t0 + Duration::from_secs(total_secs);
     let max_vus = stages.iter().map(|s| s.target).max().unwrap_or(0) as usize;
-    let stages = Arc::new(stages);
+    let schedule = Arc::new(schedule::Schedule::new(&stages));
     let mut set = JoinSet::new();
     for vu in 0..max_vus {
-        let (sh, stages) = (sh.clone(), stages.clone());
+        let (sh, schedule) = (sh.clone(), schedule.clone());
         set.spawn(async move {
             loop {
                 let now = Instant::now();
@@ -889,10 +889,10 @@ async fn drive_closed(sh: Arc<Shared>, stages: Vec<Stage>, think: Duration, tota
                     break;
                 }
                 let t = now.duration_since(sh.t0).as_secs_f64();
-                if schedule::vus_at(&stages, t) as usize <= vu {
+                if schedule.vus_at(t) as usize <= vu {
                     // Inactive: sleep until the ramp reaches this VU (computed,
                     // not polled, so thousands of idle VUs cost nothing).
-                    let Some(next) = schedule::next_time_at_or_above(&stages, t, (vu + 1) as f64) else { break };
+                    let Some(next) = schedule.next_time_at_or_above(t, (vu + 1) as f64) else { break };
                     let wake = (sh.t0 + Duration::from_secs_f64(next)).max(now + Duration::from_millis(1));
                     if wake >= end || !sleep_or_stop(&sh, wake - now).await {
                         break;
