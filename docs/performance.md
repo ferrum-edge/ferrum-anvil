@@ -153,7 +153,34 @@ and the `.dmg` to about 18 MiB, but it slows the code that sends requests,
 including the load worker, which is CPU-bound at tens of thousands of
 iterations per second ([load.md](load.md#measured-on-this-hardware-not-product-claims)):
 its own overhead limits what a load run can measure. It was not adopted
-without a release-profile throughput benchmark to weigh it against.
+without a release-profile throughput benchmark to weigh it against; that
+benchmark is described next.
+
+## Load throughput by release profile
+
+[`load-profile.yml`](../.github/workflows/load-profile.yml), started by hand
+(`gh workflow run load-profile.yml`), compares three builds of
+`anvil-load-worker` on one macOS 15 and one Ubuntu 26.04 runner:
+
+| Build | Optimization level |
+|---|---|
+| `opt-3` | the committed release profile (`opt-level = 3`) |
+| `size` | `opt-level = "s"` for every crate |
+| `hybrid` | `opt-level = "s"`, but 3 for the crates on the send path (listed in the workflow) |
+
+The overrides are `cargo --config` arguments; `[profile.release]` in
+`Cargo.toml` is not changed. `crates/anvil-load/examples/profile_bench.rs`
+serves the HTTP target from one build and starts each worker against it with
+32 closed virtual users, over cleartext HTTP/1.1 and HTTP/2, in rotating order
+for five rounds. The run summary has the median and range of requests per
+second, the median p99 latency and mean worker CPU, and each worker's size;
+every sample is in the `load-profile-*` artifact. The target shares the
+runner's cores with the worker, so read the differences between builds of one
+job, not the absolute rates, and treat a difference inside the range as noise.
+
+**No comparison has been recorded yet, and the release profile is unchanged.**
+The numbers from a hosted run, and the decision they support, belong here
+([#753](https://github.com/ferrum-edge/ferrum-anvil/issues/753)).
 
 ## Size check at release
 
@@ -200,6 +227,8 @@ application outcome of a SOAP or GraphQL request.
 
 ## Not measured yet
 
+- Load throughput with `opt-level = "s"`, globally or outside the send path
+  ([how to measure it](#load-throughput-by-release-profile)).
 - Sustained memory and responsiveness under very large responses and long
   sessions (hours) in the desktop app.
 - Platform-specific CI enforcement thresholds (Linux, Windows, and macOS

@@ -127,6 +127,8 @@ pub async fn serve(bind: &str, opts: DtlsServerOptions) -> anyhow::Result<DtlsFi
     let config = Arc::new(
         Config::builder()
             .with_crypto_provider(dimpl::crypto::aws_lc_rs::default_provider())
+            // The echo has no DTLS-SRTP to negotiate.
+            .srtp_profiles(&[])
             .require_client_certificate(opts.client_ca_pem.is_some())
             .build()
             .map_err(|e| anyhow::anyhow!("dimpl config: {e:?}"))?,

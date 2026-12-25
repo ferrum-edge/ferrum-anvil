@@ -354,7 +354,7 @@ impl<'o> Builder<'o> {
             size_bytes: size as u64,
             imported_at: self.now,
             // The credential key stays with the caller.
-            options: ImportOptions { credential_key: None, ..self.opts.clone() },
+            options: ImportOptions { credential_key: None, redaction_names: vec![], ..self.opts.clone() },
         };
         ImportResult {
             workspace: self.workspace,

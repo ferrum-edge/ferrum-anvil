@@ -1088,7 +1088,7 @@ only the first command of a pipeline/list is imported. `$VAR`/`${VAR}` become
 `@file` reported), `-d`/`--data`/`--data-ascii`/`--data-binary`/
 `--data-raw`/`--data-urlencode`/`--json`, `-F`/`--form`/`--form-string`
 (file parts as placeholders), `-G`, `-I`, `-u`, `--oauth2-bearer`, `-A`, `-e`,
-`-b`, `-L`, `--max-redirs`, `--compressed`, `--http1.0/1.1/2`,
+`-b`, `-L`, `--max-redirs`, `--compressed`, `--http1.1`/`--http2`,
 `--http2-prior-knowledge`, `--http3`, `--http3-only`, `--connect-timeout`,
 `-m`, `--url`, short-option clusters (`-sSL`, `-XPOST`). Method inference
 follows curl (data → POST, `-G` → GET with data in the query, `-I` → HEAD),
@@ -1099,8 +1099,18 @@ only with `-L`/`--location`/`--location-trusted`, as curl does; without them
 the imported request has `redirects.follow = false`, so it answers with the
 3xx. With `-L` it follows up to `--max-redirs` (curl's default, 50).
 `--max-redirs -1` (unlimited) follows up to 255 redirects (reported). Literal data keeps its
-bytes, line breaks included (curl strips CR/LF only from `@file` data);
-`--form-string` values are literal (no `;type=` metadata, no file reads).
+bytes, line breaks included (curl strips CR/LF only from `@file` data), and
+several data options are joined as curl joins them (with `&`, except before
+`--json` data). `--data-urlencode` content is encoded as curl encodes it.
+URL-encoded form data becomes editable fields only when sending them gives the
+same bytes back; other data (`word=caf%E9`, `mail=a@b.example`) is kept as text
+and sent as written. With `-G`, data that parameters would send differently
+stays in the URL as written, along with the URL's own query. (curl itself
+lowercases the hex digits of escapes in `-G` data, `%E9` to `%e9`; Anvil keeps
+them as written, which names the same byte.)
+`--form-string` values are literal (no `;type=` metadata, no file reads); a
+`-F` value is read as curl reads it (outer spaces dropped, a value in double
+quotes, `;type=` with its parameters).
 SOAP requests (`SOAPAction` + XML, or `application/soap+xml`) become SOAP
 bodies; a SOAP 1.2 `action` media-type parameter becomes the SOAP action.
 For SOAP 1.1, the `Content-Type` is dropped only when it contains exactly
@@ -1112,10 +1122,22 @@ header is kept as explicit, matching what curl sends. A bare
 JSON-looking data sent without a `Content-Type` stays form-typed, as curl
 sends it (reported).
 
-Reported: `-k`/`--insecure` (inactive, never applied), `--location-trusted`
-(inactive), `--digest`/`--ntlm`/`--negotiate`/`--aws-sigv4`, proxies, client
+Not sent as written, and reported: form or `-G` data that holds a field an
+export would extract (a credential name, an OAuth `code`, one of your extra
+redaction names), or a variable in `--data-urlencode`, beside text Anvil encodes
+differently from curl, and such `-G` data for a URL whose own query holds a
+credential (`curl_data_reencoded`: the data becomes fields or parameters, so
+that the credential policy and the export find it, a supplied value is encoded
+and repeated names keep their order); `-G` data
+with quotes, braces, `|` or non-ASCII characters, which Anvil percent-encodes
+(`curl_query_reencoded`); and a `$'…'` string whose escapes write bytes that are
+not UTF-8, which become U+FFFD (`curl_not_utf8`).
+
+Reported: `--http1.0`/`-0` (`curl_http10_sent_as_http11`: Anvil cannot send
+HTTP/1.0, so the request is sent with HTTP/1.1), `-k`/`--insecure` (inactive,
+never applied), `--location-trusted` (inactive), `--digest`/`--ntlm`/`--negotiate`/`--aws-sigv4`, proxies, client
 certificates and CA files, `--resolve`/`--connect-to`, `-T` uploads, `@file`
-data, cookie-jar files, `-K`/`--config` files, unknown options, extra URLs.
+data, `-F` attributes other than `type=` and nested `-F` forms, cookie-jar files, `-K`/`--config` files, unknown options, extra URLs.
 Output-only flags (`-s`, `-v`, `-o`, …) are ignored. The value of an option
 that is not imported is never read as the URL: about 80 more of curl's
 value-taking options (`--unix-socket`, `--retry-max-time`, `--proxy-header`,

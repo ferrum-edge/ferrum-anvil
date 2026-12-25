@@ -1,0 +1,91 @@
+# Load-worker throughput by release profile (#753): the numbers to weigh the
+# smaller `opt-level = "s"` binaries against. See docs/performance.md, "Load
+# throughput by release profile".
+#
+# Every job builds `anvil-load-worker` three times, changing only the
+# optimization level of the committed release profile, and compares the three
+# on that one runner with crates/anvil-load/examples/profile_bench.rs:
+#
+# opt-3   the release profile as committed
+# size    opt-level = "s" for every crate
+# hybrid  opt-level = "s", but 3 for the crates on the send path
+#
+# Manual only. The numbers are the run summary and an artifact; nothing here
+# gates a merge or a release, or changes the profile that is shipped.
+name: Load throughput by release profile
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Rounds (each runs every build over HTTP/1.1 and HTTP/2)
+        default: "5"
+      seconds:
+        description: Measured seconds per run
+        default: "10"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: load-profile-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  compare:
+    name: Compare · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          tauri-deps: "false"
+          node: "false"
+          rust-cache: "false"
+      - name: Build the opt-3 worker and the harness
+        run: cargo build --release --locked --target-dir target/opt-3 -p ferrum-anvil-load --bin anvil-load-worker --example profile_bench
+      - name: Build the size worker
+        run: |
+          cargo build --release --locked --target-dir target/size -p ferrum-anvil-load --bin anvil-load-worker \
+            --config 'profile.release.opt-level="s"'
+      - name: Build the hybrid worker
+        shell: bash
+        run: |
+          hot=()
+          for crate in \
+            ferrum-anvil-domain ferrum-anvil-transport ferrum-anvil-auth ferrum-anvil-engine ferrum-anvil-load \
+            hyper hyper-util h2 http http-body-util httparse bytes tokio tokio-util futures-util \
+            serde serde_json hdrhistogram parking_lot url; do
+            hot+=(--config "profile.release.package.$crate.opt-level=3")
+          done
+          cargo build --release --locked --target-dir target/hybrid -p ferrum-anvil-load --bin anvil-load-worker \
+            --config 'profile.release.opt-level="s"' "${hot[@]}"
+      - name: Compare
+        shell: bash
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+          SECONDS_PER_RUN: ${{ inputs.seconds }}
+        run: |
+          mkdir -p results
+          target/opt-3/release/examples/profile_bench --rounds "$ROUNDS" --seconds "$SECONDS_PER_RUN" \
+            --out results/load-profile.json \
+            opt-3=target/opt-3/release/anvil-load-worker \
+            size=target/size/release/anvil-load-worker \
+            hybrid=target/hybrid/release/anvil-load-worker > results/summary.md
+          cat results/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: load-profile-${{ matrix.os }}
+          path: results/
+          retention-days: 90
