@@ -288,6 +288,220 @@ pub fn require_token_endpoint_route(
     if bypassed { Ok(()) } else { Err(PROXIED_CLEARTEXT.into()) }
 }
 
+/// Token-cache key: the workspace isolation plus every setting that decides
+/// what the token authorizes (issuer, authorization URL of an interactive
+/// grant, client and its authentication, grant, audience, scope, token-cache
+/// id — which the app sets to the workspace, folder or request that defines
+/// the profile). Sends, the interactive sign-in, status and sign-out all use
+/// this same key.
+pub(crate) fn cache_key(ctx: &ExecutionContext, resolved: &OAuthResolved) -> TokenKey {
+    TokenKey::new(&ctx.isolation, resolved)
+}
+
+/// Reuse, refresh or acquire the token for `key`; `cancel` ends this
+/// caller's wait at once. A client-credentials request is abandoned with it
+/// and caches nothing. A refresh keeps running on the token cache's own task
+/// (the issuer may already have rotated the refresh token) and its token is
+/// cached for the next send, unless a newer sign-in came first; a lock, a
+/// delete of the workspace or a sign-out aborts it.
+///
+/// An execution whose workspace was deleted since its `epoch` was taken
+/// (its context built, or it started) neither uses nor fills the workspace's
+/// tokens: a client-credentials token is acquired for this send only, and an
+/// interactive grant needs a new sign-in. A token cached for a workspace
+/// restored with the same id is never sent for the deleted one, and nothing
+/// is cached for the deleted one afterwards.
+pub(crate) async fn acquire(
+    engine: &Engine,
+    epoch: SensitiveEpoch,
+    ctx: &ExecutionContext,
+    settings: &EffectiveSettings,
+    key: &TokenKey,
+    cfg: &OAuthResolved,
+    cancel: &CancellationToken,
+) -> Result<CachedToken, AuthError> {
+    require_token_endpoint_route(&cfg.token_url, ctx, settings, false).map_err(AuthError::Invalid)?;
+    let http = EngineTokenHttp { engine, ctx, settings, epoch };
+    // Taken before the jar generation is read: a delete advances the jar
+    // generation before it clears the workspace's tokens, so either the
+    // delete is seen here or `since` predates its clear and the cache refuses
+    // the call.
+    let since = engine.tokens.generation(key);
+    let uncached = anvil_auth::oauth::TokenCache::new();
+    let r = async {
+        if workspace_deleted_since(engine, epoch, ctx) {
+            uncached.get_or_acquire(key, cfg, &http, Timestamp::now()).await
+        } else {
+            engine.tokens.get_or_acquire_since(key, since, cfg, &http, Timestamp::now()).await
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(AuthError::Canceled("the execution was canceled while its OAuth token was being acquired".into())),
+        r = r => r,
+    }
+}
+
+/// Whether the workspace of `ctx` was deleted ([`Engine::clear_isolation`])
+/// since `epoch` was taken; never for an epoch of no workspace.
+fn workspace_deleted_since(engine: &Engine, epoch: SensitiveEpoch, ctx: &ExecutionContext) -> bool {
+    epoch.jar.is_some_and(|jar| jar != engine.cookies.generation(&ctx.isolation))
+}
+
+/// Typed local failure for a token that could not be obtained before sending.
+pub(crate) fn acquisition_failure(cfg: &OAuthResolved, e: AuthError, not_sent: &str) -> TransportFailure {
+    match e {
+        AuthError::InteractionRequired(m) => {
+            TransportFailure::new(Phase::Prepare, FailureKind::OAuthInteractionRequired, format!("{m} {not_sent}")).with_field("auth")
+        }
+        AuthError::Canceled(m) => {
+            TransportFailure::new(Phase::Prepare, FailureKind::Canceled, format!("{m}. {not_sent}")).with_field("auth")
+        }
+        other => TransportFailure::new(
+            Phase::Prepare,
+            FailureKind::AuthPreparationFailed,
+            format!("OAuth token acquisition from {} failed: {other}. {not_sent}", cfg.token_url),
+        )
+        .with_field("auth"),
+    }
+}
+
+/// The OAuth 2 profile in effect for an execution context, resolved for an
+/// interactive authorization-code + PKCE sign-in.
+pub struct InteractiveOAuth {
+    /// Where the auth profile was inherited from (`request`, `folder:<name>`, `workspace`).
+    pub scope_label: String,
+    pub grant: OAuthGrant,
+    pub authorization_endpoint: String,
+    pub token_url: String,
+    pub client_id: String,
+    pub scope: String,
+    key: TokenKey,
+    resolved: OAuthResolved,
+    settings: EffectiveSettings,
+}
+
+impl InteractiveOAuth {
+    /// The engine token-cache key (contains no secret).
+    pub fn cache_key(&self) -> &TokenKey {
+        &self.key
+    }
+}
+
+/// Token metadata safe to show and log (never token values).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TokenSummary {
+    pub token_type: String,
+    pub expires_at: Option<Timestamp>,
+    pub refresh_token_available: bool,
+}
+
+impl TokenSummary {
+    fn of(t: &CachedToken) -> Self {
+        TokenSummary { token_type: t.token_type.clone(), expires_at: t.expires_at, refresh_token_available: t.refresh_token.is_some() }
+    }
+}
+
+/// Resolve the effective OAuth profile of `ctx` for an interactive sign-in.
+/// Fails (typed, nothing sent) when the effective auth is not OAuth 2, uses
+/// the non-interactive client-credentials grant, or has no authorization URL.
+pub fn interactive_oauth(ctx: &ExecutionContext) -> Result<InteractiveOAuth, TransportFailure> {
+    let fail = |m: &str| TransportFailure::new(Phase::Prepare, FailureKind::AuthPreparationFailed, m).with_field("auth");
+    let (scope_label, auth) = ctx.effective_auth();
+    let config =
+        auth.oauth_profile().map_err(fail)?.ok_or_else(|| fail("the effective auth for this request is not an OAuth 2 profile"))?;
+    let r = Resolver::new(ctx.var_layers.clone(), ctx.seed).with_secrets(ctx.secrets.clone());
+    resolve_token_endpoint(config, ctx, &r)?;
+    r.materialize_variables()?;
+    if config.grant == OAuthGrant::ClientCredentials {
+        return Err(fail("this OAuth profile uses the client-credentials grant, which needs no browser sign-in"));
+    }
+    // Resolved once: the endpoint the browser visits is the one in the key.
+    let resolved = resolve_oauth(config, ctx, &r)?;
+    if resolved.authorization_url.trim().is_empty() {
+        return Err(fail("the OAuth profile has no authorization URL; set it to the issuer's authorization endpoint")
+            .with_field("auth.authorization_url"));
+    }
+    if resolved.token_url.trim().is_empty() || resolved.client_id.trim().is_empty() {
+        return Err(fail("the OAuth profile needs a token URL and a client id"));
+    }
+    let settings = crate::settings::resolve(&ctx.settings_layers);
+    Ok(InteractiveOAuth {
+        scope_label,
+        grant: resolved.grant,
+        authorization_endpoint: resolved.authorization_url.clone(),
+        token_url: resolved.token_url.clone(),
+        client_id: resolved.client_id.clone(),
+        scope: resolved.scope.clone(),
+        key: cache_key(ctx, &resolved),
+        resolved,
+        settings,
+    })
+}
+
+/// The token-cache generation a sign-in starts in. Take it before the
+/// browser step and pass it to [`redeem_authorization_code`]: a lock, a
+/// delete of the workspace or a sign-out in between then discards the
+/// redeemed token.
+pub fn sign_in_generation(engine: &Engine, target: &InteractiveOAuth) -> Generation {
+    engine.tokens.generation(&target.key)
+}
+
+/// Redeem an authorization code at the token endpoint through the engine
+/// transport (the request's TLS profile, proxy, DNS and timeouts) and cache
+/// the token where [`Engine::execute`] will find it — only if the cache is
+/// still in `generation`; otherwise the token is dropped and the call fails
+/// with [`AuthError::Canceled`]. Storing it starts a new generation for the
+/// profile, so a refresh that began before this sign-in cannot overwrite it.
+/// When the workspace of `ctx` was deleted since the context was built
+/// ([`ExecutionContext::epoch`]), the code is not redeemed. `cancel` abandons
+/// the redemption.
+#[allow(clippy::too_many_arguments)]
+pub async fn redeem_authorization_code(
+    engine: &Engine,
+    ctx: &ExecutionContext,
+    target: &InteractiveOAuth,
+    generation: Generation,
+    code: &str,
+    verifier: &str,
+    redirect_uri: &str,
+    cancel: &CancellationToken,
+) -> Result<TokenSummary, AuthError> {
+    ctx.secrets.validate_context().map_err(AuthError::Invalid)?;
+    require_token_endpoint_route(&target.resolved.token_url, ctx, &target.settings, false).map_err(AuthError::Invalid)?;
+    // `generation` was taken before this check: a delete that is not seen
+    // here clears the workspace's tokens after it, and the store is refused.
+    if workspace_deleted_since(engine, engine.epoch_for(ctx), ctx) {
+        return Err(AuthError::Canceled("the workspace was deleted during this sign-in; the authorization code was not redeemed".into()));
+    }
+    let http = EngineTokenHttp { engine, ctx, settings: &target.settings, epoch: engine.sensitive_epoch() };
+    engine.tokens.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let t = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            return Err(AuthError::Canceled("the sign-in was canceled while the authorization code was being redeemed".into()));
+        }
+        r = anvil_auth::oauth::exchange_code(&target.resolved, code, verifier, redirect_uri, &http) => r?,
+    };
+    let summary = TokenSummary::of(&t);
+    if !engine.tokens.store_sign_in(&target.key, generation, t) {
+        return Err(AuthError::Canceled(
+            "a lock, a workspace delete, a sign-out or another sign-in superseded this sign-in; the redeemed token was discarded".into(),
+        ));
+    }
+    Ok(summary)
+}
+
+/// Metadata of the cached token for this profile, if any.
+pub fn token_status(engine: &Engine, target: &InteractiveOAuth) -> Option<TokenSummary> {
+    engine.tokens.get(&target.key).map(|t| TokenSummary::of(&t))
+}
+
+/// Forget the cached token (sign out of the target API in this session).
+pub fn forget_token(engine: &Engine, target: &InteractiveOAuth) -> bool {
+    engine.tokens.remove(&target.key)
+}
+
 #[cfg(test)]
 mod endpoint_tests {
     use super::*;
@@ -512,218 +726,4 @@ mod endpoint_tests {
         assert!(result.unwrap_err().contains("direct connection"));
         assert_eq!(engine.http.pool.stats().connections, 0);
     }
-}
-
-/// Token-cache key: the workspace isolation plus every setting that decides
-/// what the token authorizes (issuer, authorization URL of an interactive
-/// grant, client and its authentication, grant, audience, scope, token-cache
-/// id — which the app sets to the workspace, folder or request that defines
-/// the profile). Sends, the interactive sign-in, status and sign-out all use
-/// this same key.
-pub(crate) fn cache_key(ctx: &ExecutionContext, resolved: &OAuthResolved) -> TokenKey {
-    TokenKey::new(&ctx.isolation, resolved)
-}
-
-/// Reuse, refresh or acquire the token for `key`; `cancel` ends this
-/// caller's wait at once. A client-credentials request is abandoned with it
-/// and caches nothing. A refresh keeps running on the token cache's own task
-/// (the issuer may already have rotated the refresh token) and its token is
-/// cached for the next send, unless a newer sign-in came first; a lock, a
-/// delete of the workspace or a sign-out aborts it.
-///
-/// An execution whose workspace was deleted since its `epoch` was taken
-/// (its context built, or it started) neither uses nor fills the workspace's
-/// tokens: a client-credentials token is acquired for this send only, and an
-/// interactive grant needs a new sign-in. A token cached for a workspace
-/// restored with the same id is never sent for the deleted one, and nothing
-/// is cached for the deleted one afterwards.
-pub(crate) async fn acquire(
-    engine: &Engine,
-    epoch: SensitiveEpoch,
-    ctx: &ExecutionContext,
-    settings: &EffectiveSettings,
-    key: &TokenKey,
-    cfg: &OAuthResolved,
-    cancel: &CancellationToken,
-) -> Result<CachedToken, AuthError> {
-    require_token_endpoint_route(&cfg.token_url, ctx, settings, false).map_err(AuthError::Invalid)?;
-    let http = EngineTokenHttp { engine, ctx, settings, epoch };
-    // Taken before the jar generation is read: a delete advances the jar
-    // generation before it clears the workspace's tokens, so either the
-    // delete is seen here or `since` predates its clear and the cache refuses
-    // the call.
-    let since = engine.tokens.generation(key);
-    let uncached = anvil_auth::oauth::TokenCache::new();
-    let r = async {
-        if workspace_deleted_since(engine, epoch, ctx) {
-            uncached.get_or_acquire(key, cfg, &http, Timestamp::now()).await
-        } else {
-            engine.tokens.get_or_acquire_since(key, since, cfg, &http, Timestamp::now()).await
-        }
-    };
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Err(AuthError::Canceled("the execution was canceled while its OAuth token was being acquired".into())),
-        r = r => r,
-    }
-}
-
-/// Whether the workspace of `ctx` was deleted ([`Engine::clear_isolation`])
-/// since `epoch` was taken; never for an epoch of no workspace.
-fn workspace_deleted_since(engine: &Engine, epoch: SensitiveEpoch, ctx: &ExecutionContext) -> bool {
-    epoch.jar.is_some_and(|jar| jar != engine.cookies.generation(&ctx.isolation))
-}
-
-/// Typed local failure for a token that could not be obtained before sending.
-pub(crate) fn acquisition_failure(cfg: &OAuthResolved, e: AuthError, not_sent: &str) -> TransportFailure {
-    match e {
-        AuthError::InteractionRequired(m) => {
-            TransportFailure::new(Phase::Prepare, FailureKind::OAuthInteractionRequired, format!("{m} {not_sent}")).with_field("auth")
-        }
-        AuthError::Canceled(m) => {
-            TransportFailure::new(Phase::Prepare, FailureKind::Canceled, format!("{m}. {not_sent}")).with_field("auth")
-        }
-        other => TransportFailure::new(
-            Phase::Prepare,
-            FailureKind::AuthPreparationFailed,
-            format!("OAuth token acquisition from {} failed: {other}. {not_sent}", cfg.token_url),
-        )
-        .with_field("auth"),
-    }
-}
-
-/// The OAuth 2 profile in effect for an execution context, resolved for an
-/// interactive authorization-code + PKCE sign-in.
-pub struct InteractiveOAuth {
-    /// Where the auth profile was inherited from (`request`, `folder:<name>`, `workspace`).
-    pub scope_label: String,
-    pub grant: OAuthGrant,
-    pub authorization_endpoint: String,
-    pub token_url: String,
-    pub client_id: String,
-    pub scope: String,
-    key: TokenKey,
-    resolved: OAuthResolved,
-    settings: EffectiveSettings,
-}
-
-impl InteractiveOAuth {
-    /// The engine token-cache key (contains no secret).
-    pub fn cache_key(&self) -> &TokenKey {
-        &self.key
-    }
-}
-
-/// Token metadata safe to show and log (never token values).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TokenSummary {
-    pub token_type: String,
-    pub expires_at: Option<Timestamp>,
-    pub refresh_token_available: bool,
-}
-
-impl TokenSummary {
-    fn of(t: &CachedToken) -> Self {
-        TokenSummary { token_type: t.token_type.clone(), expires_at: t.expires_at, refresh_token_available: t.refresh_token.is_some() }
-    }
-}
-
-/// Resolve the effective OAuth profile of `ctx` for an interactive sign-in.
-/// Fails (typed, nothing sent) when the effective auth is not OAuth 2, uses
-/// the non-interactive client-credentials grant, or has no authorization URL.
-pub fn interactive_oauth(ctx: &ExecutionContext) -> Result<InteractiveOAuth, TransportFailure> {
-    let fail = |m: &str| TransportFailure::new(Phase::Prepare, FailureKind::AuthPreparationFailed, m).with_field("auth");
-    let (scope_label, auth) = ctx.effective_auth();
-    let config =
-        auth.oauth_profile().map_err(fail)?.ok_or_else(|| fail("the effective auth for this request is not an OAuth 2 profile"))?;
-    let r = Resolver::new(ctx.var_layers.clone(), ctx.seed).with_secrets(ctx.secrets.clone());
-    resolve_token_endpoint(config, ctx, &r)?;
-    r.materialize_variables()?;
-    if config.grant == OAuthGrant::ClientCredentials {
-        return Err(fail("this OAuth profile uses the client-credentials grant, which needs no browser sign-in"));
-    }
-    // Resolved once: the endpoint the browser visits is the one in the key.
-    let resolved = resolve_oauth(config, ctx, &r)?;
-    if resolved.authorization_url.trim().is_empty() {
-        return Err(fail("the OAuth profile has no authorization URL; set it to the issuer's authorization endpoint")
-            .with_field("auth.authorization_url"));
-    }
-    if resolved.token_url.trim().is_empty() || resolved.client_id.trim().is_empty() {
-        return Err(fail("the OAuth profile needs a token URL and a client id"));
-    }
-    let settings = crate::settings::resolve(&ctx.settings_layers);
-    Ok(InteractiveOAuth {
-        scope_label,
-        grant: resolved.grant,
-        authorization_endpoint: resolved.authorization_url.clone(),
-        token_url: resolved.token_url.clone(),
-        client_id: resolved.client_id.clone(),
-        scope: resolved.scope.clone(),
-        key: cache_key(ctx, &resolved),
-        resolved,
-        settings,
-    })
-}
-
-/// The token-cache generation a sign-in starts in. Take it before the
-/// browser step and pass it to [`redeem_authorization_code`]: a lock, a
-/// delete of the workspace or a sign-out in between then discards the
-/// redeemed token.
-pub fn sign_in_generation(engine: &Engine, target: &InteractiveOAuth) -> Generation {
-    engine.tokens.generation(&target.key)
-}
-
-/// Redeem an authorization code at the token endpoint through the engine
-/// transport (the request's TLS profile, proxy, DNS and timeouts) and cache
-/// the token where [`Engine::execute`] will find it — only if the cache is
-/// still in `generation`; otherwise the token is dropped and the call fails
-/// with [`AuthError::Canceled`]. Storing it starts a new generation for the
-/// profile, so a refresh that began before this sign-in cannot overwrite it.
-/// When the workspace of `ctx` was deleted since the context was built
-/// ([`ExecutionContext::epoch`]), the code is not redeemed. `cancel` abandons
-/// the redemption.
-#[allow(clippy::too_many_arguments)]
-pub async fn redeem_authorization_code(
-    engine: &Engine,
-    ctx: &ExecutionContext,
-    target: &InteractiveOAuth,
-    generation: Generation,
-    code: &str,
-    verifier: &str,
-    redirect_uri: &str,
-    cancel: &CancellationToken,
-) -> Result<TokenSummary, AuthError> {
-    ctx.secrets.validate_context().map_err(AuthError::Invalid)?;
-    require_token_endpoint_route(&target.resolved.token_url, ctx, &target.settings, false).map_err(AuthError::Invalid)?;
-    // `generation` was taken before this check: a delete that is not seen
-    // here clears the workspace's tokens after it, and the store is refused.
-    if workspace_deleted_since(engine, engine.epoch_for(ctx), ctx) {
-        return Err(AuthError::Canceled("the workspace was deleted during this sign-in; the authorization code was not redeemed".into()));
-    }
-    let http = EngineTokenHttp { engine, ctx, settings: &target.settings, epoch: engine.sensitive_epoch() };
-    engine.tokens.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let t = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => {
-            return Err(AuthError::Canceled("the sign-in was canceled while the authorization code was being redeemed".into()));
-        }
-        r = anvil_auth::oauth::exchange_code(&target.resolved, code, verifier, redirect_uri, &http) => r?,
-    };
-    let summary = TokenSummary::of(&t);
-    if !engine.tokens.store_sign_in(&target.key, generation, t) {
-        return Err(AuthError::Canceled(
-            "a lock, a workspace delete, a sign-out or another sign-in superseded this sign-in; the redeemed token was discarded".into(),
-        ));
-    }
-    Ok(summary)
-}
-
-/// Metadata of the cached token for this profile, if any.
-pub fn token_status(engine: &Engine, target: &InteractiveOAuth) -> Option<TokenSummary> {
-    engine.tokens.get(&target.key).map(|t| TokenSummary::of(&t))
-}
-
-/// Forget the cached token (sign out of the target API in this session).
-pub fn forget_token(engine: &Engine, target: &InteractiveOAuth) -> bool {
-    engine.tokens.remove(&target.key)
 }
