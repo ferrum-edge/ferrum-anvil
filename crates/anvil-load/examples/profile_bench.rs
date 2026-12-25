@@ -5,8 +5,8 @@
 //! the `anvil-load-worker` binary under test changes. Each round runs every
 //! worker once over cleartext HTTP/1.1 and once over cleartext HTTP/2, and
 //! starts with the next worker, so drift of a shared machine does not favour
-//! one of them. Loopback only. A run that is not a clean measurement (a failed
-//! send, another protocol, an incomplete run, no CPU reading) fails the bench.
+//! one of them. Loopback only. A run that is not a clean measurement (a failed,
+//! canceled or unfinished send, another protocol, no CPU reading) fails the bench.
 //!
 //! ```text
 //! profile_bench --out results.json opt-3=path/to/anvil-load-worker size=path/to/anvil-load-worker
@@ -115,10 +115,15 @@ async fn measure(worker: &Path, policy: HttpVersionPolicy, protocol: &str, secon
     let job = WorkerJob::from_load_job(&plan, &LoadJob { requests: HashMap::from([(id, ctx)]), dataset: None }, opts)?;
     let report = LoadController::spawn(worker, &job).await?.wait().await?;
     let failed = report.latency_failure.count + report.requests.timeouts;
+    // The executor also completes a run whose last iterations it canceled or
+    // abandoned at the graceful-stop limit.
+    let (c, q) = (&report.counts, &report.requests);
+    let unfinished = c.canceled + c.in_flight_at_end + q.canceled + q.in_flight_at_end;
     let only_protocol = report.protocols.len() == 1 && report.protocols[0].0 == protocol;
-    if report.completion != RunCompletion::Completed || report.latency_success.count == 0 || failed > 0 || !only_protocol {
+    let finished = report.completion == RunCompletion::Completed && !report.partial && unfinished == 0;
+    if !finished || report.latency_success.count == 0 || failed > 0 || !only_protocol {
         return Err(format!(
-            "not a clean {protocol} measurement: {:?}, {} succeeded, {failed} failed, protocols {:?}, failures {:?}",
+            "not a clean {protocol} measurement: {:?}, {} succeeded, {failed} failed, {unfinished} canceled or unfinished, protocols {:?}, failures {:?}",
             report.completion, report.latency_success.count, report.protocols, report.failure_categories
         )
         .into());
