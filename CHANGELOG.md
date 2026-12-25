@@ -15,8 +15,10 @@ and the [security and support policy](SECURITY.md#supported-versions).
 ### Changed
 
 - **Less work per request in load runs:** Assertion and extraction patterns,
-  JSONPaths and JSON Schemas are compiled once per run, and a response body is
-  parsed at most once as JSON and once as XML for all its checks. Saved requests
+  JSONPaths and JSON Schemas are compiled once per run and reused. Very large
+  patterns, schemas that contain one, rules beyond the run's 64 MiB budget and the
+  patterns inside JSONPath filters are still compiled at each use. A response body
+  is parsed at most once as JSON and once as XML for all its checks. Saved requests
   are read once when a run is prepared, stage boundaries and sensitive dataset
   columns are worked out once, and a weighted mix picks its request by binary
   search. Results, messages and limits are unchanged (#782, #783, #793, #794,
