@@ -104,7 +104,7 @@ reload PID lookup) have no failure-signal outcome and are not recorded.
 - **Hosted Lab:** Hosted runs against the published Edge `v1.1.0` binary pin
   passed on the `anvil-v1.1.0` release PR (Lab run 47794967519, head
   `6c128dc4`) and on the release commit (scheduled Lab run 47858602894,
-  `d1b05166`). Since `anvil-v1.2.0` the default pin is `v1.2.0`, so pull
+  `d1b05166`). Since `anvil-v1.2.0` the default pin is a later release, so pull
   requests and the scheduled Lab no longer exercise `v1.1.0`; it stays a
   supported pin (`lab/gateway/releases/v1.1.0.lock`) and runs only when the Lab
   workflow is dispatched with `release: v1.1.0` or locally with

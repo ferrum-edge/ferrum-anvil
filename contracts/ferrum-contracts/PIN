@@ -1,5 +1,5 @@
-tag contracts-edge-1.2.0
-commit 119cafd9bb306fb0bad461cd97b5189134538935
+tag contracts-edge-1.4.0
+commit PENDING-CONTRACTS-1.4.0-COMMIT
 ae768167c796e60919bf4a135018089db94c73885df3465384506b9ab775d2fe  fixtures/diagnostic-finding/invalid/alloy-only-evidence-source.json
 1e6bfba4742fcc33387c0d5108692c30b984e343d0278684cc4e52447b0ea8eb  fixtures/diagnostic-finding/invalid/missing-does-not-prove.json
 b6b9a8b172abbd5a5e74186faf231c36392260a4e73520050496cc80000fd5e5  fixtures/diagnostic-finding/invalid/probability-confidence.json
@@ -47,5 +47,5 @@ add2cf75a0916fbfab5cafd0971b967d36d552558140e253afd7b760b9c8c2c2  fixtures/diagn
 cef045d559896f9e777d77f54821d200275ca222c9f66fe114af917e84fe1237  schemas/diagnostic-finding/v1.schema.json
 11508c19f571b57be7e755b5f17409ebc73cd270debd015d1a4ea49a37950520  schemas/diagnostic-ref/v1.schema.json
 cf0d4935de56ce09ae730b084ff6c9d285fae9ed2e9f1b6409ca43c28966f8c9  schemas/diagnostic-report/v1.schema.json
-86878c984fc187e64428e5c175ae28c67b1942efe86911c322bda91cbdafd529  vocabularies/gateway-errors.json
-61e8bdecdb19e4927fb891d96f746e765b8baa27e3d0620cdd05ceb4b9fb911b  vocabularies/gateway-headers.json
+2a2008cb1ca4c15df24d23d67d570bdccd5b6db97916b4f9122f932a1501e43d  vocabularies/gateway-errors.json
+913a615e87d72309307e589164ceac4a20a1b16fe58e77631bdc0b8b1b9d6132  vocabularies/gateway-headers.json

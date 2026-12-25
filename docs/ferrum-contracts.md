@@ -3,15 +3,16 @@
 Anvil vendors the Ferrum Edge contracts it consumes under
 [`contracts/ferrum-contracts`](../contracts/ferrum-contracts). The current pin
 is recorded in `contracts/ferrum-contracts/PIN`: signed tag
-`contracts-edge-1.2.0`, commit `119cafd9bb306fb0bad461cd97b5189134538935` (the merge commit of
-ferrum-contracts#122), targeting published immutable Ferrum Edge `v1.2.0`
-(`409d89d65fa3df52f014e669d43735337dbd9865`). Its release record is
-`docs/releases/contracts-edge-1.2.0.md` at that tag, and the
-[tag release](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.2.0)
+`contracts-edge-1.4.0`, commit `PENDING-CONTRACTS-1.4.0-COMMIT` (the merge commit of
+ferrum-contracts#PENDING-CONTRACTS-1.4.0-PR), targeting published immutable Ferrum Edge `v1.4.0`
+(`51db83be5d135b3d0351914a5555d52622a98865`). Its release record is
+`docs/releases/contracts-edge-1.4.0.md` at that tag, and the
+[tag release](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.4.0)
 records the signed-tag verification.
 
-The lab and new-profile default select `v1.2.0` (`ferrum-edge-1.2.0`),
-source-audited ([delta audit](audit/gateway-1.2.0-delta.md)); `v1.1.0`
+The lab and new-profile default select `v1.4.0` (`ferrum-edge-1.4.0`),
+source-audited ([delta audit](audit/gateway-1.4.0-delta.md)); `v1.2.0`
+(`ferrum-edge-1.2.0`, [delta audit](audit/gateway-1.2.0-delta.md)), `v1.1.0`
 (`ferrum-edge-1.1.0`, [delta audit](audit/gateway-1.1.0-delta.md)) and `v1.0.1`
 (`ferrum-edge-1.0.1`, [delta audit](audit/gateway-1.0.1-delta.md)) stay
 supported. Pre-1.0 gateway catalogs (`0.9.x`) and their lab locks are retired
@@ -19,28 +20,25 @@ in Anvil `1.0.0` (see [lab/README.md](lab/README.md)).
 
 | Edge release | Contracts tag |
 | --- | --- |
+| `v1.4.0` | `contracts-edge-1.4.0` |
 | `v1.2.0` | `contracts-edge-1.2.0` |
 | `v1.1.0` | `contracts-edge-1.1.0` |
 | `v1.0.1` | `contracts-edge-1.0.1` |
 
-Vendored files are kept byte-exact with `contracts-edge-1.2.0`. Relative to
-`contracts-edge-1.1.0`:
+Vendored files are kept byte-exact with `contracts-edge-1.4.0`. Relative to
+`contracts-edge-1.2.0`:
 
-- The gateway error vocabulary has two new `ErrorClass` values,
-  `request_header_too_large` and `backend_protocol_mismatch` (21 instead of
-  19), and the usual token of `dispatch_policy_rejected` is
-  `connection_failure` instead of `backend_error`. The nine closed
-  `X-Gateway-Error` tokens and the rejection-phase mappings are unchanged.
-- The header vocabulary repins provenance to `v1.2.0`; no gateway diagnostic
-  header is added, removed, or renamed.
-- The diagnostic-ref v1 schema is unchanged. It has two more fixtures, for the
-  `no_upstream_target` rejection: 26 (12 valid, 14 invalid).
-- `schemas/diagnostic-finding/v1.schema.json` changes its provenance record
-  only, and `schemas/diagnostic-report/v1.schema.json` does not change.
+- The gateway error vocabulary has the same 21 `ErrorClass` values, nine
+  closed `X-Gateway-Error` tokens and rejection-phase mappings. Some meanings
+  are worded for what Edge `v1.3.0` and `v1.4.0` changed, and the provenance
+  names `v1.4.0`.
+- The header vocabulary changes no gateway diagnostic header; its provenance
+  names `v1.4.0`.
+- The other pinned files, all schemas and fixtures among them, are unchanged.
 
-The catalogs of the earlier supported releases keep the values of their own
-release: they have 19 error classes, and `dispatch_policy_rejected` has the
-token `backend_error`.
+The `ferrum-edge-1.1.0` and `ferrum-edge-1.0.1` catalogs keep the values of
+their own release: they have 19 error classes, and `dispatch_policy_rejected`
+has the token `backend_error`.
 
 Alloy producer fixtures in
 `crates/anvil-diagnostics/tests/fixtures/alloy/` are pinned to Ferrum Alloy
@@ -53,7 +51,7 @@ Hosted `anvil-diagnostics` gates parse `PIN` strictly (positional headers;
 sorted, unique, canonical rows; no `PIN` self-row), refuse a symbolic link or
 any other non-regular entry under the vendored tree, and check every vendored
 byte against `PIN` and exact adopted file presence; token/class/header parity
-with the `ferrum-edge-1.2.0` catalog, and with the `ferrum-edge-1.1.0` and
+with the `ferrum-edge-1.4.0` and `ferrum-edge-1.2.0` catalogs, and with the `ferrum-edge-1.1.0` and
 `ferrum-edge-1.0.1` catalogs apart from what v1.2.0 changed in the error
 vocabulary (listed in the test); the current owner source identity; local
 `DiagnosticFinding` schema parity; and strict diagnostic-ref reader
