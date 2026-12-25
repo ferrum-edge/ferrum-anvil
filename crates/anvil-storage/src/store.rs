@@ -1904,8 +1904,16 @@ impl Store {
     }
 
     pub fn list_load_reports<T: DeserializeOwned>(&self, workspace_id: Option<&Id>) -> Result<Vec<T>> {
+        self.list_load_reports_with(workspace_id, |report| report)
+    }
+
+    /// As [`Store::list_load_reports`], in the same order and failing on the
+    /// same reports, keeping only what `project` returns for each: a listing
+    /// holds one decoded report at a time. `project` runs while the
+    /// connection is locked, so it must not call this `Store`.
+    pub fn list_load_reports_with<T: DeserializeOwned, R>(&self, workspace_id: Option<&Id>, project: impl FnMut(T) -> R) -> Result<Vec<R>> {
         let (conn, key) = self.sealing()?;
-        Records { key, conn: &conn, manifest: None }.list_load_reports(workspace_id)
+        Records { key, conn: &conn, manifest: None }.list_load_reports_with(workspace_id, project)
     }
 
     pub fn delete_load_report(&self, id: &Id) -> Result<bool> {
@@ -2342,14 +2350,16 @@ impl StoreRead<'_> {
     }
 
     pub fn list_load_reports<T: DeserializeOwned>(&self, workspace_id: Option<&Id>) -> Result<Vec<T>> {
-        self.records()?.list_load_reports(workspace_id)
+        self.records()?.list_load_reports_with(workspace_id, |report| report)
     }
 
     /// Id and workspace of every stored load report, each checked against
     /// the workspace it seals. A report that fails names its id
     /// (`ObjectIntegrity`), so it can be found and deleted.
     pub fn load_report_entries(&self) -> Result<Vec<(String, Option<String>)>> {
-        Ok(self.records()?.load_report_rows(None)?.into_iter().map(|(id, ws, _)| (id, ws)).collect())
+        let mut entries = Vec::new();
+        self.records()?.scan_load_reports(None, |id, ws, _| entries.push((id, ws)))?;
+        Ok(entries)
     }
 }
 
@@ -2405,19 +2415,26 @@ fn row_integrity(kind: &str, id: &str, e: StoreError) -> StoreError {
     }
 }
 
-/// A load report checked against its sealed workspace: id, workspace index
-/// and the decrypted report.
-type ReportRow = (String, Option<String>, Zeroizing<Vec<u8>>);
-
 struct ObjectRow {
     owner: Option<String>,
     parent: Option<String>,
     payload: Vec<u8>,
+    /// `sort_key` and `updated_at`, when the query selected them with the
+    /// row. `None` makes a manifest check read them itself.
+    ordering: Option<(f64, i64)>,
 }
 
 impl ObjectRow {
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        Ok(Self { owner: row.get(0)?, parent: row.get(1)?, payload: row.get(2)? })
+        Ok(Self { owner: row.get(0)?, parent: row.get(1)?, payload: row.get(2)?, ordering: None })
+    }
+
+    /// [`ObjectRow::read`] with `sort_key` and `updated_at`, the columns
+    /// `at` and `at + 1`. Columns of another type are left out, so the
+    /// manifest check that needs them reads them again and reports it.
+    fn read_ordered(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Self> {
+        let ordering = row.get(at).and_then(|sort| Ok((sort, row.get(at + 1)?))).ok();
+        Ok(Self { ordering, ..Self::read(row)? })
     }
 }
 
@@ -2450,6 +2467,8 @@ fn collect_retention_attachment_refs(value: &serde_json::Value, refs: &mut HashS
 
 impl Records<'_> {
     fn ordering(&self, table: &str, kind: &str, id: &str) -> Result<Option<(f64, i64)>> {
+        #[cfg(test)]
+        read_cost_tests::ORDERING_READS.set(read_cost_tests::ORDERING_READS.get() + 1);
         if table == "objects" {
             Ok(self
                 .conn
@@ -2461,19 +2480,45 @@ impl Records<'_> {
             Ok(self.conn.query_row("SELECT updated_at FROM secrets WHERE id=?1", [id], |r| Ok((0.0, r.get(0)?))).optional()?)
         }
     }
-    fn check_manifest(&self, table: &str, kind: &str, id: &str, row: Option<(Option<&str>, Option<&str>, &[u8])>) -> Result<()> {
+    /// The ordering pair a manifest check compares: the one `selected` with
+    /// the row in the same transaction, else read now.
+    fn ordering_or(&self, selected: Option<(f64, i64)>, table: &str, kind: &str, id: &str) -> Result<Option<(f64, i64)>> {
+        match selected {
+            Some(ordering) => Ok(Some(ordering)),
+            None => self.ordering(table, kind, id),
+        }
+    }
+    fn check_manifest(
+        &self,
+        table: &str,
+        kind: &str,
+        id: &str,
+        row: Option<(Option<&str>, Option<&str>, &[u8])>,
+        ordering: Option<(f64, i64)>,
+    ) -> Result<()> {
         if let Some(cell) = self.manifest
             && let Some(m) = cell.borrow().as_ref()
         {
-            m.check(table, kind, id, row, self.ordering(table, kind, id)?)?;
+            m.check(table, kind, id, row, self.ordering_or(ordering, table, kind, id)?)?;
         }
         Ok(())
     }
-    fn check_metadata(&self, table: &str, kind: &str, id: &str, row: Option<(Option<&str>, Option<&str>)>) -> Result<()> {
+    /// [`Records::check_manifest`] of an object's row.
+    fn check_object(&self, kind: &str, id: &str, row: &ObjectRow) -> Result<()> {
+        self.check_manifest("objects", kind, id, Some((row.owner.as_deref(), row.parent.as_deref(), &row.payload)), row.ordering)
+    }
+    fn check_metadata(
+        &self,
+        table: &str,
+        kind: &str,
+        id: &str,
+        row: Option<(Option<&str>, Option<&str>)>,
+        ordering: Option<(f64, i64)>,
+    ) -> Result<()> {
         if let Some(cell) = self.manifest
             && let Some(m) = cell.borrow().as_ref()
         {
-            m.check_metadata(table, kind, id, row, self.ordering(table, kind, id)?)?;
+            m.check_metadata(table, kind, id, row, self.ordering_or(ordering, table, kind, id)?)?;
         }
         Ok(())
     }
@@ -2573,16 +2618,21 @@ impl Records<'_> {
     fn object_row(&self, kind: &str, id: &str) -> Result<Option<ObjectRow>> {
         let row = self
             .conn
-            .query_row("SELECT workspace_id, parent_id, payload FROM objects WHERE kind=?1 AND id=?2", params![kind, id], ObjectRow::read)
+            .query_row(
+                "SELECT workspace_id, parent_id, payload, sort_key, updated_at FROM objects WHERE kind=?1 AND id=?2",
+                params![kind, id],
+                |r| ObjectRow::read_ordered(r, 3),
+            )
             .optional()?;
-        self.check_metadata("objects", kind, id, row.as_ref().map(|r| (r.owner.as_deref(), r.parent.as_deref())))?;
+        let ordering = row.as_ref().and_then(|r| r.ordering);
+        self.check_metadata("objects", kind, id, row.as_ref().map(|r| (r.owner.as_deref(), r.parent.as_deref())), ordering)?;
         Ok(row)
     }
 
     /// Decrypt and check a row: its plaintext, and the object as the check
     /// decoded it. A revision's request is read through `owners`.
     fn open_object(&self, kind: &str, id: &str, row: &ObjectRow, owners: &mut RequestOwners) -> Result<(Zeroizing<Vec<u8>>, Decoded)> {
-        self.check_manifest("objects", kind, id, Some((row.owner.as_deref(), row.parent.as_deref(), &row.payload)))?;
+        self.check_object(kind, id, row)?;
         if kind != kind::REVISION {
             let pt = crypto::open(&self.key, &aad("objects", kind, id), &row.payload).map_err(|_| StoreError::Integrity)?;
             let decoded = validate_object(kind, id, row.owner.as_deref(), row.parent.as_deref(), &pt)?;
@@ -2656,8 +2706,7 @@ impl Records<'_> {
         let Some(row) = self.object_row(kind::REVISION, &id_s)? else {
             return Ok(None);
         };
-        if self.check_manifest("objects", kind::REVISION, &id_s, Some((row.owner.as_deref(), row.parent.as_deref(), &row.payload))).is_err()
-        {
+        if self.check_object(kind::REVISION, &id_s, &row).is_err() {
             return Ok(Some(false));
         }
         // Only the AEAD is checked, never the plaintext: a revision a newer
@@ -2672,7 +2721,7 @@ impl Records<'_> {
         let Some(row) = self.object_row(kind::REVISION, &id_s)? else {
             return Ok(None);
         };
-        self.check_manifest("objects", kind::REVISION, &id_s, Some((row.owner.as_deref(), row.parent.as_deref(), &row.payload)))?;
+        self.check_object(kind::REVISION, &id_s, &row)?;
         // A schema 3 revision seals its request; one left under the schema 1
         // seal at the migration (an orphan already then) has only its own.
         let (sealed_request, pt) = match open_revision(&self.key, &id_s, &row.payload) {
@@ -2709,18 +2758,18 @@ impl Records<'_> {
         let rows: Vec<(String, ObjectRow)> = match workspace_id {
             Some(w) => {
                 let mut st = self.conn.prepare(
-                    "SELECT workspace_id, parent_id, payload, id FROM objects
+                    "SELECT workspace_id, parent_id, payload, id, sort_key, updated_at FROM objects
                      WHERE kind=?1 AND workspace_id=?2 ORDER BY sort_key, updated_at",
                 )?;
-                st.query_map(params![kind, w.to_string()], |r| Ok((r.get(3)?, ObjectRow::read(r)?)))?
+                st.query_map(params![kind, w.to_string()], |r| Ok((r.get(3)?, ObjectRow::read_ordered(r, 4)?)))?
                     .collect::<std::result::Result<_, _>>()?
             }
             None => {
                 let mut st = self.conn.prepare(
-                    "SELECT workspace_id, parent_id, payload, id FROM objects
+                    "SELECT workspace_id, parent_id, payload, id, sort_key, updated_at FROM objects
                      WHERE kind=?1 ORDER BY sort_key, updated_at",
                 )?;
-                st.query_map(params![kind], |r| Ok((r.get(3)?, ObjectRow::read(r)?)))?.collect::<std::result::Result<_, _>>()?
+                st.query_map(params![kind], |r| Ok((r.get(3)?, ObjectRow::read_ordered(r, 4)?)))?.collect::<std::result::Result<_, _>>()?
             }
         };
         let index = rows.iter().map(|(id, r)| (kind.to_string(), id.clone(), r.owner.clone(), r.parent.clone())).collect::<Vec<_>>();
@@ -2762,7 +2811,8 @@ impl Records<'_> {
         let index = rows.iter().map(|r| (r.kind.clone(), r.id.clone(), r.workspace_id.clone(), r.parent_id.clone())).collect::<Vec<_>>();
         self.check_index("objects", Some(kind), None, &index)?;
         for r in &rows {
-            self.check_metadata("objects", kind, &r.id, Some((r.workspace_id.as_deref(), r.parent_id.as_deref())))?;
+            let row = Some((r.workspace_id.as_deref(), r.parent_id.as_deref()));
+            self.check_metadata("objects", kind, &r.id, row, Some((r.sort_key, r.updated_at)))?;
         }
         Ok(rows)
     }
@@ -2787,7 +2837,7 @@ impl Records<'_> {
         let id_s = id.to_string();
         let sql = "SELECT workspace_id, payload FROM secrets WHERE id=?1";
         let row: Option<(Option<String>, Vec<u8>)> = self.conn.query_row(sql, params![id_s], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-        self.check_manifest("secrets", "", &id_s, row.as_ref().map(|(w, p)| (w.as_deref(), None, p.as_slice())))?;
+        self.check_manifest("secrets", "", &id_s, row.as_ref().map(|(w, p)| (w.as_deref(), None, p.as_slice())), None)?;
         let Some((owner, env)) = row else { return Ok(None) };
         self.open_secret(&id_s, owner.as_deref(), &env).map(Some)
     }
@@ -2796,7 +2846,7 @@ impl Records<'_> {
         let (id_s, ws_s) = (id.to_string(), ws.to_string());
         let sql = "SELECT workspace_id,payload FROM secrets WHERE id=?1";
         let row: Option<(Option<String>, Vec<u8>)> = self.conn.query_row(sql, params![id_s], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-        self.check_manifest("secrets", "", &id_s, row.as_ref().map(|(w, p)| (w.as_deref(), None, p.as_slice())))?;
+        self.check_manifest("secrets", "", &id_s, row.as_ref().map(|(w, p)| (w.as_deref(), None, p.as_slice())), None)?;
         let Some((owner, env)) = row else { return Ok(None) };
         if owner.as_deref() != Some(ws_s.as_str()) {
             return Ok(None);
@@ -2818,7 +2868,7 @@ impl Records<'_> {
         let id = id.to_string();
         let row: Option<Option<String>> =
             self.conn.query_row("SELECT workspace_id FROM secrets WHERE id=?1", [&id], |r| r.get(0)).optional()?;
-        self.check_metadata("secrets", "", &id, row.as_ref().map(|w| (w.as_deref(), None)))?;
+        self.check_metadata("secrets", "", &id, row.as_ref().map(|w| (w.as_deref(), None)), None)?;
         self.conn.execute("DELETE FROM secrets WHERE id=?1", params![id])?;
         self.forget("secrets", "", &id);
         Ok(())
@@ -2957,6 +3007,19 @@ impl Records<'_> {
         self.scan_history(workspace_id, request_id, limit, |entry, pt| (entry, serde_json::from_slice(pt).map_err(StoreError::from)))
     }
 
+    /// The history listing's SQL for the filters that are set: `?1` is the
+    /// workspace, `?2` the request and `?3` the limit. A set filter is a plain
+    /// equality, so SQLite seeks to a workspace through `history_ws`.
+    fn history_sql(by_workspace: bool, by_request: bool) -> String {
+        let filter = match (by_workspace, by_request) {
+            (true, true) => "WHERE workspace_id=?1 AND request_id=?2 ",
+            (true, false) => "WHERE workspace_id=?1 ",
+            (false, true) => "WHERE request_id=?2 ",
+            (false, false) => "",
+        };
+        format!("SELECT {HISTORY_COLUMNS} FROM history {filter}ORDER BY started_at DESC, id DESC LIMIT ?3")
+    }
+
     /// The listing behind [`Records::list_history`]: each row is opened once
     /// with [`Records::open_history`] and handed to `each` with its decrypted
     /// record, which is zeroized when `each` returns. The response body is
@@ -2970,9 +3033,7 @@ impl Records<'_> {
     ) -> Result<Vec<R>> {
         // SQLite treats a negative LIMIT as no limit.
         let limit = limit.map(|l| i64::try_from(l).unwrap_or(i64::MAX)).unwrap_or(-1);
-        let filter = "(?1 IS NULL OR workspace_id=?1) AND (?2 IS NULL OR request_id=?2)";
-        let sql = format!("SELECT {HISTORY_COLUMNS} FROM history WHERE {filter} ORDER BY started_at DESC, id DESC LIMIT ?3");
-        let mut st = self.conn.prepare(&sql)?;
+        let mut st = self.conn.prepare(&Self::history_sql(workspace_id.is_some(), request_id.is_some()))?;
         let (ws, request) = (workspace_id.map(|w| w.to_string()), request_id.map(|r| r.to_string()));
         let rows = st.query_map(params![ws, request, limit], |r| HistoryRow::read_from(r, 0))?;
         let mut out = Vec::new();
@@ -3056,31 +3117,44 @@ impl Records<'_> {
         Ok(Some(serde_json::from_slice(&pt)?))
     }
 
-    /// Every load report of `workspace_id` (`None`: of every workspace),
-    /// newest first, each checked against the workspace it seals: a decrypted
-    /// report and its row id and workspace index. A report that fails names
-    /// its id.
-    fn load_report_rows(&self, workspace_id: Option<&Id>) -> Result<Vec<ReportRow>> {
+    /// Hand every load report of `workspace_id` (`None`: of every workspace)
+    /// to `each`, newest first: its row id, workspace index and decrypted
+    /// report, checked against the workspace it seals and zeroized once
+    /// `each` returns. One report is decrypted at a time. A report that fails
+    /// names its id.
+    fn scan_load_reports(&self, workspace_id: Option<&Id>, mut each: impl FnMut(String, Option<String>, &[u8])) -> Result<()> {
         let mut st = self
             .conn
             .prepare("SELECT id,workspace_id,payload FROM load_reports WHERE (?1 IS NULL OR workspace_id=?1) ORDER BY started_at DESC")?;
         let filter = workspace_id.map(|w| w.to_string());
         let rows = st.query_map(params![filter], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        let mut out = Vec::new();
         for row in rows {
             let (id, ws, env): (String, Option<String>, Vec<u8>) = row?;
             let pt = self.open_report(&id, ws.as_deref(), &env).map_err(|e| row_integrity("load report", &id, e))?;
-            out.push((id, ws, pt));
+            each(id, ws, &pt);
         }
-        Ok(out)
+        Ok(())
     }
 
-    fn list_load_reports<T: DeserializeOwned>(&self, workspace_id: Option<&Id>) -> Result<Vec<T>> {
+    /// Every load report of `workspace_id`, newest first, each decoded and
+    /// passed through `project` before the next one is read. A report that
+    /// does not decode fails the listing, but only once every report was
+    /// checked: one that does not authenticate is reported before it.
+    fn list_load_reports_with<T: DeserializeOwned, R>(&self, workspace_id: Option<&Id>, mut project: impl FnMut(T) -> R) -> Result<Vec<R>> {
         let mut out = Vec::new();
-        for (_, _, pt) in self.load_report_rows(workspace_id)? {
-            out.push(serde_json::from_slice(&pt)?);
+        let mut undecodable = None;
+        self.scan_load_reports(workspace_id, |_, _, pt| {
+            if undecodable.is_none() {
+                match serde_json::from_slice(pt) {
+                    Ok(report) => out.push(project(report)),
+                    Err(e) => undecodable = Some(e),
+                }
+            }
+        })?;
+        match undecodable {
+            Some(e) => Err(e.into()),
+            None => Ok(out),
         }
-        Ok(out)
     }
 }
 
@@ -3091,3 +3165,7 @@ mod rotation_tests;
 #[cfg(test)]
 #[path = "availability_tests.rs"]
 mod availability_tests;
+
+#[cfg(test)]
+#[path = "read_cost_tests.rs"]
+mod read_cost_tests;

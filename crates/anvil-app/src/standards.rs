@@ -6,6 +6,7 @@
 //! then every enabled ruleset. A ruleset is checked in that context when it
 //! is added, enabled or replaced, so a stored set always loads.
 
+use crate::specs::SpecSourceRecord;
 use crate::{App, AppError, Result, settings_id};
 use anvil_contract::{LintOptions, LintReport, RuleInfo, RuleSet, RulesetSummary, Spec};
 use anvil_domain::Id;
@@ -303,7 +304,11 @@ impl App {
     /// The stored original bytes of an import, by its current or an
     /// earlier import id.
     pub fn spec_original(&self, import_id: &Id) -> Result<Vec<u8>> {
-        let rec = self.spec_source_any(import_id)?;
+        self.source_original(&self.spec_source_any(import_id)?)
+    }
+
+    /// The stored original bytes of the import `rec`.
+    pub(crate) fn source_original(&self, rec: &SpecSourceRecord) -> Result<Vec<u8>> {
         self.get_attachment(&rec.original_sha256)?.ok_or_else(|| AppError::NotFound("the imported original".into()))
     }
 }

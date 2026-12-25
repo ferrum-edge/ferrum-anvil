@@ -224,7 +224,9 @@ async fn a_failed_scenario_create_stores_nothing() {
     std::fs::write(p("rows.txt"), "user,pin\nann,pin-000111\n").unwrap();
     std::fs::write(p("bad.json"), "{not json").unwrap();
     let (rows, txt, bad) = (p("rows.csv"), p("rows.txt"), p("bad.json"));
-    let failing: [Vec<&str>; 6] = [
+    let failing: [Vec<&str>; 7] = [
+        // The last step names no request.
+        vec!["--step", "Ping", "--step", "Checks/Gone", "--dataset", &rows],
         vec!["--sensitive-column", "pin"],
         vec!["--dataset", "/definitely/missing.csv"],
         vec!["--dataset", &txt],
