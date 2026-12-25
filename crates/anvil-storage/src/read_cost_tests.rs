@@ -88,3 +88,23 @@ fn altered_missing_and_unreadable_rows_fail_every_read_in_the_transaction() {
     let order: Vec<Value> = store.list::<Value>(kind::FOLDER, Some(&ws)).unwrap().into_iter().map(|f| f["id"].clone()).collect();
     assert_eq!(order.len(), 4);
 }
+
+#[test]
+fn a_history_listing_seeks_to_its_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Key::random()).unwrap();
+    let conn = store.conn().unwrap();
+    let plan = |by_workspace: bool, by_request: bool| -> String {
+        let sql = format!("EXPLAIN QUERY PLAN {}", Records::history_sql(by_workspace, by_request));
+        let mut st = conn.prepare(&sql).unwrap();
+        let steps: Vec<String> = st.query_map(params!["w", "r", 10], |r| r.get(3)).unwrap().map(|step| step.unwrap()).collect();
+        steps.join("; ")
+    };
+    for by_request in [false, true] {
+        let plan = plan(true, by_request);
+        assert!(plan.contains("SEARCH history USING INDEX history_ws (workspace_id=?)"), "{plan}");
+        assert!(!plan.contains("SCAN"), "{plan}");
+    }
+    // Neither other listing binds a workspace, so both read the whole table.
+    assert!(plan(false, true).contains("SCAN history") && plan(false, false).contains("SCAN history"));
+}

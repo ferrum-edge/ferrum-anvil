@@ -3001,6 +3001,19 @@ impl Records<'_> {
         self.scan_history(workspace_id, request_id, limit, |entry, pt| (entry, serde_json::from_slice(pt).map_err(StoreError::from)))
     }
 
+    /// The history listing's SQL for the filters that are set: `?1` is the
+    /// workspace, `?2` the request and `?3` the limit. A set filter is a plain
+    /// equality, so SQLite seeks to a workspace through `history_ws`.
+    fn history_sql(by_workspace: bool, by_request: bool) -> String {
+        let filter = match (by_workspace, by_request) {
+            (true, true) => "WHERE workspace_id=?1 AND request_id=?2 ",
+            (true, false) => "WHERE workspace_id=?1 ",
+            (false, true) => "WHERE request_id=?2 ",
+            (false, false) => "",
+        };
+        format!("SELECT {HISTORY_COLUMNS} FROM history {filter}ORDER BY started_at DESC, id DESC LIMIT ?3")
+    }
+
     /// The listing behind [`Records::list_history`]: each row is opened once
     /// with [`Records::open_history`] and handed to `each` with its decrypted
     /// record, which is zeroized when `each` returns. The response body is
@@ -3014,9 +3027,7 @@ impl Records<'_> {
     ) -> Result<Vec<R>> {
         // SQLite treats a negative LIMIT as no limit.
         let limit = limit.map(|l| i64::try_from(l).unwrap_or(i64::MAX)).unwrap_or(-1);
-        let filter = "(?1 IS NULL OR workspace_id=?1) AND (?2 IS NULL OR request_id=?2)";
-        let sql = format!("SELECT {HISTORY_COLUMNS} FROM history WHERE {filter} ORDER BY started_at DESC, id DESC LIMIT ?3");
-        let mut st = self.conn.prepare(&sql)?;
+        let mut st = self.conn.prepare(&Self::history_sql(workspace_id.is_some(), request_id.is_some()))?;
         let (ws, request) = (workspace_id.map(|w| w.to_string()), request_id.map(|r| r.to_string()));
         let rows = st.query_map(params![ws, request, limit], |r| HistoryRow::read_from(r, 0))?;
         let mut out = Vec::new();
