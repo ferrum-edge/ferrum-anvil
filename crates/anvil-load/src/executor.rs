@@ -18,7 +18,7 @@
 //! plan's [`LoadUnitKind`] (see [`crate::protocol`]).
 
 use crate::LoadError;
-use crate::dataset::Dataset;
+use crate::dataset::{Dataset, sensitive_flags};
 use crate::health::{self, HealthSampler};
 use crate::metrics::{self, Metrics, SECONDARY_SIGFIG, SendObservation, Terminal, new_histogram};
 use crate::protocol::{self, StepUnit};
@@ -28,6 +28,7 @@ use anvil_domain::Id;
 use anvil_domain::Timestamp;
 use anvil_domain::load::*;
 use anvil_domain::settings::{Limits, SettingsOverrides};
+use anvil_engine::assertions::CompiledRules;
 use anvil_engine::context::DATASET_SKIPPED_UNDER_IMPORT_ROOT;
 use anvil_engine::record::discard_for_oversized_sensitive_extraction;
 use anvil_engine::redact::{MIN_SECRET_LEN, Redactor};
@@ -339,6 +340,8 @@ struct Shared {
     /// Cumulative weights for a weighted mix; empty for a chain.
     mix_cumulative: Vec<u64>,
     dataset: Option<Dataset>,
+    /// Whether each column of the dataset is sensitive.
+    sensitive_columns: Vec<bool>,
     t0: Instant,
     warmup: Duration,
     bucket_width_secs: u64,
@@ -346,6 +349,8 @@ struct Shared {
     /// Idle connections each slot's engine keeps per pool ([`slot_idle_cap`]).
     slot_idle: usize,
     tokens: Arc<anvil_auth::oauth::TokenCache>,
+    /// The compiled assertion and extraction rules of this run's requests.
+    rules: Arc<CompiledRules>,
     ledger: Mutex<LedgerState>,
     shards: Vec<Mutex<Shard>>,
     iteration_seq: AtomicU64,
@@ -377,8 +382,14 @@ fn splitmix64(mut z: u64) -> u64 {
 /// Deterministic weighted choice for iteration `iteration` under `seed`.
 pub fn pick_weighted(seed: u64, cumulative: &[u64], iteration: u64) -> usize {
     let total = *cumulative.last().expect("non-empty mix");
-    let r = splitmix64(seed ^ splitmix64(iteration)) % total;
-    cumulative.iter().position(|c| r < *c).expect("r < total")
+    first_above(cumulative, splitmix64(seed ^ splitmix64(iteration)) % total)
+}
+
+/// The first entry of the non-decreasing `cumulative` that is above `draw`
+/// (below the last one): never an entry of zero weight, whose cumulative
+/// weight is the one before it.
+fn first_above(cumulative: &[u64], draw: u64) -> usize {
+    cumulative.partition_point(|c| *c <= draw)
 }
 
 fn derive_seed(plan_seed: u64, ctx_seed: u64, iteration: u64, step: u64) -> u64 {
@@ -417,12 +428,13 @@ fn slot_h3_pool(idle_total: usize) -> anvil_transport::h3::PoolLimits {
 }
 
 /// The engine of one slot: its own small connection pools and gRPC
-/// channels, and the run's shared token cache.
-fn slot_engine(tokens: Arc<anvil_auth::oauth::TokenCache>, idle_total: usize) -> Engine {
+/// channels, and the run's shared token cache and compiled rules.
+fn slot_engine(tokens: Arc<anvil_auth::oauth::TokenCache>, rules: Arc<CompiledRules>, idle_total: usize) -> Engine {
     let mut e = Engine::new();
     e.http = Arc::new(anvil_transport::http::HttpTransport::with_pool_limits(slot_http_pool(idle_total)));
     e.h3 = anvil_transport::h3::H3Transport::with_pool_limits(slot_h3_pool(idle_total));
     e.tokens = tokens;
+    e.rules = Some(rules);
     // gRPC calls reuse this slot's channels while keep-alive is on (the
     // persistent connection mode); fresh mode turns it off.
     e.grpc_channels = Some(Arc::new(anvil_transport::grpc::Channels::new()));
@@ -448,7 +460,7 @@ impl Shared {
     }
 
     fn engine(&self, slot: usize) -> Arc<Engine> {
-        self.engines[slot].get_or_init(|| Arc::new(slot_engine(self.tokens.clone(), self.slot_idle))).clone()
+        self.engines[slot].get_or_init(|| Arc::new(slot_engine(self.tokens.clone(), self.rules.clone(), self.slot_idle))).clone()
     }
 
     fn shard(&self, slot: usize) -> &Mutex<Shard> {
@@ -743,10 +755,11 @@ impl Drop for SlotGuard {
 async fn run_iteration(sh: &Arc<Shared>, slot: usize, measured: bool) {
     let iter = sh.iteration_seq.fetch_add(1, Ordering::Relaxed);
     let engine = sh.engine(slot);
-    let steps: Vec<usize> = if sh.mix_cumulative.is_empty() {
-        (0..sh.steps.len()).collect()
+    let steps = if sh.mix_cumulative.is_empty() {
+        0..sh.steps.len()
     } else {
-        vec![pick_weighted(sh.plan.seed, &sh.mix_cumulative, iter)]
+        let picked = pick_weighted(sh.plan.seed, &sh.mix_cumulative, iter);
+        picked..picked + 1
     };
     let load = VarLayer {
         label: "load".into(),
@@ -755,29 +768,23 @@ async fn run_iteration(sh: &Arc<Shared>, slot: usize, measured: bool) {
             VarEntry { name: "anvil.vu".into(), value: slot.to_string(), secret: false, literal: false },
         ],
     };
-    let row = sh.dataset.as_ref().map(|d| d.row_layer(iter));
+    let row = sh.dataset.as_ref().map(|d| d.row_layer_with(iter, &sh.sensitive_columns));
     // Values extracted this iteration, each with the scope of the step that
     // extracted it (`ExecutionContext::scope`).
     let mut extracted: Vec<(Option<Id>, VarEntry)> = Vec::new();
     let mut unavailable_extractions: HashSet<(Option<Id>, String)> = HashSet::new();
     let mut sensitive_names: Vec<String> = sh.dataset.as_ref().map(|d| d.sensitive_columns.clone()).unwrap_or_default();
     let mut sensitive_values: Vec<String> = Vec::new();
-    if let Some(d) = &sh.dataset {
-        let row_idx = d.row_index(iter);
-        for (col, cell) in d.columns.iter().zip(&d.rows[row_idx]) {
-            if let Some(val) = cell
-                && d.sensitive_columns.iter().any(|s| s == col)
-                && val.len() >= MIN_SECRET_LEN
-                && !sensitive_values.contains(val)
-            {
-                sensitive_values.push(val.clone());
-            }
+    // The secret entries of the row are the cells of its sensitive columns.
+    for cell in row.iter().flat_map(|l| &l.vars).filter(|v| v.secret) {
+        if cell.value.len() >= MIN_SECRET_LEN && !sensitive_values.contains(&cell.value) {
+            sensitive_values.push(cell.value.clone());
         }
     }
     let mut iter_redactor: Option<Redactor> = None;
     let mut redactor_dirty = !sensitive_values.is_empty() || !sensitive_names.is_empty();
     let (mut terminal, mut app, mut assertion) = (Terminal::Completed, false, false);
-    for (pos, &si) in steps.iter().enumerate() {
+    for (pos, si) in steps.enumerate() {
         // Checked before the first step too: an iteration admitted just
         // before a cancel or lock (its task not yet run) sends nothing.
         if sh.chains_halted() {
@@ -878,10 +885,10 @@ async fn sleep_or_stop(sh: &Shared, d: Duration) -> bool {
 async fn drive_closed(sh: Arc<Shared>, stages: Vec<Stage>, think: Duration, total_secs: u64) -> (Instant, JoinSet<()>) {
     let end = sh.t0 + Duration::from_secs(total_secs);
     let max_vus = stages.iter().map(|s| s.target).max().unwrap_or(0) as usize;
-    let stages = Arc::new(stages);
+    let schedule = Arc::new(schedule::Schedule::new(&stages));
     let mut set = JoinSet::new();
     for vu in 0..max_vus {
-        let (sh, stages) = (sh.clone(), stages.clone());
+        let (sh, schedule) = (sh.clone(), schedule.clone());
         set.spawn(async move {
             loop {
                 let now = Instant::now();
@@ -889,10 +896,10 @@ async fn drive_closed(sh: Arc<Shared>, stages: Vec<Stage>, think: Duration, tota
                     break;
                 }
                 let t = now.duration_since(sh.t0).as_secs_f64();
-                if schedule::vus_at(&stages, t) as usize <= vu {
+                if schedule.vus_at(t) as usize <= vu {
                     // Inactive: sleep until the ramp reaches this VU (computed,
                     // not polled, so thousands of idle VUs cost nothing).
-                    let Some(next) = schedule::next_time_at_or_above(&stages, t, (vu + 1) as f64) else { break };
+                    let Some(next) = schedule.next_time_at_or_above(t, (vu + 1) as f64) else { break };
                     let wake = (sh.t0 + Duration::from_secs_f64(next)).max(now + Duration::from_millis(1));
                     if wake >= end || !sleep_or_stop(&sh, wake - now).await {
                         break;
@@ -1180,22 +1187,27 @@ impl LoadRun {
             return Err(LoadError::Invalid("the plan references a dataset but none was provided".into()));
         }
 
+        let not_resolved = |id: &Id| LoadError::Invalid(format!("request {id} referenced by the plan was not resolved into the job"));
         let mut resolved = Vec::with_capacity(ids.len());
         for id in &ids {
-            let ctx = job
-                .requests
-                .get(id)
-                .ok_or_else(|| LoadError::Invalid(format!("request {id} referenced by the plan was not resolved into the job")))?;
+            let ctx = job.requests.get(id).ok_or_else(|| not_resolved(id))?;
             resolved.push((*id, ctx));
         }
         // One unit kind per plan; unsupported combinations are refused here,
         // before any traffic (LOAD-013).
         let (unit, units) =
             protocol::classify_plan(resolved.iter().map(|(id, c)| (*id, *c)), plan.connection_mode).map_err(LoadError::Refused)?;
-        let mut steps = Vec::with_capacity(ids.len());
+        // One context per distinct request, shared by every position that
+        // sends it: a send layers its own values over a copy.
+        let mut steps: Vec<Arc<ExecutionContext>> = Vec::with_capacity(ids.len());
+        let mut prepared: HashMap<Id, Arc<ExecutionContext>> = HashMap::new();
         let mut revisions = Vec::new();
-        for (_, ctx) in resolved {
-            let mut ctx = ctx.clone();
+        for id in &ids {
+            if let Some(ctx) = prepared.get(id) {
+                steps.push(ctx.clone());
+                continue;
+            }
+            let mut ctx = job.requests.remove(id).ok_or_else(|| not_resolved(id))?;
             // Run-level override layer (highest precedence): the plan's
             // connection mode and a bounded per-send capture.
             let effective = anvil_engine::settings::resolve(&ctx.settings_layers);
@@ -1213,7 +1225,9 @@ impl LoadRun {
             {
                 revisions.push(r);
             }
-            steps.push(Arc::new(ctx));
+            let ctx = Arc::new(ctx);
+            prepared.insert(*id, ctx.clone());
+            steps.push(ctx);
         }
         let dataset = job.dataset.take();
         let meta = RunMeta {
@@ -1254,6 +1268,7 @@ impl LoadRun {
             units,
             unit: meta.unit,
             mix_cumulative,
+            sensitive_columns: dataset.as_ref().map(|d| sensitive_flags(&d.columns, &d.sensitive_columns)).unwrap_or_default(),
             dataset,
             t0: Instant::now(),
             warmup: Duration::from_secs(plan.warmup_secs),
@@ -1261,6 +1276,7 @@ impl LoadRun {
             engines: (0..slots).map(|_| OnceLock::new()).collect(),
             slot_idle,
             tokens: proto.tokens.clone(),
+            rules: Arc::default(),
             ledger: Mutex::new(LedgerState::default()),
             shards: (0..shard_count).map(|_| Mutex::new(Shard { metrics: Metrics::new(), pending: BTreeMap::new() })).collect(),
             iteration_seq: AtomicU64::new(0),
@@ -1517,7 +1533,7 @@ mod tests {
 
     #[test]
     fn slot_engines_keep_small_connection_pools() {
-        let e = slot_engine(Arc::new(anvil_auth::oauth::TokenCache::new()), 6);
+        let e = slot_engine(Arc::new(anvil_auth::oauth::TokenCache::new()), Arc::default(), 6);
         let http = e.http.pool.limits();
         assert_eq!((http.max_idle_per_key, http.max_idle_total), (2, 6));
         assert_eq!(http.idle_ttl, anvil_transport::http::PoolLimits::default().idle_ttl);
@@ -1551,9 +1567,69 @@ mod tests {
         assert!((first - 0.75).abs() < 0.03, "3:1 weights → {first}");
     }
 
+    /// Every draw of a mix picks the entry a search from the first one picks.
     #[test]
-    fn unacknowledged_runs_never_start() {
-        let plan = LoadPlan {
+    fn weighted_draws_pick_the_entry_a_linear_search_picks() {
+        let mixes: [&[u64]; 7] = [&[1], &[3, 1], &[0, 0, 2, 0, 3, 0, 0], &[5, 0], &[0, 5], &[1; 100], &[1, 1_000, 0, 1, 0, 0, 40]];
+        for weights in mixes {
+            let cumulative: Vec<u64> = weights
+                .iter()
+                .scan(0u64, |acc, w| {
+                    *acc += w;
+                    Some(*acc)
+                })
+                .collect();
+            let total = *cumulative.last().unwrap();
+            // Every draw, so each boundary, the one before it and the last.
+            for draw in 0..total {
+                let linear = cumulative.iter().position(|c| draw < *c).unwrap();
+                assert_eq!(first_above(&cumulative, draw), linear, "draw {draw} of {weights:?}");
+                assert!(weights[linear] > 0, "an entry of zero weight is never picked");
+            }
+        }
+        let widest = [u64::from(u32::MAX), u64::from(u32::MAX) * 2];
+        assert_eq!(first_above(&widest, widest[0] - 1), 0);
+        assert_eq!(first_above(&widest, widest[0]), 1);
+        assert_eq!(first_above(&widest, widest[1] - 1), 1);
+    }
+
+    /// A request in several positions is prepared once, and every position
+    /// refers to that one context.
+    #[test]
+    fn a_repeated_request_is_prepared_once() {
+        use anvil_domain::request::RequestSpec;
+        let (a, b) = (Id::new(), Id::new());
+        let context = |id: Id, url: &str| {
+            let mut ctx = ExecutionContext::standalone(RequestSpec::http("GET", url));
+            ctx.request_id = Some(id);
+            ctx
+        };
+        let job = || LoadJob {
+            requests: HashMap::from([(a, context(a, "http://127.0.0.1:9/a")), (b, context(b, "http://127.0.0.1:9/b"))]),
+            dataset: None,
+        };
+        let mut plan = one_iteration_plan();
+        plan.chain = vec![a, b, a, a];
+        let opts = RunOptions { acknowledged: true, ..Default::default() };
+        let run = LoadRun::prepare(plan.clone(), job(), opts.clone()).unwrap();
+        assert_eq!(run.steps.iter().map(|s| s.request_id.unwrap()).collect::<Vec<_>>(), [a, b, a, a]);
+        assert!(Arc::ptr_eq(&run.steps[0], &run.steps[2]) && Arc::ptr_eq(&run.steps[0], &run.steps[3]));
+        assert_eq!(run.units.len(), 4, "one unit per position");
+        assert_eq!(run.meta.request_revisions, [a, b]);
+        for step in &run.steps {
+            assert_eq!(step.settings_layers.iter().filter(|(label, _)| label == "run:load").count(), 1);
+        }
+        plan.chain.clear();
+        plan.mix = [(b, 1), (a, 2), (b, 3)].map(|(request_id, weight)| WeightedStep { request_id, weight }).to_vec();
+        let run = LoadRun::prepare(plan.clone(), job(), opts.clone()).unwrap();
+        assert!(Arc::ptr_eq(&run.steps[0], &run.steps[2]) && !Arc::ptr_eq(&run.steps[0], &run.steps[1]));
+        assert_eq!(run.mix_cumulative, [1, 3, 6], "each position keeps its weight");
+        plan.mix[1].request_id = Id::new();
+        assert!(matches!(LoadRun::prepare(plan, job(), opts), Err(LoadError::Invalid(m)) if m.contains("was not resolved")));
+    }
+
+    fn one_iteration_plan() -> LoadPlan {
+        LoadPlan {
             id: Id::new(),
             workspace_id: Id::new(),
             name: "x".into(),
@@ -1569,7 +1645,12 @@ mod tests {
             trusted: true,
             created_at: Timestamp::now(),
             updated_at: Timestamp::now(),
-        };
+        }
+    }
+
+    #[test]
+    fn unacknowledged_runs_never_start() {
+        let plan = one_iteration_plan();
         let job = || LoadJob { requests: HashMap::new(), dataset: None };
         assert!(matches!(LoadRun::prepare(plan.clone(), job(), RunOptions::default()), Err(LoadError::NotAcknowledged)));
         let ack = RunOptions { acknowledged: true, ..Default::default() };

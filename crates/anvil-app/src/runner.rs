@@ -441,17 +441,19 @@ impl App {
                 if steps.contains_key(&st.request_id) {
                     continue;
                 }
-                let built = match read
-                    .get::<anvil_domain::workspace::RequestDefinition>(kind::REQUEST, &st.request_id)
-                    .map_err(AppError::from)
+                let built = match crate::exec::read_request(read, &st.request_id)
                     .and_then(|r| r.ok_or_else(|| AppError::NotFound("request".into())))
                 {
                     Ok(r) if r.workspace_id != ws.meta.id => Err(format!("request '{}' belongs to another workspace", r.name)),
-                    Ok(r) => match self.build_context_in(read, Some(r.meta.id), &ws.meta.id, None, &opts) {
-                        Ok(ctx) => Ok((r.name.clone(), ctx)),
-                        Err(AppError::Locked) => return Err(AppError::Locked),
-                        Err(e) => Err(format!("request '{}' cannot be prepared: {e}", r.name)),
-                    },
+                    Ok(r) => {
+                        let name = r.name.clone();
+                        let request = Some(crate::exec::SavedRequest::Read(Box::new(r)));
+                        match self.build_context_in(read, request, &ws.meta.id, None, &opts) {
+                            Ok(ctx) => Ok((name, ctx)),
+                            Err(AppError::Locked) => return Err(AppError::Locked),
+                            Err(e) => Err(format!("request '{name}' cannot be prepared: {e}")),
+                        }
+                    }
                     Err(AppError::Locked) => return Err(AppError::Locked),
                     Err(AppError::NotFound(_)) => Err(format!("request {} no longer exists", st.request_id)),
                     Err(e) => Err(e.to_string()),

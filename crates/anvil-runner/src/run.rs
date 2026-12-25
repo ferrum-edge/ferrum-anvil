@@ -1,5 +1,6 @@
 //! The run loop.
 
+use crate::dataset::sensitive_values_of;
 use crate::emit::{Class, Emitter};
 use crate::plan::{PlannedStep, RunOptions, RunPlan};
 use crate::provider::{StepError, StepProvider};
@@ -86,6 +87,8 @@ struct Run {
     completion: RunnerCompletion,
     abort_reason: Option<String>,
     source: RunSource,
+    /// Whether each column of the run's dataset is sensitive.
+    sensitive_columns: Vec<bool>,
 }
 
 impl Run {
@@ -150,6 +153,7 @@ impl Run {
             completion: RunnerCompletion::Completed,
             abort_reason: None,
             source,
+            sensitive_columns: plan.dataset.as_ref().map(|d| d.sensitive_flags()).unwrap_or_default(),
         }
     }
 
@@ -165,9 +169,9 @@ impl Run {
         let started_at = Timestamp::now();
         let t0 = Instant::now();
         let dataset_row = plan.dataset.as_ref().map(|d| d.row_index(it) as u32 + 1);
-        let dataset_layer = plan.dataset.as_ref().map(|d| d.row_layer(it));
-        if let Some(d) = &plan.dataset {
-            self.secrets.add_values(d.sensitive_values(it));
+        let dataset_layer = plan.dataset.as_ref().map(|d| d.row_layer_with(it, &self.sensitive_columns));
+        if let Some(row) = &dataset_layer {
+            self.secrets.add_values(sensitive_values_of(row));
         }
         self.totals.iterations_started += 1;
         self.emitter.emit(RunEvent::IterationStarted { run_id: self.run_id, iteration: it, dataset_row }, Class::Normal);
@@ -241,8 +245,9 @@ impl Run {
                 }
             };
             let name = if provided.name.is_empty() { name } else { provided.name };
-            let saved = provided.context;
-            let mut ctx = saved.clone();
+            let mut ctx = provided.context;
+            // Read before this run's values are layered over the context.
+            let saved_route = anvil_engine::gateway_detail::SavedRoute::of(&ctx);
             let scope = ctx.scope;
             ctx.var_layers.push(VarLayer {
                 label: "run".into(),
@@ -276,7 +281,7 @@ impl Run {
             ctx.seed = ctx.seed.map(|s| splitmix64(s ^ splitmix64(((it as u64) << 32) | pos as u64)));
             // A gateway lookup is for where the saved request connects, not
             // for where values of this run send it.
-            if anvil_engine::gateway_detail::limit_run_step_lookups(&saved, &mut ctx) {
+            if anvil_engine::gateway_detail::limit_run_step_lookups_from(&saved_route, &mut ctx) {
                 self.notes.push(&self.secrets, anvil_engine::gateway_detail::RUN_LOOKUPS_LIMITED_NOTE);
             }
 

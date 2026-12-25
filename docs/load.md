@@ -49,6 +49,13 @@ keep as many idle connections as the plan has distinct requests (at least 4,
 at most 64), so a persistent chain reuses each step's connection across
 iterations (see [architecture.md](architecture.md#connection-pools)).
 
+All slots also share the run's compiled assertion and extraction rules
+(patterns, JSONPaths, JSON Schemas): each is compiled when a response first
+needs it and evaluated against every later one. No response data is kept with
+them. Together they take at most 64 MiB: a rule is charged its worst case
+before it is compiled, and one there is no room for, or with a very large
+pattern, is compiled at each use instead, with the same result.
+
 ## Load units per protocol (LOAD-013)
 
 Every step of a plan is one `Engine::execute` call through the same session

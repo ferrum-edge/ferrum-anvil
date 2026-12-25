@@ -2,7 +2,8 @@
 //! separate outcome dimension from transport and application status.
 
 use crate::redact::Redactor;
-use anvil_contract::json_path::{JsonPath, MAX_STEPS, Work};
+use anvil_contract::json_path::{JsonPath, MAX_PATH_BYTES, MAX_STEPS, Work};
+use anvil_contract::schema::linear_patterns;
 use anvil_domain::assertions::*;
 use anvil_domain::diagnostics::DiagnosticFinding;
 use anvil_domain::execution::{ResponseRecord, StreamTranscript};
@@ -10,6 +11,10 @@ use anvil_domain::outcome::{ProtocolStatus, TransportState};
 use anvil_domain::secret::redacted_excerpt;
 use anvil_transport::session::{REDACT_LOOKAHEAD_BYTES, redact_then_cut};
 use anvil_xml_limits::{XmlLimits, check_xml_limits};
+use parking_lot::Mutex;
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 /// XML nodes an XPath assertion or extraction parses. A response body can be
 /// up to 256 MiB, and the parsed tree costs more than the text.
@@ -48,6 +53,286 @@ const JSON_PATH_MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 /// Comparisons read the whole value.
 const MAX_ACTUAL_CHARS: usize = 64 * 1024;
 
+/// Bytes the rules a [`CompiledRules`] keeps may take together. Each is
+/// charged its worst case before it is compiled, so this is never exceeded.
+/// 64 MiB holds about 35 patterns with groups, or 80 without; schemas with 20
+/// to 40 patterns (at 10 cores); or some hundred small schemas without any:
+/// more than an ordinary plan has, for a modest use of memory.
+const KEPT_RULES_BYTES: usize = 64 * 1024 * 1024;
+/// The compiled size a pattern is accepted up to, kept or not.
+const PATTERN_SIZE: usize = 1 << 20;
+/// The compiled size up to which a pattern is kept: room for several Unicode
+/// classes (`\w` takes about 45 KiB).
+const KEPT_PATTERN_SIZE: usize = 256 * 1024;
+/// The same for each pattern of a schema, and the size of each of its lazy
+/// DFAs. Classes are ASCII there, so this holds a few hundred characters. A
+/// schema with a larger pattern is compiled at each use.
+const KEPT_SCHEMA_PATTERN_SIZE: usize = 16 * 1024;
+/// The `regex` crate's own limit on the one-pass automaton that it adds to a
+/// pattern with groups or word boundaries.
+const ONE_PASS_SIZE: usize = 1 << 20;
+
+/// What a pattern compiled within `size` takes at most: automata for the
+/// pattern, its reverse and the reverse of a prefix, each within `size`, and
+/// the one-pass one.
+fn pattern_cost(pattern: &str, size: usize) -> usize {
+    let one_pass = pattern.contains('(') || pattern.contains("\\b") || pattern.contains("\\B");
+    size.saturating_mul(3).saturating_add(if one_pass { ONE_PASS_SIZE } else { 0 }).saturating_add(text_cost(pattern))
+}
+
+/// What a text and the literals, syntax tree or error made from it take at
+/// most: a JSONPath selector of two bytes becomes a node of about 200.
+fn text_cost(text: &str) -> usize {
+    text.len().saturating_mul(256).saturating_add(1024)
+}
+
+/// What a schema's pattern takes at most in a kept validator. A validator
+/// also keeps what its patterns allocate while they match, once for each
+/// thread that used them: three lazy DFAs, and for a text they give up on the
+/// sets of states and the group offsets of each state. (Not counted: the
+/// stack of the backtracking matcher, which only runs after they gave up, on
+/// a text of at most 128 bytes.)
+fn schema_pattern_cost(pattern: &str) -> usize {
+    static THREADS: OnceLock<usize> = OnceLock::new();
+    // A regex keeps its scratch by thread, in 8 stacks and one slot.
+    let threads = *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(16, |n| n.get()) + 8);
+    let states = KEPT_SCHEMA_PATTERN_SIZE / 24;
+    let groups = pattern.matches('(').count().saturating_add(1);
+    let scratch = states.saturating_mul(groups.saturating_mul(32).saturating_add(32)).saturating_add(3 * KEPT_SCHEMA_PATTERN_SIZE);
+    pattern_cost(pattern, KEPT_SCHEMA_PATTERN_SIZE).saturating_add(scratch.saturating_mul(threads))
+}
+
+/// What the validator of a usable `schema` takes at most, with its patterns:
+/// for each value a node with its location, and one for each subschema that a
+/// reference may copy.
+fn validator_cost(schema: &serde_json::Value) -> usize {
+    use serde_json::Value;
+    let copies = anvil_contract::schema::measure_standalone(schema).unwrap_or(0);
+    let mut cost = copies.saturating_mul(1024);
+    let mut values = vec![(schema, 0usize)];
+    while let Some((value, path)) = values.pop() {
+        cost = cost.saturating_add(1024).saturating_add(path.saturating_mul(8));
+        match value {
+            Value::String(s) => cost = cost.saturating_add(s.len().saturating_mul(8)),
+            Value::Array(items) => values.extend(items.iter().map(|v| (v, path.saturating_add(8)))),
+            Value::Object(members) => {
+                for (name, v) in members {
+                    if let ("pattern", Value::String(pattern)) = (name.as_str(), v) {
+                        cost = cost.saturating_add(schema_pattern_cost(pattern));
+                    }
+                    if let ("patternProperties", Value::Object(patterns)) = (name.as_str(), v) {
+                        cost = patterns.keys().fold(cost, |sum, pattern| sum.saturating_add(schema_pattern_cost(pattern)));
+                    }
+                    values.push((v, path.saturating_add(name.len()).saturating_add(1)));
+                }
+            }
+            _ => {}
+        }
+    }
+    cost
+}
+
+fn compile_pattern(text: &str, size: usize) -> Result<regex::Regex, regex::Error> {
+    regex::RegexBuilder::new(text).size_limit(size).build()
+}
+
+fn compile_schema(
+    schema: &serde_json::Value,
+    patterns: jsonschema::PatternOptions<jsonschema::Regex>,
+) -> Result<jsonschema::Validator, String> {
+    jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .with_pattern_options(patterns)
+        .build(schema)
+        .map_err(|e| format!("invalid schema: {e}"))
+}
+
+/// The rules of assertions and extractions in compiled form, by their exact
+/// text. Each is compiled when it is first evaluated, once however many
+/// executions share this, and a rule that does not compile keeps its error.
+/// Nothing of a response is kept. A rule there is no room for
+/// ([`KEPT_RULES_BYTES`]) is compiled at each use, with the same result.
+#[derive(Default)]
+pub struct CompiledRules {
+    kept: Mutex<KeptRules>,
+    /// Patterns, paths and validators compiled.
+    #[cfg(test)]
+    compiled: std::sync::atomic::AtomicUsize,
+}
+
+type Compiled<T> = OnceLock<Result<T, String>>;
+/// `None`: compiled at each use, as it is larger than what is kept.
+type CompiledIfSmall<T> = OnceLock<Option<Result<T, String>>>;
+
+#[derive(Default)]
+struct KeptRules {
+    /// What the rules kept are charged, at most [`KEPT_RULES_BYTES`].
+    bytes: usize,
+    patterns: HashMap<String, Arc<CompiledIfSmall<regex::Regex>>>,
+    paths: HashMap<String, Arc<Compiled<JsonPath>>>,
+    schemas: HashMap<String, Arc<SchemaRule>>,
+}
+
+impl KeptRules {
+    fn charge(&mut self, cost: usize) -> bool {
+        let room = cost <= KEPT_RULES_BYTES.saturating_sub(self.bytes);
+        if room {
+            self.bytes += cost;
+        }
+        room
+    }
+}
+
+/// The stages of a schema assertion that depend on the schema alone. Each
+/// runs only once the one before it passed for some response, so a schema
+/// whose checks are all skipped is never compiled.
+#[derive(Default)]
+struct SchemaRule {
+    parsed: Compiled<serde_json::Value>,
+    plan: Compiled<anvil_contract::schema::ValidationPlan>,
+    validator: CompiledIfSmall<jsonschema::Validator>,
+}
+
+impl CompiledRules {
+    fn count_compiled(&self) {
+        #[cfg(test)]
+        self.compiled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The rule kept for `text` in the map `of` picks, or a new one charged
+    /// `cost`; `None` without room for it. The lock is released before
+    /// anything is compiled.
+    fn kept_rule<T: Default>(
+        &self,
+        text: &str,
+        cost: usize,
+        of: impl FnOnce(&mut KeptRules) -> &mut HashMap<String, Arc<T>>,
+    ) -> Option<Arc<T>> {
+        // Never kept, so not looked up either.
+        if cost > KEPT_RULES_BYTES {
+            return None;
+        }
+        let mut kept = self.kept.lock();
+        // Charged first, and given back when the rule is there already.
+        let room = kept.charge(cost);
+        let rules = of(&mut kept);
+        if let Some(rule) = rules.get(text).cloned() {
+            if room {
+                kept.bytes -= cost;
+            }
+            return Some(rule);
+        }
+        room.then(|| rules.entry(text.to_string()).or_default().clone())
+    }
+
+    fn with_pattern<R>(&self, text: &str, read: impl FnOnce(&regex::Regex) -> R) -> Result<R, String> {
+        let cost = pattern_cost(text, KEPT_PATTERN_SIZE);
+        if let Some(rule) = self.kept_rule(text, cost, |kept| &mut kept.patterns) {
+            let compiled = rule.get_or_init(|| {
+                self.count_compiled();
+                let compiled = compile_pattern(text, KEPT_PATTERN_SIZE);
+                if compiled.is_err() {
+                    self.kept.lock().bytes -= cost - text_cost(text);
+                }
+                match compiled {
+                    Err(regex::Error::CompiledTooBig(_)) => None,
+                    compiled => Some(compiled.map_err(|e| format!("invalid pattern: {e}"))),
+                }
+            });
+            match compiled {
+                // A clone shares the automata and has its own scratch memory,
+                // which goes with it: a kept pattern does not grow by use.
+                Some(Ok(re)) => return Ok(read(&re.clone())),
+                Some(Err(e)) => return Err(e.clone()),
+                None => {}
+            }
+        }
+        self.count_compiled();
+        compile_pattern(text, PATTERN_SIZE).map(|re| read(&re)).map_err(|e| format!("invalid pattern: {e}"))
+    }
+
+    fn with_path<R>(&self, text: &str, read: impl FnOnce(&JsonPath) -> R) -> Result<R, String> {
+        let parse = || {
+            self.count_compiled();
+            JsonPath::parse(text).map_err(|e| format!("invalid JSONPath: {e}"))
+        };
+        // The parser refuses a longer path by its length alone. The patterns
+        // of a path are compiled for each evaluation, and not kept.
+        if text.len() <= MAX_PATH_BYTES
+            && let Some(rule) = self.kept_rule(text, text_cost(text), |kept| &mut kept.paths)
+        {
+            return rule.get_or_init(parse).as_ref().map(read).map_err(String::clone);
+        }
+        parse().map(|path| read(&path))
+    }
+
+    /// The kept rule of a schema, charged for its text and for the parsed
+    /// schema and the plan's copy of it.
+    fn schema(&self, text: &str) -> Option<Arc<SchemaRule>> {
+        self.kept_rule(text, text_cost(text).saturating_add(4096), |kept| &mut kept.schemas)
+    }
+
+    /// The validator to keep for a usable `schema`, or its error; `None` when
+    /// there is no room for it or a pattern of it is larger than what is kept.
+    fn kept_validator(&self, schema: &serde_json::Value) -> Option<Result<jsonschema::Validator, String>> {
+        let cost = validator_cost(schema);
+        if !self.kept.lock().charge(cost) {
+            return None;
+        }
+        self.count_compiled();
+        let small = linear_patterns().size_limit(KEPT_SCHEMA_PATTERN_SIZE).dfa_size_limit(KEPT_SCHEMA_PATTERN_SIZE);
+        if let Ok(validator) = compile_schema(schema, small) {
+            return Some(Ok(validator));
+        }
+        self.kept.lock().bytes -= cost;
+        // Too large to keep, or not valid whatever the limit (an error is
+        // text of the schema, which is charged).
+        self.count_compiled();
+        compile_schema(schema, linear_patterns()).err().map(Err)
+    }
+}
+
+/// The body the checks of one execution read, parsed at most once as JSON and
+/// once as XML, when a check first needs it. A body that does not parse keeps
+/// its error.
+pub(crate) struct ParsedBody<'b> {
+    bytes: &'b [u8],
+    json: OnceCell<Result<serde_json::Value, String>>,
+    xml: OnceCell<Result<roxmltree::Document<'b>, String>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bodies parsed on this thread as JSON and as XML.
+    pub(crate) static BODIES_PARSED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    /// Bodies decoded on this thread for a pattern extraction.
+    static BODIES_DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl<'b> ParsedBody<'b> {
+    pub(crate) fn new(bytes: &'b [u8]) -> ParsedBody<'b> {
+        ParsedBody { bytes, json: OnceCell::new(), xml: OnceCell::new() }
+    }
+
+    fn json(&self) -> Result<&serde_json::Value, String> {
+        let parsed = self.json.get_or_init(|| {
+            #[cfg(test)]
+            BODIES_PARSED.with(|n| n.set((n.get().0 + 1, n.get().1)));
+            serde_json::from_slice(self.bytes).map_err(|e| format!("body is not JSON: {e}"))
+        });
+        parsed.as_ref().map_err(String::clone)
+    }
+
+    fn xml(&self) -> Result<&roxmltree::Document<'b>, String> {
+        let parsed = self.xml.get_or_init(|| {
+            #[cfg(test)]
+            BODIES_PARSED.with(|n| n.set((n.get().0, n.get().1 + 1)));
+            parse_xml(self.bytes)
+        });
+        parsed.as_ref().map_err(String::clone)
+    }
+}
+
 pub struct Observed<'a> {
     pub response: Option<&'a ResponseRecord>,
     pub body: &'a [u8],
@@ -63,7 +348,7 @@ pub struct Observed<'a> {
     pub transport: TransportState,
 }
 
-fn compare(c: Comparison, actual: Option<&str>, expected: &str) -> Result<bool, String> {
+fn compare(c: Comparison, actual: Option<&str>, expected: &str, rules: &CompiledRules) -> Result<bool, String> {
     Ok(match c {
         Comparison::Exists => actual.is_some(),
         Comparison::NotExists => actual.is_none(),
@@ -71,10 +356,7 @@ fn compare(c: Comparison, actual: Option<&str>, expected: &str) -> Result<bool, 
         Comparison::NotEquals => actual != Some(expected),
         Comparison::Contains => actual.map(|a| a.contains(expected)).unwrap_or(false),
         Comparison::NotContains => !actual.map(|a| a.contains(expected)).unwrap_or(false),
-        Comparison::Matches => {
-            let re = regex::RegexBuilder::new(expected).size_limit(1 << 20).build().map_err(|e| format!("invalid pattern: {e}"))?;
-            actual.map(|a| re.is_match(a)).unwrap_or(false)
-        }
+        Comparison::Matches => rules.with_pattern(expected, |re| actual.map(|a| re.is_match(a)).unwrap_or(false))?,
         Comparison::LessThan | Comparison::GreaterThan => {
             let (Some(a), Ok(e)) = (actual.and_then(|a| a.trim().parse::<f64>().ok()), expected.trim().parse::<f64>()) else {
                 return Ok(false);
@@ -88,15 +370,23 @@ fn compare(c: Comparison, actual: Option<&str>, expected: &str) -> Result<bool, 
 /// anything else as JSON, several values as one JSON array. The work of the
 /// path and the size of such an array are limited.
 pub fn json_path(body: &[u8], path: &str) -> Result<Option<String>, String> {
-    let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("body is not JSON: {e}"))?;
-    let p = JsonPath::parse(path).map_err(|e| format!("invalid JSONPath: {e}"))?;
-    let nodes = p.select(&v, &mut Work::new(MAX_STEPS)).map_err(|e| format!("the JSONPath asks too much of this body: {e}"))?;
-    Ok(match nodes.as_slice() {
-        [] => None,
-        [serde_json::Value::String(s)] => Some(s.clone()),
-        [one] => Some(one.to_string()),
-        many => Some(json_list(many, JSON_PATH_MAX_LIST_BYTES.max(body.len()))?),
-    })
+    json_path_in(&ParsedBody::new(body), path, &CompiledRules::default())
+}
+
+/// [`json_path`] with the body and the path parsed once for several checks.
+/// Each evaluation has the whole work limit for itself. A body that is not
+/// JSON is reported before a path that is not valid.
+fn json_path_in(body: &ParsedBody<'_>, path: &str, rules: &CompiledRules) -> Result<Option<String>, String> {
+    let v = body.json()?;
+    rules.with_path(path, |p| -> Result<Option<String>, String> {
+        let nodes = p.select(v, &mut Work::new(MAX_STEPS)).map_err(|e| format!("the JSONPath asks too much of this body: {e}"))?;
+        Ok(match nodes.as_slice() {
+            [] => None,
+            [serde_json::Value::String(s)] => Some(s.clone()),
+            [one] => Some(one.to_string()),
+            many => Some(json_list(many, JSON_PATH_MAX_LIST_BYTES.max(body.bytes.len()))?),
+        })
+    })?
 }
 
 /// `values` as a JSON array of at most `max` bytes. Written from references:
@@ -269,16 +559,27 @@ fn xpath_elements<'a, 'i>(
 /// body over `XPATH_XML_LIMITS` or `XPATH_MAX_NODES` ("XML too complex to
 /// evaluate safely"), which is not parsed.
 pub fn xpath(body: &[u8], path: &str) -> Result<Option<String>, String> {
-    let steps = parse_xpath(path)?;
+    xpath_in(&ParsedBody::new(body), path)
+}
+
+/// The body as the tree [`xpath`] reads, within its limits.
+fn parse_xml(body: &[u8]) -> Result<roxmltree::Document<'_>, String> {
     let text = std::str::from_utf8(body).map_err(|_| "body is not UTF-8".to_string())?;
     // A malicious server controls the body: bound the parser's work before it
     // runs. The scan relies on DTDs being refused (it stops at a DOCTYPE).
     check_xml_limits(text, &XPATH_XML_LIMITS).map_err(|e| format!("{TOO_COMPLEX} ({e})"))?;
     let opts = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: XPATH_MAX_NODES, ..Default::default() };
-    let doc = roxmltree::Document::parse_with_options(text, opts).map_err(|e| match e {
+    roxmltree::Document::parse_with_options(text, opts).map_err(|e| match e {
         roxmltree::Error::NodesLimitReached => format!("{TOO_COMPLEX} (more than {XPATH_MAX_NODES} nodes)"),
         e => format!("body is not XML: {e}"),
-    })?;
+    })
+}
+
+/// [`xpath`] with the body parsed once for several checks. A path outside the
+/// subset is reported before a body that is not XML.
+fn xpath_in(body: &ParsedBody<'_>, path: &str) -> Result<Option<String>, String> {
+    let steps = parse_xpath(path)?;
+    let doc = body.xml()?;
     let mut nodes: Vec<roxmltree::Node> = vec![doc.root()];
     for step in steps {
         match step {
@@ -330,8 +631,8 @@ fn reads_body(k: &AssertionKind) -> bool {
 /// The JSON-RPC response a body holds: an object with a `result` or an
 /// `error` (an MCP execution evaluates the message it read from the POST's
 /// event stream, see `crate::mcp`).
-fn jsonrpc_response(body: &[u8]) -> Result<serde_json::Value, String> {
-    let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| format!("body is not JSON: {e}"))?;
+fn jsonrpc_response<'a>(body: &'a ParsedBody<'_>) -> Result<&'a serde_json::Value, String> {
+    let v = body.json()?;
     if v.get("result").is_none() && v.get("error").is_none() {
         return Err("the body is not a JSON-RPC response (it has no result or error)".into());
     }
@@ -418,7 +719,7 @@ fn canonical_json(v: &serde_json::Value, out: &mut String) {
 /// Whether the listed tool's `inputSchema` is `schema` (JSON, compared as
 /// values) and/or has the digest `sha256`; the actual value is the digest.
 fn tool_input_schema(
-    body: &[u8],
+    body: &ParsedBody<'_>,
     name: &str,
     schema: Option<&str>,
     sha256: Option<&str>,
@@ -428,7 +729,7 @@ fn tool_input_schema(
         return Err("give the expected inputSchema or its sha256".into());
     }
     let v = jsonrpc_response(body)?;
-    let tools = listed_tools(&v, redactor)?;
+    let tools = listed_tools(v, redactor)?;
     let Some(tool) = listed_tool(tools, name) else { return Ok((false, Some("the tool is not listed".into()))) };
     let Some(actual) = tool.get("inputSchema") else { return Ok((false, Some("the tool has no inputSchema".into()))) };
     let digest = schema_sha256(actual);
@@ -451,6 +752,61 @@ fn body_not_available(reason: &str) -> String {
 /// result carries (label, actual value, messages) is redacted, since results
 /// are persisted in the execution record and printed by the CLI.
 pub fn evaluate(assertions: &[Assertion], o: &Observed<'_>, redactor: &Redactor) -> Vec<AssertionResult> {
+    evaluate_with(assertions, o, redactor, &ParsedBody::new(o.body), &CompiledRules::default())
+}
+
+/// Whether the body matches the JSON Schema `text`, and what does not. The
+/// stages keep their order: a schema that is not JSON, a body that is not
+/// JSON, a schema that cannot be used, a check over the work limit for this
+/// body, and only then a schema that does not compile.
+fn json_schema(text: &str, body: &ParsedBody<'_>, rules: &CompiledRules, redactor: &Redactor) -> Result<(bool, Option<String>), String> {
+    use anvil_contract::schema::{CheckMode, measure_standalone_plan};
+    let kept = rules.schema(text);
+    let own = SchemaRule::default();
+    let rule = kept.as_deref().unwrap_or(&own);
+    let schema = rule.parsed.get_or_init(|| serde_json::from_str(text).map_err(|e| format!("schema is not JSON: {e}")));
+    let schema = schema.as_ref().map_err(String::clone)?;
+    let instance = body.json()?;
+    let plan = rule.plan.get_or_init(|| measure_standalone_plan(schema).map_err(|e| format!("schema cannot be used: {e}")));
+    let mode = plan.as_ref().map_err(String::clone)?.mode(instance);
+    if mode == CheckMode::Skip {
+        return Err("schema check exceeded the validation-work limit and was not checked".into());
+    }
+    let compiled;
+    let validator = match rule.validator.get_or_init(|| kept.as_ref().and_then(|_| rules.kept_validator(schema))) {
+        Some(validator) => validator.as_ref().map_err(String::clone)?,
+        None => {
+            rules.count_compiled();
+            compiled = compile_schema(schema, linear_patterns())?;
+            &compiled
+        }
+    };
+    Ok(match mode {
+        CheckMode::Skip => unreachable!("handled before compiling validator"),
+        CheckMode::Generic => {
+            if validator.is_valid(instance) {
+                (true, None)
+            } else {
+                (false, Some("does not match the schema (details omitted to bound error collection)".into()))
+            }
+        }
+        CheckMode::Detailed => {
+            let errors: Vec<String> = validator.iter_errors(instance).take(5).map(|e| format!("{} at {}", e, e.instance_path())).collect();
+            // Validator messages quote the offending instance values.
+            (errors.is_empty(), if errors.is_empty() { None } else { Some(evidence(&errors.join("; "), redactor)) })
+        }
+    })
+}
+
+/// [`evaluate`] with `body`, the parsed form of the observed body, and with
+/// `rules` compiled before.
+pub(crate) fn evaluate_with(
+    assertions: &[Assertion],
+    o: &Observed<'_>,
+    redactor: &Redactor,
+    body: &ParsedBody<'_>,
+    rules: &CompiledRules,
+) -> Vec<AssertionResult> {
     let mut out = Vec::new();
     for a in assertions.iter().filter(|a| a.enabled) {
         let label = if a.label.is_empty() { default_label(&a.kind) } else { a.label.clone() };
@@ -464,7 +820,7 @@ pub fn evaluate(assertions: &[Assertion], o: &Observed<'_>, redactor: &Redactor)
             Ok(match &a.kind {
                 AssertionKind::Status { comparison, value } => {
                     let s = o.response.map(|r| r.status.to_string());
-                    (compare(*comparison, s.as_deref(), value)?, s)
+                    (compare(*comparison, s.as_deref(), value, rules)?, s)
                 }
                 AssertionKind::StatusIn { values } => {
                     let s = o.response.map(|r| r.status);
@@ -472,54 +828,24 @@ pub fn evaluate(assertions: &[Assertion], o: &Observed<'_>, redactor: &Redactor)
                 }
                 AssertionKind::Header { name, comparison, value } => {
                     let v = o.response.and_then(|r| r.header_values(name).first().map(|s| s.to_string()));
-                    (compare(*comparison, v.as_deref(), value)?, v.map(|x| redactor.header(name, &x)))
+                    (compare(*comparison, v.as_deref(), value, rules)?, v.map(|x| redactor.header(name, &x)))
                 }
                 AssertionKind::Trailer { name, comparison, value } => {
                     let v = o.response.and_then(|r| r.trailer_values(name).first().map(|s| s.to_string()));
-                    (compare(*comparison, v.as_deref(), value)?, v.map(|x| redactor.header(name, &x)))
+                    (compare(*comparison, v.as_deref(), value, rules)?, v.map(|x| redactor.header(name, &x)))
                 }
                 AssertionKind::JsonPath { path, comparison, value } => {
-                    let v = json_path(o.body, path)?;
-                    (compare(*comparison, v.as_deref(), value)?, v.map(|x| evidence(&x, redactor)))
+                    let v = json_path_in(body, path, rules)?;
+                    (compare(*comparison, v.as_deref(), value, rules)?, v.map(|x| evidence(&x, redactor)))
                 }
                 AssertionKind::XPath { path, comparison, value } => {
-                    let v = xpath(o.body, path)?;
-                    (compare(*comparison, v.as_deref(), value)?, v.map(|x| evidence(&x, redactor)))
+                    let v = xpath_in(body, path)?;
+                    (compare(*comparison, v.as_deref(), value, rules)?, v.map(|x| evidence(&x, redactor)))
                 }
-                AssertionKind::JsonSchema { schema } => {
-                    let schema: serde_json::Value = serde_json::from_str(schema).map_err(|e| format!("schema is not JSON: {e}"))?;
-                    let instance: serde_json::Value = serde_json::from_slice(o.body).map_err(|e| format!("body is not JSON: {e}"))?;
-                    let plan =
-                        anvil_contract::schema::measure_standalone_plan(&schema).map_err(|e| format!("schema cannot be used: {e}"))?;
-                    let mode = plan.mode(&instance);
-                    if mode == anvil_contract::schema::CheckMode::Skip {
-                        return Err("schema check exceeded the validation-work limit and was not checked".into());
-                    }
-                    let validator = jsonschema::options()
-                        .with_draft(jsonschema::Draft::Draft202012)
-                        .with_pattern_options(anvil_contract::schema::linear_patterns())
-                        .build(&schema)
-                        .map_err(|e| format!("invalid schema: {e}"))?;
-                    match mode {
-                        anvil_contract::schema::CheckMode::Skip => unreachable!("handled before compiling validator"),
-                        anvil_contract::schema::CheckMode::Generic => {
-                            if validator.is_valid(&instance) {
-                                (true, None)
-                            } else {
-                                (false, Some("does not match the schema (details omitted to bound error collection)".into()))
-                            }
-                        }
-                        anvil_contract::schema::CheckMode::Detailed => {
-                            let errors: Vec<String> =
-                                validator.iter_errors(&instance).take(5).map(|e| format!("{} at {}", e, e.instance_path())).collect();
-                            // Validator messages quote the offending instance values.
-                            (errors.is_empty(), if errors.is_empty() { None } else { Some(evidence(&errors.join("; "), redactor)) })
-                        }
-                    }
-                }
+                AssertionKind::JsonSchema { schema } => json_schema(schema, body, rules, redactor)?,
                 AssertionKind::Body { comparison, value } => {
-                    let text = String::from_utf8_lossy(o.body);
-                    (compare(*comparison, Some(&text), value)?, None)
+                    let text = String::from_utf8_lossy(body.bytes);
+                    (compare(*comparison, Some(&text), value, rules)?, None)
                 }
                 AssertionKind::LatencyMs { max } => {
                     (o.latency_ms.map(|l| l <= *max).unwrap_or(false), o.latency_ms.map(|l| format!("{l} ms")))
@@ -530,7 +856,7 @@ pub fn evaluate(assertions: &[Assertion], o: &Observed<'_>, redactor: &Redactor)
                 },
                 AssertionKind::MessageCount { comparison, value } => {
                     let n = o.stream.map(|s| s.received_count);
-                    (compare(*comparison, n.map(|n| n.to_string()).as_deref(), &value.to_string())?, n.map(|n| n.to_string()))
+                    (compare(*comparison, n.map(|n| n.to_string()).as_deref(), &value.to_string(), rules)?, n.map(|n| n.to_string()))
                 }
                 AssertionKind::Diagnostic { code, present } => {
                     let found = o.findings.iter().any(|f| f.code == *code || f.code.starts_with(&format!("{code}.")));
@@ -541,29 +867,29 @@ pub fn evaluate(assertions: &[Assertion], o: &Observed<'_>, redactor: &Redactor)
                     (actual.eq_ignore_ascii_case(state), Some(actual))
                 }
                 AssertionKind::JsonRpcError { code } => {
-                    let v = jsonrpc_response(o.body)?;
+                    let v = jsonrpc_response(body)?;
                     let actual = v.get("error").and_then(|e| e.get("code")).and_then(|c| c.as_i64());
-                    (actual == Some(*code), Some(jsonrpc_outcome(&v, redactor)))
+                    (actual == Some(*code), Some(jsonrpc_outcome(v, redactor)))
                 }
                 AssertionKind::JsonRpcResult => {
-                    let v = jsonrpc_response(o.body)?;
-                    (v.get("result").is_some() && v.get("error").is_none(), Some(jsonrpc_outcome(&v, redactor)))
+                    let v = jsonrpc_response(body)?;
+                    (v.get("result").is_some() && v.get("error").is_none(), Some(jsonrpc_outcome(v, redactor)))
                 }
                 AssertionKind::McpIsError { is_error } => {
-                    let v = jsonrpc_response(o.body)?;
-                    let flag = jsonrpc_result(&v, redactor)?.get("isError").and_then(|f| f.as_bool()).unwrap_or(false);
+                    let v = jsonrpc_response(body)?;
+                    let flag = jsonrpc_result(v, redactor)?.get("isError").and_then(|f| f.as_bool()).unwrap_or(false);
                     (flag == *is_error, Some(format!("isError {flag}")))
                 }
                 AssertionKind::ToolPresent { name } | AssertionKind::ToolAbsent { name } => {
-                    let v = jsonrpc_response(o.body)?;
-                    let tools = listed_tools(&v, redactor)?;
+                    let v = jsonrpc_response(body)?;
+                    let tools = listed_tools(v, redactor)?;
                     let listed = listed_tool(tools, name).is_some();
                     let wanted = matches!(a.kind, AssertionKind::ToolPresent { .. });
                     let actual = format!("{} (of {} listed tools)", if listed { "listed" } else { "not listed" }, tools.len());
                     (listed == wanted, Some(actual))
                 }
                 AssertionKind::ToolInputSchema { name, schema, sha256 } => {
-                    tool_input_schema(o.body, name, schema.as_deref(), sha256.as_deref(), redactor)?
+                    tool_input_schema(body, name, schema.as_deref(), sha256.as_deref(), redactor)?
                 }
             })
         })();
@@ -606,15 +932,24 @@ fn default_label(k: &AssertionKind) -> String {
     }
 }
 
-fn extraction_value(source: &ExtractionSource, response: Option<&ResponseRecord>, body: &[u8]) -> Result<Option<String>, String> {
+fn extraction_value(
+    source: &ExtractionSource,
+    response: Option<&ResponseRecord>,
+    body: &ParsedBody<'_>,
+    rules: &CompiledRules,
+) -> Result<Option<String>, String> {
     Ok(match source {
-        ExtractionSource::JsonPath { path } => json_path(body, path)?,
-        ExtractionSource::XPath { path } => xpath(body, path)?,
+        ExtractionSource::JsonPath { path } => json_path_in(body, path, rules)?,
+        ExtractionSource::XPath { path } => xpath_in(body, path)?,
         ExtractionSource::Header { name } => response.and_then(|r| r.header_values(name).first().map(|s| s.to_string())),
         ExtractionSource::Regex { pattern, group } => {
-            let re = regex::RegexBuilder::new(pattern).size_limit(1 << 20).build().map_err(|x| format!("invalid pattern: {x}"))?;
-            let text = String::from_utf8_lossy(body);
-            re.captures(&text).and_then(|c| c.get(*group)).map(|m| m.as_str().to_string())
+            // The body is decoded only for a pattern that compiles.
+            rules.with_pattern(pattern, |re| {
+                let text = String::from_utf8_lossy(body.bytes);
+                #[cfg(test)]
+                BODIES_DECODED.with(|n| n.set(n.get() + 1));
+                re.captures(&text).and_then(|c| c.get(*group)).map(|m| m.as_str().to_string())
+            })?
         }
         ExtractionSource::Status => response.map(|r| r.status.to_string()),
     })
@@ -629,6 +964,18 @@ pub fn extract(
     body: &[u8],
     body_unavailable: Option<&str>,
 ) -> Vec<Result<(String, String, bool), String>> {
+    extract_with(extractions, response, &ParsedBody::new(body), body_unavailable, &CompiledRules::default())
+}
+
+/// [`extract`] with the parsed body and compiled rules shared with the
+/// execution's assertions.
+pub(crate) fn extract_with(
+    extractions: &[Extraction],
+    response: Option<&ResponseRecord>,
+    body: &ParsedBody<'_>,
+    body_unavailable: Option<&str>,
+    rules: &CompiledRules,
+) -> Vec<Result<(String, String, bool), String>> {
     extractions
         .iter()
         .map(|e| {
@@ -638,7 +985,7 @@ pub fn extract(
                 return Err(format!("extraction for '{}' was not run: {}", e.variable, body_not_available(reason)));
             }
             // Name the variable: a run reports several extractions' errors together.
-            let v = extraction_value(&e.source, response, body).map_err(|x| format!("extraction for '{}': {x}", e.variable))?;
+            let v = extraction_value(&e.source, response, body, rules).map_err(|x| format!("extraction for '{}': {x}", e.variable))?;
             v.map(|v| (e.variable.clone(), v, e.sensitive)).ok_or_else(|| format!("extraction for '{}' matched nothing", e.variable))
         })
         .collect()
@@ -911,5 +1258,199 @@ mod tests {
         assert!(r.actual.is_none());
         assert_eq!(r.message, "could not evaluate: schema check exceeded the validation-work limit and was not checked");
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "budget check stalled: {:?}", started.elapsed());
+    }
+
+    fn all(kinds: Vec<AssertionKind>) -> Vec<Assertion> {
+        kinds.into_iter().map(|kind| Assertion { enabled: true, label: String::new(), kind }).collect()
+    }
+
+    fn compiled(rules: &CompiledRules) -> usize {
+        rules.compiled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// One of each body-reading rule, valid or not.
+    fn mixed_rules() -> Vec<Assertion> {
+        let path = |path: &str, comparison, value: &str| AssertionKind::JsonPath { path: path.into(), comparison, value: value.into() };
+        let schema = |schema: &str| AssertionKind::JsonSchema { schema: schema.into() };
+        all(vec![
+            path("$.id", Comparison::Equals, "7"),
+            path("$.name", Comparison::Matches, "^a+$"),
+            path("$.name", Comparison::Matches, "("),
+            path("$.missing", Comparison::Matches, "("),
+            path("$[", Comparison::Exists, ""),
+            path("$[", Comparison::Matches, "("),
+            schema(r#"{"type":"object","required":["id"]}"#),
+            schema(r#"{"type":"object","properties":{"id":{"type":"string"}}}"#),
+            schema("not json"),
+            schema(r#"{"$ref":"https://example.invalid/schema.json"}"#),
+            schema(r#"{"properties":{"name":{"pattern":"^(a+)\\1$"}}}"#),
+            schema(r#"{"properties":{"list":{"uniqueItems":true}}}"#),
+            AssertionKind::XPath { path: "/r/v".into(), comparison: Comparison::Equals, value: "one".into() },
+            AssertionKind::XPath { path: "r[0]".into(), comparison: Comparison::Exists, value: String::new() },
+            AssertionKind::Body { comparison: Comparison::Matches, value: "^a+$".into() },
+            AssertionKind::JsonRpcResult,
+        ])
+    }
+
+    #[test]
+    fn shared_rules_and_bodies_give_the_results_of_each_check_alone() {
+        let long_list = format!(r#"{{"id":7,"name":"aa","list":{:?}}}"#, (0..3_000).collect::<Vec<u32>>());
+        let bodies = [r#"{"id":7,"name":"aaa"}"#, r#"{"id":"x","result":1}"#, "", "{", "<r><v>one</v></r>", "aaa", long_list.as_str()];
+        let checks = mixed_rules();
+        let rules = CompiledRules::default();
+        // Twice, so that the second pass reads only rules kept by the first.
+        for body in bodies.iter().chain(&bodies) {
+            let alone: Vec<AssertionResult> =
+                checks.iter().map(|a| evaluate(std::slice::from_ref(a), &observed(body), &Redactor::default()).remove(0)).collect();
+            let parsed = ParsedBody::new(body.as_bytes());
+            let shared = evaluate_with(&checks, &observed(body), &Redactor::default(), &parsed, &rules);
+            assert_eq!(format!("{shared:?}"), format!("{alone:?}"), "body {body:.40}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_is_not_json_is_reported_before_the_rule() {
+        let path = AssertionKind::JsonPath { path: "$[".into(), comparison: Comparison::Exists, value: String::new() };
+        assert!(check(path.clone(), "{").message.contains("body is not JSON"));
+        assert!(check(path, "{}").message.contains("invalid JSONPath"));
+        let schema = |s: &str| AssertionKind::JsonSchema { schema: s.into() };
+        assert!(check(schema("{"), "{").message.contains("schema is not JSON"));
+        assert!(check(schema(r##"{"$ref":"#"}"##), "{").message.contains("body is not JSON"));
+        let xpath = AssertionKind::XPath { path: "r".into(), comparison: Comparison::Exists, value: String::new() };
+        assert!(check(xpath, "<").message.contains("XPath must start with"));
+    }
+
+    #[test]
+    fn rules_are_compiled_once_and_only_when_a_check_needs_them() {
+        let path = |path: &str, comparison, value: &str| AssertionKind::JsonPath { path: path.into(), comparison, value: value.into() };
+        let unique = AssertionKind::JsonSchema { schema: r#"{"type":"array","uniqueItems":true}"#.into() };
+        let long_list = format!("{:?}", (0..3_000).collect::<Vec<u32>>());
+        let rules = CompiledRules::default();
+        let run = |checks: &[Assertion], body: &str| {
+            evaluate_with(checks, &observed(body), &Redactor::default(), &ParsedBody::new(body.as_bytes()), &rules)
+        };
+
+        // A disabled check, a body that is not JSON and a check over the work
+        // limit compile nothing.
+        let mut disabled = all(vec![unique.clone(), path("$.a", Comparison::Exists, "")]);
+        disabled.iter_mut().for_each(|a| a.enabled = false);
+        assert!(run(&disabled, "[1]").is_empty());
+        run(&all(vec![unique.clone(), path("$.a", Comparison::Exists, "")]), "not json");
+        assert!(run(&all(vec![unique.clone()]), &long_list)[0].message.contains("validation-work limit"));
+        assert_eq!(compiled(&rules), 0);
+        // The limit is about each body: the same schema checks a short one.
+        assert!(run(&all(vec![unique.clone()]), "[1,2]")[0].passed);
+        assert!(!run(&all(vec![unique.clone()]), "[1,1]")[0].passed);
+        assert!(run(&all(vec![unique]), &long_list)[0].message.contains("validation-work limit"));
+        assert_eq!(compiled(&rules), 1);
+
+        // Sends at the same time share each rule: a path, a pattern (also
+        // one that does not compile), used by assertions and an extraction.
+        let checks = all(vec![path("$.a", Comparison::Matches, "^x"), path("$.a", Comparison::Matches, "(")]);
+        let regex =
+            Extraction { variable: "v".into(), source: ExtractionSource::Regex { pattern: "^x".into(), group: 0 }, sensitive: false };
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let (rules, checks, regex) = (&rules, &checks, &regex);
+                scope.spawn(move || {
+                    for n in 0..20 {
+                        let value = format!("{}{i}-{n}", if n % 2 == 0 { "x" } else { "y" });
+                        let body = serde_json::json!({ "a": value }).to_string();
+                        let parsed = ParsedBody::new(body.as_bytes());
+                        let r = evaluate_with(checks, &observed(&body), &Redactor::default(), &parsed, rules);
+                        assert_eq!((r[0].passed, r[0].actual.as_deref()), (n % 2 == 0, Some(value.as_str())));
+                        assert!(r[1].message.starts_with("could not evaluate: invalid pattern:"), "{:?}", r[1]);
+                        let parsed = ParsedBody::new(value.as_bytes());
+                        let e = extract_with(std::slice::from_ref(regex), None, &parsed, None, rules);
+                        assert_eq!(e[0].is_ok(), n % 2 == 0);
+                    }
+                });
+            }
+        });
+        assert_eq!(compiled(&rules), 1 + 3);
+        // A changed rule is another rule, and another run starts from nothing.
+        assert!(!run(&all(vec![path("$.a", Comparison::Matches, "^y")]), r#"{"a":"x"}"#)[0].passed);
+        assert_eq!(compiled(&rules), 1 + 4);
+        assert_eq!(compiled(&CompiledRules::default()), 0);
+    }
+
+    /// A plan whose rules compile to far more than the budget keeps no more
+    /// than it, and each rule gives the result of a check alone.
+    #[test]
+    fn rules_over_the_budget_are_evaluated_but_not_kept() {
+        let rules = CompiledRules::default();
+        let bytes = |rules: &CompiledRules| rules.kept.lock().bytes;
+        let schema = |patterns: Vec<String>| {
+            let members: Vec<_> = patterns.iter().map(|p| serde_json::json!({ "pattern": p })).collect();
+            serde_json::json!({ "allOf": members }).to_string()
+        };
+        let compare_alone = |schema: String| {
+            let checks = all(vec![AssertionKind::JsonSchema { schema }]);
+            for body in [r#""aaax1""#, r#""b""#] {
+                let parsed = ParsedBody::new(body.as_bytes());
+                let shared = evaluate_with(&checks, &observed(body), &Redactor::default(), &parsed, &rules);
+                assert_eq!(shared, evaluate(&checks, &observed(body), &Redactor::default()));
+            }
+            assert!(bytes(&rules) <= KEPT_RULES_BYTES);
+        };
+        let kept_validators = || rules.kept.lock().schemas.values().filter(|s| matches!(s.validator.get(), Some(Some(Ok(_))))).count();
+
+        // Many patterns in one schema: charged before one is compiled.
+        let many: Vec<String> = (0..128).map(|i| format!("^a{{1,300}}x{i}$")).collect();
+        let before = compiled(&rules);
+        compare_alone(schema(many));
+        assert_eq!(compiled(&rules), before + 2, "at each use only");
+        // A large pattern: tried within the kept size once, then at each use.
+        for i in 0..3 {
+            compare_alone(schema(vec![format!("^a{{2000}}x{i}$")]));
+        }
+        assert_eq!(kept_validators(), 0);
+        assert!(bytes(&rules) < 4 << 20, "a validator that is not kept gives its charge back");
+        // Small ones are kept until the budget is used up.
+        for i in 0..100 {
+            compare_alone(schema(vec![format!("^a+x{i}$")]));
+        }
+        assert!((1..100).contains(&kept_validators()), "{}", kept_validators());
+
+        // Patterns: the same, and one over the kept size still compiles.
+        let rules = CompiledRules::default();
+        assert_eq!(rules.with_pattern(r"^\w{8}$", |re| re.is_match("abcdefgh")), Ok(true));
+        assert!(bytes(&rules) < 1 << 16, "too large to keep: {}", bytes(&rules));
+        assert!(rules.with_pattern(r"\w{1000}", |_| ()).unwrap_err().contains("exceeds size limit of 1048576"));
+        for i in 0..200 {
+            assert_eq!(rules.with_pattern(&format!("^({i})$"), |re| re.is_match(&i.to_string())), Ok(true));
+            assert!(bytes(&rules) <= KEPT_RULES_BYTES);
+        }
+        let kept = rules.kept.lock().patterns.len();
+        assert!((20..200).contains(&kept), "{kept}");
+    }
+
+    #[test]
+    fn a_path_the_parser_refuses_by_length_uses_no_budget() {
+        let rules = CompiledRules::default();
+        let long = format!("$.{}", "a".repeat(MAX_PATH_BYTES));
+        let alone = format!("invalid JSONPath: {}", JsonPath::parse(&long).unwrap_err());
+        assert_eq!(rules.with_path(&long, |_| ()), Err(alone));
+        assert_eq!(json_path_in(&ParsedBody::new(b"{"), &long, &rules).unwrap_err(), json_path(b"{", &long).unwrap_err());
+        assert!(rules.kept.lock().paths.is_empty());
+        assert_eq!(rules.kept.lock().bytes, 0);
+    }
+
+    #[test]
+    fn an_extraction_pattern_that_does_not_compile_leaves_the_body_alone() {
+        let extraction = |pattern: &str| Extraction {
+            variable: "v".into(),
+            source: ExtractionSource::Regex { pattern: pattern.into(), group: 0 },
+            sensitive: false,
+        };
+        let rules = CompiledRules::default();
+        let run = |pattern: &str| extract_with(&[extraction(pattern)], None, &ParsedBody::new(b"\xffab"), None, &rules).remove(0);
+        BODIES_DECODED.with(|n| n.set(0));
+        for _ in 0..2 {
+            assert!(run("(").unwrap_err().starts_with("extraction for 'v': invalid pattern:"));
+        }
+        assert_eq!(BODIES_DECODED.with(|n| n.get()), 0);
+        assert_eq!(run("a.").unwrap().1, "ab");
+        assert_eq!(BODIES_DECODED.with(|n| n.get()), 1);
     }
 }
