@@ -1547,9 +1547,8 @@ pub(crate) async fn execute_viewing(
         workload_api: workload,
         body_view: view,
         gateway_detail,
-        rules: engine.rules.as_deref(),
     };
-    let mut output = record::assemble(assembly);
+    let mut output = record::assemble_with(assembly, engine.rules.as_deref());
     let mut learned_sensitive = false;
     let mut new_secrets = Vec::new();
     for (name, value, sensitive) in &output.extracted {

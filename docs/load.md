@@ -51,8 +51,10 @@ iterations (see [architecture.md](architecture.md#connection-pools)).
 
 All slots also share the run's compiled assertion and extraction rules
 (patterns, JSONPaths, JSON Schemas): each is compiled when a response first
-needs it, up to a bound, and evaluated against every later one. No response
-data is kept with them.
+needs it and evaluated against every later one. No response data is kept with
+them. Together they take at most 64 MiB: a rule is charged its worst case
+before it is compiled, and one there is no room for, or with a very large
+pattern, is compiled at each use instead, with the same result.
 
 ## Load units per protocol (LOAD-013)
 

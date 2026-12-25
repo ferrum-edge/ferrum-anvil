@@ -55,9 +55,6 @@ pub struct Assembly<'a> {
     /// What the trusted profile's diagnostic reference lookup learned about
     /// the final response (G01), when one is configured.
     pub gateway_detail: Option<anvil_diagnostics::gateway_detail::GatewayDetail>,
-    /// The engine's compiled rules (`Engine::rules`); `None`: this
-    /// execution's own.
-    pub rules: Option<&'a CompiledRules>,
 }
 
 /// Picks what diagnosis, assertions and extractions read from a response:
@@ -304,6 +301,12 @@ pub fn protocol_status_http(resp: Option<&ResponseRecord>) -> ProtocolStatus {
 }
 
 pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
+    assemble_with(a, None)
+}
+
+/// [`assemble`] with the engine's compiled rules (`Engine::rules`); `None`:
+/// this execution's own.
+pub(crate) fn assemble_with(a: Assembly<'_>, rules: Option<&CompiledRules>) -> ExecutionOutput {
     let Assembly { ctx, started_at, attempts, last, redactor, .. } = a;
     let response = last.response.clone();
     let raw_body = last.body.clone();
@@ -321,7 +324,7 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
     // Parsed at most once for every extraction and assertion.
     let parsed_body = ParsedBody::new(body_for_eval);
     let own_rules = CompiledRules::default();
-    let rules = a.rules.unwrap_or(&own_rules);
+    let rules = rules.unwrap_or(&own_rules);
     let raw_decoding_gap: Option<String> = match decoding_status {
         Some(status) if !status.is_complete() => Some(raw_decoding_detail.clone().unwrap_or_else(|| "decoding did not complete".into())),
         _ => None,
@@ -1045,7 +1048,7 @@ mod tests {
                 blob_sha256: None,
             },
         };
-        assemble(Assembly {
+        let assembly = Assembly {
             ctx: &ctx,
             started_at,
             prepared_method: "GET".into(),
@@ -1079,8 +1082,8 @@ mod tests {
             workload_api: None,
             body_view: None,
             gateway_detail: None,
-            rules,
-        })
+        };
+        assemble_with(assembly, rules)
     }
 
     /// Every extraction and assertion of an execution reads one parse of the

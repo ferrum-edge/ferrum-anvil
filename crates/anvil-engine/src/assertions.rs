@@ -2,7 +2,8 @@
 //! separate outcome dimension from transport and application status.
 
 use crate::redact::Redactor;
-use anvil_contract::json_path::{JsonPath, MAX_STEPS, Work};
+use anvil_contract::json_path::{JsonPath, MAX_PATH_BYTES, MAX_STEPS, Work};
+use anvil_contract::schema::linear_patterns;
 use anvil_domain::assertions::*;
 use anvil_domain::diagnostics::DiagnosticFinding;
 use anvil_domain::execution::{ResponseRecord, StreamTranscript};
@@ -52,22 +53,105 @@ const JSON_PATH_MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 /// Comparisons read the whole value.
 const MAX_ACTUAL_CHARS: usize = 64 * 1024;
 
-/// Patterns, and as many JSONPaths, a [`CompiledRules`] keeps. A compiled
-/// pattern takes up to 1 MiB.
-const MAX_KEPT_RULES: usize = 256;
-/// Schemas a [`CompiledRules`] keeps: the longest load chain with one on each
-/// step. A validator's patterns take up to 16 MiB (see
-/// [`anvil_contract::schema::linear_patterns`]).
-const MAX_KEPT_SCHEMAS: usize = 64;
-/// Bytes of rule text a [`CompiledRules`] keeps in all: the text is its key,
-/// and a parsed schema grows with it.
-const MAX_KEPT_RULE_BYTES: usize = 4 * 1024 * 1024;
+/// Bytes the rules a [`CompiledRules`] keeps may take together. Each is
+/// charged its worst case before it is compiled, so this is never exceeded.
+/// 64 MiB holds about 35 patterns with groups, or 80 without; schemas with 20
+/// to 40 patterns (at 10 cores); or some hundred small schemas without any:
+/// more than an ordinary plan has, for a modest use of memory.
+const KEPT_RULES_BYTES: usize = 64 * 1024 * 1024;
+/// The compiled size a pattern is accepted up to, kept or not.
+const PATTERN_SIZE: usize = 1 << 20;
+/// The compiled size up to which a pattern is kept: room for several Unicode
+/// classes (`\w` takes about 45 KiB).
+const KEPT_PATTERN_SIZE: usize = 256 * 1024;
+/// The same for each pattern of a schema, and the size of each of its lazy
+/// DFAs. Classes are ASCII there, so this holds a few hundred characters. A
+/// schema with a larger pattern is compiled at each use.
+const KEPT_SCHEMA_PATTERN_SIZE: usize = 16 * 1024;
+/// The `regex` crate's own limit on the one-pass automaton that it adds to a
+/// pattern with groups or word boundaries.
+const ONE_PASS_SIZE: usize = 1 << 20;
+
+/// What a pattern compiled within `size` takes at most: automata for the
+/// pattern, its reverse and the reverse of a prefix, each within `size`, and
+/// the one-pass one.
+fn pattern_cost(pattern: &str, size: usize) -> usize {
+    let one_pass = pattern.contains('(') || pattern.contains("\\b") || pattern.contains("\\B");
+    size.saturating_mul(3).saturating_add(if one_pass { ONE_PASS_SIZE } else { 0 }).saturating_add(text_cost(pattern))
+}
+
+/// What a text and the literals, syntax tree or error made from it take at
+/// most: a JSONPath selector of two bytes becomes a node of about 200.
+fn text_cost(text: &str) -> usize {
+    text.len().saturating_mul(256).saturating_add(1024)
+}
+
+/// What a schema's pattern takes at most in a kept validator. A validator
+/// also keeps what its patterns allocate while they match, once for each
+/// thread that used them: three lazy DFAs, and for a text they give up on the
+/// sets of states and the group offsets of each state. (Not counted: the
+/// stack of the backtracking matcher, which only runs after they gave up, on
+/// a text of at most 128 bytes.)
+fn schema_pattern_cost(pattern: &str) -> usize {
+    static THREADS: OnceLock<usize> = OnceLock::new();
+    // A regex keeps its scratch by thread, in 8 stacks and one slot.
+    let threads = *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(16, |n| n.get()) + 8);
+    let states = KEPT_SCHEMA_PATTERN_SIZE / 24;
+    let groups = pattern.matches('(').count().saturating_add(1);
+    let scratch = states.saturating_mul(groups.saturating_mul(32).saturating_add(32)).saturating_add(3 * KEPT_SCHEMA_PATTERN_SIZE);
+    pattern_cost(pattern, KEPT_SCHEMA_PATTERN_SIZE).saturating_add(scratch.saturating_mul(threads))
+}
+
+/// What the validator of a usable `schema` takes at most, with its patterns:
+/// for each value a node with its location, and one for each subschema that a
+/// reference may copy.
+fn validator_cost(schema: &serde_json::Value) -> usize {
+    use serde_json::Value;
+    let copies = anvil_contract::schema::measure_standalone(schema).unwrap_or(0);
+    let mut cost = copies.saturating_mul(1024);
+    let mut values = vec![(schema, 0usize)];
+    while let Some((value, path)) = values.pop() {
+        cost = cost.saturating_add(1024).saturating_add(path.saturating_mul(8));
+        match value {
+            Value::String(s) => cost = cost.saturating_add(s.len().saturating_mul(8)),
+            Value::Array(items) => values.extend(items.iter().map(|v| (v, path.saturating_add(8)))),
+            Value::Object(members) => {
+                for (name, v) in members {
+                    if let ("pattern", Value::String(pattern)) = (name.as_str(), v) {
+                        cost = cost.saturating_add(schema_pattern_cost(pattern));
+                    }
+                    if let ("patternProperties", Value::Object(patterns)) = (name.as_str(), v) {
+                        cost = patterns.keys().fold(cost, |sum, pattern| sum.saturating_add(schema_pattern_cost(pattern)));
+                    }
+                    values.push((v, path.saturating_add(name.len()).saturating_add(1)));
+                }
+            }
+            _ => {}
+        }
+    }
+    cost
+}
+
+fn compile_pattern(text: &str, size: usize) -> Result<regex::Regex, regex::Error> {
+    regex::RegexBuilder::new(text).size_limit(size).build()
+}
+
+fn compile_schema(
+    schema: &serde_json::Value,
+    patterns: jsonschema::PatternOptions<jsonschema::Regex>,
+) -> Result<jsonschema::Validator, String> {
+    jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .with_pattern_options(patterns)
+        .build(schema)
+        .map_err(|e| format!("invalid schema: {e}"))
+}
 
 /// The rules of assertions and extractions in compiled form, by their exact
 /// text. Each is compiled when it is first evaluated, once however many
 /// executions share this, and a rule that does not compile keeps its error.
-/// Nothing of a response is kept. A rule over the limits is compiled at each
-/// use instead, with the same result.
+/// Nothing of a response is kept. A rule there is no room for
+/// ([`KEPT_RULES_BYTES`]) is compiled at each use, with the same result.
 #[derive(Default)]
 pub struct CompiledRules {
     kept: Mutex<KeptRules>,
@@ -77,13 +161,26 @@ pub struct CompiledRules {
 }
 
 type Compiled<T> = OnceLock<Result<T, String>>;
+/// `None`: compiled at each use, as it is larger than what is kept.
+type CompiledIfSmall<T> = OnceLock<Option<Result<T, String>>>;
 
 #[derive(Default)]
 struct KeptRules {
+    /// What the rules kept are charged, at most [`KEPT_RULES_BYTES`].
     bytes: usize,
-    patterns: HashMap<String, Arc<Compiled<regex::Regex>>>,
+    patterns: HashMap<String, Arc<CompiledIfSmall<regex::Regex>>>,
     paths: HashMap<String, Arc<Compiled<JsonPath>>>,
     schemas: HashMap<String, Arc<SchemaRule>>,
+}
+
+impl KeptRules {
+    fn charge(&mut self, cost: usize) -> bool {
+        let room = cost <= KEPT_RULES_BYTES.saturating_sub(self.bytes);
+        if room {
+            self.bytes += cost;
+        }
+        room
+    }
 }
 
 /// The stages of a schema assertion that depend on the schema alone. Each
@@ -93,20 +190,7 @@ struct KeptRules {
 struct SchemaRule {
     parsed: Compiled<serde_json::Value>,
     plan: Compiled<anvil_contract::schema::ValidationPlan>,
-    validator: Compiled<jsonschema::Validator>,
-}
-
-/// The rule kept for `text`, or a new one: kept too while there is room.
-fn kept_rule<T: Default>(rules: &mut HashMap<String, Arc<T>>, bytes: &mut usize, text: &str, max: usize) -> Arc<T> {
-    if let Some(rule) = rules.get(text) {
-        return rule.clone();
-    }
-    let rule = Arc::<T>::default();
-    if rules.len() < max && text.len() <= MAX_KEPT_RULE_BYTES.saturating_sub(*bytes) {
-        *bytes += text.len();
-        rules.insert(text.to_string(), rule.clone());
-    }
-    rule
+    validator: CompiledIfSmall<jsonschema::Validator>,
 }
 
 impl CompiledRules {
@@ -115,35 +199,96 @@ impl CompiledRules {
         self.compiled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
-    // The map's lock is released before anything is compiled.
+    /// The rule kept for `text` in the map `of` picks, or a new one charged
+    /// `cost`; `None` without room for it. The lock is released before
+    /// anything is compiled.
+    fn kept_rule<T: Default>(
+        &self,
+        text: &str,
+        cost: usize,
+        of: impl FnOnce(&mut KeptRules) -> &mut HashMap<String, Arc<T>>,
+    ) -> Option<Arc<T>> {
+        // Never kept, so not looked up either.
+        if cost > KEPT_RULES_BYTES {
+            return None;
+        }
+        let mut kept = self.kept.lock();
+        // Charged first, and given back when the rule is there already.
+        let room = kept.charge(cost);
+        let rules = of(&mut kept);
+        if let Some(rule) = rules.get(text).cloned() {
+            if room {
+                kept.bytes -= cost;
+            }
+            return Some(rule);
+        }
+        room.then(|| rules.entry(text.to_string()).or_default().clone())
+    }
 
     fn with_pattern<R>(&self, text: &str, read: impl FnOnce(&regex::Regex) -> R) -> Result<R, String> {
-        let rule = {
-            let KeptRules { bytes, patterns, .. } = &mut *self.kept.lock();
-            kept_rule(patterns, bytes, text, MAX_KEPT_RULES)
-        };
-        let compiled = rule.get_or_init(|| {
-            self.count_compiled();
-            regex::RegexBuilder::new(text).size_limit(1 << 20).build().map_err(|e| format!("invalid pattern: {e}"))
-        });
-        compiled.as_ref().map(read).map_err(String::clone)
+        let cost = pattern_cost(text, KEPT_PATTERN_SIZE);
+        if let Some(rule) = self.kept_rule(text, cost, |kept| &mut kept.patterns) {
+            let compiled = rule.get_or_init(|| {
+                self.count_compiled();
+                let compiled = compile_pattern(text, KEPT_PATTERN_SIZE);
+                if compiled.is_err() {
+                    self.kept.lock().bytes -= cost - text_cost(text);
+                }
+                match compiled {
+                    Err(regex::Error::CompiledTooBig(_)) => None,
+                    compiled => Some(compiled.map_err(|e| format!("invalid pattern: {e}"))),
+                }
+            });
+            match compiled {
+                // A clone shares the automata and has its own scratch memory,
+                // which goes with it: a kept pattern does not grow by use.
+                Some(Ok(re)) => return Ok(read(&re.clone())),
+                Some(Err(e)) => return Err(e.clone()),
+                None => {}
+            }
+        }
+        self.count_compiled();
+        compile_pattern(text, PATTERN_SIZE).map(|re| read(&re)).map_err(|e| format!("invalid pattern: {e}"))
     }
 
     fn with_path<R>(&self, text: &str, read: impl FnOnce(&JsonPath) -> R) -> Result<R, String> {
-        let rule = {
-            let KeptRules { bytes, paths, .. } = &mut *self.kept.lock();
-            kept_rule(paths, bytes, text, MAX_KEPT_RULES)
-        };
-        let compiled = rule.get_or_init(|| {
+        let parse = || {
             self.count_compiled();
             JsonPath::parse(text).map_err(|e| format!("invalid JSONPath: {e}"))
-        });
-        compiled.as_ref().map(read).map_err(String::clone)
+        };
+        // The parser refuses a longer path by its length alone. The patterns
+        // of a path are compiled for each evaluation, and not kept.
+        if text.len() <= MAX_PATH_BYTES
+            && let Some(rule) = self.kept_rule(text, text_cost(text), |kept| &mut kept.paths)
+        {
+            return rule.get_or_init(parse).as_ref().map(read).map_err(String::clone);
+        }
+        parse().map(|path| read(&path))
     }
 
-    fn schema(&self, text: &str) -> Arc<SchemaRule> {
-        let KeptRules { bytes, schemas, .. } = &mut *self.kept.lock();
-        kept_rule(schemas, bytes, text, MAX_KEPT_SCHEMAS)
+    /// The kept rule of a schema, charged for its text and for the parsed
+    /// schema and the plan's copy of it.
+    fn schema(&self, text: &str) -> Option<Arc<SchemaRule>> {
+        self.kept_rule(text, text_cost(text).saturating_add(4096), |kept| &mut kept.schemas)
+    }
+
+    /// The validator to keep for a usable `schema`, or its error; `None` when
+    /// there is no room for it or a pattern of it is larger than what is kept.
+    fn kept_validator(&self, schema: &serde_json::Value) -> Option<Result<jsonschema::Validator, String>> {
+        let cost = validator_cost(schema);
+        if !self.kept.lock().charge(cost) {
+            return None;
+        }
+        self.count_compiled();
+        let small = linear_patterns().size_limit(KEPT_SCHEMA_PATTERN_SIZE).dfa_size_limit(KEPT_SCHEMA_PATTERN_SIZE);
+        if let Ok(validator) = compile_schema(schema, small) {
+            return Some(Ok(validator));
+        }
+        self.kept.lock().bytes -= cost;
+        // Too large to keep, or not valid whatever the limit (an error is
+        // text of the schema, which is charged).
+        self.count_compiled();
+        compile_schema(schema, linear_patterns()).err().map(Err)
     }
 }
 
@@ -160,6 +305,8 @@ pub(crate) struct ParsedBody<'b> {
 thread_local! {
     /// Bodies parsed on this thread as JSON and as XML.
     pub(crate) static BODIES_PARSED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    /// Bodies decoded on this thread for a pattern extraction.
+    static BODIES_DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl<'b> ParsedBody<'b> {
@@ -613,8 +760,10 @@ pub fn evaluate(assertions: &[Assertion], o: &Observed<'_>, redactor: &Redactor)
 /// JSON, a schema that cannot be used, a check over the work limit for this
 /// body, and only then a schema that does not compile.
 fn json_schema(text: &str, body: &ParsedBody<'_>, rules: &CompiledRules, redactor: &Redactor) -> Result<(bool, Option<String>), String> {
-    use anvil_contract::schema::{CheckMode, linear_patterns, measure_standalone_plan};
-    let rule = rules.schema(text);
+    use anvil_contract::schema::{CheckMode, measure_standalone_plan};
+    let kept = rules.schema(text);
+    let own = SchemaRule::default();
+    let rule = kept.as_deref().unwrap_or(&own);
     let schema = rule.parsed.get_or_init(|| serde_json::from_str(text).map_err(|e| format!("schema is not JSON: {e}")));
     let schema = schema.as_ref().map_err(String::clone)?;
     let instance = body.json()?;
@@ -623,15 +772,15 @@ fn json_schema(text: &str, body: &ParsedBody<'_>, rules: &CompiledRules, redacto
     if mode == CheckMode::Skip {
         return Err("schema check exceeded the validation-work limit and was not checked".into());
     }
-    let validator = rule.validator.get_or_init(|| {
-        rules.count_compiled();
-        jsonschema::options()
-            .with_draft(jsonschema::Draft::Draft202012)
-            .with_pattern_options(linear_patterns())
-            .build(schema)
-            .map_err(|e| format!("invalid schema: {e}"))
-    });
-    let validator = validator.as_ref().map_err(String::clone)?;
+    let compiled;
+    let validator = match rule.validator.get_or_init(|| kept.as_ref().and_then(|_| rules.kept_validator(schema))) {
+        Some(validator) => validator.as_ref().map_err(String::clone)?,
+        None => {
+            rules.count_compiled();
+            compiled = compile_schema(schema, linear_patterns())?;
+            &compiled
+        }
+    };
     Ok(match mode {
         CheckMode::Skip => unreachable!("handled before compiling validator"),
         CheckMode::Generic => {
@@ -794,8 +943,13 @@ fn extraction_value(
         ExtractionSource::XPath { path } => xpath_in(body, path)?,
         ExtractionSource::Header { name } => response.and_then(|r| r.header_values(name).first().map(|s| s.to_string())),
         ExtractionSource::Regex { pattern, group } => {
-            let text = String::from_utf8_lossy(body.bytes);
-            rules.with_pattern(pattern, |re| re.captures(&text).and_then(|c| c.get(*group)).map(|m| m.as_str().to_string()))?
+            // The body is decoded only for a pattern that compiles.
+            rules.with_pattern(pattern, |re| {
+                let text = String::from_utf8_lossy(body.bytes);
+                #[cfg(test)]
+                BODIES_DECODED.with(|n| n.set(n.get() + 1));
+                re.captures(&text).and_then(|c| c.get(*group)).map(|m| m.as_str().to_string())
+            })?
         }
         ExtractionSource::Status => response.map(|r| r.status.to_string()),
     })
@@ -1220,23 +1374,83 @@ mod tests {
         assert_eq!(compiled(&CompiledRules::default()), 0);
     }
 
+    /// A plan whose rules compile to far more than the budget keeps no more
+    /// than it, and each rule gives the result of a check alone.
     #[test]
-    fn rules_over_the_limits_are_evaluated_but_not_kept() {
+    fn rules_over_the_budget_are_evaluated_but_not_kept() {
         let rules = CompiledRules::default();
-        for i in 0..MAX_KEPT_RULES + 10 {
-            assert_eq!(rules.with_pattern(&format!("^{i}$"), |re| re.is_match(&i.to_string())), Ok(true));
+        let bytes = |rules: &CompiledRules| rules.kept.lock().bytes;
+        let schema = |patterns: Vec<String>| {
+            let members: Vec<_> = patterns.iter().map(|p| serde_json::json!({ "pattern": p })).collect();
+            serde_json::json!({ "allOf": members }).to_string()
+        };
+        let compare_alone = |schema: String| {
+            let checks = all(vec![AssertionKind::JsonSchema { schema }]);
+            for body in [r#""aaax1""#, r#""b""#] {
+                let parsed = ParsedBody::new(body.as_bytes());
+                let shared = evaluate_with(&checks, &observed(body), &Redactor::default(), &parsed, &rules);
+                assert_eq!(shared, evaluate(&checks, &observed(body), &Redactor::default()));
+            }
+            assert!(bytes(&rules) <= KEPT_RULES_BYTES);
+        };
+        let kept_validators = || rules.kept.lock().schemas.values().filter(|s| matches!(s.validator.get(), Some(Some(Ok(_))))).count();
+
+        // Many patterns in one schema: charged before one is compiled.
+        let many: Vec<String> = (0..128).map(|i| format!("^a{{1,300}}x{i}$")).collect();
+        let before = compiled(&rules);
+        compare_alone(schema(many));
+        assert_eq!(compiled(&rules), before + 2, "at each use only");
+        // A large pattern: tried within the kept size once, then at each use.
+        for i in 0..3 {
+            compare_alone(schema(vec![format!("^a{{2000}}x{i}$")]));
         }
-        assert_eq!(rules.kept.lock().patterns.len(), MAX_KEPT_RULES);
-        for i in 0..MAX_KEPT_SCHEMAS + 3 {
-            let schema = format!(r#"{{"const":{i}}}"#);
-            let body = i.to_string();
-            assert_eq!(json_schema(&schema, &ParsedBody::new(body.as_bytes()), &rules, &Redactor::default()), Ok((true, None)));
+        assert_eq!(kept_validators(), 0);
+        assert!(bytes(&rules) < 4 << 20, "a validator that is not kept gives its charge back");
+        // Small ones are kept until the budget is used up.
+        for i in 0..100 {
+            compare_alone(schema(vec![format!("^a+x{i}$")]));
         }
-        assert_eq!(rules.kept.lock().schemas.len(), MAX_KEPT_SCHEMAS);
-        // Text over what is left of the byte limit is not kept either.
-        let long = format!("$.a{}", " ".repeat(MAX_KEPT_RULE_BYTES));
-        assert!(rules.with_path(&long, |_| ()).unwrap_err().starts_with("invalid JSONPath"));
-        let kept = rules.kept.lock();
-        assert!(kept.paths.is_empty() && kept.bytes <= MAX_KEPT_RULE_BYTES);
+        assert!((1..100).contains(&kept_validators()), "{}", kept_validators());
+
+        // Patterns: the same, and one over the kept size still compiles.
+        let rules = CompiledRules::default();
+        assert_eq!(rules.with_pattern(r"^\w{8}$", |re| re.is_match("abcdefgh")), Ok(true));
+        assert!(bytes(&rules) < 1 << 16, "too large to keep: {}", bytes(&rules));
+        assert!(rules.with_pattern(r"\w{1000}", |_| ()).unwrap_err().contains("exceeds size limit of 1048576"));
+        for i in 0..200 {
+            assert_eq!(rules.with_pattern(&format!("^({i})$"), |re| re.is_match(&i.to_string())), Ok(true));
+            assert!(bytes(&rules) <= KEPT_RULES_BYTES);
+        }
+        let kept = rules.kept.lock().patterns.len();
+        assert!((20..200).contains(&kept), "{kept}");
+    }
+
+    #[test]
+    fn a_path_the_parser_refuses_by_length_uses_no_budget() {
+        let rules = CompiledRules::default();
+        let long = format!("$.{}", "a".repeat(MAX_PATH_BYTES));
+        let alone = format!("invalid JSONPath: {}", JsonPath::parse(&long).unwrap_err());
+        assert_eq!(rules.with_path(&long, |_| ()), Err(alone));
+        assert_eq!(json_path_in(&ParsedBody::new(b"{"), &long, &rules).unwrap_err(), json_path(b"{", &long).unwrap_err());
+        assert!(rules.kept.lock().paths.is_empty());
+        assert_eq!(rules.kept.lock().bytes, 0);
+    }
+
+    #[test]
+    fn an_extraction_pattern_that_does_not_compile_leaves_the_body_alone() {
+        let extraction = |pattern: &str| Extraction {
+            variable: "v".into(),
+            source: ExtractionSource::Regex { pattern: pattern.into(), group: 0 },
+            sensitive: false,
+        };
+        let rules = CompiledRules::default();
+        let run = |pattern: &str| extract_with(&[extraction(pattern)], None, &ParsedBody::new(b"\xffab"), None, &rules).remove(0);
+        BODIES_DECODED.with(|n| n.set(0));
+        for _ in 0..2 {
+            assert!(run("(").unwrap_err().starts_with("extraction for 'v': invalid pattern:"));
+        }
+        assert_eq!(BODIES_DECODED.with(|n| n.get()), 0);
+        assert_eq!(run("a.").unwrap().1, "ab");
+        assert_eq!(BODIES_DECODED.with(|n| n.get()), 1);
     }
 }
