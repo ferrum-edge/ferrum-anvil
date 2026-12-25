@@ -665,9 +665,9 @@ belongs to an OpenAPI import, with the differences of that one send.
 writes the revision (`--revised`) and the JSON Patch (`--patch`) with the
 recommended suggestions or all of them (`--apply all`). `--revised` and
 `--patch` must name two different files, and neither may be the description or
-the `--har` capture it reads (by another spelling, a link or, on macOS and
-Windows, another letter case included): that is refused with exit code `3`
-before anything is written. The command exits with `2` when a finding reaches
+the `--har` capture it reads (whatever path or link leads to it, redirected
+standard input included): that is refused with exit code `3` before anything is
+written. The command exits with `2` when a finding reaches
 `--fail-on` (default `error`), `3` on a local error.
 It also exits with `3` when response bodies could not be checked against
 their schema (`unchecked_bodies` above zero; the text report then does not

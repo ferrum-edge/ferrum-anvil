@@ -261,6 +261,7 @@ fn spec_drift_refuses_outputs_that_would_overwrite_each_other_or_an_input() {
         all
     };
     let result = full("result");
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut refused = vec![
         (Some("result"), Some("result"), "name the same file"),
         (Some("result"), Some("./sub/../result"), "name the same file"),
@@ -268,12 +269,8 @@ fn spec_drift_refuses_outputs_that_would_overwrite_each_other_or_an_input() {
         (Some("old"), Some("old-link"), "name the same file"),
         (Some("spec.yaml"), None, "the same file as the spec"),
         (None, Some("spec-link"), "the same file as the spec"),
-        (Some("result"), Some("./traffic.har"), "the same file as --har"),
+        (Some("result"), Some("./traffic.har"), "the same file as the HAR file"),
     ];
-    if cfg!(any(windows, target_os = "macos")) {
-        refused.push((Some("result"), Some("RESULT"), "name the same file"));
-        refused.push((Some("SPEC.yaml"), None, "the same file as the spec"));
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
@@ -284,7 +281,7 @@ fn spec_drift_refuses_outputs_that_would_overwrite_each_other_or_an_input() {
         symlink("traffic.har", dir.join("capture")).unwrap();
         refused.push((Some("result"), Some("dangling"), "name the same file"));
         refused.push((Some("here/result"), Some("result"), "name the same file"));
-        refused.push((None, Some("capture"), "the same file as --har"));
+        refused.push((None, Some("capture"), "the same file as the HAR file"));
     }
     let before = files();
     for (revised, patch, why) in refused {
@@ -295,6 +292,12 @@ fn spec_drift_refuses_outputs_that_would_overwrite_each_other_or_an_input() {
         assert!(files() == before, "{revised:?} {patch:?} changed a file");
     }
 
+    // Neither is a file created for the run left when the other cannot be
+    // opened.
+    let out = run(Some("result"), Some("missing/patch"));
+    assert_eq!(out.status.code(), Some(3));
+    assert!(files() == before, "an output that cannot be opened changed a file");
+
     // Two files are written as before, also over earlier ones.
     for _ in 0..2 {
         let out = run(Some("result"), Some("sub/result"));
@@ -303,6 +306,114 @@ fn spec_drift_refuses_outputs_that_would_overwrite_each_other_or_an_input() {
         let ops: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("sub/result")).unwrap()).unwrap();
         assert!(!ops.as_array().unwrap().is_empty());
     }
+}
+
+/// A folder with the sample description and capture, `spec-drift` run in it.
+fn sample_dir() -> tempfile::TempDir {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::copy(repo("samples/contract/shop.yaml"), data.path().join("spec.yaml")).unwrap();
+    std::fs::copy(repo("samples/contract/shop-traffic.har"), data.path().join("traffic.har")).unwrap();
+    data
+}
+
+fn drift_in(dir: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_anvil"));
+    c.current_dir(dir).arg("--data-dir").arg(dir).args(["spec-drift", "--fail-on", "never"]).args(args);
+    c.env_remove("ANVIL_PASSPHRASE").env_remove("ANVIL_PROFILE");
+    c
+}
+
+/// Whether new names that differ only in case are one file is up to the file
+/// system the outputs are on.
+#[test]
+fn spec_drift_outputs_that_differ_in_case_follow_the_file_system() {
+    let data = sample_dir();
+    let dir = data.path();
+    std::fs::write(dir.join("probe"), "").unwrap();
+    let one_file = dir.join("PROBE").exists();
+    let out = drift_in(dir, &["spec.yaml", "--har", "traffic.har", "--revised", "result", "--patch", "RESULT"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if one_file {
+        assert_eq!(out.status.code(), Some(3), "{err}");
+        assert!(err.contains("name the same file"), "{err}");
+        assert!(!dir.join("result").exists());
+    } else {
+        assert_eq!(out.status.code(), Some(0), "{err}");
+        assert!(std::fs::read_to_string(dir.join("result")).unwrap().starts_with("openapi:"));
+        assert!(std::fs::read_to_string(dir.join("RESULT")).unwrap().starts_with('['));
+    }
+}
+
+/// Standard input redirected from a file is an input like a named one; a pipe
+/// is no file an output could be.
+#[test]
+fn spec_drift_protects_a_file_redirected_to_standard_input() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let data = sample_dir();
+    let dir = data.path();
+    for (input, args) in [
+        ("spec.yaml", ["-", "--har", "traffic.har", "--patch", "spec.yaml"]),
+        ("traffic.har", ["spec.yaml", "--har", "-", "--revised", "traffic.har"]),
+    ] {
+        let before = std::fs::read(dir.join(input)).unwrap();
+        let stdin = std::fs::File::open(dir.join(input)).unwrap();
+        let out = drift_in(dir, &args).stdin(stdin).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{err}");
+        assert!(err.contains("(-); nothing was written"), "{err}");
+        assert!(std::fs::read(dir.join(input)).unwrap() == before, "{input} changed");
+    }
+    let mut child = drift_in(dir, &["-", "--har", "traffic.har", "--patch", "patch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&std::fs::read(dir.join("spec.yaml")).unwrap()).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert!(std::fs::read_to_string(dir.join("patch")).unwrap().starts_with('['));
+}
+
+/// An output needs no read permission to be recognized as the other one.
+#[cfg(unix)]
+#[test]
+fn spec_drift_refuses_hard_links_to_a_write_only_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = sample_dir();
+    let dir = data.path();
+    let mode = |mode| std::fs::set_permissions(dir.join("a"), std::fs::Permissions::from_mode(mode)).unwrap();
+    std::fs::write(dir.join("a"), "kept").unwrap();
+    std::fs::hard_link(dir.join("a"), dir.join("b")).unwrap();
+    mode(0o200);
+    let out = drift_in(dir, &["spec.yaml", "--har", "traffic.har", "--revised", "a", "--patch", "b"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
+    mode(0o600);
+    assert_eq!(std::fs::read_to_string(dir.join("a")).unwrap(), "kept");
+}
+
+/// Devices and pipes stay usable, also for both outputs: they hold no content
+/// that one write could take from the other.
+#[cfg(unix)]
+#[test]
+fn spec_drift_writes_to_standard_output_and_named_pipes() {
+    let data = sample_dir();
+    let dir = data.path();
+    let base = ["spec.yaml", "--har", "traffic.har", "--revised"];
+    let out = drift_in(dir, &[&base[..], &["/dev/stdout", "--patch", "/dev/stdout"]].concat()).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.starts_with("openapi:") && text.contains("\"op\": \"add\"") && text.contains("coverage:"), "{text}");
+
+    // One reader takes the pipes in turn: the second opens only when the
+    // first is done.
+    assert!(Command::new("mkfifo").current_dir(dir).args(["revised", "patch"]).status().unwrap().success());
+    let reader = Command::new("cat").current_dir(dir).args(["revised", "patch"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let out = drift_in(dir, &[&base[..], &["revised", "--patch", "patch"]].concat()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let read = reader.wait_with_output().unwrap().stdout;
+    let read = String::from_utf8_lossy(&read);
+    assert!(read.starts_with("openapi:") && read.trim_end().ends_with(']'), "{read}");
 }
 
 /// `--import` reports and revises the import's stored original from the
