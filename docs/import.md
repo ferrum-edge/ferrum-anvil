@@ -1088,7 +1088,7 @@ only the first command of a pipeline/list is imported. `$VAR`/`${VAR}` become
 `@file` reported), `-d`/`--data`/`--data-ascii`/`--data-binary`/
 `--data-raw`/`--data-urlencode`/`--json`, `-F`/`--form`/`--form-string`
 (file parts as placeholders), `-G`, `-I`, `-u`, `--oauth2-bearer`, `-A`, `-e`,
-`-b`, `-L`, `--max-redirs`, `--compressed`, `--http1.0/1.1/2`,
+`-b`, `-L`, `--max-redirs`, `--compressed`, `--http1.1`/`--http2`,
 `--http2-prior-knowledge`, `--http3`, `--http3-only`, `--connect-timeout`,
 `-m`, `--url`, short-option clusters (`-sSL`, `-XPOST`). Method inference
 follows curl (data → POST, `-G` → GET with data in the query, `-I` → HEAD),
@@ -1128,7 +1128,8 @@ with quotes, braces, `|` or non-ASCII characters, which Anvil percent-encodes
 (`curl_query_reencoded`); and a `$'…'` string whose escapes write bytes that are
 not UTF-8, which become U+FFFD (`curl_not_utf8`).
 
-Reported: `-k`/`--insecure` (inactive,
+Reported: `--http1.0`/`-0` (`curl_http10_sent_as_http11`: Anvil cannot send
+HTTP/1.0, so the request is sent with HTTP/1.1), `-k`/`--insecure` (inactive,
 never applied), `--location-trusted` (inactive), `--digest`/`--ntlm`/`--negotiate`/`--aws-sigv4`, proxies, client
 certificates and CA files, `--resolve`/`--connect-to`, `-T` uploads, `@file`
 data, `-F` attributes other than `type=` and nested `-F` forms, cookie-jar files, `-K`/`--config` files, unknown options, extra URLs.

@@ -846,3 +846,18 @@ fn form_values_and_attributes_follow_curl() {
     assert!(r.report.warnings.iter().any(|w| w.code == "curl_form"), "the file name is reported");
     assert!(r.report.unsupported.iter().any(|w| w.code == "curl_form"), "the nested form is reported");
 }
+
+/// #788: HTTP/1.0 is not sent, so the preview says so; the last version
+/// option wins, as in curl.
+#[test]
+fn http10_is_reported_as_sent_with_http11() {
+    for cmd in ["curl --http1.0 -I http://e.test", "curl -0 -I http://e.test", "curl --http1.1 --http1.0 http://e.test"] {
+        let r = curl(cmd);
+        assert_eq!(r.requests[0].spec.settings.http_version, Some(HttpVersionPolicy::Http1Only), "{cmd}");
+        assert!(has(&r, "curl_http10_sent_as_http11"), "{cmd}");
+        assert!(!has(&r, "curl_option"), "{cmd}");
+    }
+    for cmd in ["curl --http1.1 http://e.test", "curl --http1.0 --http2 http://e.test"] {
+        assert!(!has(&curl(cmd), "curl_http10_sent_as_http11"), "{cmd}");
+    }
+}

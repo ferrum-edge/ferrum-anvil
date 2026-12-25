@@ -4,7 +4,8 @@
 //! `--data-binary`/`--data-urlencode`/`--json`, `-F`/`--form`/
 //! `--form-string`, `-G`, `-u`, `-A`, `-e`, `-b`, `-I`, `-L`,
 //! `--max-redirs`, `--compressed`, `--oauth2-bearer`, HTTP-version flags,
-//! `--connect-timeout`, `-m`, `--url`. Literal data is imported so that the engine sends curl's own
+//! `--connect-timeout`, `-m`, `--url`. `--http1.0` is sent as HTTP/1.1 and
+//! reported. Literal data is imported so that the engine sends curl's own
 //! bytes; what cannot be is reported. `-k`/`--insecure` is reported and
 //! never applied (imports never weaken TLS). File references (`@file`,
 //! `-T`, `<file`) are reported, never read. Shell `$VAR` references become
@@ -319,6 +320,8 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
     let mut settings = SettingsOverrides::default();
     let mut follow = false;
     let mut max_redirs: Option<u8> = None;
+    // Where `--http1.0` was given, unless a later version option replaced it.
+    let mut http10: Option<String> = None;
 
     let args = expand_clusters(words.iter().map(|w| w.text.clone()).collect()).map_err(|m| ImportError::Syntax {
         syntax: "shell".into(),
@@ -544,7 +547,12 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
                 max_redirs = limit.map(|v| if v < 0 { u8::MAX } else { v.min(255) as u8 });
             }
             "--compressed" => settings.decompress = Some(true),
-            "--http1.0" | "--http1.1" => settings.http_version = Some(HttpVersionPolicy::Http1Only),
+            // Anvil has no HTTP/1.0 client: the substitution is reported.
+            "--http1.0" | "-0" => {
+                settings.http_version = Some(HttpVersionPolicy::Http1Only);
+                http10 = Some(at.clone());
+            }
+            "--http1.1" => settings.http_version = Some(HttpVersionPolicy::Http1Only),
             "--http2" => settings.http_version = Some(HttpVersionPolicy::Auto),
             "--http2-prior-knowledge" => settings.http_version = Some(HttpVersionPolicy::H2c),
             "--http3" => settings.http_version = Some(HttpVersionPolicy::Http3WithFallback),
@@ -632,7 +640,18 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
             }
             _ => urls.push((a.clone(), at.clone())),
         }
+        // The last version option wins, as in curl.
+        if matches!(opt.as_str(), "--http1.1" | "--http2" | "--http2-prior-knowledge" | "--http3" | "--http3-only") {
+            http10 = None;
+        }
         i += 1;
+    }
+    if let Some(at) = http10 {
+        b.report.warn(
+            "curl_http10_sent_as_http11",
+            &at,
+            "HTTP/1.0 is not supported: the request is sent with HTTP/1.1, so it does not test an HTTP/1.0 exchange",
+        );
     }
     finish(b, Parsed { method, urls, headers, data, file_data, form, get, head, json, auth, settings, follow, max_redirs })
 }

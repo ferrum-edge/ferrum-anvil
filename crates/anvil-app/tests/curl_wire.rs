@@ -1,4 +1,5 @@
-//! An imported cURL command puts the bytes curl sends on the wire (#787). Real loopback sockets, no mocks. The
+//! An imported cURL command puts the bytes curl sends on the wire (#787), and
+//! says so when it cannot (#788). Real loopback sockets, no mocks. The
 //! expected bytes are what curl 8.7.1 sent for the same command.
 
 use anvil_engine::{Engine, ExecutionContext};
@@ -136,4 +137,14 @@ async fn form_parts_arrive_as_curl_sends_them() {
     .map(|part| format!("--{boundary}\r\nContent-Disposition: form-data; {part}\r\n"))
     .concat();
     assert_eq!(String::from_utf8(wire.body).unwrap(), format!("{expected}--{boundary}--\r\n"));
+}
+
+/// Anvil cannot send HTTP/1.0, so the import says what is sent instead.
+#[tokio::test]
+async fn http10_is_sent_as_http11_and_reported() {
+    for (args, reported) in [("--http1.0 -I URL", true), ("--http1.1 -I URL", false)] {
+        let (imported, wire) = replay(args).await;
+        assert_eq!(wire.line, "HEAD /wire HTTP/1.1", "{args}");
+        assert_eq!(imported.report.warnings.iter().any(|w| w.code == "curl_http10_sent_as_http11"), reported, "{args}");
+    }
 }
