@@ -22,22 +22,41 @@ change it, which is how a new pin is tried.
 
 ## Current pin
 
-`bc6ae9bcf190e2570f701e19a5d3f4599a74ae6b`: ferrumedge `main` after ferrum-edge/ferrumedge#205. The Anvil pages
+`3a96dfa637ff760a2fc0fa61bd81bd75d25b3db4`: ferrumedge `main` after ferrum-edge/ferrumedge#215. The Anvil pages
 and the website's Anvil fixtures (`tests/fixtures/anvil-capabilities.json`, `tests/fixtures/release-audit.json`)
 describe the published `anvil-v1.2.0`.
 
 | Run | Event | Anvil commit | Result |
 |---|---|---|---|
-| [51222686868](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/51222686868) | pull_request, 2026-12-23 | `d6cdecf4` (the pin change; the run tests the pull request's merge into `main`) | `pass`: 684 tests, 682 pass, 0 fail, 0 cancelled, 2 skipped |
+| [51867143854](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/51867143854) | workflow_dispatch, 2026-12-25 | `066ae834` (the pin change) | `pass`: 741 tests, 739 pass, 0 fail, 0 cancelled, 2 skipped |
 
 The 2 skipped tests are the live highlight.js CDN checks in `tests/components.test.js`
 (`skip: RUN_LIVE_ASSET_CHECKS !== '1'`, the only two skips in the suite), which do not concern Anvil.
 
-The `anvil-v1.2.0` release run [51181135503](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/51181135503)
-re-ran the website tests at the previous pin `b712578`, whose Anvil pages describe `anvil-v1.1.0`; its website
-evidence therefore covers the 1.1.0 pages, not the 1.2.0 ones. No release run has used the current pin yet.
+The `anvil-v1.4.0` release run uses this pin, so its website evidence covers the 1.2.0 pages, not the 1.4.0 ones.
+The website describes 1.4.0 only after that release is published.
 
-Between `b712578` and this pin the website merged 11 commits. For Anvil:
+Between `bc6ae9b` and this pin the website merged 6 pull requests. For Anvil:
+- #208 (version claims): `anvil.html` says that the desktop app needs Rust 1.94, with its source in
+  `tests/fixtures/anvil-capabilities.json`;
+- #209 updated the site for Ferrum Edge v1.3.0: `anvil.html` says "newer release" instead of "newer patch release"
+  for a gateway that Anvil has no catalog for, `tests/fixtures/anvil-vocabulary.json` lost that word, and the gateway
+  entries of `tests/fixtures/release-audit.json` changed;
+- #210 updated the site for Ferrum Alloy v1.3.0 and changed only other entries of `tests/fixtures/release-audit.json`;
+- #215 changed how `anvil.html` and `guides/anvil-getting-started.html` load styles and scripts, gave the five Anvil
+  guides a smaller icon, and extended `tests/components.test.js`;
+- #206 and #207 change no `anvil*` page, guide, test or fixture.
+
+The claim-element count (`node tests/anvil-claims.js --counts`) was not re-measured for this pin.
+
+## Previous pins
+
+`bc6ae9bcf190e2570f701e19a5d3f4599a74ae6b` (ferrumedge `main` after #205), which described `anvil-v1.2.0`. 682 of
+684 tests passed, with 0 failed and the same 2 skipped, in pull_request run
+[51222686868](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/51222686868) on `d6cdecf4` (the pin change),
+2026-12-23. No release run used this pin. The claim-element count was not measured at that pin.
+
+Between `b712578` and `bc6ae9b` the website merged 11 commits. For Anvil:
 - #204 updated the site for the 1.2.0 releases, moving `anvil.html`, the five Anvil guides, `tests/anvil.test.js`,
   `tests/anvil-capabilities.test.js`, `tests/fixtures/anvil-vocabulary.json` and both Anvil fixtures to
   `anvil-v1.2.0`;
@@ -48,10 +67,6 @@ Between `b712578` and this pin the website merged 11 commits. For Anvil:
 - #195 and #197 changed the menus of the shared navigation and, with #199 (contact form), added tests to
   `tests/components.test.js`;
 - the other commits (#196, #198, #200, #201 and #203) change no `anvil*` page, guide, test or fixture.
-
-The claim-element count (`node tests/anvil-claims.js --counts`) was not re-measured for this pin.
-
-## Previous pins
 
 `b712578afda54d94981e9a51aaf5785f1c6dbce2` (ferrumedge `main` after #194), which described `anvil-v1.1.0`. 646 of
 648 tests passed, with 0 failed and the same 2 skipped, in pull_request run
