@@ -145,6 +145,10 @@ pub struct Engine {
     /// virtual user's engine, and calls then reuse a pooled connection
     /// whenever the effective `keepalive` setting is on.
     pub grpc_channels: Option<Arc<anvil_transport::grpc::Channels>>,
+    /// Compiled assertion and extraction rules, kept between executions.
+    /// `None` (the default, manual Send): each execution compiles its own.
+    /// The load engine sets one per run on every virtual user's engine.
+    pub rules: Option<Arc<assertions::CompiledRules>>,
     /// SPIFFE Workload API SVIDs and JWT bundles (memory only).
     pub workload: Arc<workload::WorkloadCache>,
     /// Prepared TLS configurations by isolation (workspace) and profile key
@@ -366,6 +370,7 @@ impl Engine {
             h3: anvil_transport::h3::H3Transport::new(),
             tokens: Arc::new(anvil_auth::oauth::TokenCache::new()),
             grpc_channels: None,
+            rules: None,
             workload: Arc::new(workload::WorkloadCache::default()),
             tls: Mutex::new(HashMap::new()),
             cookies: CookieJars { jars: Arc::default(), epoch: epoch.clone() },

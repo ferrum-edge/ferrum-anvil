@@ -2,7 +2,7 @@
 //! diagnosis, assertions, extraction and redaction.
 
 use crate::ExecutionOutput;
-use crate::assertions::{self, Observed};
+use crate::assertions::{self, CompiledRules, Observed, ParsedBody};
 use crate::context::ExecutionContext;
 use crate::redact::Redactor;
 use crate::vars::Resolver;
@@ -55,6 +55,9 @@ pub struct Assembly<'a> {
     /// What the trusted profile's diagnostic reference lookup learned about
     /// the final response (G01), when one is configured.
     pub gateway_detail: Option<anvil_diagnostics::gateway_detail::GatewayDetail>,
+    /// The engine's compiled rules (`Engine::rules`); `None`: this
+    /// execution's own.
+    pub rules: Option<&'a CompiledRules>,
 }
 
 /// Picks what diagnosis, assertions and extractions read from a response:
@@ -315,6 +318,10 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
     let body_for_eval: &[u8] = decoded.as_deref().unwrap_or(&raw_body);
     let viewed: Option<Bytes> = a.body_view.and_then(|view| view(response.as_ref(), body_for_eval));
     let body_for_eval: &[u8] = viewed.as_deref().unwrap_or(body_for_eval);
+    // Parsed at most once for every extraction and assertion.
+    let parsed_body = ParsedBody::new(body_for_eval);
+    let own_rules = CompiledRules::default();
+    let rules = a.rules.unwrap_or(&own_rules);
     let raw_decoding_gap: Option<String> = match decoding_status {
         Some(status) if !status.is_complete() => Some(raw_decoding_detail.clone().unwrap_or_else(|| "decoding did not complete".into())),
         _ => None,
@@ -328,7 +335,8 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
     // newly extracted `sensitive: true` values and names enter the redactor
     // before any evidence is formatted or clipped, and oversized (>64 KiB)
     // sensitive extractions fail closed before any response data is retained.
-    let extraction_results = assertions::extract(&ctx.spec.extractions, response.as_ref(), body_for_eval, raw_body_unavailable.as_deref());
+    let extraction_results =
+        assertions::extract_with(&ctx.spec.extractions, response.as_ref(), &parsed_body, raw_body_unavailable.as_deref(), rules);
     let mut oversized_sensitive: Vec<String> = Vec::new();
     let mut new_sensitive_values: Vec<String> = Vec::new();
     let mut new_sensitive_names: Vec<String> = Vec::new();
@@ -572,7 +580,7 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
     // Every attempt counts: a slow hop before a fast redirect or fallback is
     // still time the request took.
     let latency_ms = exchange_duration_us(&attempts).map(|us| us / 1000);
-    let assertion_results = assertions::evaluate(
+    let assertion_results = assertions::evaluate_with(
         &ctx.spec.assertions,
         &Observed {
             response: response.as_ref(),
@@ -585,7 +593,10 @@ pub fn assemble(a: Assembly<'_>) -> ExecutionOutput {
             transport,
         },
         redactor,
+        &parsed_body,
+        rules,
     );
+    drop(parsed_body);
     let assertion_state = if ctx.spec.assertions.iter().all(|x| !x.enabled) {
         AssertionState::NotRun
     } else if assertion_results.iter().all(|r| r.passed) {
@@ -1004,19 +1015,14 @@ mod tests {
         assert_eq!(probe_over_decoded_limit.bytes.as_deref(), Some(&b"hello"[..]));
     }
 
-    #[test]
-    fn extraction_regex_errors_are_redacted_in_the_stored_record() {
-        let secret = "known-secret-7f3a";
-        let spec = anvil_domain::request::RequestSpec {
-            extractions: vec![anvil_domain::assertions::Extraction {
-                variable: "value".into(),
-                source: anvil_domain::assertions::ExtractionSource::Regex { pattern: format!("{secret}("), group: 0 },
-                sensitive: false,
-            }],
-            ..anvil_domain::request::RequestSpec::http("GET", "https://example.test/")
-        };
+    /// The output of a request `spec` answered with a complete `body`.
+    fn assembled(
+        spec: anvil_domain::request::RequestSpec,
+        body: &str,
+        redactor: &Redactor,
+        rules: Option<&CompiledRules>,
+    ) -> ExecutionOutput {
         let ctx = ExecutionContext::standalone(spec);
-        let redactor = Redactor::new(vec![secret.into()], vec![]);
         let started_at = Timestamp::now();
         let response = ResponseRecord {
             status: 200,
@@ -1027,9 +1033,9 @@ mod tests {
             trailers_received: false,
             body: BodyCapture {
                 completeness: BodyCompleteness::Complete,
-                wire_bytes: 4,
-                declared_length: Some(4),
-                captured_bytes: 4,
+                wire_bytes: body.len() as u64,
+                declared_length: Some(body.len() as u64),
+                captured_bytes: body.len() as u64,
                 display_truncated: false,
                 content_type: None,
                 content_encoding: None,
@@ -1039,7 +1045,7 @@ mod tests {
                 blob_sha256: None,
             },
         };
-        let output = assemble(Assembly {
+        assemble(Assembly {
             ctx: &ctx,
             started_at,
             prepared_method: "GET".into(),
@@ -1059,21 +1065,76 @@ mod tests {
             last: AttemptOutput {
                 observation: anvil_transport::session::new_attempt(0, AttemptReason::Initial, "GET", "https://example.test/"),
                 response: Some(response),
-                body: Bytes::from_static(b"body"),
+                body: Bytes::from(body.to_string()),
                 answer_captured_len: None,
             },
             trust: FerrumTrust::NotConfigured,
             credentials_stripped: false,
             redirect_not_followed: None,
             protocol_fallback_from: None,
-            redactor: &redactor,
+            redactor,
             extra_findings: vec![],
             stream: None,
             protocol_status_override: None,
             workload_api: None,
             body_view: None,
             gateway_detail: None,
-        });
+            rules,
+        })
+    }
+
+    /// Every extraction and assertion of an execution reads one parse of the
+    /// body, whether it succeeds or not, and a body no rule reads is not
+    /// parsed.
+    #[test]
+    fn a_body_is_parsed_once_for_every_check() {
+        use anvil_domain::assertions::{Assertion, AssertionKind, Comparison, Extraction, ExtractionSource};
+        let xml = |i: usize| i % 2 == 1;
+        let source = |i: usize| match xml(i) {
+            true => ExtractionSource::XPath { path: format!("/r/v{i}") },
+            false => ExtractionSource::JsonPath { path: format!("$.v{i}") },
+        };
+        let kind = |i: usize| match xml(i) {
+            true => AssertionKind::XPath { path: format!("/r/v{i}"), comparison: Comparison::Exists, value: String::new() },
+            false => AssertionKind::JsonPath { path: format!("$.v{i}"), comparison: Comparison::Exists, value: String::new() },
+        };
+        let mut spec = anvil_domain::request::RequestSpec::http("GET", "https://example.test/");
+        spec.extractions = (0..4).map(|i| Extraction { variable: format!("v{i}"), source: source(i), sensitive: i == 0 }).collect();
+        spec.assertions = (0..8).map(|i| Assertion { enabled: true, label: String::new(), kind: kind(i) }).collect();
+        spec.assertions.push(Assertion { enabled: true, label: String::new(), kind: AssertionKind::JsonSchema { schema: "{}".into() } });
+        let rules = CompiledRules::default();
+        let parses = |spec: &anvil_domain::request::RequestSpec, body: &str| {
+            assertions::BODIES_PARSED.with(|n| n.set((0, 0)));
+            let out = assembled(spec.clone(), body, &Redactor::default(), Some(&rules));
+            (assertions::BODIES_PARSED.with(|n| n.get()), out)
+        };
+        let (counts, out) = parses(&spec, r#"{"v0":"token-value-1","v2":"b"}"#);
+        assert_eq!(counts, (1, 1));
+        assert_eq!(out.extracted, [("v0".to_string(), "token-value-1".to_string(), true), ("v2".to_string(), "b".to_string(), false)]);
+        assert_eq!(out.record.assertion_results[0].actual.as_deref(), Some(REDACTED), "an extracted secret is masked in the results");
+        assert!(out.record.assertion_results[1].message.contains("body is not XML"));
+        assert!(out.record.assertion_results[8].passed);
+        let (counts, out) = parses(&spec, "neither");
+        assert_eq!(counts, (1, 1), "a failure is kept too");
+        assert!(out.record.assertion_results.iter().all(|r| !r.passed));
+        spec.extractions.clear();
+        spec.assertions.iter_mut().for_each(|a| a.enabled = false);
+        assert_eq!(parses(&spec, "{}").0, (0, 0));
+    }
+
+    #[test]
+    fn extraction_regex_errors_are_redacted_in_the_stored_record() {
+        let secret = "known-secret-7f3a";
+        let spec = anvil_domain::request::RequestSpec {
+            extractions: vec![anvil_domain::assertions::Extraction {
+                variable: "value".into(),
+                source: anvil_domain::assertions::ExtractionSource::Regex { pattern: format!("{secret}("), group: 0 },
+                sensitive: false,
+            }],
+            ..anvil_domain::request::RequestSpec::http("GET", "https://example.test/")
+        };
+        let redactor = Redactor::new(vec![secret.into()], vec![]);
+        let output = assembled(spec, "body", &redactor, None);
 
         let warning = output
             .record

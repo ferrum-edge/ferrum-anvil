@@ -28,6 +28,7 @@ use anvil_domain::Id;
 use anvil_domain::Timestamp;
 use anvil_domain::load::*;
 use anvil_domain::settings::{Limits, SettingsOverrides};
+use anvil_engine::assertions::CompiledRules;
 use anvil_engine::context::DATASET_SKIPPED_UNDER_IMPORT_ROOT;
 use anvil_engine::record::discard_for_oversized_sensitive_extraction;
 use anvil_engine::redact::{MIN_SECRET_LEN, Redactor};
@@ -348,6 +349,8 @@ struct Shared {
     /// Idle connections each slot's engine keeps per pool ([`slot_idle_cap`]).
     slot_idle: usize,
     tokens: Arc<anvil_auth::oauth::TokenCache>,
+    /// The compiled assertion and extraction rules of this run's requests.
+    rules: Arc<CompiledRules>,
     ledger: Mutex<LedgerState>,
     shards: Vec<Mutex<Shard>>,
     iteration_seq: AtomicU64,
@@ -425,12 +428,13 @@ fn slot_h3_pool(idle_total: usize) -> anvil_transport::h3::PoolLimits {
 }
 
 /// The engine of one slot: its own small connection pools and gRPC
-/// channels, and the run's shared token cache.
-fn slot_engine(tokens: Arc<anvil_auth::oauth::TokenCache>, idle_total: usize) -> Engine {
+/// channels, and the run's shared token cache and compiled rules.
+fn slot_engine(tokens: Arc<anvil_auth::oauth::TokenCache>, rules: Arc<CompiledRules>, idle_total: usize) -> Engine {
     let mut e = Engine::new();
     e.http = Arc::new(anvil_transport::http::HttpTransport::with_pool_limits(slot_http_pool(idle_total)));
     e.h3 = anvil_transport::h3::H3Transport::with_pool_limits(slot_h3_pool(idle_total));
     e.tokens = tokens;
+    e.rules = Some(rules);
     // gRPC calls reuse this slot's channels while keep-alive is on (the
     // persistent connection mode); fresh mode turns it off.
     e.grpc_channels = Some(Arc::new(anvil_transport::grpc::Channels::new()));
@@ -456,7 +460,7 @@ impl Shared {
     }
 
     fn engine(&self, slot: usize) -> Arc<Engine> {
-        self.engines[slot].get_or_init(|| Arc::new(slot_engine(self.tokens.clone(), self.slot_idle))).clone()
+        self.engines[slot].get_or_init(|| Arc::new(slot_engine(self.tokens.clone(), self.rules.clone(), self.slot_idle))).clone()
     }
 
     fn shard(&self, slot: usize) -> &Mutex<Shard> {
@@ -1272,6 +1276,7 @@ impl LoadRun {
             engines: (0..slots).map(|_| OnceLock::new()).collect(),
             slot_idle,
             tokens: proto.tokens.clone(),
+            rules: Arc::default(),
             ledger: Mutex::new(LedgerState::default()),
             shards: (0..shard_count).map(|_| Mutex::new(Shard { metrics: Metrics::new(), pending: BTreeMap::new() })).collect(),
             iteration_seq: AtomicU64::new(0),
@@ -1528,7 +1533,7 @@ mod tests {
 
     #[test]
     fn slot_engines_keep_small_connection_pools() {
-        let e = slot_engine(Arc::new(anvil_auth::oauth::TokenCache::new()), 6);
+        let e = slot_engine(Arc::new(anvil_auth::oauth::TokenCache::new()), Arc::default(), 6);
         let http = e.http.pool.limits();
         assert_eq!((http.max_idle_per_key, http.max_idle_total), (2, 6));
         assert_eq!(http.idle_ttl, anvil_transport::http::PoolLimits::default().idle_ttl);

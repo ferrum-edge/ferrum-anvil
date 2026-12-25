@@ -966,6 +966,7 @@ mod tests {
             workload_api: None,
             body_view: None,
             gateway_detail: Some(detail),
+            rules: None,
         });
         let finding = output.record.findings.iter().find(|f| f.code == "ferrum.detail.invalid_reference").expect("the finding");
         let quoted = finding.evidence.iter().find(|e| e.key == "header.x-ferrum-diagnostic-ref").expect("the quoted reference");
