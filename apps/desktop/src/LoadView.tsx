@@ -37,7 +37,7 @@ import type {
 
 /// Plan with its optional list fields normalized for editing.
 type EditPlan = LoadPlan & { chain: string[]; mix: WeightedStep[] };
-import { Modal, SidebarResizer, fmtAgo, fmtBytes, fmtUs, humanize, uid } from "./ui";
+import { Modal, SidebarResizer, firstByKey, fmtAgo, fmtBytes, fmtUs, humanize, uid } from "./ui";
 import { Icon } from "./icons";
 import { LinkedFileBinding } from "./LinkedFile";
 
@@ -555,11 +555,12 @@ export function PlanEditor(props: {
       clearTimeout(t);
     };
   }, [requestKey]);
-  const protocolOf = (id: string) => check?.protocols.find(([rid]) => rid === id)?.[1];
+  const protocols = useMemo(() => firstByKey(check?.protocols ?? []), [check]);
+  const requestsById = useMemo(() => firstByKey(props.requests.map((r) => [r.id, r])), [props.requests]);
   const refused = !!check?.refusal;
   const w = p.workload;
   const setW = (workload: Workload) => setP({ ...p, workload });
-  const label = (id: string) => props.requests.find((r) => r.id === id)?.label ?? "(missing request)";
+  const label = (id: string) => requestsById.get(id)?.label ?? "(missing request)";
 
   const otherWorkspace = p.workspace_id !== props.workspaceId;
   const saveIt = async (rethrow = false): Promise<LoadPlan | null> => {
@@ -687,7 +688,7 @@ export function PlanEditor(props: {
               p.chain.map((id, i) => (
                 <div className="step-row" key={`${id}-${i}`}>
                   <span className="step-n">{i + 1}</span>
-                  <ProtocolBadge protocol={protocolOf(id)} />
+                  <ProtocolBadge protocol={protocols.get(id)} />
                   <span className="step-name">{label(id)}</span>
                   <button className="btn ghost small icon-btn" aria-label="Move up" title="Move up" disabled={i === 0} onClick={() => setP({ ...p, chain: swap(p.chain, i, i - 1) })}>
                     <Icon name="arrowUp" size={14} />
@@ -703,7 +704,7 @@ export function PlanEditor(props: {
             {useMix &&
               p.mix.map((m, i) => (
                 <div className="step-row" key={`${m.request_id}-${i}`}>
-                  <ProtocolBadge protocol={protocolOf(m.request_id)} />
+                  <ProtocolBadge protocol={protocols.get(m.request_id)} />
                   <span className="step-name">{label(m.request_id)}</span>
                   <label className="lbl inline">
                     Weight
@@ -834,7 +835,7 @@ export function PlanEditor(props: {
           <LinkedFileBinding
             referrer={{ kind: "dataset", id: dataset.id }}
             path={dataset.attachment.path}
-            urls={[...p.chain, ...p.mix.map((m) => m.request_id)].map((id) => props.requests.find((r) => r.id === id)?.url)}
+            urls={[...p.chain, ...p.mix.map((m) => m.request_id)].map((id) => requestsById.get(id)?.url)}
             onRelocated={async () => {
               // The saved dataset now names the new path: reload it so this shows that path.
               await props.onDatasetsChanged();

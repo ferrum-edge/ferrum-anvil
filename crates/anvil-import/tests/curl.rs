@@ -742,3 +742,216 @@ fn without_location_redirects_are_not_followed() {
         assert_eq!(redirects.max, 50, "curl's default limit: {cmd}");
     }
 }
+
+fn raw_text(r: &ImportResult) -> &str {
+    match &r.requests[0].spec.body {
+        Body::Raw { text, .. } => text,
+        other => panic!("expected verbatim text, got {other:?}"),
+    }
+}
+
+/// #787: form data becomes fields only when they are sent as the same bytes;
+/// anything else is kept as text, with nothing to report.
+#[test]
+fn form_data_that_would_be_reencoded_is_kept_as_text() {
+    let r = curl("curl -H 'Content-Type: application/x-www-form-urlencoded; charset=iso-8859-1' --data-raw 'word=caf%E9' https://e.test");
+    assert_eq!(raw_text(&r), "word=caf%E9");
+    assert_eq!(header(&r.requests[0].spec, "Content-Type").unwrap().value, "application/x-www-form-urlencoded; charset=iso-8859-1");
+    assert!(codes(&r).is_empty(), "{:?}", codes(&r));
+    for data in ["a=b%20c", "a=x@y.example", "a=%7B%7Bid%7D%7D", "a=%c3%a9", "a=b\nc", "a=1&&b=2"] {
+        assert_eq!(raw_text(&curl(&format!("curl -d '{data}' https://e.test"))), data);
+    }
+    for data in ["a=b+c&d=%C3%A9", "a=&b=1%262", "a={{id}}"] {
+        let r = curl(&format!("curl -d '{data}' https://e.test"));
+        assert!(matches!(r.requests[0].spec.body, Body::FormUrlEncoded { .. }), "{data}: {:?}", r.requests[0].spec.body);
+        assert!(codes(&r).is_empty(), "{data}: {:?}", codes(&r));
+    }
+}
+
+/// A credential in the data keeps the credential policy, which needs fields;
+/// what that changes on the wire is reported.
+#[test]
+fn reencoded_data_beside_a_credential_or_an_encoded_variable_is_reported() {
+    let r = curl("curl -d 'user=a@b.example&password=placeholder-secret' https://e.test");
+    match &r.requests[0].spec.body {
+        Body::FormUrlEncoded { fields } => assert!(is_secret_ref(&fields[1].value) && fields[1].sensitive),
+        other => panic!("{other:?}"),
+    }
+    assert!(has(&r, "curl_data_reencoded"));
+    assert!(!serde_json::to_string(&r.requests).unwrap().contains("placeholder-secret"));
+    let r = curl("curl -d 'user=ab&password=placeholder-secret' https://e.test");
+    assert!(!has(&r, "curl_data_reencoded"));
+
+    // curl encodes the value of $Q, so it must stay a field or a parameter.
+    let r = curl("curl --data-urlencode \"q=$Q\" https://e.test");
+    assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields[0].value == "{{Q}}"));
+    assert!(!has(&r, "curl_data_reencoded"));
+    let r = curl("curl -d 'a=%E9' --data-urlencode \"q=$Q\" https://e.test");
+    assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields[1].value == "{{Q}}"));
+    assert!(has(&r, "curl_data_reencoded"));
+    let r = curl("curl -G -d 'a=%E9' --data-urlencode \"q=$Q\" https://e.test");
+    assert_eq!(param(&r.requests[0].spec, "q").unwrap().value, "{{Q}}");
+    assert!(has(&r, "curl_data_reencoded"));
+
+    // -G: a credential is a parameter, never URL text.
+    let r = curl("curl -G -d 'a=b+c&token=placeholder-secret' https://e.test/x");
+    let s = &r.requests[0].spec;
+    assert_eq!(s.url, "https://e.test/x");
+    assert!(is_secret_ref(&param(s, "token").unwrap().value));
+    assert!(has(&r, "curl_data_reencoded"));
+}
+
+#[test]
+fn get_data_that_would_be_reencoded_stays_in_the_url() {
+    let r = curl("curl -G -d 'a=b+c&f' 'https://e.test/x?z=%E9#top'");
+    let q = &r.requests[0];
+    assert_eq!(q.spec.url, "https://e.test/x?z=%E9&a=b+c&f");
+    assert!(q.spec.params.is_empty() && codes(&r).is_empty(), "{:?}", codes(&r));
+    assert_eq!(q.name, "GET /x", "the data is not part of the name");
+    // Beside a credential in the URL, which becomes a parameter, the data
+    // follows it as parameters: repeated names keep their order.
+    for flag in ["", "&flag"] {
+        let r = curl(&format!("curl -G -d 'token=&q=a+b' 'https://e.test/x?token=placeholder-secret{flag}'"));
+        let s = &r.requests[0].spec;
+        assert_eq!(s.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["token", "token", "q"]);
+        assert!(is_secret_ref(&s.params[0].value) && s.params[1].value.is_empty() && s.params[2].value == "a b");
+        assert!(!s.url.contains("token") && has(&r, "curl_data_reencoded"));
+    }
+    // curl sends a quote as written; the engine does not.
+    let r = curl("curl -G -d 'a=\"b\"' https://e.test/x");
+    assert!(has(&r, "curl_query_reencoded"));
+}
+
+/// Data an export would extract a field of is never kept as text, by the
+/// export's own names, the user's extra ones included.
+#[test]
+fn data_an_export_would_extract_from_stays_in_fields() {
+    let names = ["code", "assertion", "X-Tenant", "%63ode", "{{name}}"];
+    let extra = vec!["x-tenant".to_string()];
+    let import = |command: String| anvil_import::import_with_redaction_names(command.as_bytes(), &opts(), &extra).unwrap();
+    for name in names {
+        let data = format!("mail=a@b.example&{name}=value-1");
+        let form = import(format!("curl -d '{data}' https://e.test"));
+        match &form.requests[0].spec.body {
+            Body::FormUrlEncoded { fields } => assert_eq!(fields[1].value, "value-1", "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+        assert!(has(&form, "curl_data_reencoded"), "{name}");
+        let query = import(format!("curl -G -d '{data}' https://e.test/x"));
+        assert_eq!((query.requests[0].spec.url.as_str(), query.requests[0].spec.params.len()), ("https://e.test/x", 2), "{name}");
+        assert!(has(&query, "curl_data_reencoded"), "{name}");
+    }
+    assert_eq!(raw_text(&curl("curl -d 'mail=a@b.example&code=' https://e.test")), "mail=a@b.example&code=", "no value to extract");
+    // An escaped reference stays data.
+    let r = curl("curl -G -d 'a=%7B%7Bid%7D%7D&code=x' https://e.test/x");
+    assert_eq!(param(&r.requests[0].spec, "a").unwrap().value, "%7B%7Bid%7D%7D");
+}
+
+/// The options struct is public and built field by field: naming every field
+/// must keep compiling, so a new input gets a function of its own
+/// (`import_with_redaction_names`), and `import` keeps its meaning.
+#[test]
+fn import_options_can_be_built_field_by_field() {
+    let d = opts();
+    let o = ImportOptions {
+        mode: d.mode,
+        seed: d.seed,
+        group_by: d.group_by,
+        include_optional: d.include_optional,
+        server_index: d.server_index,
+        include_credentials: d.include_credentials,
+        max_operations: d.max_operations,
+        max_bytes: d.max_bytes,
+        max_ref_depth: d.max_ref_depth,
+        max_nodes: d.max_nodes,
+        max_ref_expansions: d.max_ref_expansions,
+        max_sample_nodes: d.max_sample_nodes,
+        id_namespace: d.id_namespace,
+        imported_at: d.imported_at,
+        credential_key: d.credential_key,
+    };
+    let command = b"curl -d 'mail=a@b.example&x-tenant=t1' https://e.test";
+    assert_eq!(raw_text(&import(command, &o).unwrap()), "mail=a@b.example&x-tenant=t1");
+    let named = anvil_import::import_with_redaction_names(command, &o, &["X-Tenant".to_string()]).unwrap();
+    assert!(matches!(named.requests[0].spec.body, Body::FormUrlEncoded { .. }));
+}
+
+/// A name is decoded once: `%256Bey` is the field `%6Bey`, not `key`. An
+/// escaped reference keeps its spelling and is judged by its decoded name.
+#[test]
+fn a_data_name_is_decoded_once() {
+    for command in ["curl -d", "curl -G -d"] {
+        for data in ["%256Bey=blue", "%256Bey=blue&token=placeholder-secret&mail=a%20b@c"] {
+            let r = curl(&format!("{command} '{data}' https://e.test/x"));
+            let s = &r.requests[0].spec;
+            let fields = match &s.body {
+                Body::FormUrlEncoded { fields } => fields,
+                _ => &s.params,
+            };
+            assert_eq!(
+                (fields[0].name.as_str(), fields[0].value.as_str(), fields[0].sensitive),
+                ("%6Bey", "blue", false),
+                "{command} {data}"
+            );
+        }
+        let r = curl(&format!("{command} '%7B%7Bapi_key%7D%7D=placeholder-secret' https://e.test/x"));
+        let text = serde_json::to_string(&r.requests).unwrap();
+        assert!(text.contains("%7B%7Bapi_key%7D%7D") && !text.contains("placeholder-secret"), "{command}: {text}");
+    }
+}
+
+/// The URL's own query is read with a `+` as a plus throughout, and a
+/// parameter taken out of it is not left in it too.
+#[test]
+fn a_plus_as_a_url_credential_is_taken_out_once() {
+    let r = curl("curl -G -d 'q=a+b' 'https://e.test/x?flag&token=+'");
+    let s = &r.requests[0].spec;
+    assert_eq!(s.url, "https://e.test/x?flag");
+    assert_eq!(s.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["token", "q"]);
+    assert_eq!(s.params[1].value, "a b");
+}
+
+/// Shell escapes write bytes: UTF-8 in pieces is text, and bytes that are not
+/// UTF-8 cannot be imported, which is reported.
+#[test]
+fn ansi_c_escapes_write_bytes() {
+    let r = curl(r"curl -H 'Content-Type: text/plain' -d $'caf\xc3\xa9 \101\a' https://e.test");
+    assert_eq!(raw_text(&r), "caf\u{e9} A\u{7}");
+    assert!(!has(&r, "curl_not_utf8"));
+    for escape in [r"\xe9", r"\351", r"\ud83d"] {
+        let r = curl(&format!("curl -d $'word={escape}' https://e.test"));
+        assert!(has_at(&r, "curl_not_utf8", "/args/2"), "{escape}: {:?}", codes(&r));
+    }
+}
+
+#[test]
+fn form_values_and_attributes_follow_curl() {
+    let r = curl(r#"curl -F 'a="@x;y" ; type=text/plain; charset=utf-8;filename="b;c"' -F 'n=(' -F 'k= v ' https://e.test"#);
+    match &r.requests[0].spec.body {
+        Body::Multipart { parts } => {
+            assert_eq!(parts.len(), 2);
+            assert!(parts[0].enabled && matches!(&parts[0].content, MultipartContent::Text { value } if value == "@x;y"));
+            assert_eq!(parts[0].content_type.as_deref(), Some("text/plain; charset=utf-8"));
+            assert!(matches!(&parts[1].content, MultipartContent::Text { value } if value == "v"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(r.report.external_refs.is_empty());
+    assert!(r.report.warnings.iter().any(|w| w.code == "curl_form"), "the file name is reported");
+    assert!(r.report.unsupported.iter().any(|w| w.code == "curl_form"), "the nested form is reported");
+}
+
+/// #788: HTTP/1.0 is not sent, so the preview says so; the last version
+/// option wins, as in curl.
+#[test]
+fn http10_is_reported_as_sent_with_http11() {
+    for cmd in ["curl --http1.0 -I http://e.test", "curl -0 -I http://e.test", "curl --http1.1 --http1.0 http://e.test"] {
+        let r = curl(cmd);
+        assert_eq!(r.requests[0].spec.settings.http_version, Some(HttpVersionPolicy::Http1Only), "{cmd}");
+        assert!(has(&r, "curl_http10_sent_as_http11"), "{cmd}");
+        assert!(!has(&r, "curl_option"), "{cmd}");
+    }
+    for cmd in ["curl --http1.1 http://e.test", "curl --http1.0 --http2 http://e.test"] {
+        assert!(!has(&curl(cmd), "curl_http10_sent_as_http11"), "{cmd}");
+    }
+}

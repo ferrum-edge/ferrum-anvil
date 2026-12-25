@@ -1117,3 +1117,48 @@ fn free_text_edge_cases_leave_nothing_readable() {
         assert_nothing_readable(&insomnia_doc(request, json!({})), &format!("Insomnia name, shape {n}"));
     }
 }
+
+/// cURL data kept as written escapes the export's field rule, so data with a
+/// field that rule extracts (an OAuth `code`, which the importer keeps) is
+/// never kept that way (#787).
+#[test]
+fn curl_data_beside_text_kept_as_written_is_extracted_on_export() {
+    for data in ["mail=a@b.example&code=tok-SENSITIVE-c68", "code=tok-SENSITIVE-c69&flag&mail=a%20b"] {
+        for command in ["curl -d", "curl -G -d"] {
+            let source = format!("{command} '{data}' https://api.example.test/v1");
+            let mut objects = stored(&import(source.as_bytes(), &ImportOptions::default()).unwrap());
+            assert!(leaks(&objects.to_string()), "{source}: the importer keeps an OAuth code");
+            let s = anvil_portability::sanitize::sanitize(&mut objects, &[]);
+            assert!(!leaks(&objects.to_string()), "{source}: the export left the code readable");
+            assert!(s.extracted.iter().any(|e| leaks(&e.value)), "{source}: the export did not extract the code");
+            assert!(objects.to_string().contains("a@b.example") || data.contains("a%20b"), "{source}: other fields are kept");
+        }
+    }
+}
+
+/// A redaction name added after the import counts at the next export, also
+/// for cURL data the import kept as written: in a body the matching values
+/// are extracted from the text, and a URL is extracted whole. An encrypted
+/// transfer restores both exactly.
+#[test]
+fn a_redaction_name_added_after_the_import_applies_to_data_kept_as_written() {
+    let data = "mail=a@b.example&x-tenant=tok-SENSITIVE-c84%20z&word=caf%E9";
+    for (command, kept) in [("curl -d", "/requests/0/spec/body/text"), ("curl -G -d", "/requests/0/spec/url")] {
+        let source = format!("{command} '{data}' https://api.example.test/v1");
+        let original = stored(&import(source.as_bytes(), &ImportOptions::default()).unwrap());
+        let text = original.pointer(kept).and_then(|t| t.as_str()).unwrap_or_else(|| panic!("{command}: not kept as text"));
+        assert!(text.ends_with(data), "{command}: {text}");
+
+        let mut objects = original.clone();
+        let s = anvil_portability::sanitize::sanitize(&mut objects, &["X-Tenant".to_string()]);
+        assert!(!leaks(&objects.to_string()), "{command}: the export left the value readable");
+        let exported = objects.pointer(kept).unwrap();
+        if kept.ends_with("text") {
+            assert_eq!(exported, "mail=a@b.example&x-tenant={{secret_x_tenant}}&word=caf%E9");
+        } else {
+            assert_eq!(exported, "{{secret_url}}");
+        }
+        anvil_portability::sanitize::restore(&mut objects, &s.extracted).unwrap();
+        assert_eq!(objects, original, "{command}: restored exactly");
+    }
+}

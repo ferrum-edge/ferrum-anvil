@@ -179,3 +179,39 @@ fn the_listing_is_refused_while_locked() {
     f.store.lock();
     assert!(matches!(f.store.list_history_with::<ExecutionListing>(None, None, 10), Err(StoreError::Locked)));
 }
+
+/// Each combination of filters lists the matching records only, newest first
+/// with ties by id, up to the limit.
+#[test]
+fn filters_apply_alone_and_together_in_the_same_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Key::random()).unwrap();
+    let workspaces = [Id::new(), Id::new(), Id::new()];
+    let requests = [Id::new(), Id::new()];
+    // (start, id, workspace, request); a request id can be in two workspaces.
+    let mut all: Vec<(i64, String, Option<Id>, Option<Id>)> = Vec::new();
+    for i in 0..48usize {
+        let ws = workspaces.get(i % 4).copied();
+        let request = requests.get(i % 3).copied();
+        let (id, start) = (Id::new(), (i / 7) as i64);
+        let record = json!({"id": id, "workspace_id": ws, "request_id": request});
+        store.add_history(&id, ws.as_ref(), request.as_ref(), start, &record, None).unwrap();
+        all.push((start, id.to_string(), ws, request));
+    }
+    all.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    let unknown = Id::new();
+    let filters = |ids: &[Id]| -> Vec<Option<Id>> { ids.iter().copied().chain([unknown]).map(Some).chain([None]).collect() };
+    for ws in filters(&workspaces) {
+        for request in filters(&requests) {
+            let want: Vec<&str> =
+                all.iter().filter(|r| (ws.is_none() || r.2 == ws) && (request.is_none() || r.3 == request)).map(|r| r.1.as_str()).collect();
+            for limit in [0, 1, 5, usize::MAX] {
+                let got = store.list_history(ws.as_ref(), request.as_ref(), limit).unwrap();
+                let got: Vec<&str> = got.iter().map(|h| h.id.as_str()).collect();
+                assert_eq!(got, want[..want.len().min(limit)], "{ws:?} {request:?} {limit}");
+            }
+        }
+    }
+    let every = store.read_consistently(|r| r.history_entries()).unwrap();
+    assert_eq!(every.len(), all.len(), "a listing without a limit has every record");
+}

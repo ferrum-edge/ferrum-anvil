@@ -25,7 +25,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
-import type { RunEvent, Scenario, TreeNode } from "./api";
+import type { RunEvent, RunReportSummary, Scenario, TreeNode } from "./api";
 import { RunnerView } from "./RunnerView";
 
 const now = "2026-01-01T00:00:00Z";
@@ -201,6 +201,75 @@ describe("starting a run", () => {
     await act(async () => {});
     expect(button("Stop run")).toBeTruthy();
     expect(button("Run folder").disabled).toBe(true);
+  });
+});
+
+describe("scenario step labels", () => {
+  const saved = (id: string, name: string): TreeNode => ({ id, kind: "request", name, method: "GET", favorite: false, children: [] });
+  const labels = () => [...document.querySelectorAll(".step-row .step-name")].map((x) => x.textContent);
+
+  it("keeps step order, repeated steps and missing requests, and follows a refreshed tree", async () => {
+    backend();
+    lists.A = [{ ...scenario("sa", "A", "Scenario A"), steps: ["r2", "gone", "r1", "r2"].map((request_id) => ({ request_id })) } as Scenario];
+    const r = await mount("A", [saved("r1", "Login"), saved("r2", "Order")]);
+    fireEvent.click(screen.getByText("Scenario A"));
+    expect(labels()).toEqual(["Order", "(missing request)", "Login", "Order"]);
+
+    r.rerender(view("A", [saved("r1", "Sign in"), { ...folder("f", "Shop"), children: [saved("r2", "Order")] }]));
+    expect(labels()).toEqual(["Shop / Order", "(missing request)", "Sign in", "Shop / Order"]);
+  });
+
+  it("labels the steps of a new scenario, repeated ones included", async () => {
+    backend();
+    await mount("A", [saved("r1", "Login"), saved("r2", "Order")]);
+    fireEvent.click(button("New"));
+    for (const id of ["r2", "r1", "r2"]) {
+      fireEvent.change(screen.getByLabelText("Add step"), { target: { value: id } });
+      fireEvent.click(button("Add step"));
+    }
+    expect(labels()).toEqual(["Order", "Login", "Order"]);
+  });
+});
+
+describe("saved reports", () => {
+  // What `run_reports` answers for a report: its summary, without iterations.
+  const summary: RunReportSummary = {
+    run_id: "run-1",
+    name: "Nightly",
+    started_at: now,
+    completion: "completed",
+    totals: { steps_passed: 2, steps_executed: 3, steps_failed: 1, steps_errored: 0, steps_skipped: 0, transport_failures: 0, application_failures: 1 } as RunReportSummary["totals"],
+  };
+  const step = { index: 0, name: "Get order", method: "GET", url: "https://orders.test/1", status: "failed", http_status: 500, summary: "HTTP 500" };
+  const whole = { ...summary, duration_ms: 1500, partial: false, iterations: [{ index: 0, started_at: now, duration_ms: 12, status: "failed", steps: [step] }] };
+
+  it("lists a report from its summary and reads the whole one when it is opened", async () => {
+    backend({ run_reports: () => [summary], run_report: () => whole });
+    await mount();
+    const row = await screen.findByRole("button", { name: /Nightly/ });
+    expect(row.textContent).toContain("2/3");
+    expect(row.querySelector(".badge.bad")).not.toBeNull();
+    expect(calls("run_report")).toHaveLength(0);
+
+    fireEvent.click(row);
+    expect(await screen.findByText("Get order")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Nightly" })).toBeTruthy();
+    expect(calls("run_report")).toEqual([{ runId: "run-1" }]);
+  });
+
+  it("drops a report still being read when the workspace changes", async () => {
+    const read = deferred<unknown>();
+    backend({ run_reports: (a) => (a.workspaceId === "A" ? [summary] : []), run_report: () => read.promise });
+    const r = await mount();
+    fireEvent.click(await screen.findByRole("button", { name: /Nightly/ }));
+    expect(screen.getByText("Loading report…")).toBeTruthy();
+
+    r.rerender(view("B"));
+    await screen.findByText("No scenarios yet.");
+    await act(async () => read.resolve(whole));
+    expect(screen.queryByText("Nightly")).toBeNull();
+    expect(screen.queryByText("Get order")).toBeNull();
+    expect(screen.getByText("No runs yet.")).toBeTruthy();
   });
 });
 

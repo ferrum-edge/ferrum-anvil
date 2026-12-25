@@ -49,6 +49,16 @@ keep as many idle connections as the plan has distinct requests (at least 4,
 at most 64), so a persistent chain reuses each step's connection across
 iterations (see [architecture.md](architecture.md#connection-pools)).
 
+All slots also share the run's compiled assertion and extraction rules
+(patterns, JSONPaths, JSON Schemas): each is compiled when a response first
+needs it and evaluated against every later one. No response data is kept with
+them. Together they have a budget of 64 MiB: a rule is charged a high estimate
+before it is compiled, and one there is no room for, or with a very large
+pattern, is compiled at each use instead, with the same result. So are the
+patterns in a JSONPath filter (`match()`, `search()`). The estimate is for the
+default of one worker thread per core. With more threads (for example through
+`TOKIO_WORKER_THREADS`), schemas with patterns can take more than the budget.
+
 ## Load units per protocol (LOAD-013)
 
 Every step of a plan is one `Engine::execute` call through the same session
@@ -652,7 +662,9 @@ in a separate `anvil-load-worker` process, whose own CPU/RSS is reported.
 The host was shared with other builds (1-minute load average 9–26 during
 runs), so these are observations of a contended laptop, not baselines.
 Reproduce with `cargo build --release -p ferrum-anvil-load --bins --examples` and
-`target/release/examples/loopback_bench` (1 s warmup on timed runs).
+`target/release/examples/loopback_bench` (1 s warmup on timed runs). Release
+profiles are compared separately, on hosted runners: see
+[performance.md](performance.md#load-throughput-by-release-profile).
 
 | Scenario (5–6 s) | Observed | Worker CPU (mean / peak, % of one core) | Worker peak RSS |
 |---|---|---|---|

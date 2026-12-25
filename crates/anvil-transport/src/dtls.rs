@@ -194,25 +194,36 @@ enum Out {
 /// UDP payload, an HBONE `u16`-length record, a QUIC DATAGRAM frame).
 const MAX_DATAGRAM_BYTES: usize = 65_535;
 
-/// The poll buffer during the handshake. dimpl writes the peer's leaf
-/// certificate into it and asserts (panics) when it does not fit, so it must
-/// hold the largest leaf dimpl can assemble: a handshake message of at most
-/// 50 fragments (dimpl's `MAX_DEFRAGMENT_HANDSHAKES`, DTLS 1.2 and 1.3), each
-/// inside one datagram. The zeroed allocation is only backed by memory where
-/// dimpl writes.
-const HANDSHAKE_POLL_BYTES: usize = 50 * MAX_DATAGRAM_BYTES;
+/// The first size of the poll buffer: any record a datagram can carry. A
+/// larger pending output (a peer certificate sent in many fragments) grows it
+/// ([`drain`]).
+const POLL_BYTES: usize = MAX_DATAGRAM_BYTES;
 
-/// The poll buffer after the handshake: any record a datagram can carry. A
-/// larger pending output (dimpl's `BufferTooSmall`) grows it.
-const SESSION_POLL_BYTES: usize = MAX_DATAGRAM_BYTES;
+/// dimpl's configuration for Anvil's client.
+fn client_config(hs_ms: u64, max_datagram: Option<usize>) -> Result<Config, dimpl::Error> {
+    let mut builder = Config::builder()
+        .with_crypto_provider(dimpl::crypto::aws_lc_rs::default_provider())
+        // Anvil does no DTLS-SRTP. Servers without it may refuse a ClientHello
+        // that offers `use_srtp` (#774), so none is offered.
+        .srtp_profiles(&[])
+        .handshake_timeout(Duration::from_millis(hs_ms + 2_000))
+        .flight_retries(8);
+    // Size records to the path when it carries less than dimpl's default MTU
+    // (a QUIC DATAGRAM frame inside a CONNECT-UDP tunnel).
+    if let Some(max) = max_datagram.filter(|m| (MIN_MTU..DEFAULT_MTU).contains(m)) {
+        builder = builder.mtu(max);
+    }
+    builder.build()
+}
 
 fn drain(dtls: &mut Dtls, buf: &mut Vec<u8>, next_timeout: &mut Option<Instant>) -> Vec<Out> {
     let mut outs = Vec::new();
     for _ in 0..4096 {
         match dtls.poll_output(&mut buf[..]) {
             Output::Packet(p) => outs.push(Out::Packet(p.to_vec())),
-            // dimpl keeps the pending output (a received record or a packet to
-            // send) until a buffer of `needed` bytes is offered.
+            // dimpl keeps the pending output (a received record, a packet to
+            // send or the peer's certificate) until a buffer of `needed` bytes
+            // is offered.
             Output::BufferTooSmall { needed } => buf.resize(needed.max(buf.len()), 0),
             Output::Timeout(t) => {
                 *next_timeout = Some(t);
@@ -856,16 +867,7 @@ async fn exchange<C: DatagramChannel>(
     let interactive = commands.is_some();
     let mut notes = PathNotes::default();
     let hs_ms = plan.timeouts.tls_handshake_ms.or(plan.timeouts.connect_ms).unwrap_or(10_000);
-    let mut builder = Config::builder()
-        .with_crypto_provider(dimpl::crypto::aws_lc_rs::default_provider())
-        .handshake_timeout(Duration::from_millis(hs_ms + 2_000))
-        .flight_retries(8);
-    // Size records to the path when it carries less than dimpl's default MTU
-    // (a QUIC DATAGRAM frame inside a CONNECT-UDP tunnel).
-    if let Some(max) = chan.max_datagram().filter(|m| (MIN_MTU..DEFAULT_MTU).contains(m)) {
-        builder = builder.mtu(max);
-    }
-    let config = match builder.build() {
+    let config = match client_config(hs_ms, chan.max_datagram()) {
         Ok(c) => Arc::new(c),
         Err(e) => {
             obs.failure =
@@ -889,7 +891,7 @@ async fn exchange<C: DatagramChannel>(
     let hs_idx = rec.start(Phase::DtlsHandshake);
     let hs_deadline = Instant::now() + Duration::from_millis(hs_ms);
     let mut next_timeout: Option<Instant> = None;
-    let mut poll_buf = vec![0u8; HANDSHAKE_POLL_BYTES];
+    let mut poll_buf = vec![0u8; POLL_BYTES];
     let mut verification = TlsVerification::NotReached;
     let mut peer_chain: Vec<CertificateSummary> = vec![];
     let mut peer_spiffe_id: Option<String> = None;
@@ -1077,8 +1079,6 @@ async fn exchange<C: DatagramChannel>(
         return (None, notes.send_interrupted);
     }
     rec.finish_with(hs_idx, PhaseStatus::Completed, version.clone().unwrap_or_else(|| "DTLS".into()));
-    // No certificate follows the handshake: records only from here on.
-    poll_buf = vec![0u8; SESSION_POLL_BYTES];
 
     // ---- application datagrams ----
     let s_idx = rec.start(Phase::Session);
@@ -1484,6 +1484,115 @@ mod tests {
         let (kind, reset) = through_tunnel(Path { stalled: false, taken: 0, failure: None }, &CancellationToken::new()).await;
         assert_eq!(kind, Some(FailureKind::DtlsHandshakeTimeout));
         assert!(!reset, "a handshake that timed out waiting for the peer finishes the tunnel");
+    }
+
+    type NewDtls = fn(Arc<Config>, DtlsCertificate, Instant) -> Dtls;
+
+    fn started(new: NewDtls, config: Config, active: bool) -> Dtls {
+        let identity = ephemeral_identity().expect("an identity");
+        let certificate = DtlsCertificate { certificate: identity.cert_der.clone(), private_key: identity.key_der.to_vec() };
+        let now = Instant::now();
+        let mut dtls = new(Arc::new(config), certificate, now);
+        dtls.set_active(active);
+        dtls.handle_timeout(now).expect("started");
+        dtls
+    }
+
+    /// The extension types of every ClientHello in `packets`, each put
+    /// together from its fragments.
+    fn client_hello_extensions(packets: &[Vec<u8>]) -> Vec<Vec<u16>> {
+        let u16_at = |b: &[u8], at: usize| u16::from_be_bytes([b[at], b[at + 1]]);
+        let mut hellos: std::collections::BTreeMap<u16, Vec<u8>> = Default::default();
+        for packet in packets {
+            let mut rest = packet.as_slice();
+            // Plaintext handshake records (epoch 0).
+            while rest.len() >= 13 && rest[0] == 22 && u16_at(rest, 3) == 0 {
+                let (record, next) = rest.split_at(13 + u16_at(rest, 11) as usize);
+                rest = next;
+                let mut fragments = &record[13..];
+                while fragments.len() >= 12 {
+                    let (length, seq) = (u24(&fragments[1..4]), u16_at(fragments, 4));
+                    let (offset, size) = (u24(&fragments[6..9]), u24(&fragments[9..12]));
+                    if fragments[0] == 1 {
+                        let hello = hellos.entry(seq).or_insert_with(|| vec![0; length]);
+                        hello[offset..offset + size].copy_from_slice(&fragments[12..12 + size]);
+                    }
+                    fragments = &fragments[12 + size..];
+                }
+            }
+        }
+        let extensions = |hello: Vec<u8>| {
+            let mut at = 2 + 32; // legacy_version, random
+            at += 1 + hello[at] as usize; // session ID
+            at += 1 + hello[at] as usize; // cookie
+            at += 2 + u16_at(&hello, at) as usize; // cipher suites
+            at += 1 + hello[at] as usize; // compression methods
+            let end = at + 2 + u16_at(&hello, at) as usize;
+            assert_eq!(end, hello.len(), "the extensions end the ClientHello");
+            at += 2;
+            let mut types = vec![];
+            while at < end {
+                types.push(u16_at(&hello, at));
+                at += 4 + u16_at(&hello, at + 2) as usize;
+            }
+            types
+        };
+        hellos.into_values().map(extensions).collect()
+    }
+
+    /// #774: no ClientHello offers DTLS-SRTP, neither the first nor the one
+    /// that answers a cookie or a HelloRetryRequest, for DTLS 1.2, DTLS 1.3
+    /// and the hybrid hello Anvil sends; and the handshake completes.
+    #[test]
+    fn no_client_hello_offers_srtp() {
+        const SUPPORTED_GROUPS: u16 = 10;
+        const USE_SRTP: u16 = 14;
+        crate::init();
+        let cases: [(&str, NewDtls, NewDtls, ProtocolVersion); 4] = [
+            ("DTLS 1.2", Dtls::new_12, Dtls::new_12, ProtocolVersion::DTLS1_2),
+            ("DTLS 1.3", Dtls::new_13, Dtls::new_13, ProtocolVersion::DTLS1_3),
+            ("hybrid, DTLS 1.2 server", Dtls::new_auto, Dtls::new_12, ProtocolVersion::DTLS1_2),
+            ("hybrid, DTLS 1.3 server", Dtls::new_auto, Dtls::new_13, ProtocolVersion::DTLS1_3),
+        ];
+        for (what, client, server, version) in cases {
+            let mut client = started(client, client_config(5_000, None).expect("a client configuration"), true);
+            // A server with dimpl's defaults, SRTP included.
+            let mut server = started(server, Config::builder().build().expect("a server configuration"), false);
+            let (mut sent, mut peer_cert, mut connected) = (vec![], None, false);
+            // One byte: every output, the certificate too, has to grow it.
+            let mut buf = vec![0u8; 1];
+            let mut timeout = None;
+            for _ in 0..20 {
+                for out in drain(&mut client, &mut buf, &mut timeout) {
+                    match out {
+                        Out::Packet(packet) => {
+                            server.handle_packet(&packet).unwrap_or_else(|e| panic!("{what}: server: {e:?}"));
+                            sent.push(packet);
+                        }
+                        Out::PeerCert(der) => peer_cert = Some(der),
+                        Out::Connected => connected = true,
+                        Out::App(_) | Out::Close => panic!("{what}: unexpected output"),
+                    }
+                }
+                if connected {
+                    break;
+                }
+                for out in drain(&mut server, &mut buf, &mut timeout) {
+                    if let Out::Packet(packet) = out {
+                        client.handle_packet(&packet).unwrap_or_else(|e| panic!("{what}: client: {e:?}"));
+                    }
+                }
+            }
+            assert!(connected, "{what}: the handshake completes");
+            assert_eq!(client.protocol_version(), Some(version), "{what}");
+            assert_eq!(peer_cert, Some(ephemeral_identity().expect("an identity").cert_der), "{what}");
+            let hellos = client_hello_extensions(&sent);
+            assert!(hellos.len() >= 2, "{what}: the server's cookie is answered by a second ClientHello");
+            for extensions in hellos {
+                assert!(extensions.contains(&SUPPORTED_GROUPS), "{what}: {extensions:?}");
+                assert!(!extensions.contains(&USE_SRTP), "{what}: {extensions:?}");
+            }
+        }
     }
 
     #[test]

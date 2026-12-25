@@ -12,13 +12,15 @@
 //! with a request id and are not included.
 
 use crate::specs::{PreparedSpecReimport, SpecSourceRecord};
+use crate::workspace::{attachment_in, folders_in, requests_in};
 use crate::{App, AppError, Result};
 use anvil_contract::observe::{BODY_NOT_JSON, BodyBudget, MAX_BODY_CHECKED, ObservedBody, ObservedResponse, body_of, query_names};
 use anvil_contract::{DriftOptions, DriftReport, Observation, Revision, Spec};
 use anvil_domain::Id;
 use anvil_domain::execution::{BodyCompleteness, ContentDecoding, ExecutionRecord, exchange_duration_us};
-use anvil_domain::workspace::RequestDefinition;
+use anvil_domain::workspace::{Folder, RequestDefinition};
 use anvil_import::{ReimportApproval, ReimportPlan};
+use anvil_storage::{StoreRead, kind};
 use std::collections::{HashMap, HashSet};
 
 /// History records read for a report at most.
@@ -34,6 +36,85 @@ pub struct Collected {
     pub scanned: usize,
     /// Evidence deliberately unavailable after metadata redaction.
     pub notes: Vec<String>,
+}
+
+/// A drift report with the description it compared, so that a caller can
+/// revise that description without reading and parsing it again.
+pub struct SourcedReport {
+    pub report: DriftReport,
+    /// The import's stored original, parsed.
+    pub spec: Spec,
+    /// The name of the file it was imported from.
+    pub file_name: String,
+}
+
+/// `folder` and every folder above it in `folders`. A parent that is not
+/// stored ends the walk (its id is included), as does a parent cycle.
+fn ancestry(folders: &[Folder], folder: Option<Id>) -> HashSet<Id> {
+    let parents: HashMap<Id, Option<Id>> = folders.iter().map(|f| (f.meta.id, f.parent_id)).collect();
+    let mut above = HashSet::new();
+    let mut cur = folder;
+    while let Some(id) = cur
+        && above.insert(id)
+    {
+        cur = parents.get(&id).copied().flatten();
+    }
+    above
+}
+
+/// The import whose drift covers a saved request.
+struct DriftSource {
+    rec: SpecSourceRecord,
+    /// The operation the request was imported from.
+    hint: Option<String>,
+    /// The import's stored original, if it is stored.
+    original: Option<Vec<u8>>,
+}
+
+/// The first of the OpenAPI imports `sources` whose drift covers saved
+/// request `request` of `ws`, with the operation the request was imported
+/// from: what [`App::drift_requests`] of each source in turn would find, from
+/// one listing of the workspace.
+fn covering_import_in(
+    r: &StoreRead<'_>,
+    ws: &Id,
+    request: &Id,
+    sources: Vec<SpecSourceRecord>,
+) -> anvil_storage::store::Result<Option<(SpecSourceRecord, Option<String>)>> {
+    if sources.is_empty() {
+        return Ok(None);
+    }
+    // The whole list, not the one request: a stored request that does not
+    // authenticate fails the check whichever it is.
+    let target = requests_in(r, ws)?.into_iter().find(|r| r.meta.id == *request);
+    // The folders the request is in, read for the first import with a root.
+    let mut above: Option<HashSet<Id>> = None;
+    for rec in sources {
+        let under_root = match rec.root_folder_id {
+            Some(root) => {
+                let above = match &mut above {
+                    Some(above) => above,
+                    none => none.insert(ancestry(&folders_in(r, ws)?, target.as_ref().and_then(|r| r.folder_id))),
+                };
+                above.contains(&root)
+            }
+            None => true,
+        };
+        let Some(target) = &target else { continue };
+        let imported = |id: &Id| *id == rec.source.import_id || rec.previous_import_ids.contains(id);
+        let hint = target.spec.source.as_ref().filter(|s| imported(&s.import_id)).map(|s| s.operation_key.clone());
+        if hint.is_some() || under_root {
+            return Ok(Some((rec, hint)));
+        }
+    }
+    Ok(None)
+}
+
+/// Parse an import's stored original.
+fn parse_original(bytes: &[u8]) -> Result<Spec> {
+    #[cfg(test)]
+    tests::PARSES.set(tests::PARSES.get() + 1);
+    Spec::parse(bytes).map_err(|e| AppError::Invalid(format!("the imported original is not an OpenAPI description: {e}")))
 }
 
 impl App {
@@ -100,21 +181,46 @@ impl App {
         Ok(Collected { observations, scanned, notes })
     }
 
+    /// The import whose drift covers saved request `request` of `ws` (`None`:
+    /// none does) with its stored original, chosen and read in one read
+    /// transaction: a reimport, which replaces the original, commits before
+    /// or after it.
+    fn drift_source_of(&self, ws: &Id, request: &Id) -> Result<Option<DriftSource>> {
+        Ok(self.store.read_consistently(|r| {
+            let mut sources: Vec<SpecSourceRecord> = r.list(kind::SPEC_SOURCE, Some(ws))?;
+            sources.retain(|s| s.source.kind == anvil_import::SourceKind::OpenApi);
+            let Some((rec, hint)) = covering_import_in(r, ws, request, sources)? else { return Ok(None) };
+            #[cfg(test)]
+            crate::workspace::tests::between_reads();
+            let original = attachment_in(r, &rec.original_sha256)?;
+            Ok(Some(DriftSource { rec, hint, original }))
+        })?)
+    }
+
     fn drift_spec(&self, import_id: &Id) -> Result<Spec> {
-        let bytes = self.spec_original(import_id)?;
-        Spec::parse(&bytes).map_err(|e| AppError::Invalid(format!("the imported original is not an OpenAPI description: {e}")))
+        self.source_spec(&self.spec_source_any(import_id)?)
+    }
+
+    fn source_spec(&self, rec: &SpecSourceRecord) -> Result<Spec> {
+        parse_original(&self.source_original(rec)?)
     }
 
     /// Compare the import's collection history with its description.
     pub fn drift_report(&self, import_id: &Id, limit: usize) -> Result<DriftReport> {
-        let spec = self.drift_spec(import_id)?;
+        Ok(self.drift_report_with_source(import_id, limit)?.report)
+    }
+
+    /// [`App::drift_report`] with the description it compared.
+    pub fn drift_report_with_source(&self, import_id: &Id, limit: usize) -> Result<SourcedReport> {
+        let rec = self.spec_source_any(import_id)?;
+        let spec = self.source_spec(&rec)?;
         let c = self.drift_observations(import_id, limit)?;
         let mut report = anvil_contract::analyze(&spec, &c.observations, &DriftOptions::default());
         report.notes.extend(c.notes);
         if c.observations.is_empty() {
             report.notes.push("No sends of this collection are in history yet: send its requests (or run them) and check again.".into());
         }
-        Ok(report)
+        Ok(SourcedReport { report, spec, file_name: rec.file_name })
     }
 
     /// Check one recorded exchange against the description its request was
@@ -125,19 +231,13 @@ impl App {
             return Err(AppError::NotFound("the exchange (history is off, or it was pruned)".into()));
         };
         let (Some(ws), Some(rid)) = (record.workspace_id, record.request_id) else { return Ok(None) };
-        let sources: Vec<SpecSourceRecord> =
-            self.spec_sources(&ws)?.into_iter().filter(|s| s.source.kind == anvil_import::SourceKind::OpenApi).collect();
-        for rec in sources {
-            let requests = self.drift_requests(&rec)?;
-            let Some(hint) = requests.get(&rid) else { continue };
-            let spec = self.drift_spec(&rec.source.import_id)?;
-            let body = body.map(|b| b.to_vec());
-            let obs = observation(&record, body.as_deref(), hint.clone(), &mut BodyBudget::default());
-            let mut report = anvil_contract::analyze(&spec, &[obs], &DriftOptions::default());
-            report.notes.extend(metadata_notes(&record));
-            return Ok(Some((rec, report)));
-        }
-        Ok(None)
+        let Some(DriftSource { rec, hint, original }) = self.drift_source_of(&ws, &rid)? else { return Ok(None) };
+        let spec = parse_original(&original.ok_or_else(|| AppError::NotFound("the imported original".into()))?)?;
+        let body = body.map(|b| b.to_vec());
+        let obs = observation(&record, body.as_deref(), hint, &mut BodyBudget::default());
+        let mut report = anvil_contract::analyze(&spec, &[obs], &DriftOptions::default());
+        report.notes.extend(metadata_notes(&record));
+        Ok(Some((rec, report)))
     }
 
     /// The import's description revised with the suggestions `ids` of a
@@ -306,5 +406,133 @@ pub fn observation(r: &ExecutionRecord, raw: Option<&[u8]>, hint: Option<String>
         request_headers: r.prepared.headers.iter().map(|h| h.name.to_ascii_lowercase()).collect(),
         response,
         latency_ms: exchange_duration_us(&r.attempts).map(|us| us as f64 / 1000.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::specs::SpecTarget;
+    use crate::workspace::tests::{BETWEEN, lists_read, new_app, put_folder, second_app};
+    use anvil_domain::request::RequestSpec;
+    use anvil_import::ImportOptions;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How often this thread read and parsed an import's original.
+        pub(super) static PARSES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn import(app: &App, title: &str, target: SpecTarget) -> SpecSourceRecord {
+        let doc = format!(
+            r#"{{"openapi":"3.1.0","info":{{"title":"{title}","version":"1"}},"servers":[{{"url":"https://api.invalid"}}],
+              "paths":{{"/{title}":{{"get":{{"operationId":"{title}","responses":{{"200":{{"description":"ok"}}}}}}}}}}}}"#
+        );
+        let done = app.spec_import(doc.as_bytes(), &format!("{title}.json"), &ImportOptions::default(), target).unwrap();
+        app.spec_source_any(&done.import_id).unwrap()
+    }
+
+    #[test]
+    fn a_response_check_finds_its_import_from_one_listing() {
+        let root = tempfile::tempdir().unwrap();
+        let app = new_app(root.path());
+        let ws = app.create_workspace("Shared").unwrap().meta.id;
+        for title in ["one", "two", "three"] {
+            import(&app, title, SpecTarget::Workspace { workspace_id: ws });
+        }
+        let sources = app.spec_sources(&ws).unwrap();
+        assert_eq!(sources.len(), 3);
+        let http = || RequestSpec::http("GET", "https://api.invalid/added");
+        let mut requests = app.requests(&ws).unwrap();
+        // Imported requests, one of them moved out of its import root.
+        assert_eq!(requests.len(), 3);
+        app.move_request(&requests[1].meta.id, None, 9.0).unwrap();
+        // Added below each import root, two folders down.
+        for rec in &sources {
+            let outer = app.create_folder(&ws, rec.root_folder_id, "outer").unwrap().meta.id;
+            let inner = app.create_folder(&ws, Some(outer), "inner").unwrap().meta.id;
+            requests.push(app.create_request(&ws, Some(inner), "nested", http()).unwrap());
+            requests.push(app.create_request(&ws, rec.root_folder_id, "at the root", http()).unwrap());
+        }
+        // In no import: at the top level, in another folder, in a cycle.
+        let plain = app.create_folder(&ws, None, "plain").unwrap().meta.id;
+        let mut a = app.create_folder(&ws, None, "a").unwrap();
+        let b = app.create_folder(&ws, Some(a.meta.id), "b").unwrap().meta.id;
+        for folder in [None, Some(plain), Some(b)] {
+            requests.push(app.create_request(&ws, folder, "outside", http()).unwrap());
+        }
+        a.parent_id = Some(b);
+        put_folder(&app, &a);
+
+        let covering = |id: Id, sources: Vec<SpecSourceRecord>| {
+            lists_read(|| app.store.read_consistently(|r| covering_import_in(r, &ws, &id, sources)).unwrap())
+        };
+        let mut found = 0;
+        // And a request deleted since it was sent.
+        for id in requests.iter().map(|r| r.meta.id).chain([Id::new()]) {
+            let want = sources.iter().find_map(|rec| {
+                let hint = app.drift_requests(rec).unwrap().get(&id).cloned()?;
+                Some((rec.source.import_id, hint))
+            });
+            let (got, lists) = covering(id, sources.clone());
+            assert_eq!(got.map(|(rec, hint)| (rec.source.import_id, hint)), want, "{id}");
+            assert_eq!(lists, (1, 1), "{id}");
+            let whole = app.drift_source_of(&ws, &id).unwrap();
+            assert!(whole.as_ref().is_none_or(|s| s.original.is_some()), "{id}");
+            assert_eq!(whole.map(|s| (s.rec.source.import_id, s.hint)), want, "{id}");
+            found += usize::from(want.is_some());
+        }
+        assert_eq!(found, 9, "three imported and six added requests belong to an import");
+        assert_eq!(covering(Id::new(), vec![]), (None, (0, 0)));
+
+        // An earlier import id still links a request; without a root, every
+        // request of the workspace belongs.
+        let linked = &requests[1];
+        let mut rec =
+            sources.iter().find(|r| linked.spec.source.as_ref().is_some_and(|s| s.import_id == r.source.import_id)).unwrap().clone();
+        rec.previous_import_ids = vec![std::mem::replace(&mut rec.source.import_id, Id::new())];
+        let hint = linked.spec.source.as_ref().map(|s| s.operation_key.clone());
+        assert_eq!(covering(linked.meta.id, vec![rec.clone()]).0.unwrap().1, hint);
+        rec.root_folder_id = None;
+        let outside = requests.last().unwrap().meta.id;
+        let (got, lists) = covering(outside, vec![rec]);
+        assert_eq!(got.unwrap().1, None);
+        assert_eq!(lists, (1, 0));
+    }
+
+    #[test]
+    fn a_response_check_reads_its_import_and_original_in_one_version() {
+        let root = tempfile::tempdir().unwrap();
+        let app = new_app(root.path());
+        let rec = import(&app, "one", SpecTarget::NewWorkspace);
+        let (ws, import_id) = (rec.workspace_id, rec.source.import_id);
+        let request = app.requests(&ws).unwrap().pop().unwrap().meta.id;
+        let v1 = app.spec_original(&import_id).unwrap();
+        let v2 = String::from_utf8(v1.clone()).unwrap().replace("\"description\":\"ok\"", "\"description\":\"fine\"").into_bytes();
+        assert_ne!(v1, v2);
+        // Once the import is chosen, a reimport replaces and releases its original.
+        let (other, next) = (second_app(&app), v2.clone());
+        BETWEEN.set(Some(Box::new(move || {
+            other.spec_reimport_apply(&import_id, &next, "one.json", &ReimportApproval::default()).unwrap();
+        })));
+        let source = app.drift_source_of(&ws, &request).unwrap().unwrap();
+        assert!(BETWEEN.take().is_none(), "the reimport ran");
+        assert_eq!((source.rec.original_sha256.as_str(), source.original), (rec.original_sha256.as_str(), Some(v1)));
+        assert!(app.get_attachment(&rec.original_sha256).unwrap().is_none(), "the first original is gone");
+        let source = app.drift_source_of(&ws, &request).unwrap().unwrap();
+        assert_eq!(source.original, Some(v2));
+    }
+
+    #[test]
+    fn a_report_with_its_source_parses_the_original_once() {
+        let root = tempfile::tempdir().unwrap();
+        let app = new_app(root.path());
+        let rec = import(&app, "one", SpecTarget::NewWorkspace);
+        PARSES.set(0);
+        let sourced = app.drift_report_with_source(&rec.source.import_id, 10).unwrap();
+        assert_eq!(PARSES.get(), 1);
+        assert_eq!(sourced.file_name, "one.json");
+        assert_eq!(sourced.spec.text().as_bytes(), app.spec_original(&rec.source.import_id).unwrap());
+        assert_eq!(sourced.report, app.drift_report(&rec.source.import_id, 10).unwrap());
     }
 }

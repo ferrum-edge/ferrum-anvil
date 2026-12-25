@@ -15,57 +15,98 @@ pub fn total_secs(stages: &[Stage]) -> Option<u64> {
     stages.iter().try_fold(0u64, |acc, s| acc.checked_add(s.duration_secs))
 }
 
-/// Target (arrivals/s or virtual users) at `t` seconds after start.
-pub fn target_at(stages: &[Stage], t: f64) -> f64 {
-    let mut start = 0.0;
-    let mut prev = 0.0;
-    for s in stages {
-        let d = s.duration_secs as f64;
-        if d > 0.0 && t < start + d {
-            return prev + (s.target as f64 - prev) * ((t - start).max(0.0) / d);
+/// One stage with a duration, and where it lies in the schedule.
+#[derive(Debug, Clone, Copy)]
+struct StageSpan {
+    start: f64,
+    end: f64,
+    dur: f64,
+    /// Target at the start: what the stage before it (a step too) ended at.
+    from: f64,
+    to: f64,
+}
+
+/// The stages with their boundaries computed once. The stage at a time is
+/// found by binary search from the time alone: nothing is remembered between
+/// two lookups, so a caller that slept through any number of stages gets the
+/// current one.
+#[derive(Debug, Clone)]
+pub struct Schedule {
+    /// In time order; a zero-duration stage is only the `from` of the next.
+    spans: Vec<StageSpan>,
+    /// Target once every stage has ended.
+    last: f64,
+}
+
+impl Schedule {
+    pub fn new(stages: &[Stage]) -> Schedule {
+        let (mut start, mut from) = (0.0, 0.0);
+        let mut spans = Vec::with_capacity(stages.len());
+        for s in stages {
+            let (dur, to) = (s.duration_secs as f64, s.target as f64);
+            if dur > 0.0 {
+                let end = start + dur;
+                spans.push(StageSpan { start, end, dur, from, to });
+                start = end;
+            }
+            from = to;
         }
-        start += d;
-        prev = s.target as f64;
+        Schedule { spans, last: from }
     }
-    prev
-}
 
-/// Active virtual users at `t` (floor of the ramped target).
-pub fn vus_at(stages: &[Stage], t: f64) -> u64 {
-    (target_at(stages, t) + 1e-9).floor().max(0.0) as u64
-}
+    /// The stages that have not ended at `t`, the current one first. A stage
+    /// has ended at its exact end.
+    fn not_ended(&self, t: f64) -> &[StageSpan] {
+        &self.spans[self.spans.partition_point(|s| s.end <= t)..]
+    }
 
-/// Earliest time `t ≥ from` at which the ramped target reaches `level`
-/// (consistent with [`vus_at`]), or `None` if it never does before the
-/// schedule ends. Lets an inactive virtual user sleep until its activation
-/// instead of polling.
-pub fn next_time_at_or_above(stages: &[Stage], from: f64, level: f64) -> Option<f64> {
-    let lvl = level - 1e-9;
-    let (mut start, mut prev) = (0.0, 0.0);
-    for s in stages {
-        let d = s.duration_secs as f64;
-        let tgt = s.target as f64;
-        if d == 0.0 {
-            // A step: the next segment starts from this target.
-            prev = tgt;
-            continue;
+    /// Target (arrivals/s or virtual users) at `t` seconds after start.
+    pub fn target_at(&self, t: f64) -> f64 {
+        match self.not_ended(t).first() {
+            Some(s) => s.from + (s.to - s.from) * ((t - s.start).max(0.0) / s.dur),
+            None => self.last,
         }
-        let end = start + d;
-        if end > from {
-            let a = from.max(start);
-            let va = prev + (tgt - prev) * ((a - start) / d);
+    }
+
+    /// Active virtual users at `t` (floor of the ramped target).
+    pub fn vus_at(&self, t: f64) -> u64 {
+        (self.target_at(t) + 1e-9).floor().max(0.0) as u64
+    }
+
+    /// Earliest time `t ≥ from` at which the ramped target reaches `level`
+    /// (consistent with [`Schedule::vus_at`]), or `None` if it never does
+    /// before the schedule ends. Lets an inactive virtual user sleep until
+    /// its activation instead of polling.
+    pub fn next_time_at_or_above(&self, from: f64, level: f64) -> Option<f64> {
+        let lvl = level - 1e-9;
+        for s in self.not_ended(from) {
+            let a = from.max(s.start);
+            let va = s.from + (s.to - s.from) * ((a - s.start) / s.dur);
             if va >= lvl {
                 return Some(a);
             }
-            if tgt >= lvl && tgt > prev {
-                let t = start + (lvl - prev) / (tgt - prev) * d;
-                return Some(t.clamp(a, end));
+            if s.to >= lvl && s.to > s.from {
+                let t = s.start + (lvl - s.from) / (s.to - s.from) * s.dur;
+                return Some(t.clamp(a, s.end));
             }
         }
-        start = end;
-        prev = tgt;
+        None
     }
-    None
+}
+
+/// [`Schedule::target_at`] for one lookup.
+pub fn target_at(stages: &[Stage], t: f64) -> f64 {
+    Schedule::new(stages).target_at(t)
+}
+
+/// [`Schedule::vus_at`] for one lookup.
+pub fn vus_at(stages: &[Stage], t: f64) -> u64 {
+    Schedule::new(stages).vus_at(t)
+}
+
+/// [`Schedule::next_time_at_or_above`] for one lookup.
+pub fn next_time_at_or_above(stages: &[Stage], from: f64, level: f64) -> Option<f64> {
+    Schedule::new(stages).next_time_at_or_above(from, level)
 }
 
 /// Expected number of arrivals over the whole schedule (integral of the rate).
@@ -225,5 +266,90 @@ mod tests {
                 assert!(t < 1e-9 || vus_at(&stages, t - 1e-3) <= vu, "vu {vu} not active before {t}");
             }
         }
+    }
+
+    /// The lookups as a walk over every stage from the first one.
+    fn linear_target_at(stages: &[Stage], t: f64) -> f64 {
+        let mut start = 0.0;
+        let mut prev = 0.0;
+        for s in stages {
+            let d = s.duration_secs as f64;
+            if d > 0.0 && t < start + d {
+                return prev + (s.target as f64 - prev) * ((t - start).max(0.0) / d);
+            }
+            start += d;
+            prev = s.target as f64;
+        }
+        prev
+    }
+
+    fn linear_next_time(stages: &[Stage], from: f64, level: f64) -> Option<f64> {
+        let lvl = level - 1e-9;
+        let (mut start, mut prev) = (0.0, 0.0);
+        for s in stages {
+            let d = s.duration_secs as f64;
+            let tgt = s.target as f64;
+            if d == 0.0 {
+                // A step: the next segment starts from this target.
+                prev = tgt;
+                continue;
+            }
+            let end = start + d;
+            if end > from {
+                let a = from.max(start);
+                let va = prev + (tgt - prev) * ((a - start) / d);
+                if va >= lvl {
+                    return Some(a);
+                }
+                if tgt >= lvl && tgt > prev {
+                    let t = start + (lvl - prev) / (tgt - prev) * d;
+                    return Some(t.clamp(a, end));
+                }
+            }
+            start = end;
+            prev = tgt;
+        }
+        None
+    }
+
+    #[test]
+    fn lookups_match_a_walk_over_every_stage() {
+        let long: Vec<Stage> = (0..600).map(|i| st(i % 4, (i * 7) % 13)).collect();
+        let plans = [
+            vec![st(10, 10), st(5, 10), st(0, 2), st(4, 6)],
+            vec![st(0, 4), st(2, 4), st(0, 0), st(0, 9), st(3, 0), st(0, 5)],
+            vec![st(3, 0), st(3, 0), st(1, 1)],
+            vec![st(0, 3)],
+            vec![],
+            long,
+        ];
+        for stages in &plans {
+            let schedule = Schedule::new(stages);
+            let total = total_secs(stages).unwrap();
+            // Every boundary, just before and after it, between boundaries,
+            // and past the end; not in order, as nothing is remembered.
+            let mut times: Vec<f64> = (0..=total + 2).flat_map(|s| [-1e-9, 0.0, 1e-9, 0.37].map(|d| s as f64 + d)).collect();
+            times.reverse();
+            times.extend([0.0, total as f64, 0.5]);
+            for t in times {
+                assert_eq!(schedule.target_at(t), linear_target_at(stages, t), "target at {t}");
+                for level in 1..=13 {
+                    let level = level as f64;
+                    assert_eq!(schedule.next_time_at_or_above(t, level), linear_next_time(stages, t, level), "level {level} from {t}");
+                }
+            }
+        }
+    }
+
+    /// A user that slept through several stages, or through several that end
+    /// at the same instant, sees the stage of the clock.
+    #[test]
+    fn a_long_pause_lands_in_the_current_stage() {
+        let schedule = Schedule::new(&[st(1, 5), st(1, 5), st(0, 8), st(0, 0), st(0, 3), st(10, 3), st(1, 0)]);
+        assert_eq!(schedule.vus_at(0.5), 2);
+        assert_eq!(schedule.vus_at(2.0), 3, "every stage that ends at 2 s has ended");
+        assert_eq!(schedule.vus_at(11.9), 3);
+        assert_eq!(schedule.vus_at(13.0), 0);
+        assert_eq!(schedule.vus_at(1e6), 0);
     }
 }

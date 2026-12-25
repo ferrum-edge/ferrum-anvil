@@ -5,9 +5,9 @@ use crate::presence::NativePresence;
 use crate::state::{DesktopState, PayloadFence, PayloadState, PendingEntry, cancel_pending};
 use anvil_app::file_grants::FilePurpose;
 use anvil_app::runner::{RunSettings, RunValues, RunValuesCheck, RunValuesFuture};
-use anvil_domain::Id;
-use anvil_domain::runner::{RunEvent, RunReport};
+use anvil_domain::runner::{RunEvent, RunReport, RunTotals, RunnerCompletion};
 use anvil_domain::workspace::{Scenario, ScenarioStep};
+use anvil_domain::{Id, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
@@ -150,9 +150,28 @@ pub fn run_cancel(st: State<'_, DesktopState>, run_id: String) -> R<bool> {
     Ok(cancel_pending(&st.running, &id(&run_id)?))
 }
 
+/// A saved report as the Reports list shows it. Its iterations and steps stay
+/// here: `run_report` reads the whole report when one is opened.
+#[derive(Debug, Serialize)]
+pub struct RunReportSummary {
+    pub run_id: Id,
+    pub name: String,
+    pub started_at: Timestamp,
+    pub completion: RunnerCompletion,
+    pub totals: RunTotals,
+}
+
+impl From<RunReport> for RunReportSummary {
+    fn from(r: RunReport) -> Self {
+        Self { run_id: r.run_id, name: r.name, started_at: r.started_at, completion: r.completion, totals: r.totals }
+    }
+}
+
+/// Summaries of the workspace's saved reports, newest first.
 #[tauri::command]
-pub fn run_reports(st: State<'_, DesktopState>, workspace_id: String) -> R<Vec<RunReport>> {
-    st.app()?.run_reports(&id(&workspace_id)?).map_err(e)
+pub fn run_reports(st: State<'_, DesktopState>, workspace_id: String) -> R<Vec<RunReportSummary>> {
+    let reports = st.app()?.run_reports(&id(&workspace_id)?).map_err(e)?;
+    Ok(reports.into_iter().map(RunReportSummary::from).collect())
 }
 
 #[tauri::command]
@@ -177,4 +196,42 @@ pub fn run_report_export(st: State<'_, DesktopState>, run_id: String, format: St
         other => return Err(format!("unknown export format {other}")),
     };
     st.file_grants.write(&grant, FilePurpose::RunReportExport, text.as_bytes()).map_err(|x| x.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn sample() -> Value {
+        serde_json::from_str(include_str!("../../../../samples/reports/collection-run.json")).unwrap()
+    }
+
+    fn summary(report: &Value) -> Value {
+        let report: RunReport = serde_json::from_value(report.clone()).unwrap();
+        serde_json::to_value(RunReportSummary::from(report)).unwrap()
+    }
+
+    #[test]
+    fn a_report_summary_repeats_the_reports_own_values() {
+        let report = sample();
+        let expected = json!({
+            "run_id": report["run_id"],
+            "name": report["name"],
+            "started_at": report["started_at"],
+            "completion": report["completion"],
+            "totals": report["totals"],
+        });
+        assert_eq!(summary(&report), expected);
+    }
+
+    #[test]
+    fn a_report_summary_does_not_grow_with_the_steps() {
+        let mut report = sample();
+        let small = summary(&report).to_string();
+        let iterations = report["iterations"].as_array_mut().unwrap();
+        let first = iterations[0].clone();
+        iterations.extend(std::iter::repeat_n(first, 200));
+        assert_eq!(summary(&report).to_string(), small);
+    }
 }

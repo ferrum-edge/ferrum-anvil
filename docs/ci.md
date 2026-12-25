@@ -30,6 +30,7 @@ pass.
 | `microsoft-store-publish.yml` | manual only, from a release tag (`action`: `status` or `submit`) | Ubuntu 26.04 (verify), Windows 2025 (submit) | Submits a package from a successful `microsoft-store-build.yml` run of the tag's commit to Partner Center after checking its digest, identity, version and submission history; the submit job runs in the protected `microsoft-store` environment and executes nothing the build produced. See [microsoft-store.md](microsoft-store.md#automated-updates-phase-b) |
 | `jmeter.yml` | PRs and pushes to `main` touching `crates/anvil-jmeter/`, `crates/anvil-load/`, the native engine it compares with (`anvil-engine`, `anvil-transport`, `anvil-auth`, `anvil-domain`), the fixtures, `Cargo.lock` or the workflow; weekly; manual | Ubuntu 26.04 | LOAD-012 with a real Apache JMeter: downloads the pinned JMeter release, verifies its SHA-512, and runs `crates/anvil-jmeter/tests/jmeter_roundtrip.rs` (`--ignored`): exported plans run with `jmeter -n` against the loopback fixture server, and their CSV and XML result files import with the counts the fixture received and the native engine measures. Also shows that JMeter accepts an untrusted certificate (why strict TLS plans are refused) and that a plan without its secret properties stops before any traffic. See [load.md](load.md#jmeter-adapter-load-012) |
 | `perf.yml` | PRs touching `.github/workflows/perf.yml` or `scripts/perf/**`; weekly (Monday); manual | macOS 15, Ubuntu 26.04 (under Xvfb), Windows 2025 (two independent runners each) | Release-profile desktop cold-start (`ui_ready`) and webview helper resident memory (plus Windows private bytes) across six launches per runner, summarized with runner-to-runner spread and missing-lane rows in the `perf-summary` artifact and step summary (non-gating). See [performance.md](performance.md) |
+| `load-profile.yml` | manual only | macOS 15, Ubuntu 26.04 | Builds `anvil-load-worker` with the committed release profile, with `opt-level = "s"`, and with `"s"` except for the crates on the send path, then compares their requests per second, p99 latency and CPU over loopback HTTP/1.1 and HTTP/2 (step summary and `load-profile-*` artifacts, non-gating). See [performance.md](performance.md#load-throughput-by-release-profile) |
 | `xmldsig-interop.yml` | PRs and pushes to `main` touching `crates/anvil-auth/`, `crates/anvil-domain/src/auth.rs`, Cargo files, the workflow or the setup action; manual | Ubuntu 26.04 | WS-Security XML signatures against independent implementations: Anvil's exclusive canonicalization equals libxml2's (`xmllint --exc-c14n`, and lxml's exclusive C14N per element subtree, with and without comments and InclusiveNamespaces prefix lists), and envelopes Anvil signs with OpenSSL-made RSA-2048/3072 and P-256 keys verify with `xmlsec1`, which refuses them once the Body or Timestamp changes (`crates/anvil-auth/tests/xmldsig_interop.rs`, ignored in the workspace run). Path-filtered, so not a required check; when it runs on a PR it must pass. See [wsse-signing.md](wsse-signing.md) |
 
 The `ci.yml` jobs are the required checks enforced on `main` by the "Main
@@ -108,6 +109,23 @@ libraries (`libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`,
 toolchain from `rust-toolchain.toml`, a Rust build cache, Node.js 22.23.5,
 the pinned npm and the desktop npm dependencies.
 
+### Node.js versions
+
+Use 22.23.5, the version CI uses: it runs every task below. Other versions
+work where the locked tools accept them:
+
+| Task in `apps/desktop` | Node.js | Set by |
+| --- | --- | --- |
+| Build only (`npm run build`, `npx tauri dev`) | 22.12 or later | Vite |
+| Frontend tests (`npm test`) | `^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0` | jsdom |
+| Native E2E (`npm run e2e`) | `>=22.23.4 <23 \|\| >=24.22.1 <25 \|\| >=26.12.1` | `@wdio/cli` |
+
+`engines.node` in `apps/desktop/package.json` declares the last range, which
+covers every task. `npm ci` installs the tools of all three, so on a version
+outside that range it warns (and fails with `engine-strict`), also when you only
+build. When an update of jsdom or WebdriverIO moves its range, update this table
+and `engines.node`.
+
 ### npm version
 
 Every job that runs npm uses the one version that `packageManager` pins in
@@ -154,7 +172,7 @@ Build settings that keep the Rust lanes fast:
 
 ## Reproducing locally
 
-Prerequisites: rustup, Node.js ≥ 22.12 (≥ 22.23.4 for the native E2E tooling), npm 11.21.3 (see [npm version](#npm-version)), and on Linux the libraries listed above.
+Prerequisites: rustup, Node.js (see [Node.js versions](#nodejs-versions)), npm 11.21.3 (see [npm version](#npm-version)), and on Linux the libraries listed above.
 
 One engine test, `matrix_local_tls::local_010_connect_deadline_does_not_claim_firewall_or_backend`,
 needs a loopback listener whose full backlog drops new connections, so that a dial can only time out.

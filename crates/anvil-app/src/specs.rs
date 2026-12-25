@@ -94,23 +94,21 @@ fn canonical_result(mut result: ImportResult) -> ImportResult {
     result
 }
 
-fn import_review(bytes: &[u8], opts: &ImportOptions) -> Result<ImportResult> {
+fn import_review(bytes: &[u8], keyed: &Keyed) -> Result<ImportResult> {
     // A new import ignores a caller's id namespace, as spec_import does.
-    let opts = ImportOptions { id_namespace: None, ..opts.clone() };
-    run(bytes, &opts)
+    keyed.run(bytes, None)
 }
 
 fn import_binding(result: &ImportResult) -> Result<SpecBinding> {
     Ok(SpecBinding { source_sha256: result.source.sha256.clone(), plan_sha256: review_digest(&canonical_result(result.clone()))? })
 }
 
-fn reviewed_import_result(bytes: &[u8], opts: &ImportOptions, binding: &SpecBinding) -> Result<ImportResult> {
-    if &import_binding(&import_review(bytes, opts)?)? != binding {
+fn reviewed_import_result(bytes: &[u8], keyed: &Keyed, binding: &SpecBinding) -> Result<ImportResult> {
+    if &import_binding(&import_review(bytes, keyed)?)? != binding {
         return Err(AppError::Invalid(REVIEW_CHANGED.into()));
     }
     // Independent persisted ids, as before; both parses use this same slice.
-    let opts = ImportOptions { id_namespace: Some(Id::new()), ..opts.clone() };
-    run(bytes, &opts)
+    keyed.run(bytes, Some(Id::new()))
 }
 
 impl Reimport {
@@ -306,8 +304,20 @@ fn reimported_root(f: &mut Folder, scope: &ImportedScope, scope_changed: bool, d
     }
 }
 
-fn run(bytes: &[u8], opts: &ImportOptions) -> Result<ImportResult> {
-    anvil_import::import(bytes, opts).map_err(|e| AppError::Invalid(e.to_string()))
+/// What the profile adds to an import's options.
+struct Keyed {
+    /// With the profile's import credential key.
+    opts: ImportOptions,
+    /// The user's extra redaction names.
+    redaction_names: Vec<String>,
+}
+
+impl Keyed {
+    /// Import `bytes` in `id_namespace` (`None`: one derived from them).
+    fn run(&self, bytes: &[u8], id_namespace: Option<Id>) -> Result<ImportResult> {
+        let opts = ImportOptions { id_namespace, ..self.opts.clone() };
+        anvil_import::import_with_redaction_names(bytes, &opts, &self.redaction_names).map_err(|e| AppError::Invalid(e.to_string()))
+    }
 }
 
 impl App {
@@ -324,9 +334,11 @@ impl App {
         Ok(key)
     }
 
-    /// `opts` with the profile's import credential key.
-    fn keyed(&self, opts: &ImportOptions) -> Result<ImportOptions> {
-        Ok(ImportOptions { credential_key: Some(self.import_credential_key()?), ..opts.clone() })
+    /// `opts` with the profile's import credential key and the user's extra
+    /// redaction names.
+    fn keyed(&self, opts: &ImportOptions) -> Result<Keyed> {
+        let redaction_names = self.settings()?.redaction_names;
+        Ok(Keyed { opts: ImportOptions { credential_key: Some(self.import_credential_key()?), ..opts.clone() }, redaction_names })
     }
 
     pub fn spec_preview(&self, bytes: &[u8], opts: &ImportOptions) -> Result<SpecPreview> {
@@ -385,8 +397,7 @@ impl App {
     /// the destination workspace. Imported requests are ordinary saved
     /// requests (with an import link for reimport diffs); nothing is sent.
     pub fn spec_import(&self, bytes: &[u8], file_name: &str, opts: &ImportOptions, target: SpecTarget) -> Result<SpecImported> {
-        let opts = ImportOptions { id_namespace: Some(Id::new()), ..self.keyed(opts)? };
-        let r = run(bytes, &opts)?;
+        let r = self.keyed(opts)?.run(bytes, Some(Id::new()))?;
         self.persist_import(bytes, file_name, target, r)
     }
 
@@ -508,9 +519,8 @@ impl App {
     /// read.
     fn original_baseline(&self, rec: &SpecSourceRecord) -> Option<BTreeMap<String, String>> {
         let Ok(Some(bytes)) = self.get_attachment(&rec.original_sha256) else { return None };
-        let mut opts = self.keyed(&rec.source.options).ok()?;
-        opts.id_namespace = Some(rec.source.id_namespace);
-        anvil_import::import(&bytes, &opts).ok().map(|r| baseline(&r, rec.root_folder_id.is_some()))
+        let keyed = self.keyed(&rec.source.options).ok()?;
+        keyed.run(&bytes, Some(rec.source.id_namespace)).ok().map(|r| baseline(&r, rec.root_folder_id.is_some()))
     }
 
     /// Import a newer version of the source in the original id namespace
@@ -523,9 +533,7 @@ impl App {
             RootStatus::Missing => return Err(AppError::Invalid(ROOT_DELETED.into())),
             RootStatus::Invalid => return Err(AppError::Invalid(ROOT_INVALID.into())),
         }
-        let mut opts = self.keyed(&rec.source.options)?;
-        opts.id_namespace = Some(rec.source.id_namespace);
-        let r = run(bytes, &opts)?;
+        let r = self.keyed(&rec.source.options)?.run(bytes, Some(rec.source.id_namespace))?;
         let generated = self.scope_baseline(&rec);
         let fresh = generated_scope(&r, rec.root_folder_id.is_some());
         let mut ids: HashSet<Id> = fresh.environments.iter().map(|e| e.meta.id).collect();

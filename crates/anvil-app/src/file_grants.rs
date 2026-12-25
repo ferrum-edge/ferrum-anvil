@@ -1607,6 +1607,18 @@ pub fn opened_file_id(file: &File, meta: &Metadata) -> std::io::Result<PinnedFil
     file_id(file, meta).map(PinnedFileId)
 }
 
+/// The OS file identity of an open regular file, whatever it was opened for;
+/// `None` for a device, a pipe or a folder.
+pub fn regular_file_id(file: &File) -> std::io::Result<Option<PinnedFileId>> {
+    // The metadata of a pipe or console handle cannot be read on Windows.
+    #[cfg(windows)]
+    if !winapi_util::file::typ(file)?.is_disk() {
+        return Ok(None);
+    }
+    let meta = file.metadata()?;
+    if meta.is_file() { opened_file_id(file, &meta).map(Some) } else { Ok(None) }
+}
+
 /// An output destination whose parent folder is pinned via [`Dir`],
 /// so retargeting a parent symlink after validation cannot redirect the final
 /// atomic publish.

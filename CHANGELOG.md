@@ -6,6 +6,40 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Added
+
+- **Release profile comparison:** A manual workflow compares the throughput, p99
+  latency and CPU of the load worker across release-profile optimization levels
+  (#753).
+
+### Changed
+
+- **Less work per request in load runs:** Assertion and extraction patterns,
+  JSONPaths and JSON Schemas are compiled once per run and reused. Very large
+  patterns, schemas that contain one, rules beyond the run's 64 MiB budget and the
+  patterns inside JSONPath filters are still compiled at each use. A response body
+  is parsed at most once as JSON and once as XML for all its checks. Saved requests
+  are read once when a run is prepared, stage boundaries and sensitive dataset
+  columns are worked out once, and a weighted mix picks its request by binary
+  search. Results, messages and limits are unchanged (#782, #783, #793, #794,
+  #795, #796, #797).
+- **Faster lists on large profiles:** Listing saved objects, the history of a
+  workspace, the workspace tree and load report summaries reads less from the
+  database and holds less in memory. `anvil scenario create` and
+  `anvil load create` look up all their requests in one listing, and a contract
+  drift check reads the workspace and the imported description once (#780, #781,
+  #786, #789, #790, #792, #798).
+- **Less work in the desktop app with large requests, plans and reports:**
+  Progress and session events no longer serialize every open request again, the
+  scenario and load plan editors no longer search all saved requests for each
+  step, and the Reports list of the collection runner receives summaries instead
+  of whole reports (#784, #791, #799).
+- **DTLS uses dimpl 0.10:** The ClientHello also lists the post-quantum hybrid
+  group X25519MLKEM768. A DTLS 1.3 server that prefers this group costs one more
+  round trip (#774).
+- **cURL import keeps form data as text when fields would change it:** Data such
+  as `word=caf%E9` is imported as text and sent as written (#787).
+
 ### Fixed
 
 - **Ferrum Edge diagnoses match the response more closely:** A `431` for
@@ -20,6 +54,25 @@ and the [security and support policy](SECURITY.md#supported-versions).
 - **Upgrade guide for `1.2.0`:** It names `--location-trusted`, `Authorization`
   schemes Anvil does not know, report paths that are only opened after a load
   run, and the schema an empty JSON response needs to count as drift.
+- **cURL import sends data as written:** Literal `-d`, `--data-*`, `--json` and
+  `-F` data arrives byte for byte, `-G` data as the command has it, and the cases
+  that cannot are reported (#787). An import also reports that `--http1.0` and
+  `-0` are sent with HTTP/1.1 (#788).
+- **Exports extract credentials from URL-encoded form text:** In a raw body with
+  the form content type, each value under a credential or redaction name becomes a
+  placeholder, also for a name added after the import. Anvil `1.2.0` and older
+  refuse an encrypted bundle that holds such a body (#787).
+- **`anvil spec-drift` no longer overwrites its own files:** `--revised` and
+  `--patch` that lead to the same file, or an output that is the description or
+  the `--har` capture being read, are refused with exit code `3` before anything
+  is written. Before, the JSON Patch silently replaced the revised description.
+  An in-place update of the description is refused too: write to a new file
+  (#779).
+- **DTLS no longer offers DTLS-SRTP,** which some servers refuse (#774).
+- **Node.js versions for building from source:** The README and the CI guide list
+  the versions that the build, the frontend tests and the native E2E tooling
+  accept, and `apps/desktop/package.json` declares the range that covers all of
+  them (#785).
 
 ## [1.2.0] - 2026-12-22
 

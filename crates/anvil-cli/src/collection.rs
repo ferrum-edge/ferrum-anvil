@@ -254,9 +254,8 @@ pub fn scenario_cmd(app: &App, cmd: &ScenarioCmd) -> Result<i32> {
             }
             let ws = app.find_workspace(workspace)?;
             let mut out = Vec::new();
-            for (i, key) in steps.iter().enumerate() {
-                let r = app.find_request(&ws.meta.id, key)?;
-                out.push(ScenarioStep { request_id: r.meta.id, enabled: true, delay_ms: if i == 0 { 0 } else { *delay_ms } });
+            for (i, request_id) in app.find_request_ids(&ws.meta.id, steps)?.into_iter().enumerate() {
+                out.push(ScenarioStep { request_id, enabled: true, delay_ms: if i == 0 { 0 } else { *delay_ms } });
             }
             let mut sc = app.new_scenario(&ws.meta.id, name, out)?;
             sc.iterations = iterations.unwrap_or(0);

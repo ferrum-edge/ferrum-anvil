@@ -9,12 +9,14 @@
 
 use crate::lint::FailOn;
 use anvil_app::App;
+use anvil_app::file_grants::{PinnedFileId, regular_file_id};
 use anvil_contract::drift::SuggestionKind;
 use anvil_contract::{DriftOptions, DriftReport, Spec, terminal_safe as t};
 use anvil_domain::Id;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, ValueEnum};
-use std::io::Read;
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -74,53 +76,221 @@ impl SpecDriftArgs {
     }
 }
 
-fn read(path: &Path, what: &str, max: u64) -> Result<Vec<u8>> {
+/// A regular file the command read, which no output may be.
+struct Input {
+    /// What it is, for the refusal: "the spec (shop.yaml)".
+    what: String,
+    id: PinnedFileId,
+}
+
+/// The bytes of `path` (`-`: standard input). A regular file read, standard
+/// input redirected from one included, is added to `inputs`.
+fn read(path: &Path, what: &str, max: u64, inputs: &mut Vec<Input>) -> Result<Vec<u8>> {
     let mut v = Vec::new();
-    if path.as_os_str() == "-" {
+    let file = if path.as_os_str() == "-" {
         std::io::stdin().take(max + 1).read_to_end(&mut v)?;
+        stdin_file().context("cannot inspect standard input")?
     } else {
-        std::fs::File::open(path).with_context(|| format!("cannot read {what} {}", path.display()))?.take(max + 1).read_to_end(&mut v)?;
-    }
+        let file = File::open(path).with_context(|| format!("cannot read {what} {}", path.display()))?;
+        (&file).take(max + 1).read_to_end(&mut v)?;
+        file
+    };
     if v.len() as u64 > max {
         bail!("{what} {} is larger than {max} bytes", path.display());
     }
+    if let Some(id) = regular_file_id(&file).with_context(|| format!("cannot inspect {what} {}", path.display()))? {
+        inputs.push(Input { what: format!("{what} ({})", path.display()), id });
+    }
     Ok(v)
+}
+
+/// Standard input as a file of its own, to inspect.
+#[cfg(unix)]
+fn stdin_file() -> std::io::Result<File> {
+    use std::os::fd::AsFd;
+    Ok(File::from(std::io::stdin().as_fd().try_clone_to_owned()?))
+}
+
+/// Standard input as a file of its own, to inspect.
+#[cfg(windows)]
+fn stdin_file() -> std::io::Result<File> {
+    use std::os::windows::io::AsHandle;
+    Ok(File::from(std::io::stdin().as_handle().try_clone_to_owned()?))
+}
+
+/// An output opened for writing, with nothing in it changed yet.
+struct Output<'a> {
+    option: &'static str,
+    path: &'a Path,
+    /// `None` for a named pipe, which opens only once its reader does: that
+    /// reader may first wait for the end of the other output.
+    file: Option<File>,
+    /// Its identity, when it is a regular file.
+    id: Option<PinnedFileId>,
+    /// Where this run created it, if it did.
+    created: Option<PathBuf>,
+}
+
+impl<'a> Output<'a> {
+    fn open(option: &'static str, path: &'a Path) -> Result<Output<'a>> {
+        let mut out = Output { option, path, file: None, id: None, created: None };
+        if is_named_pipe(path) {
+            return Ok(out);
+        }
+        let (file, created) = open_untouched(path).with_context(|| format!("cannot write {}", path.display()))?;
+        out.created = created;
+        out.id = regular_file_id(&file).with_context(|| format!("cannot inspect {}", path.display()))?;
+        out.file = Some(file);
+        Ok(out)
+    }
+
+    /// Remove the file if this run created it and it is still that one, empty.
+    fn discard(&self) {
+        let (Some(created), Some(id)) = (&self.created, self.id) else { return };
+        // On Windows `created` can be a link that the file was created through.
+        let Ok(real) = std::fs::canonicalize(created) else { return };
+        let Ok(now) = OpenOptions::new().write(true).open(&real) else { return };
+        if regular_file_id(&now).is_ok_and(|now| now == Some(id)) && now.metadata().is_ok_and(|m| m.len() == 0) {
+            let _ = std::fs::remove_file(&real);
+        }
+    }
+
+    /// Replace the content with `text`, through the handle that was checked.
+    fn write(self, text: &str) -> std::io::Result<()> {
+        let mut file = match self.file {
+            Some(file) => file,
+            None => {
+                let file = OpenOptions::new().write(true).open(self.path)?;
+                if regular_file_id(&file)?.is_some() {
+                    return Err(std::io::Error::other("it was a named pipe and is now a file"));
+                }
+                file
+            }
+        };
+        if self.id.is_some() {
+            file.set_len(0)?;
+        }
+        file.write_all(text.as_bytes())
+    }
+}
+
+/// Whether `path` leads to a named pipe.
+fn is_named_pipe(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::metadata(path).is_ok_and(|m| m.file_type().is_fifo())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Open `path` for writing without truncating it, creating it if it is not
+/// there: the file, and where it was created if it was.
+fn open_untouched(path: &Path) -> std::io::Result<(File, Option<PathBuf>)> {
+    let mut at = path.to_path_buf();
+    // A link to a file that is not there yet is followed by hand, as only an
+    // exclusive create tells that the file is this run's. As many links in a
+    // row as an open follows.
+    for _ in 0..40 {
+        match OpenOptions::new().write(true).open(&at) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            opened => return Ok((opened?, None)),
+        }
+        match OpenOptions::new().write(true).create_new(true).open(&at) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                // Otherwise it appeared just now, and the next round opens it.
+                if let Ok(target) = std::fs::read_link(&at) {
+                    at = at.parent().unwrap_or(Path::new("")).join(target);
+                }
+            }
+            created => return Ok((created?, Some(at))),
+        }
+    }
+    Err(std::io::Error::other("too many links"))
+}
+
+/// Refuse outputs that are one regular file, or one of `inputs`.
+fn check_outputs(outputs: &[Output<'_>], inputs: &[Input]) -> Result<()> {
+    for (i, out) in outputs.iter().enumerate() {
+        let Some(id) = out.id else { continue };
+        let name = format!("{} ({})", out.option, out.path.display());
+        if let Some(other) = outputs[..i].iter().find(|o| o.id == Some(id)) {
+            bail!("{} ({}) and {name} name the same file; nothing was written", other.option, other.path.display());
+        }
+        if let Some(input) = inputs.iter().find(|input| input.id == id) {
+            bail!("{name} is the same file as {}; nothing was written", input.what);
+        }
+    }
+    Ok(())
+}
+
+/// Open every output of `wanted`, check them against each other and `inputs`,
+/// and only then change any. A failure before that leaves every file as it
+/// was, without the ones created here.
+fn open_outputs<'a>(wanted: &[(&'static str, &'a Path)], inputs: &[Input]) -> Result<Vec<Output<'a>>> {
+    let mut outputs = Vec::new();
+    let mut opened = Ok(());
+    for &(option, path) in wanted {
+        match Output::open(option, path) {
+            Ok(out) => outputs.push(out),
+            Err(e) => {
+                opened = Err(e);
+                break;
+            }
+        }
+    }
+    if let Err(e) = opened.and_then(|()| check_outputs(&outputs, inputs)) {
+        outputs.iter().for_each(Output::discard);
+        return Err(e);
+    }
+    Ok(outputs)
 }
 
 /// HAR mode: no profile.
 pub fn spec_drift_files(a: &SpecDriftArgs) -> Result<i32> {
     let spec_path = a.spec.as_ref().ok_or_else(|| anyhow!("a spec file is required"))?;
     let har_path = a.har.as_ref().ok_or_else(|| anyhow!("pass the traffic with --har FILE, or use --import for history"))?;
-    let spec = Spec::parse(&read(spec_path, "spec", 32 << 20)?).map_err(|e| anyhow!("{}: {}", spec_path.display(), t(&e.to_string())))?;
-    let har = anvil_contract::observe::from_har(&read(har_path, "HAR file", anvil_contract::observe::MAX_HAR_BYTES as u64)?)
-        .map_err(|e| anyhow!("{}: {}", har_path.display(), t(&e)))?;
+    let mut inputs = Vec::new();
+    // The bytes of each file are freed once it is parsed.
+    let spec = {
+        let bytes = read(spec_path, "the spec", 32 << 20, &mut inputs)?;
+        Spec::parse(&bytes).map_err(|e| anyhow!("{}: {}", spec_path.display(), t(&e.to_string())))?
+    };
+    let har = {
+        let bytes = read(har_path, "the HAR file", anvil_contract::observe::MAX_HAR_BYTES as u64, &mut inputs)?;
+        anvil_contract::observe::from_har(&bytes).map_err(|e| anyhow!("{}: {}", har_path.display(), t(&e)))?
+    };
     let mut report = anvil_contract::analyze(&spec, &har.observations, &DriftOptions::default());
     report.notes.extend(har.note());
-    finish(a, &spec, &report, &spec_path.display().to_string())
+    finish(a, &spec, &report, &spec_path.display().to_string(), &inputs)
 }
 
 /// History mode: an import of the open profile.
 pub fn spec_drift_import(app: &App, a: &SpecDriftArgs) -> Result<i32> {
     let id: Id = a.import.as_deref().unwrap_or_default().parse().map_err(|_| anyhow!("--import takes an import id"))?;
-    let report = app.drift_report(&id, a.limit)?;
-    let bytes = app.spec_original(&id)?;
-    let spec = Spec::parse(&bytes).map_err(|e| anyhow!("{e}"))?;
-    let name = app.spec_source_any(&id)?.file_name;
-    finish(a, &spec, &report, &name)
+    let checked = app.drift_report_with_source(&id, a.limit)?;
+    finish(a, &checked.spec, &checked.report, &checked.file_name, &[])
 }
 
-fn finish(a: &SpecDriftArgs, spec: &Spec, report: &DriftReport, name: &str) -> Result<i32> {
+fn finish(a: &SpecDriftArgs, spec: &Spec, report: &DriftReport, name: &str, inputs: &[Input]) -> Result<i32> {
     let chosen: Vec<String> = report.suggestions.iter().filter(|s| a.apply == Apply::All || s.recommended).map(|s| s.id.clone()).collect();
     if a.revised.is_some() || a.patch.is_some() {
         let rev = anvil_contract::revise(spec, report, &chosen);
-        if let Some(p) = &a.revised {
-            std::fs::write(p, &rev.text).with_context(|| format!("cannot write {}", p.display()))?;
-            eprintln!("wrote the revised description to {} ({} suggestion(s) applied)", p.display(), rev.applied.len());
-        }
-        if let Some(p) = &a.patch {
-            std::fs::write(p, anvil_contract::json_safe(&serde_json::to_string_pretty(&rev.json_patch)?) + "\n")
-                .with_context(|| format!("cannot write {}", p.display()))?;
-            eprintln!("wrote {} JSON Patch operation(s) to {}", rev.json_patch.len(), p.display());
+        let patch = anvil_contract::json_safe(&serde_json::to_string_pretty(&rev.json_patch)?) + "\n";
+        let wanted: Vec<(&'static str, &Path)> =
+            [("--revised", &a.revised), ("--patch", &a.patch)].into_iter().filter_map(|(o, p)| Some((o, p.as_deref()?))).collect();
+        for out in open_outputs(&wanted, inputs)? {
+            let (path, revised) = (out.path, out.option == "--revised");
+            out.write(if revised { &rev.text } else { &patch }).with_context(|| format!("cannot write {}", path.display()))?;
+            if revised {
+                eprintln!("wrote the revised description to {} ({} suggestion(s) applied)", path.display(), rev.applied.len());
+            } else {
+                eprintln!("wrote {} JSON Patch operation(s) to {}", rev.json_patch.len(), path.display());
+            }
         }
     }
     match a.format {

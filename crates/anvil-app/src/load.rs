@@ -3,7 +3,7 @@
 //! the same `ExecutionContext` a manual Send uses, resolves the dataset, and
 //! stores plans and reports in the encrypted store.
 
-use crate::exec::SendOptions;
+use crate::exec::{SavedRequest, SendOptions, read_request};
 use crate::file_grants::FilePurpose;
 use crate::{App, AppError, Result};
 use anvil_domain::Id;
@@ -248,7 +248,7 @@ impl App {
     /// exported and reached), while preserving every workspace, dataset, and
     /// authority check of [`Self::load_job`].
     pub(crate) fn load_job_for_export(&self, p: &LoadPlan) -> Result<LoadJob> {
-        self.load_job_with_authority_mode(p, true).map(|(job, _)| job)
+        self.load_job_with_authority_mode(p, true).map(|(job, _, _)| job)
     }
 
     /// A stored plan and its authenticated observation, before registration.
@@ -260,23 +260,34 @@ impl App {
     }
 
     fn load_job_with_authority(&self, p: &LoadPlan) -> Result<(LoadJob, crate::exec::AppContextAuthority)> {
-        self.load_job_with_authority_mode(p, false)
+        self.load_job_with_authority_mode(p, false).map(|(job, authority, _)| (job, authority))
     }
 
-    fn load_job_with_authority_mode(&self, p: &LoadPlan, defer_vault: bool) -> Result<(LoadJob, crate::exec::AppContextAuthority)> {
-        let (mut requests, source, stored, authority) = self.read_context(|read| {
+    /// The job, its authority, and the name of each of its requests.
+    fn load_job_with_authority_mode(
+        &self,
+        p: &LoadPlan,
+        defer_vault: bool,
+    ) -> Result<(LoadJob, crate::exec::AppContextAuthority, HashMap<Id, String>)> {
+        let (mut requests, names, source, stored, authority) = self.read_context(|read| {
             // A caller may provide an explicitly acknowledged draft plan.
             // Saved-plan callers retain their earlier exact observation.
             read.depend_object(kind::LOAD_PLAN, &p.id);
             let opts = SendOptions { environment: p.environment_id, ..Default::default() };
             let mut requests = HashMap::new();
+            let mut names = HashMap::new();
             for id in Self::plan_requests(p) {
-                let r: anvil_domain::workspace::RequestDefinition =
-                    read.get(kind::REQUEST, &id)?.ok_or_else(|| AppError::NotFound(format!("request {id}")))?;
+                // A chain can send one request in several steps.
+                if requests.contains_key(&id) {
+                    continue;
+                }
+                let r = read_request(read, &id)?.ok_or_else(|| AppError::NotFound(format!("request {id}")))?;
                 if r.workspace_id != p.workspace_id {
                     return Err(AppError::Invalid(format!("request '{}' in this load plan belongs to another workspace", r.name)));
                 }
-                requests.insert(id, self.build_context_in_with_vault_mode(read, Some(id), &p.workspace_id, None, &opts, defer_vault)?);
+                names.insert(id, r.name.clone());
+                let request = Some(SavedRequest::Read(Box::new(r)));
+                requests.insert(id, self.build_context_in_with_vault_mode(read, request, &p.workspace_id, None, &opts, defer_vault)?);
             }
             let (source, stored) = match p.dataset_id {
                 Some(id) => {
@@ -299,7 +310,7 @@ impl App {
                 }
                 None => (None, None),
             };
-            Ok((requests, source, stored, self.context_authority(read)))
+            Ok((requests, names, source, stored, self.context_authority(read)))
         })?;
         authority.check()?;
         let dataset = match source {
@@ -327,7 +338,7 @@ impl App {
         for ctx in requests.values_mut() {
             crate::exec::guard_context(ctx, &authority);
         }
-        Ok((LoadJob { requests, dataset }, authority))
+        Ok((LoadJob { requests, dataset }, authority, names))
     }
 
     /// Classify the plan's requests into one load unit (LOAD-013) without
@@ -353,7 +364,7 @@ impl App {
 
     pub fn load_preflight(&self, p: &LoadPlan) -> Result<LoadPreflight> {
         validate_plan(p)?;
-        let job = self.load_job(p)?;
+        let (job, _, names) = self.load_job_with_authority_mode(p, false)?;
         let ids = Self::plan_requests(p);
         // Refused combinations stop here, before the user can start traffic.
         let (unit, steps) = anvil_load::protocol::classify_plan(ids.iter().map(|id| (*id, &job.requests[id])), p.connection_mode)
@@ -371,7 +382,7 @@ impl App {
             // URL alone, without any per-run value.
             let resolver = preflight_resolver(ctx, &id, p, &job);
             let refuse = |what: &str, origin: PerRunOrigin| {
-                let request = self.request(&id).map(|r| r.name).unwrap_or_default();
+                let request = names.get(&id).cloned().unwrap_or_default();
                 per_run_origin_refusal(&request, what, &origin)
             };
             let (_, auth) = ctx.effective_auth();
@@ -495,7 +506,7 @@ impl App {
     /// it is never serialized into a detached worker. `acknowledged` must
     /// come from an explicit user confirmation of the preflight.
     pub fn worker_job_with_authority(&self, p: &LoadPlan, acknowledged: bool) -> Result<(WorkerJob, crate::exec::AppContextAuthority)> {
-        self.worker_job_and_job(p, acknowledged).map(|(worker, authority, _)| (worker, authority))
+        self.worker_job_and_job(p, acknowledged).map(|(worker, authority, _, _)| (worker, authority))
     }
 
     /// [`App::worker_job_with_authority`], with what the run can put over the
@@ -509,10 +520,10 @@ impl App {
         p: &LoadPlan,
         acknowledged: bool,
     ) -> Result<(WorkerJob, crate::exec::AppContextAuthority, crate::runner::RunValues)> {
-        let (worker, authority, job) = self.worker_job_and_job(p, acknowledged)?;
+        let (worker, authority, job, names) = self.worker_job_and_job(p, acknowledged)?;
         let ids: Vec<Id> =
             if p.mix.is_empty() { p.chain.clone() } else { p.mix.iter().filter(|m| m.weight > 0).map(|m| m.request_id).collect() };
-        let names: Vec<String> = ids.iter().map(|id| self.request(id).map(|r| r.name).unwrap_or_else(|_| id.to_string())).collect();
+        let names: Vec<String> = ids.iter().map(|id| names.get(id).cloned().unwrap_or_else(|| id.to_string())).collect();
         let sent: Vec<(Id, &str, &anvil_engine::ExecutionContext)> =
             ids.iter().zip(&names).filter_map(|(id, name)| Some((*id, name.as_str(), job.requests.get(id)?))).collect();
         let mut steps = if p.mix.is_empty() {
@@ -544,18 +555,24 @@ impl App {
         Ok((worker, authority, crate::runner::RunValues { workspace_id: p.workspace_id, steps, dataset_columns }))
     }
 
-    fn worker_job_and_job(&self, p: &LoadPlan, acknowledged: bool) -> Result<(WorkerJob, crate::exec::AppContextAuthority, LoadJob)> {
+    /// The worker's job with its authority, the job it was made from, and
+    /// the name of each request in it.
+    fn worker_job_and_job(
+        &self,
+        p: &LoadPlan,
+        acknowledged: bool,
+    ) -> Result<(WorkerJob, crate::exec::AppContextAuthority, LoadJob, HashMap<Id, String>)> {
         if !acknowledged {
             return Err(AppError::Invalid("a load run needs explicit confirmation of its destination and planned load".into()));
         }
         if !p.trusted {
             return Err(AppError::Invalid("imported load plans must be reviewed and saved before they can run".into()));
         }
-        let (job, authority) = self.load_job_with_authority(p)?;
+        let (job, authority, names) = self.load_job_with_authority_mode(p, false)?;
         let options = RunOptions { acknowledged, ..RunOptions::default() };
         let worker = WorkerJob::from_load_job(p, &job, options).map_err(|e| AppError::Invalid(e.to_string()))?;
         authority.check()?;
-        Ok((worker, authority, job))
+        Ok((worker, authority, job, names))
     }
 
     /// Save a report into its plan's workspace. Refused once that workspace
@@ -572,26 +589,25 @@ impl App {
     }
 
     pub fn load_reports(&self, ws: &Id) -> Result<Vec<LoadReportSummary>> {
-        let v: Vec<LoadReport> = self.store.list_load_reports(Some(ws))?;
-        Ok(v.into_iter()
-            .map(|r| LoadReportSummary {
-                run_id: r.run_id,
-                plan_id: r.plan.id,
-                plan_name: r.plan.name.clone(),
-                started_at: r.started_at,
-                completion: r.completion,
-                partial: r.partial,
-                achieved_rate_per_sec: r.achieved_rate_per_sec,
-                started: r.counts.started,
-                // Distinct failed protocol units (a unit that fails both an
-                // application check and an assertion counts once). This is a
-                // per-unit denominator, unlike `started`/`achieved_rate_per_sec`
-                // above, which count iterations.
-                failures: anvil_load::distinct_failed_units(&r.requests, r.latency_failure.count),
-                p95_us: (r.latency_success.count > 0).then_some(r.latency_success.p95_us),
-                unit: r.protocol_metrics.as_ref().map(|m| m.unit).unwrap_or_default(),
-            })
-            .collect())
+        // Each report is reduced to its row before the next is decoded: a
+        // full one carries its whole timeline.
+        Ok(self.store.list_load_reports_with(Some(ws), |r: LoadReport| LoadReportSummary {
+            run_id: r.run_id,
+            plan_id: r.plan.id,
+            plan_name: r.plan.name.clone(),
+            started_at: r.started_at,
+            completion: r.completion,
+            partial: r.partial,
+            achieved_rate_per_sec: r.achieved_rate_per_sec,
+            started: r.counts.started,
+            // Distinct failed protocol units (a unit that fails both an
+            // application check and an assertion counts once). This is a
+            // per-unit denominator, unlike `started`/`achieved_rate_per_sec`
+            // above, which count iterations.
+            failures: anvil_load::distinct_failed_units(&r.requests, r.latency_failure.count),
+            p95_us: (r.latency_success.count > 0).then_some(r.latency_success.p95_us),
+            unit: r.protocol_metrics.as_ref().map(|m| m.unit).unwrap_or_default(),
+        })?)
     }
 
     pub fn load_report(&self, run_id: &Id) -> Result<LoadReport> {
@@ -998,5 +1014,62 @@ fn describe(p: &LoadPlan) -> (String, u64, u64) {
             stages.iter().map(|s| s.target).max().unwrap_or(0),
         ),
         Iterations { iterations, concurrency } => (format!("{iterations} iterations, concurrency {concurrency}"), 0, *concurrency),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec::REQUESTS_READ;
+    use anvil_domain::load::Workload;
+    use anvil_domain::request::RequestSpec;
+
+    /// #795: a preflight and a confirmation each read a request that several
+    /// steps send once, and each has the definition saved at that time.
+    #[test]
+    fn a_load_job_reads_each_request_once() {
+        let root = tempfile::tempdir().unwrap();
+        let params = anvil_storage::KdfParams::testing();
+        let (s, dek, _) =
+            crate::profiles::ProfileManager::new(root.path()).create_passphrase("t", "correct horse battery", params).unwrap();
+        let header = anvil_storage::vault::read_header(&s.dir).unwrap();
+        let app = App::open(s.dir, header, dek).unwrap();
+        let ws = app.create_workspace("Load").unwrap().meta.id;
+        let create = |name: &str| app.create_request(&ws, None, name, RequestSpec::http("GET", "https://api.example.test/v1")).unwrap();
+        let (first, second) = (create("first"), create("second"));
+        let now = anvil_domain::Timestamp::now();
+        let plan = LoadPlan {
+            id: Id::new(),
+            workspace_id: ws,
+            name: "load".into(),
+            workload: Workload::Iterations { iterations: 1, concurrency: 1 },
+            chain: vec![first.meta.id, second.meta.id, first.meta.id],
+            mix: vec![],
+            dataset_id: None,
+            environment_id: None,
+            connection_mode: Default::default(),
+            warmup_secs: 0,
+            abort: None,
+            seed: 1,
+            trusted: true,
+            created_at: now,
+            updated_at: now,
+        };
+        let plan = app.save_load_plan(plan).unwrap();
+        let reads = || REQUESTS_READ.with(|n| n.replace(0));
+        reads();
+        app.load_preflight(&plan).unwrap();
+        assert_eq!(reads(), 2);
+
+        let mut edited = first;
+        edited.name = "edited".into();
+        edited.spec = RequestSpec::http("POST", "https://api.example.test/v2");
+        app.save_request(edited).unwrap();
+        reads();
+        let (_, _, values) = app.worker_job_with_run_values(&plan, true).unwrap();
+        assert_eq!(reads(), 2);
+        // Each request once, in the order it is first sent.
+        let steps: Vec<_> = values.steps.iter().map(|s| (s.name.as_str(), s.context.spec.method.as_str())).collect();
+        assert_eq!(steps, [("edited", "POST"), ("second", "GET")]);
     }
 }

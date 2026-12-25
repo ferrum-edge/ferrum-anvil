@@ -10,6 +10,7 @@ use crate::RunError;
 use anvil_domain::runner::RunDatasetSummary;
 use anvil_domain::workspace::DatasetFormat;
 use anvil_engine::vars::{VarEntry, VarLayer};
+use anvil_load::dataset::sensitive_flags;
 
 /// Largest dataset accepted by the runner.
 pub const MAX_DATASET_BYTES: usize = 16 * 1024 * 1024;
@@ -102,13 +103,27 @@ impl RunDataset {
 
     /// Variable layer for an iteration: sensitive columns are secret entries.
     pub fn row_layer(&self, iteration: u32) -> VarLayer {
+        self.row_layer_with(iteration, &self.sensitive_flags())
+    }
+
+    /// Whether each column is sensitive, in column order. A run computes them
+    /// once, for [`RunDataset::row_layer_with`].
+    pub(crate) fn sensitive_flags(&self) -> Vec<bool> {
+        sensitive_flags(&self.columns, &self.sensitive_columns)
+    }
+
+    /// [`RunDataset::row_layer`] with this dataset's flags. A column without
+    /// a flag is a secret.
+    pub(crate) fn row_layer_with(&self, iteration: u32, sensitive: &[bool]) -> VarLayer {
         let i = self.row_index(iteration);
         let vars = self
             .columns
             .iter()
             .zip(&self.rows[i])
-            .filter_map(|(c, v)| {
-                v.as_ref().map(|v| VarEntry { name: c.clone(), value: v.clone(), secret: self.is_sensitive(c), literal: true })
+            .enumerate()
+            .filter_map(|(column, (c, v))| {
+                let secret = sensitive.get(column).copied().unwrap_or(true);
+                v.as_ref().map(|v| VarEntry { name: c.clone(), value: v.clone(), secret, literal: true })
             })
             .collect();
         VarLayer { label: format!("dataset '{}' row {}", self.name, i + 1), vars }
@@ -116,14 +131,7 @@ impl RunDataset {
 
     /// Sensitive values of a row (for exact-value redaction).
     pub fn sensitive_values(&self, iteration: u32) -> Vec<String> {
-        let i = self.row_index(iteration);
-        self.columns
-            .iter()
-            .zip(&self.rows[i])
-            .filter(|(c, _)| self.is_sensitive(c))
-            .filter_map(|(_, v)| v.clone())
-            .filter(|v| !v.is_empty())
-            .collect()
+        sensitive_values_of(&self.row_layer(iteration))
     }
 
     pub fn summary(&self) -> RunDatasetSummary {
@@ -136,6 +144,11 @@ impl RunDataset {
             sensitive_columns: self.sensitive_columns.clone(),
         }
     }
+}
+
+/// The values of a row's secret entries that are not empty, in column order.
+pub(crate) fn sensitive_values_of(row: &VarLayer) -> Vec<String> {
+    row.vars.iter().filter(|v| v.secret && !v.value.is_empty()).map(|v| v.value.clone()).collect()
 }
 
 #[cfg(test)]
@@ -152,6 +165,25 @@ mod tests {
         assert_eq!(l.vars[1].value, "pw-bob-22");
         assert_eq!(d.sensitive_values(2), vec!["pw-alice-1".to_string()], "rows cycle");
         assert!(l.label.contains("row 2"));
+    }
+
+    #[test]
+    fn flags_and_values_match_a_search_by_name_in_every_row() {
+        let rows = br#"[{"a":"a-1","pin":"p-1","tok":""},{"tok":"t-2","pin":"p-1"},{"a":"a-3"}]"#;
+        let names: Vec<String> = ["tok", "nope", " pin ", "pin"].map(String::from).to_vec();
+        let d = RunDataset::parse("rows", DatasetFormat::Json, rows, &names).unwrap();
+        assert_eq!(d.missing_sensitive_columns, ["nope"]);
+        let flags = d.sensitive_flags();
+        assert_eq!(flags, d.columns.iter().map(|c| d.is_sensitive(c)).collect::<Vec<_>>());
+        for it in 0..4 {
+            let layer = d.row_layer_with(it, &flags);
+            assert!(layer.vars.iter().all(|v| v.secret == d.is_sensitive(&v.name)), "{layer:?}");
+            assert_eq!(sensitive_values_of(&layer), d.sensitive_values(it));
+        }
+        assert_eq!(d.sensitive_values(0), ["p-1"], "an empty value is not a secret");
+        assert_eq!(d.sensitive_values(1), ["p-1", "t-2"], "in column order");
+        assert!(d.sensitive_values(2).is_empty());
+        assert!(d.row_layer_with(2, &[]).vars.iter().all(|v| v.secret), "no flag: a secret");
     }
 
     #[test]

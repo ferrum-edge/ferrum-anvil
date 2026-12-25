@@ -316,6 +316,14 @@ pub fn parse_openapi(bytes: &[u8], opts: &ImportOptions) -> Result<(Detected, se
 
 /// Import `bytes` (format auto-detected). Performs no I/O.
 pub fn import(bytes: &[u8], opts: &ImportOptions) -> Result<ImportResult, ImportError> {
+    import_with_redaction_names(bytes, opts, &[])
+}
+
+/// [`import`] with the user's extra redaction names
+/// (`AppSettings::redaction_names`), which an export treats as credential
+/// names: cURL data with such a field becomes fields or parameters instead of
+/// text. They are not kept in [`ImportedSource::options`].
+pub fn import_with_redaction_names(bytes: &[u8], opts: &ImportOptions, redaction_names: &[String]) -> Result<ImportResult, ImportError> {
     if bytes.len() > opts.max_bytes {
         return Err(ImportError::TooLarge { size: bytes.len(), max: opts.max_bytes });
     }
@@ -330,6 +338,7 @@ pub fn import(bytes: &[u8], opts: &ImportOptions) -> Result<ImportResult, Import
     }
     let sha = util::sha256_hex(bytes);
     let mut b = builder::Builder::new(opts, &sha);
+    b.redaction_names = redaction_names.to_vec();
     // Placeholders never take a name the source references.
     common::reserve_source_references(&mut b, &String::from_utf8_lossy(bytes));
     match (&parsed, detected.dialect) {

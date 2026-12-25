@@ -2128,7 +2128,7 @@ async fn run_prepared(
         body_view: None,
         gateway_detail,
     };
-    let mut output = record::assemble(assembly);
+    let mut output = record::assemble_with(assembly, lookup.and_then(|(engine, _)| engine.rules.as_deref()));
     output.session_facts = Some(out.facts);
     output
 }
