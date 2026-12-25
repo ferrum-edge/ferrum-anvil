@@ -304,3 +304,76 @@ fn spec_drift_refuses_outputs_that_would_overwrite_each_other_or_an_input() {
         assert!(!ops.as_array().unwrap().is_empty());
     }
 }
+
+/// `--import` reports and revises the import's stored original from the
+/// history of its collection, as the app does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spec_drift_of_an_import_reports_and_revises_its_original() {
+    use anvil_app::App;
+    use anvil_app::exec::SendOptions;
+    use anvil_app::profiles::ProfileManager;
+    use anvil_app::specs::SpecTarget;
+    use anvil_domain::request::RequestSpec;
+    use anvil_transport::recorder::EventCtx;
+    const PASS: &str = "cli-drift-passphrase-1";
+    anvil_fixtures::init();
+    let f = anvil_fixtures::http::serve("127.0.0.1:0", None).await.unwrap();
+    let base = f.url("");
+    let doc = serde_json::json!({"openapi": "3.1.0", "info": {"title": "Fixture", "version": "1"},
+        "servers": [{"url": base.trim_end_matches('/')}],
+        "paths": {"/status/{code}": {"get": {"operationId": "status",
+            "parameters": [{"name": "code", "in": "path", "required": true, "schema": {"type": "integer"}}],
+            "responses": {"200": {"description": "ok"}}}}}});
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let (import, want, revision) = {
+        let (s, dek, _) = ProfileManager::new(&data).create_passphrase("ci", PASS, anvil_storage::KdfParams::testing()).unwrap();
+        let h = anvil_storage::vault::read_header(&s.dir).unwrap();
+        let app = App::open(s.dir, h, dek).unwrap();
+        let options = anvil_import::ImportOptions::default();
+        let done = app.spec_import(doc.to_string().as_bytes(), "fixture.json", &options, SpecTarget::NewWorkspace).unwrap();
+        let missing = app.create_request(&done.workspace_id, None, "Missing", RequestSpec::http("GET", &f.url("/status/404"))).unwrap();
+        let opts = SendOptions { record_history: true, ..Default::default() };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        app.send(Some(missing.meta.id), &done.workspace_id, None, opts, EventCtx::none(), cancel).await.unwrap();
+        let report = app.drift_report(&done.import_id, 500).unwrap();
+        let ids: Vec<String> = report.suggestions.iter().filter(|s| s.recommended).map(|s| s.id.clone()).collect();
+        let revision = app.drift_revise_exact(&done.import_id, &ids, 500).unwrap();
+        // Through text, as the command prints it.
+        let report: serde_json::Value = serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+        (done.import_id.to_string(), report, revision)
+    };
+    assert!(!revision.json_patch.is_empty(), "{want}");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_anvil"))
+            .arg("--data-dir")
+            .arg(&data)
+            .args(["spec-drift", "--allow-incomplete", "--fail-on", "never", "--import"])
+            .args(args)
+            .env("ANVIL_PASSPHRASE", PASS)
+            .env_remove("ANVIL_PROFILE")
+            .env_remove("ANVIL_DATA_DIR")
+            .output()
+            .unwrap()
+    };
+    let (revised, patch) = (root.path().join("revised.json"), root.path().join("patch.json"));
+    let (r, p) = (revised.to_str().unwrap(), patch.to_str().unwrap());
+
+    let out = run(&[&import]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.starts_with("fixture.json — Fixture"), "{text}");
+    assert!(text.contains("returned 404, which is not a documented response"), "{text}");
+    let out = run(&[&import, "--revised", r, "--patch", r]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(!revised.exists());
+    let out = run(&[&import, "--format", "json", "--revised", r, "--patch", p]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(), want);
+    assert_eq!(std::fs::read_to_string(&revised).unwrap(), revision.text);
+    let ops: serde_json::Value = serde_json::from_slice(&std::fs::read(&patch).unwrap()).unwrap();
+    assert_eq!(ops, serde_json::to_value(&revision.json_patch).unwrap());
+
+    let out = run(&[&anvil_domain::Id::new().to_string()]);
+    assert_eq!(out.status.code(), Some(3), "an unknown import is a local error");
+}

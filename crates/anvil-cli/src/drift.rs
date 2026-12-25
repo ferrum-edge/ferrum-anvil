@@ -166,11 +166,8 @@ pub fn spec_drift_files(a: &SpecDriftArgs) -> Result<i32> {
 pub fn spec_drift_import(app: &App, a: &SpecDriftArgs) -> Result<i32> {
     let id: Id = a.import.as_deref().unwrap_or_default().parse().map_err(|_| anyhow!("--import takes an import id"))?;
     check_outputs(a, &[])?;
-    let report = app.drift_report(&id, a.limit)?;
-    let bytes = app.spec_original(&id)?;
-    let spec = Spec::parse(&bytes).map_err(|e| anyhow!("{e}"))?;
-    let name = app.spec_source_any(&id)?.file_name;
-    finish(a, &spec, &report, &name)
+    let checked = app.drift_report_with_source(&id, a.limit)?;
+    finish(a, &checked.spec, &checked.report, &checked.file_name)
 }
 
 fn finish(a: &SpecDriftArgs, spec: &Spec, report: &DriftReport, name: &str) -> Result<i32> {
