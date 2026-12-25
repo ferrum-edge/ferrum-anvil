@@ -58,6 +58,10 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `-F` data arrives byte for byte, `-G` data as the command has it, and the cases
   that cannot are reported (#787). An import also reports that `--http1.0` and
   `-0` are sent with HTTP/1.1 (#788).
+- **Exports extract credentials from URL-encoded form text:** In a raw body with
+  the form content type, each value under a credential or redaction name becomes a
+  placeholder, also for a name added after the import. Anvil `1.2.0` and older
+  refuse an encrypted bundle that holds such a body (#787).
 - **`anvil spec-drift` no longer overwrites its own files:** `--revised` and
   `--patch` that lead to the same file, or an output that is the description or
   the `--har` capture being read, are refused with exit code `3` before anything
