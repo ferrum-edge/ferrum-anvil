@@ -204,6 +204,33 @@ describe("starting a run", () => {
   });
 });
 
+describe("scenario step labels", () => {
+  const saved = (id: string, name: string): TreeNode => ({ id, kind: "request", name, method: "GET", favorite: false, children: [] });
+  const labels = () => [...document.querySelectorAll(".step-row .step-name")].map((x) => x.textContent);
+
+  it("keeps step order, repeated steps and missing requests, and follows a refreshed tree", async () => {
+    backend();
+    lists.A = [{ ...scenario("sa", "A", "Scenario A"), steps: ["r2", "gone", "r1", "r2"].map((request_id) => ({ request_id })) } as Scenario];
+    const r = await mount("A", [saved("r1", "Login"), saved("r2", "Order")]);
+    fireEvent.click(screen.getByText("Scenario A"));
+    expect(labels()).toEqual(["Order", "(missing request)", "Login", "Order"]);
+
+    r.rerender(view("A", [saved("r1", "Sign in"), { ...folder("f", "Shop"), children: [saved("r2", "Order")] }]));
+    expect(labels()).toEqual(["Shop / Order", "(missing request)", "Sign in", "Shop / Order"]);
+  });
+
+  it("labels the steps of a new scenario, repeated ones included", async () => {
+    backend();
+    await mount("A", [saved("r1", "Login"), saved("r2", "Order")]);
+    fireEvent.click(button("New"));
+    for (const id of ["r2", "r1", "r2"]) {
+      fireEvent.change(screen.getByLabelText("Add step"), { target: { value: id } });
+      fireEvent.click(button("Add step"));
+    }
+    expect(labels()).toEqual(["Order", "Login", "Order"]);
+  });
+});
+
 describe("saved reports", () => {
   // What `run_reports` answers for a report: its summary, without iterations.
   const summary: RunReportSummary = {

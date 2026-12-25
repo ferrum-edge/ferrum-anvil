@@ -22,6 +22,13 @@ export function fmtUs(us?: number | null): string {
   return `${(us / 1_000_000).toFixed(2)} s`;
 }
 
+/** Looks values up by key; like `find`, a key given twice keeps its first value. */
+export function firstByKey<V>(entries: readonly (readonly [string, V])[]): Map<string, V> {
+  const map = new Map<string, V>();
+  for (const [key, value] of entries) if (!map.has(key)) map.set(key, value);
+  return map;
+}
+
 /** "just now", "5 min ago", "3 h ago", "2 d ago", then the local date. */
 export function fmtAgo(ms: number, now = Date.now()): string {
   const s = Math.round((now - ms) / 1000);

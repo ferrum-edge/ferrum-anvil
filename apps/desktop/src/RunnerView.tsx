@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, onRunEvent, onRunFinished, type RunEvent, type RunReport, type RunReportSummary, type Scenario, type TreeNode } from "./api";
 import type { Environment } from "./generated/contracts";
-import { Modal, SidebarResizer, fmtAgo, fmtUs, humanize } from "./ui";
+import { Modal, SidebarResizer, firstByKey, fmtAgo, fmtUs, humanize } from "./ui";
 import { Icon } from "./icons";
 
 type Sel = { kind: "scenario"; id: string } | { kind: "report"; id: string } | { kind: "new" } | null;
@@ -381,6 +381,7 @@ function ScenarioEditor(props: { requests: { id: string; label: string; method: 
   const [name, setName] = useState("New scenario");
   const [ids, setIds] = useState<string[]>([]);
   const [pick, setPick] = useState("");
+  const labels = useMemo(() => firstByKey(props.requests.map((r) => [r.id, r.label])), [props.requests]);
   return (
     <div className="page narrow">
       <input className="field title-input" aria-label="Scenario name" value={name} onChange={(e) => setName(e.target.value)} />
@@ -392,7 +393,7 @@ function ScenarioEditor(props: { requests: { id: string; label: string; method: 
             {ids.map((id, i) => (
               <div className="step-row" key={`${id}-${i}`}>
                 <span className="step-n">{i + 1}</span>
-                <span className="step-name">{props.requests.find((r) => r.id === id)?.label}</span>
+                <span className="step-name">{labels.get(id)}</span>
                 <button className="btn ghost small icon-btn" aria-label="Remove step" title="Remove step" onClick={() => setIds(ids.filter((_, j) => j !== i))}>
                   <Icon name="x" size={14} />
                 </button>
@@ -442,6 +443,7 @@ function ScenarioDetail(props: {
 }) {
   const s = props.draft ? { ...props.scenario, ...props.draft } : props.scenario;
   const setS = (next: Scenario) => props.onDraft({ iterations: next.iterations, stop_on_failure: next.stop_on_failure });
+  const labels = useMemo(() => firstByKey(props.requests.map((r) => [r.id, r.label])), [props.requests]);
   const [err, setErr] = useState<string | null>(null);
   // A save (alone, or before a run) is on its way.
   const [saving, setSaving] = useState(false);
@@ -527,7 +529,7 @@ function ScenarioDetail(props: {
           {s.steps.map((st, i) => (
             <div className="step-row" key={i}>
               <span className="step-n">{i + 1}</span>
-              <span className="step-name">{props.requests.find((r) => r.id === st.request_id)?.label ?? "(missing request)"}</span>
+              <span className="step-name">{labels.get(st.request_id) ?? "(missing request)"}</span>
               {st.delay_ms ? <span className="faint small-text">{st.delay_ms} ms think time</span> : null}
             </div>
           ))}

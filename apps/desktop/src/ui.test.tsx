@@ -7,7 +7,7 @@ import type { KeyValue, SensitiveValue } from "./generated/contracts";
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (cmd: string, args?: unknown) => invoke(cmd, args) }));
 
-import { KeyValueEditor, ListText, Modal, SecretField, fmtBytes, fmtUs, humanize, modalOpen } from "./ui";
+import { KeyValueEditor, ListText, Modal, SecretField, firstByKey, fmtBytes, fmtUs, humanize, modalOpen } from "./ui";
 
 afterEach(() => {
   cleanup();
@@ -27,6 +27,21 @@ describe("SecretField", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Not stored in the vault: LOCKED");
     expect(onChange).not.toHaveBeenCalled();
     expect((screen.getByRole("button", { name: "Store in vault" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("firstByKey", () => {
+  it("keeps the first value of a repeated key, as find does", () => {
+    const map = firstByKey([
+      ["a", 1],
+      ["b", 2],
+      ["a", 3],
+    ]);
+    expect([...map]).toEqual([
+      ["a", 1],
+      ["b", 2],
+    ]);
+    expect(map.get("c")).toBeUndefined();
   });
 });
 
