@@ -467,10 +467,7 @@ pub async fn load_cmd(app: &App, cmd: &LoadCmd) -> Result<i32> {
             fresh,
         } => {
             let ws = app.find_workspace(workspace)?.meta.id;
-            let mut chain = Vec::new();
-            for r in requests {
-                chain.push(app.find_request(&ws, r)?.meta.id);
-            }
+            let chain = app.find_request_ids(&ws, requests)?;
             // A held target: an instantaneous step to it, then a hold. The
             // schedule ramps from 0 before the first timed stage, so a single
             // `{duration, target}` stage would ramp instead of hold.

@@ -173,3 +173,33 @@ fn load_create_help_names_every_load_unit() {
         assert!(help.contains(unit), "`load create --help` must name {unit:?}: {help}");
     }
 }
+
+/// Every `--request` is resolved before the plan is saved: ids, names and
+/// repeated keys keep their order, and one that names no request saves none.
+#[test]
+fn a_chain_keeps_its_order_and_a_missing_request_saves_no_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let ws = setup(data);
+    let (ping, pong) = {
+        let s = ProfileManager::new(data).list().into_iter().next().unwrap();
+        let (h, key) = ProfileManager::unlock(&s.dir, Unlock::Passphrase(PASS)).unwrap();
+        let app = App::open(s.dir, h, key).unwrap();
+        let folder = app.create_folder(&ws, None, "Table").unwrap().meta.id;
+        let spec = RequestSpec::http("GET", "https://pong.example.invalid/");
+        let pong = app.create_request(&ws, Some(folder), "Pong", spec).unwrap().meta.id;
+        (app.find_request(&ws, "Ping").unwrap().meta.id, pong)
+    };
+    let id = pong.to_string();
+    let create = |name: &str, last: &str| {
+        let steps = ["--request", "table/pong", "--request", "PING", "--request", &id, "--request", last];
+        anvil(data, &[&["load", "create", "Audit", name, "--iterations", "1"][..], &steps[..]].concat())
+    };
+    let o = create("Broken", "Table/Gone");
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains("Table/Gone"), "{}", text(&o));
+    assert!(load_plans(data, &ws).is_empty());
+    let o = create("Chain", "Ping");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(load_plans(data, &ws)[0].chain, [pong, ping, pong, ping]);
+}

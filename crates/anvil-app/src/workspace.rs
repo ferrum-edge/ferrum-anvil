@@ -13,7 +13,7 @@ use anvil_domain::workspace::*;
 use anvil_storage::{StoreError, StoreRead, StoreTx, kind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TreeNode {
@@ -27,6 +27,123 @@ pub struct TreeNode {
     pub url: Option<String>,
     pub favorite: bool,
     pub children: Vec<TreeNode>,
+}
+
+/// The tree of a workspace's `folders` and `reqs`: under each parent its
+/// folders, then its requests, each by sort key with ties in list order. What
+/// no chain of parents links to the top level is left out, and so is what is
+/// nested more than 64 folders deep.
+fn tree_of(folders: Vec<Folder>, reqs: Vec<RequestDefinition>) -> Vec<TreeNode> {
+    /// The children of each parent (`None`: the top level), in list order.
+    #[derive(Default)]
+    struct Children {
+        folders: HashMap<Option<Id>, Vec<Folder>>,
+        requests: HashMap<Option<Id>, Vec<RequestDefinition>>,
+    }
+    fn build(parent: Option<Id>, children: &mut Children, depth: usize) -> Vec<TreeNode> {
+        if depth > 64 {
+            return vec![];
+        }
+        // Ids are unique, so each parent is built once and can take its group.
+        let mut fs = children.folders.remove(&parent).unwrap_or_default();
+        fs.sort_by(|a, b| a.sort_key.partial_cmp(&b.sort_key).unwrap_or(std::cmp::Ordering::Equal));
+        let mut out: Vec<TreeNode> = fs
+            .into_iter()
+            .map(|f| TreeNode {
+                id: f.meta.id,
+                kind: "folder",
+                name: f.name,
+                method: None,
+                protocol: None,
+                url: None,
+                favorite: false,
+                children: build(Some(f.meta.id), children, depth + 1),
+            })
+            .collect();
+        let mut rs = children.requests.remove(&parent).unwrap_or_default();
+        rs.sort_by(|a, b| a.sort_key.partial_cmp(&b.sort_key).unwrap_or(std::cmp::Ordering::Equal));
+        out.extend(rs.into_iter().map(|r| TreeNode {
+            id: r.meta.id,
+            kind: "request",
+            name: r.name,
+            method: Some(r.spec.method),
+            protocol: Some(r.spec.protocol),
+            url: Some(r.spec.url),
+            favorite: r.favorite,
+            children: vec![],
+        }));
+        out
+    }
+    let mut children = Children::default();
+    for f in folders {
+        children.folders.entry(f.parent_id).or_default().push(f);
+    }
+    for r in reqs {
+        children.requests.entry(r.folder_id).or_default().push(r);
+    }
+    build(None, &mut children, 0)
+}
+
+/// Finds requests of one listing of a workspace by id, name or
+/// `Folder/Sub/Name` path. An exact id wins; names and paths ignore ASCII
+/// case. The folders are read once, for the first key that is no id.
+struct RequestKeys<'a> {
+    app: &'a App,
+    ws: &'a Id,
+    reqs: &'a [RequestDefinition],
+    by_id: HashMap<String, usize>,
+    /// Each name and path in ASCII lowercase, with the request it names
+    /// (`None`: several).
+    by_text: Option<HashMap<String, Option<usize>>>,
+}
+
+impl<'a> RequestKeys<'a> {
+    fn new(app: &'a App, ws: &'a Id, reqs: &'a [RequestDefinition]) -> Self {
+        let by_id = reqs.iter().enumerate().map(|(i, r)| (r.meta.id.to_string(), i)).collect();
+        RequestKeys { app, ws, reqs, by_id, by_text: None }
+    }
+
+    /// Where in the listing the request `key` names is.
+    fn find(&mut self, key: &str) -> Result<usize> {
+        if let Some(at) = self.by_id.get(key) {
+            return Ok(*at);
+        }
+        let by_text = match &mut self.by_text {
+            Some(by_text) => by_text,
+            none => none.insert(names_and_paths(self.reqs, &self.app.folders(self.ws)?)),
+        };
+        match by_text.get(&key.to_ascii_lowercase()) {
+            Some(Some(at)) => Ok(*at),
+            Some(None) => Err(AppError::Invalid(format!("'{key}' matches several requests; use the folder path or id"))),
+            None => Err(AppError::NotFound(format!("request '{key}'"))),
+        }
+    }
+}
+
+/// [`RequestKeys::by_text`] of `reqs`.
+fn names_and_paths(reqs: &[RequestDefinition], folders: &[Folder]) -> HashMap<String, Option<usize>> {
+    let folders: HashMap<Id, &Folder> = folders.iter().map(|f| (f.meta.id, f)).collect();
+    let mut by_text: HashMap<String, Option<usize>> = HashMap::new();
+    for (i, r) in reqs.iter().enumerate() {
+        let mut parts = vec![r.name.as_str()];
+        let mut cur = r.folder_id;
+        // `seen` stops the walk at a parent cycle (possible in saved or
+        // imported data) instead of looping forever.
+        let mut seen = HashSet::new();
+        while let Some(c) = cur
+            && seen.insert(c)
+            && let Some(f) = folders.get(&c)
+        {
+            parts.push(&f.name);
+            cur = f.parent_id;
+        }
+        parts.reverse();
+        for text in [r.name.to_ascii_lowercase(), parts.join("/").to_ascii_lowercase()] {
+            // A request at the top level has its name as its path.
+            by_text.entry(text).and_modify(|at| *at = at.filter(|at| *at == i)).or_insert(Some(i));
+        }
+    }
+    by_text
 }
 
 /// What a move checked against import isolation did.
@@ -229,6 +346,8 @@ impl App {
     // ------------------------------------------------------------ folders
 
     pub fn folders(&self, ws: &Id) -> Result<Vec<Folder>> {
+        #[cfg(test)]
+        tests::FOLDER_LISTS.set(tests::FOLDER_LISTS.get() + 1);
         Ok(self.store.list(kind::FOLDER, Some(ws))?)
     }
 
@@ -401,6 +520,8 @@ impl App {
     // ------------------------------------------------------------ requests
 
     pub fn requests(&self, ws: &Id) -> Result<Vec<RequestDefinition>> {
+        #[cfg(test)]
+        tests::REQUEST_LISTS.set(tests::REQUEST_LISTS.get() + 1);
         Ok(self.store.list(kind::REQUEST, Some(ws))?)
     }
 
@@ -636,77 +757,27 @@ impl App {
 
     /// Find a request by id, name or `Folder/Sub/Name` path.
     pub fn find_request(&self, ws: &Id, key: &str) -> Result<RequestDefinition> {
+        let mut reqs = self.requests(ws)?;
+        let at = RequestKeys::new(self, ws, &reqs).find(key)?;
+        Ok(reqs.swap_remove(at))
+    }
+
+    /// The id of the request each of `keys` names, in their order, as
+    /// [`App::find_request`] finds it. Every key is looked up in one listing
+    /// of the workspace; the first that names no single request fails it.
+    pub fn find_request_ids(&self, ws: &Id, keys: &[String]) -> Result<Vec<Id>> {
+        if keys.is_empty() {
+            return Ok(vec![]);
+        }
         let reqs = self.requests(ws)?;
-        if let Some(r) = reqs.iter().find(|r| r.meta.id.to_string() == key) {
-            return Ok(r.clone());
-        }
-        let folders = self.folders(ws)?;
-        let path_of = |r: &RequestDefinition| -> String {
-            let mut parts = vec![r.name.clone()];
-            let mut cur = r.folder_id;
-            // `seen` stops the walk at a parent cycle (possible in saved or
-            // imported data) instead of looping forever.
-            let mut seen = HashSet::new();
-            while let Some(c) = cur
-                && seen.insert(c)
-            {
-                match folders.iter().find(|f| f.meta.id == c) {
-                    Some(f) => {
-                        parts.push(f.name.clone());
-                        cur = f.parent_id;
-                    }
-                    None => break,
-                }
-            }
-            parts.reverse();
-            parts.join("/")
-        };
-        let matches: Vec<&RequestDefinition> =
-            reqs.iter().filter(|r| r.name.eq_ignore_ascii_case(key) || path_of(r).eq_ignore_ascii_case(key)).collect();
-        match matches.as_slice() {
-            [one] => Ok((*one).clone()),
-            [] => Err(AppError::NotFound(format!("request '{key}'"))),
-            _ => Err(AppError::Invalid(format!("'{key}' matches several requests; use the folder path or id"))),
-        }
+        let mut index = RequestKeys::new(self, ws, &reqs);
+        keys.iter().map(|key| index.find(key).map(|at| reqs[at].meta.id)).collect()
     }
 
     pub fn tree(&self, ws: &Id) -> Result<Vec<TreeNode>> {
         let folders = self.folders(ws)?;
         let reqs = self.requests(ws)?;
-        fn build(parent: Option<Id>, folders: &[Folder], reqs: &[RequestDefinition], depth: usize) -> Vec<TreeNode> {
-            if depth > 64 {
-                return vec![];
-            }
-            let mut fs: Vec<&Folder> = folders.iter().filter(|f| f.parent_id == parent).collect();
-            fs.sort_by(|a, b| a.sort_key.partial_cmp(&b.sort_key).unwrap_or(std::cmp::Ordering::Equal));
-            let mut out: Vec<TreeNode> = fs
-                .iter()
-                .map(|f| TreeNode {
-                    id: f.meta.id,
-                    kind: "folder",
-                    name: f.name.clone(),
-                    method: None,
-                    protocol: None,
-                    url: None,
-                    favorite: false,
-                    children: build(Some(f.meta.id), folders, reqs, depth + 1),
-                })
-                .collect();
-            let mut rs: Vec<&RequestDefinition> = reqs.iter().filter(|r| r.folder_id == parent).collect();
-            rs.sort_by(|a, b| a.sort_key.partial_cmp(&b.sort_key).unwrap_or(std::cmp::Ordering::Equal));
-            out.extend(rs.iter().map(|r| TreeNode {
-                id: r.meta.id,
-                kind: "request",
-                name: r.name.clone(),
-                method: Some(r.spec.method.clone()),
-                protocol: Some(r.spec.protocol),
-                url: Some(r.spec.url.clone()),
-                favorite: r.favorite,
-                children: vec![],
-            }));
-            out
-        }
-        Ok(build(None, &folders, &reqs, 0))
+        Ok(tree_of(folders, reqs))
     }
 
     // ------------------------------------------------------------ environments
@@ -1485,8 +1556,182 @@ pub(crate) fn attachment_index_id(sha: &str) -> Id {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::ImportedNames;
+pub(crate) mod tests {
+    use super::*;
+    use anvil_storage::KdfParams;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How often this thread listed a workspace's requests
+        /// ([`App::requests`]) and folders ([`App::folders`]).
+        pub(crate) static REQUEST_LISTS: Cell<usize> = const { Cell::new(0) };
+        pub(crate) static FOLDER_LISTS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// What `f` returns, with how many request and folder lists it read.
+    pub(crate) fn lists_read<T>(f: impl FnOnce() -> T) -> (T, (usize, usize)) {
+        REQUEST_LISTS.set(0);
+        FOLDER_LISTS.set(0);
+        let out = f();
+        (out, (REQUEST_LISTS.get(), FOLDER_LISTS.get()))
+    }
+
+    pub(crate) fn new_app(root: &std::path::Path) -> App {
+        let pm = crate::profiles::ProfileManager::new(root);
+        let (s, dek, _recovery) = pm.create_passphrase("t", "correct horse battery", KdfParams::testing()).unwrap();
+        let h = anvil_storage::vault::read_header(&s.dir).unwrap();
+        App::open(s.dir, h, dek).unwrap()
+    }
+
+    /// Store `f` as it is, without the checks of a folder save: a parent
+    /// cycle or a missing parent can be in saved or imported data.
+    pub(crate) fn put_folder(app: &App, f: &Folder) {
+        app.store.put(kind::FOLDER, &f.meta.id, Some(&f.workspace_id), f.parent_id.as_ref(), f.sort_key, f).unwrap();
+    }
+
+    fn folder(ws: Id, parent: Option<Id>, name: &str, sort_key: f64) -> Folder {
+        let v = serde_json::json!({"workspace_id": ws, "parent_id": parent, "name": name, "sort_key": sort_key});
+        let mut all = serde_json::to_value(Meta::new()).unwrap();
+        all.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+        serde_json::from_value(all).unwrap()
+    }
+
+    fn request(ws: Id, folder_id: Option<Id>, name: &str, sort_key: f64) -> RequestDefinition {
+        RequestDefinition {
+            meta: Meta::new(),
+            workspace_id: ws,
+            folder_id,
+            name: name.into(),
+            description: String::new(),
+            tags: vec![],
+            favorite: name.len().is_multiple_of(2),
+            sort_key,
+            spec: RequestSpec::http("GET", &format!("https://api.invalid/{name}")),
+            revision_id: None,
+        }
+    }
+
+    /// The tree by definition: under each parent, the rows of both full lists
+    /// that name it.
+    fn tree_by_scanning(parent: Option<Id>, folders: &[Folder], reqs: &[RequestDefinition], depth: usize) -> Vec<TreeNode> {
+        if depth > 64 {
+            return vec![];
+        }
+        let mut fs: Vec<&Folder> = folders.iter().filter(|f| f.parent_id == parent).collect();
+        fs.sort_by(|a, b| a.sort_key.partial_cmp(&b.sort_key).unwrap());
+        let mut rs: Vec<&RequestDefinition> = reqs.iter().filter(|r| r.folder_id == parent).collect();
+        rs.sort_by(|a, b| a.sort_key.partial_cmp(&b.sort_key).unwrap());
+        let folder = |f: &&Folder| TreeNode {
+            id: f.meta.id,
+            kind: "folder",
+            name: f.name.clone(),
+            method: None,
+            protocol: None,
+            url: None,
+            favorite: false,
+            children: tree_by_scanning(Some(f.meta.id), folders, reqs, depth + 1),
+        };
+        let request = |r: &&RequestDefinition| TreeNode {
+            id: r.meta.id,
+            kind: "request",
+            name: r.name.clone(),
+            method: Some(r.spec.method.clone()),
+            protocol: Some(r.spec.protocol),
+            url: Some(r.spec.url.clone()),
+            favorite: r.favorite,
+            children: vec![],
+        };
+        fs.iter().map(folder).chain(rs.iter().map(request)).collect()
+    }
+
+    #[test]
+    fn the_tree_groups_children_as_scanning_every_row_per_folder_does() {
+        let ws = Id::new();
+        let (mut folders, mut reqs) = (vec![], vec![]);
+        // Wide, with sort keys that tie and run against the list order.
+        for i in 0..40 {
+            let f = folder(ws, None, &format!("wide {i}"), f64::from(i % 3));
+            for j in 0..5 {
+                reqs.push(request(ws, Some(f.meta.id), &format!("r{i}-{j}"), f64::from((5 - j) / 2)));
+            }
+            reqs.push(request(ws, None, &format!("top {i}"), f64::from(i % 4)));
+            folders.push(f);
+        }
+        // Deeper than the limit, children listed before their parents.
+        let mut chain: Vec<Folder> = vec![];
+        for i in 0..70 {
+            let f = folder(ws, chain.last().map(|p| p.meta.id), &format!("deep {i}"), 0.0);
+            reqs.push(request(ws, Some(f.meta.id), &format!("deep r{i}"), 0.0));
+            chain.push(f);
+        }
+        folders.extend(chain.into_iter().rev());
+        // A missing parent and a parent cycle: neither is reached.
+        let orphan = folder(ws, Some(Id::new()), "orphan", 0.0);
+        let mut a = folder(ws, None, "cycle a", 0.0);
+        let b = folder(ws, Some(a.meta.id), "cycle b", 0.0);
+        a.parent_id = Some(b.meta.id);
+        for f in [orphan, a, b] {
+            reqs.push(request(ws, Some(f.meta.id), "unreached", 0.0));
+            folders.push(f);
+        }
+        reqs.push(request(ws, Some(Id::new()), "unreached", 0.0));
+
+        let want = serde_json::to_string(&tree_by_scanning(None, &folders, &reqs, 0)).unwrap();
+        assert!(want.contains("deep r63") && !want.contains("deep r64"), "{want}");
+        assert!(!want.contains("unreached") && !want.contains("orphan") && !want.contains("cycle"), "{want}");
+        assert_eq!(serde_json::to_string(&tree_of(folders, reqs)).unwrap(), want);
+        assert!(tree_of(vec![], vec![]).is_empty());
+    }
+
+    #[test]
+    fn request_keys_are_resolved_from_one_listing() {
+        let root = tempfile::tempdir().unwrap();
+        let app = new_app(root.path());
+        let ws = app.create_workspace("Keys").unwrap().meta.id;
+        let http = || RequestSpec::http("GET", "https://api.invalid/");
+        let orders = app.create_folder(&ws, None, "Orders").unwrap().meta.id;
+        let old = app.create_folder(&ws, Some(orders), "Old").unwrap().meta.id;
+        let get = app.create_request(&ws, Some(orders), "Get", http()).unwrap().meta.id;
+        let get_old = app.create_request(&ws, Some(old), "Get", http()).unwrap().meta.id;
+        let ping = app.create_request(&ws, None, "Ping", http()).unwrap().meta.id;
+        // Named as another request's id, which the id still finds.
+        let shadow = app.create_request(&ws, None, &ping.to_string(), http()).unwrap().meta.id;
+        // Named as another request's path.
+        app.create_request(&ws, None, "orders/OLD/get", http()).unwrap();
+        // In folders that are each other's parent.
+        let mut a = app.create_folder(&ws, None, "A").unwrap();
+        let b = app.create_folder(&ws, Some(a.meta.id), "B").unwrap();
+        let looped = app.create_request(&ws, Some(b.meta.id), "Looped", http()).unwrap().meta.id;
+        a.parent_id = Some(b.meta.id);
+        put_folder(&app, &a);
+
+        let find = |keys: &[&str]| {
+            let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+            lists_read(|| app.find_request_ids(&ws, &keys))
+        };
+        let (ping_id, old_id) = (ping.to_string(), get_old.to_string());
+        let (got, lists) = find(&["PING", "orders/get", &ping_id, "Looped", "a/b/looped", &old_id, "ping", &shadow.to_string()]);
+        assert_eq!(got.unwrap(), [ping, get, ping, looped, looped, get_old, ping, shadow]);
+        assert_eq!(lists, (1, 1), "one request list and one folder list for every key");
+        let (got, lists) = find(&[&ping_id, &old_id]);
+        assert_eq!((got.unwrap(), lists), (vec![ping, get_old], (1, 0)), "ids need no folders");
+        let (got, lists) = find(&[]);
+        assert_eq!((got.unwrap(), lists), (vec![], (0, 0)));
+
+        // The first key that fails is the one reported, as `find_request` does.
+        for (keys, bad) in [
+            (vec!["Ping", "Get", "Gone"], "Get"),
+            (vec!["Ping", "Gone", "Get"], "Gone"),
+            (vec!["Orders/Old/Get"], "Orders/Old/Get"),
+            (vec!["Ping", "Orders/Get", "Orders/Gone"], "Orders/Gone"),
+        ] {
+            let e = find(&keys).0.unwrap_err().to_string();
+            assert_eq!(e, app.find_request(&ws, bad).unwrap_err().to_string(), "{keys:?}");
+        }
+        assert!(find(&["Get"]).0.unwrap_err().to_string().contains("matches several requests"));
+        assert!(matches!(find(&["Gone"]).0, Err(AppError::NotFound(_))));
+        assert_eq!(app.find_request(&ws, "ORDERS/GET").unwrap().meta.id, get);
+    }
 
     #[test]
     fn imported_names_skip_taken_forms_case_ignored() {
