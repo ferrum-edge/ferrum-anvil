@@ -133,7 +133,10 @@ async fn load_001_open_arrivals_balance_with_drops_and_lag() {
     assert!(r.latency_success.p50_us >= 195_000, "dropped arrivals are not hidden as fast successes: {:?}", r.latency_success);
     assert!((r.offered_rate_per_sec.unwrap() - 20.0).abs() < 1.0);
     assert!(r.generator.target_not_achieved);
-    assert!(r.generator.p99_schedule_lag_us < 100_000, "start lag measured: {:?}", r.generator);
+    // Dropped arrivals never wait. If they queued for a free slot instead, the
+    // last ones would start seconds late. The limit leaves room for a CI runner
+    // that pauses: with this few starts, the p99 is the single latest one.
+    assert!(r.generator.p99_schedule_lag_us < 1_000_000, "start lag measured: {:?}", r.generator);
     assert_eq!(r.timeline.iter().map(|b| b.dropped).sum::<u64>(), c.dropped);
     assert!(r.timeline.iter().all(|b| b.in_flight <= 2));
     assert!(!r.partial && r.completion == RunCompletion::Completed);
