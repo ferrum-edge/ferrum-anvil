@@ -1,7 +1,9 @@
-//! An imported cURL command puts the bytes curl sends on the wire (#787), and
+//! An imported cURL command puts its data on the wire as written (#787), and
 //! says so when it cannot (#788). Real loopback sockets, no mocks. The
 //! expected bytes follow curl 8.7.1, observed on loopback for the joining,
-//! encoding, `-G` and `-F` rules.
+//! encoding, `-G` and `-F` rules, with one difference: curl lowercases the
+//! hex digits of escapes in `-G` data (`caf%E9` arrives as `caf%e9`), while
+//! Anvil sends them as the command has them. Both spell the same byte.
 
 use anvil_engine::{Engine, ExecutionContext};
 use anvil_import::{ImportOptions, ImportResult, import};
@@ -49,10 +51,14 @@ async fn receive(listener: tokio::net::TcpListener) -> Wire {
 /// Import `curl <args>` with `URL` standing for a loopback server's
 /// `/wire`, send it, and return what arrived.
 async fn replay(args: &str) -> (ImportResult, Wire) {
+    replay_with(args, &ImportOptions::default()).await
+}
+
+async fn replay_with(args: &str, options: &ImportOptions) -> (ImportResult, Wire) {
     anvil_transport::init();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/wire", listener.local_addr().unwrap());
-    let imported = import(format!("curl {}", args.replace("URL", &url)).as_bytes(), &ImportOptions::default()).unwrap();
+    let imported = import(format!("curl {}", args.replace("URL", &url)).as_bytes(), options).unwrap();
     let context = ExecutionContext::standalone(imported.requests[0].spec.clone());
     let engine = Engine::new();
     let exchange = async { tokio::join!(engine.execute(&context, EventCtx::none(), CancellationToken::new()), receive(listener)) };
@@ -106,7 +112,7 @@ async fn literal_data_arrives_byte_for_byte() {
 }
 
 #[tokio::test]
-async fn get_data_arrives_byte_for_byte_in_the_query() {
+async fn get_data_arrives_as_written_in_the_query() {
     for (args, target) in [
         ("-G -d a=1 -d b=2 URL", "/wire?a=1&b=2"),
         ("-G -d 'word=caf%E9' URL", "/wire?word=caf%E9"),
@@ -118,6 +124,23 @@ async fn get_data_arrives_byte_for_byte_in_the_query() {
         let (_, wire) = replay(args).await;
         assert_eq!(wire.line, format!("GET {target} HTTP/1.1"), "{args}");
         assert!(wire.body.is_empty(), "{args}");
+    }
+}
+
+/// A credential in the URL's query becomes a parameter, which is sent after
+/// the URL's text. The data then follows it as parameters, so repeated names
+/// arrive in curl's order; the changed encoding is reported.
+#[tokio::test]
+async fn repeated_names_keep_their_order_beside_a_credential_in_the_url() {
+    let keep = ImportOptions { include_credentials: true, ..ImportOptions::default() };
+    for (args, target) in [
+        ("-G -d 'token=&q=a+b' 'URL?token=value'", "/wire?token=value&token=&q=a%20b"),
+        ("-G -d 'token=&q=a+b' 'URL?flag&token=value'", "/wire?flag&token=value&token=&q=a%20b"),
+        ("-G -d 'z=2&z=a+b' 'URL?z=1&code=x&flag'", "/wire?z=1&code=x&flag&z=2&z=a%20b"),
+    ] {
+        let (imported, wire) = replay_with(args, &keep).await;
+        assert_eq!(wire.line, format!("GET {target} HTTP/1.1"), "{args}");
+        assert!(imported.report.warnings.iter().any(|w| w.code == "curl_data_reencoded"), "{args}");
     }
 }
 

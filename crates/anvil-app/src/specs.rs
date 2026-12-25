@@ -324,9 +324,11 @@ impl App {
         Ok(key)
     }
 
-    /// `opts` with the profile's import credential key.
+    /// `opts` with the profile's import credential key and the user's extra
+    /// redaction names.
     fn keyed(&self, opts: &ImportOptions) -> Result<ImportOptions> {
-        Ok(ImportOptions { credential_key: Some(self.import_credential_key()?), ..opts.clone() })
+        let redaction_names = self.settings()?.redaction_names;
+        Ok(ImportOptions { credential_key: Some(self.import_credential_key()?), redaction_names, ..opts.clone() })
     }
 
     pub fn spec_preview(&self, bytes: &[u8], opts: &ImportOptions) -> Result<SpecPreview> {

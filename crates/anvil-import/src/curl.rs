@@ -13,8 +13,8 @@
 
 use crate::builder::Builder;
 use crate::common::{
-    auth_credential, body_from_text, dedupe_content_type, encodes_back, engine_form_encode, engine_query_encode, map_literal_text,
-    maybe_redact, parse_form, redact_raw_query, split_query, strip_fragment,
+    auth_credential, body_from_text, dedupe_content_type, encodes_back, engine_form_encode, engine_query_encode, form_decode,
+    map_literal_text, maybe_redact, redact_raw_query, same_references, split_query, strip_fragment,
 };
 use crate::report::Message;
 use crate::util::is_json_media;
@@ -980,18 +980,34 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
     let source_url = std::mem::replace(&mut url, taken);
     let joined = join_data(&data);
     let encoded_reference = data.iter().any(Data::encodes_a_reference);
-    // `-G` puts the data in the query.
-    let query_data =
-        if get && form.is_empty() { QueryData::of(&joined, encoded_reference || quarantined) } else { QueryData::Params(vec![]) };
-    // What the request is named after: never the query data.
-    let mut shown = None;
+    // `-G` puts the data in the query. A credential in the URL's own query
+    // becomes a parameter, which is sent after the URL's text: the data must
+    // follow it as parameters, or repeated names would change order.
+    let query_data = if get && form.is_empty() {
+        let never_verbatim = encoded_reference || quarantined || query_holds_credential(b, &url);
+        StoredData::of(b, &joined, engine_query_encode, never_verbatim)
+    } else {
+        StoredData::Pairs(vec![])
+    };
+    let verbatim = matches!(query_data, StoredData::Verbatim);
     // A quarantined URL is stored as returned.
-    let (base, pairs) = if quarantined {
-        (url.clone(), vec![])
-    } else if matches!(query_data, QueryData::Verbatim) {
-        // The URL's own query stays as written too, so the order holds.
-        shown = strip_fragment(&url).split('?').next().map(str::to_string);
-        url = append_query(&url, &joined);
+    let (base, mut pairs) = if quarantined { (url.clone(), vec![]) } else { split_query(&url) };
+    if !quarantined && !verbatim {
+        crate::common::warn_query_conversions(b, !pairs.is_empty(), &url, &url_at);
+    }
+    // A query that is not a plain list of pairs stays in the URL verbatim,
+    // less its credential-named pairs, which become sensitive parameters.
+    let (mut base, verbatim_credentials) =
+        if !quarantined && pairs.is_empty() && base.contains('?') { redact_raw_query(b, &base, &url_at, "query") } else { (base, vec![]) };
+    // The request is named after its URL without the data, however the data
+    // is stored: a reimport finds it by this name.
+    let shown = base.clone();
+    if verbatim {
+        // The URL's own query (no credential in it) stays as written too, so
+        // the order holds. Data after a `#` is a fragment, which curl does
+        // not send either.
+        pairs.clear();
+        base = strip_fragment(&append_query(&url, &joined)).to_string();
         if changed_in_a_query(&joined) {
             b.report.warn(
                 "curl_query_reencoded",
@@ -999,18 +1015,7 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
                 "the query data has characters (quotes, braces, `|`, non-ASCII text) that curl sends as written and Anvil sends percent-encoded",
             );
         }
-        // Data after a `#` is a fragment, which curl does not send either.
-        (strip_fragment(&url).to_string(), vec![])
-    } else {
-        split_query(&url)
-    };
-    if !quarantined {
-        crate::common::warn_query_conversions(b, !pairs.is_empty(), &url, &url_at);
     }
-    // A query that is not a plain list of pairs stays in the URL verbatim,
-    // less its credential-named pairs, which become sensitive parameters.
-    let (base, verbatim_credentials) =
-        if !quarantined && pairs.is_empty() && base.contains('?') { redact_raw_query(b, &base, &url_at, "query") } else { (base, vec![]) };
     let mut params: Vec<KeyValue> = pairs
         .into_iter()
         .enumerate()
@@ -1021,15 +1026,16 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
         .collect();
     params.extend(verbatim_credentials);
     let data_pairs = match query_data {
-        QueryData::Verbatim => vec![],
-        QueryData::Params(pairs) => pairs,
-        QueryData::Reencoded(pairs) => {
+        StoredData::Verbatim => vec![],
+        StoredData::Pairs(pairs) => pairs,
+        StoredData::Reencoded(pairs) => {
             warn_reencoded(b);
             pairs
         }
     };
     for (k, v) in data_pairs {
-        let (value, sensitive) = maybe_redact(b, &k, &v, "/args", "query");
+        // By its decoded name, also where the escapes are kept.
+        let (value, sensitive) = maybe_redact(b, &form_decode(&k), &v, "/args", "query");
         params.push(KeyValue { name: k, value, enabled: true, description: String::new(), sensitive });
     }
 
@@ -1108,7 +1114,7 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
                 };
                 if let Body::FormUrlEncoded { fields } = &mut bd {
                     for (n, f) in fields.iter_mut().enumerate() {
-                        let (value, sensitive) = maybe_redact(b, &f.name, &f.value, &format!("/args#data{n}"), "form field");
+                        let (value, sensitive) = maybe_redact(b, &form_decode(&f.name), &f.value, &format!("/args#data{n}"), "form field");
                         f.value = value;
                         f.sensitive = sensitive;
                     }
@@ -1152,7 +1158,7 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
     spec.settings = settings;
     // The title, name and operation key never come from a quarantined URL's
     // text (with include_credentials it is kept as written).
-    let shown = if quarantined { crate::common::QUARANTINED_URL_NAME.to_string() } else { shown.unwrap_or(base) };
+    let shown = if quarantined { crate::common::QUARANTINED_URL_NAME.to_string() } else { shown };
     let host = shown.split("://").nth(1).and_then(|r| r.split(['/', '?']).next()).unwrap_or(&shown).to_string();
     let path = shown.split("://").nth(1).and_then(|r| r.find('/').map(|p| &r[p..])).unwrap_or("/");
     b.title = Some(format!("{method} {host}"));
@@ -1167,45 +1173,59 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
     Ok(())
 }
 
-/// How `-G` data is stored.
-enum QueryData {
-    /// As parameters, which the engine encodes back to the data's own bytes.
-    Params(Vec<(String, String)>),
-    /// In the URL as written: as parameters it would be sent differently.
+/// How URL-encoded form data, or `-G` query data, is stored.
+enum StoredData {
+    /// As fields or parameters, which the engine encodes back to the data's
+    /// own bytes.
+    Pairs(Vec<(String, String)>),
+    /// As written: as fields or parameters it would be sent differently.
     Verbatim,
-    /// As parameters although they are sent differently (reported): a
-    /// credential is never left in URL text ([`redact_raw_query`]), and the
-    /// value of a reference that curl encodes must be encoded.
+    /// As fields or parameters although they are sent differently (reported):
+    /// a credential is never left in text, where neither the credential
+    /// policy nor an export finds it, and the value of a reference that curl
+    /// encodes must be encoded.
     Reencoded(Vec<(String, String)>),
 }
 
-impl QueryData {
-    fn of(joined: &str, never_verbatim: bool) -> Self {
+impl StoredData {
+    fn of(b: &Builder, joined: &str, encode: fn(&str) -> String, never_verbatim: bool) -> Self {
+        // Escapes that would decode into a `{{reference}}` are kept.
+        let decode = |s: &str| Some(form_decode(s)).filter(|decoded| same_references(s, decoded)).unwrap_or_else(|| s.to_string());
         let mut exact = true;
         let mut pairs = vec![];
         for segment in joined.split('&').filter(|_| !joined.is_empty()) {
-            // A segment without `=` (a bare flag) becomes a parameter of that
+            // A segment without `=` (a bare flag) becomes a pair of that
             // name, so the credential policy still sees every `name=value`
             // beside it.
             let (k, v) = segment.split_once('=').unwrap_or((segment, ""));
-            let (name, value) = (crate::common::form_decode(k), crate::common::form_decode(v));
-            exact &= segment.contains('=') && encodes_back(k, &name, engine_query_encode) && encodes_back(v, &value, engine_query_encode);
+            let (name, value) = (decode(k), decode(v));
+            exact &= segment.contains('=') && encodes_back(k, &name, encode) && encodes_back(v, &value, encode);
             if !segment.is_empty() {
                 pairs.push((name, value));
             }
         }
         if exact {
-            QueryData::Params(pairs)
-        } else if never_verbatim || pairs.iter().any(|(k, v)| holds_credential(k, v)) {
-            QueryData::Reencoded(pairs)
+            StoredData::Pairs(pairs)
+        } else if never_verbatim || pairs.iter().any(|(k, v)| holds_credential(b, k, v)) {
+            StoredData::Reencoded(pairs)
         } else {
-            QueryData::Verbatim
+            StoredData::Verbatim
         }
     }
 }
 
-fn holds_credential(name: &str, value: &str) -> bool {
-    crate::util::is_credential_name(name) && !value.trim().is_empty()
+/// Whether an export would extract the value of a field or parameter named
+/// `name`: by the export's own rule, which covers the importer's credential
+/// names too, or because a templated name may resolve to one.
+fn holds_credential(b: &Builder, name: &str, value: &str) -> bool {
+    let sensitive = |n: &str| n.contains("{{") || anvil_domain::credential_names::is_export_secret_name(n, &b.opts.redaction_names);
+    !value.trim().is_empty() && (sensitive(name) || sensitive(&form_decode(name)))
+}
+
+fn query_holds_credential(b: &Builder, url: &str) -> bool {
+    strip_fragment(url)
+        .split_once('?')
+        .is_some_and(|(_, query)| query.split('&').filter_map(|p| p.split_once('=')).any(|(k, v)| holds_credential(b, k, &form_decode(v))))
 }
 
 /// `url` with `data` added to its query as curl's `-G` adds it: before a
@@ -1232,29 +1252,22 @@ fn changed_in_a_query(data: &str) -> bool {
     changed
 }
 
-/// The body for URL-encoded form data. Fields are kept only when the engine
-/// encodes them back to the data's own bytes; other data (`caf%E9`,
-/// `a@b.example`, a `%20`) is kept as text and sent as written. Data with a
-/// credential, or with a reference whose value curl encodes, always becomes
-/// fields: there the credential policy applies and a supplied value is
-/// encoded. What that changes on the wire is reported.
+/// The body for URL-encoded form data ([`StoredData`]): fields, or the text
+/// as written. `scanned` is set when every name in the text was checked.
 fn form_body(b: &mut Builder, joined: String, mime: String, encoded_reference: bool, scanned: &mut bool) -> Body {
-    let Some(fields) = parse_form(&joined) else {
-        return Body::Raw { text: joined, content_type: Some(mime) };
-    };
-    let exact = fields.is_empty()
-        || joined.split('&').zip(&fields).all(|(pair, field)| {
-            pair.split_once('=')
-                .is_some_and(|(k, v)| encodes_back(k, &field.name, engine_form_encode) && encodes_back(v, &field.value, engine_form_encode))
-        });
-    if !exact {
-        if !encoded_reference && !fields.iter().any(|f| holds_credential(&f.name, &f.value)) {
-            *scanned = true;
+    let pairs = match StoredData::of(b, &joined, engine_form_encode, encoded_reference) {
+        StoredData::Verbatim => {
+            // Text without `=` may itself be a secret.
+            *scanned = joined.split('&').all(|segment| segment.is_empty() || segment.contains('='));
             return Body::Raw { text: joined, content_type: Some(mime) };
         }
-        warn_reencoded(b);
-    }
-    Body::FormUrlEncoded { fields }
+        StoredData::Pairs(pairs) => pairs,
+        StoredData::Reencoded(pairs) => {
+            warn_reencoded(b);
+            pairs
+        }
+    };
+    Body::FormUrlEncoded { fields: pairs.into_iter().map(|(name, value)| KeyValue::new(name, value)).collect() }
 }
 
 fn warn_reencoded(b: &mut Builder) {

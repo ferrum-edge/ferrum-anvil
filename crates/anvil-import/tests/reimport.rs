@@ -1455,3 +1455,18 @@ fn redacted_operation_keys_stay_distinct_across_reimports() {
     assert_eq!(plan.unchanged, vec![b], "{plan:?}");
     assert!(plan.updated.is_empty() && plan.conflicts.is_empty(), "{plan:?}");
 }
+
+/// A cURL request is found again when only its `-G` data changes, however the
+/// old and the new data are stored.
+#[test]
+fn curl_query_data_does_not_change_the_request_identity() {
+    let load = |url: &str, data: &str| import(format!("curl -G -d '{data}' '{url}'").as_bytes(), &opts()).unwrap();
+    for url in ["https://e.test/x", "https://e.test/x?flag", "https://e.test/x?z=%E9", "https://e.test/x?flag&token=placeholder-secret"] {
+        let first = load(url, "q=one");
+        for data in ["q=two+words", "q", "code=1&mail=a@b.example", "q=two"] {
+            let plan = diff(&first, &first.requests, &load(url, data));
+            assert!(plan.added.is_empty() && plan.removed.is_empty(), "{url} {data}: {plan:?}");
+            assert_eq!(plan.updated.len(), 1, "{url} {data}: {plan:?}");
+        }
+    }
+}

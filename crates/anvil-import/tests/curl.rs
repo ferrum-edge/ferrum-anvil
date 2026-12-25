@@ -808,13 +808,42 @@ fn get_data_that_would_be_reencoded_stays_in_the_url() {
     assert_eq!(q.spec.url, "https://e.test/x?z=%E9&a=b+c&f");
     assert!(q.spec.params.is_empty() && codes(&r).is_empty(), "{:?}", codes(&r));
     assert_eq!(q.name, "GET /x", "the data is not part of the name");
-    // The URL's own credential still leaves it.
-    let r = curl("curl -G -d 'a=b+c' 'https://e.test/x?token=placeholder-secret'");
-    assert_eq!(r.requests[0].spec.url, "https://e.test/x?a=b+c");
-    assert!(is_secret_ref(&param(&r.requests[0].spec, "token").unwrap().value));
+    // Beside a credential in the URL, which becomes a parameter, the data
+    // follows it as parameters: repeated names keep their order.
+    for flag in ["", "&flag"] {
+        let r = curl(&format!("curl -G -d 'token=&q=a+b' 'https://e.test/x?token=placeholder-secret{flag}'"));
+        let s = &r.requests[0].spec;
+        assert_eq!(s.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["token", "token", "q"]);
+        assert!(is_secret_ref(&s.params[0].value) && s.params[1].value.is_empty() && s.params[2].value == "a b");
+        assert!(!s.url.contains("token") && has(&r, "curl_data_reencoded"));
+    }
     // curl sends a quote as written; the engine does not.
     let r = curl("curl -G -d 'a=\"b\"' https://e.test/x");
     assert!(has(&r, "curl_query_reencoded"));
+}
+
+/// Data an export would extract a field of is never kept as text, by the
+/// export's own names, the user's extra ones included.
+#[test]
+fn data_an_export_would_extract_from_stays_in_fields() {
+    let names = ["code", "assertion", "X-Tenant", "%63ode", "{{name}}"];
+    let o = ImportOptions { redaction_names: vec!["x-tenant".into()], ..opts() };
+    for name in names {
+        let data = format!("mail=a@b.example&{name}=value-1");
+        let form = import(format!("curl -d '{data}' https://e.test").as_bytes(), &o).unwrap();
+        match &form.requests[0].spec.body {
+            Body::FormUrlEncoded { fields } => assert_eq!(fields[1].value, "value-1", "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+        assert!(has(&form, "curl_data_reencoded"), "{name}");
+        let query = import(format!("curl -G -d '{data}' https://e.test/x").as_bytes(), &o).unwrap();
+        assert_eq!((query.requests[0].spec.url.as_str(), query.requests[0].spec.params.len()), ("https://e.test/x", 2), "{name}");
+        assert!(has(&query, "curl_data_reencoded"), "{name}");
+    }
+    assert_eq!(raw_text(&curl("curl -d 'mail=a@b.example&code=' https://e.test")), "mail=a@b.example&code=", "no value to extract");
+    // An escaped reference stays data.
+    let r = curl("curl -G -d 'a=%7B%7Bid%7D%7D&code=x' https://e.test/x");
+    assert_eq!(param(&r.requests[0].spec, "a").unwrap().value, "%7B%7Bid%7D%7D");
 }
 
 /// Shell escapes write bytes: UTF-8 in pieces is text, and bytes that are not

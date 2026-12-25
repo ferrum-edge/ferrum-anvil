@@ -1114,7 +1114,7 @@ fn template_tokens(s: &str) -> Vec<&str> {
 /// Escaped text (`%7B%7Bid%7D%7D`, `%7B{{id}}`, `{{i%64}}`) is data in the
 /// source and must never become, or change, a reference the engine
 /// resolves.
-fn same_references(source: &str, decoded: &str) -> bool {
+pub fn same_references(source: &str, decoded: &str) -> bool {
     template_tokens(source) == template_tokens(decoded)
         && source.matches("{{").count() == decoded.matches("{{").count()
         && source.matches("}}").count() == decoded.matches("}}").count()

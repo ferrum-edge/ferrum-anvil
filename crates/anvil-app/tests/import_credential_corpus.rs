@@ -1117,3 +1117,21 @@ fn free_text_edge_cases_leave_nothing_readable() {
         assert_nothing_readable(&insomnia_doc(request, json!({})), &format!("Insomnia name, shape {n}"));
     }
 }
+
+/// cURL data kept as written escapes the export's field rule, so data with a
+/// field that rule extracts (an OAuth `code`, which the importer keeps) is
+/// never kept that way (#787).
+#[test]
+fn curl_data_beside_text_kept_as_written_is_extracted_on_export() {
+    for data in ["mail=a@b.example&code=tok-SENSITIVE-c68", "code=tok-SENSITIVE-c69&flag&mail=a%20b"] {
+        for command in ["curl -d", "curl -G -d"] {
+            let source = format!("{command} '{data}' https://api.example.test/v1");
+            let mut objects = stored(&import(source.as_bytes(), &ImportOptions::default()).unwrap());
+            assert!(leaks(&objects.to_string()), "{source}: the importer keeps an OAuth code");
+            let s = anvil_portability::sanitize::sanitize(&mut objects, &[]);
+            assert!(!leaks(&objects.to_string()), "{source}: the export left the code readable");
+            assert!(s.extracted.iter().any(|e| leaks(&e.value)), "{source}: the export did not extract the code");
+            assert!(objects.to_string().contains("a@b.example") || data.contains("a%20b"), "{source}: other fields are kept");
+        }
+    }
+}

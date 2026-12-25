@@ -133,6 +133,13 @@ pub struct ImportOptions {
     #[serde(skip)]
     #[schemars(skip)]
     pub credential_key: Option<CredentialKey>,
+    /// The user's extra redaction names (`AppSettings::redaction_names`),
+    /// which an export treats as credential names. cURL data with such a
+    /// field is not kept as text. Never serialized, and not kept in
+    /// [`ImportedSource::options`].
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub redaction_names: Vec<String>,
 }
 
 impl Default for ImportOptions {
@@ -153,6 +160,7 @@ impl Default for ImportOptions {
             id_namespace: None,
             imported_at: None,
             credential_key: None,
+            redaction_names: vec![],
         }
     }
 }

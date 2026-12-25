@@ -1105,7 +1105,9 @@ several data options are joined as curl joins them (with `&`, except before
 URL-encoded form data becomes editable fields only when sending them gives the
 same bytes back; other data (`word=caf%E9`, `mail=a@b.example`) is kept as text
 and sent as written. With `-G`, data that parameters would send differently
-stays in the URL as written, along with the URL's own query.
+stays in the URL as written, along with the URL's own query. (curl itself
+lowercases the hex digits of escapes in `-G` data, `%E9` to `%e9`; Anvil keeps
+them as written, which names the same byte.)
 `--form-string` values are literal (no `;type=` metadata, no file reads); a
 `-F` value is read as curl reads it (outer spaces dropped, a value in double
 quotes, `;type=` with its parameters).
@@ -1120,10 +1122,13 @@ header is kept as explicit, matching what curl sends. A bare
 JSON-looking data sent without a `Content-Type` stays form-typed, as curl
 sends it (reported).
 
-Not sent byte for byte, and reported: form or `-G` data that holds a credential,
-or a variable in `--data-urlencode`, beside text Anvil encodes differently from
-curl (`curl_data_reencoded`: such data always becomes fields or parameters, so
-that the credential policy applies and a supplied value is encoded); `-G` data
+Not sent as written, and reported: form or `-G` data that holds a field an
+export would extract (a credential name, an OAuth `code`, one of your extra
+redaction names), or a variable in `--data-urlencode`, beside text Anvil encodes
+differently from curl, and such `-G` data for a URL whose own query holds a
+credential (`curl_data_reencoded`: the data becomes fields or parameters, so
+that the credential policy and the export find it, a supplied value is encoded
+and repeated names keep their order); `-G` data
 with quotes, braces, `|` or non-ASCII characters, which Anvil percent-encodes
 (`curl_query_reencoded`); and a `$'…'` string whose escapes write bytes that are
 not UTF-8, which become U+FFFD (`curl_not_utf8`).
