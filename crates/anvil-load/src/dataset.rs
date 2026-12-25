@@ -7,7 +7,7 @@ use crate::LoadError;
 use anvil_engine::vars::{VarEntry, VarLayer};
 use serde::{Deserialize, Serialize, de::DeserializeSeed};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const MAX_DATASET_BYTES: usize = 64 * 1024 * 1024;
@@ -109,22 +109,37 @@ impl Dataset {
     }
 
     pub fn row_layer(&self, iteration: u64) -> VarLayer {
+        self.row_layer_with(iteration, &sensitive_flags(&self.columns, &self.sensitive_columns))
+    }
+
+    /// [`Dataset::row_layer`] with the [`sensitive_flags`] of this dataset,
+    /// computed once by a run. A column without a flag is a secret.
+    pub(crate) fn row_layer_with(&self, iteration: u64, sensitive: &[bool]) -> VarLayer {
         let i = self.row_index(iteration);
         let vars = self
             .columns
             .iter()
             .zip(&self.rows[i])
-            .filter_map(|(c, v)| {
+            .enumerate()
+            .filter_map(|(column, (c, v))| {
                 v.as_ref().map(|v| VarEntry {
                     name: c.clone(),
                     value: v.clone(),
-                    secret: self.sensitive_columns.contains(c),
+                    secret: sensitive.get(column).copied().unwrap_or(true),
                     literal: true,
                 })
             })
             .collect();
         VarLayer { label: format!("dataset row {}", i + 1), vars }
     }
+}
+
+/// Whether each of `columns` is named in `sensitive` (exactly), in column
+/// order. A name that no column has flags nothing, and every column of a
+/// repeated name is flagged.
+pub fn sensitive_flags(columns: &[String], sensitive: &[String]) -> Vec<bool> {
+    let names: HashSet<&str> = sensitive.iter().map(String::as_str).collect();
+    columns.iter().map(|c| names.contains(c.as_str())).collect()
 }
 
 type Parsed = (Vec<String>, Vec<Vec<Option<String>>>);
@@ -472,6 +487,31 @@ mod tests {
         assert!(e.contains("cells"), "{e}");
         let e = limited(DatasetFormat::Csv, b"a,b,c\n1,2,3\n4,5,6\n7,8,9\n").unwrap_err().to_string();
         assert!(e.contains("cells"), "{e}");
+    }
+
+    #[test]
+    fn sensitive_flags_match_a_search_by_exact_name() {
+        let s = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<String>>();
+        // Names in another order, listed twice, unknown, and of repeated columns.
+        let columns = s(&["user", "token", "pin", "Token", "pin", " pin"]);
+        let sensitive = s(&["pin", "missing", "token", "pin"]);
+        let flags = sensitive_flags(&columns, &sensitive);
+        assert_eq!(flags, columns.iter().map(|c| sensitive.contains(c)).collect::<Vec<_>>());
+        assert_eq!(flags, [false, true, true, false, true, false]);
+        assert_eq!(sensitive_flags(&columns, &[]), [false; 6]);
+    }
+
+    #[test]
+    fn sparse_rows_keep_the_flag_of_their_column() {
+        let d = Dataset::parse(DatasetFormat::Json, br#"[{"a":"a-1","pin":"p-1"},{"pin":"p-2"},{"a":"a-3"}]"#.to_vec()).unwrap();
+        let mut d = d.with_sensitive_columns(vec!["pin".into()]).unwrap();
+        let secrets = |l: VarLayer| l.vars.into_iter().map(|v| (v.name, v.secret)).collect::<Vec<_>>();
+        assert_eq!(secrets(d.row_layer(1)), [("pin".to_string(), true)]);
+        assert_eq!(secrets(d.row_layer(2)), [("a".to_string(), false)]);
+        assert_eq!(secrets(d.row_layer_with(1, &[])), [("pin".to_string(), true)], "no flag: a secret");
+        // The names are public: a change to them is seen.
+        d.sensitive_columns = vec!["a".into()];
+        assert_eq!(secrets(d.row_layer(0)), [("a".to_string(), true), ("pin".to_string(), false)]);
     }
 
     #[test]

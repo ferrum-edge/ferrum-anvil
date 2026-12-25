@@ -18,7 +18,7 @@
 //! plan's [`LoadUnitKind`] (see [`crate::protocol`]).
 
 use crate::LoadError;
-use crate::dataset::Dataset;
+use crate::dataset::{Dataset, sensitive_flags};
 use crate::health::{self, HealthSampler};
 use crate::metrics::{self, Metrics, SECONDARY_SIGFIG, SendObservation, Terminal, new_histogram};
 use crate::protocol::{self, StepUnit};
@@ -339,6 +339,8 @@ struct Shared {
     /// Cumulative weights for a weighted mix; empty for a chain.
     mix_cumulative: Vec<u64>,
     dataset: Option<Dataset>,
+    /// Whether each column of the dataset is sensitive.
+    sensitive_columns: Vec<bool>,
     t0: Instant,
     warmup: Duration,
     bucket_width_secs: u64,
@@ -755,23 +757,17 @@ async fn run_iteration(sh: &Arc<Shared>, slot: usize, measured: bool) {
             VarEntry { name: "anvil.vu".into(), value: slot.to_string(), secret: false, literal: false },
         ],
     };
-    let row = sh.dataset.as_ref().map(|d| d.row_layer(iter));
+    let row = sh.dataset.as_ref().map(|d| d.row_layer_with(iter, &sh.sensitive_columns));
     // Values extracted this iteration, each with the scope of the step that
     // extracted it (`ExecutionContext::scope`).
     let mut extracted: Vec<(Option<Id>, VarEntry)> = Vec::new();
     let mut unavailable_extractions: HashSet<(Option<Id>, String)> = HashSet::new();
     let mut sensitive_names: Vec<String> = sh.dataset.as_ref().map(|d| d.sensitive_columns.clone()).unwrap_or_default();
     let mut sensitive_values: Vec<String> = Vec::new();
-    if let Some(d) = &sh.dataset {
-        let row_idx = d.row_index(iter);
-        for (col, cell) in d.columns.iter().zip(&d.rows[row_idx]) {
-            if let Some(val) = cell
-                && d.sensitive_columns.iter().any(|s| s == col)
-                && val.len() >= MIN_SECRET_LEN
-                && !sensitive_values.contains(val)
-            {
-                sensitive_values.push(val.clone());
-            }
+    // The secret entries of the row are the cells of its sensitive columns.
+    for cell in row.iter().flat_map(|l| &l.vars).filter(|v| v.secret) {
+        if cell.value.len() >= MIN_SECRET_LEN && !sensitive_values.contains(&cell.value) {
+            sensitive_values.push(cell.value.clone());
         }
     }
     let mut iter_redactor: Option<Redactor> = None;
@@ -1254,6 +1250,7 @@ impl LoadRun {
             units,
             unit: meta.unit,
             mix_cumulative,
+            sensitive_columns: dataset.as_ref().map(|d| sensitive_flags(&d.columns, &d.sensitive_columns)).unwrap_or_default(),
             dataset,
             t0: Instant::now(),
             warmup: Duration::from_secs(plan.warmup_secs),
