@@ -84,48 +84,76 @@ fn tree_of(folders: Vec<Folder>, reqs: Vec<RequestDefinition>) -> Vec<TreeNode> 
     build(None, &mut children, 0)
 }
 
-/// Finds requests of one listing of a workspace by id, name or
+/// Every request of workspace `ws`.
+pub(crate) fn requests_in(r: &StoreRead<'_>, ws: &Id) -> anvil_storage::store::Result<Vec<RequestDefinition>> {
+    #[cfg(test)]
+    tests::REQUEST_LISTS.set(tests::REQUEST_LISTS.get() + 1);
+    r.list(kind::REQUEST, Some(ws))
+}
+
+/// Every folder of workspace `ws`.
+pub(crate) fn folders_in(r: &StoreRead<'_>, ws: &Id) -> anvil_storage::store::Result<Vec<Folder>> {
+    #[cfg(test)]
+    {
+        tests::FOLDER_LISTS.set(tests::FOLDER_LISTS.get() + 1);
+        tests::between_reads();
+    }
+    r.list(kind::FOLDER, Some(ws))
+}
+
+/// The bytes of stored attachment `sha256`, if it is stored.
+pub(crate) fn attachment_in(r: &StoreRead<'_>, sha256: &str) -> anvil_storage::store::Result<Option<Vec<u8>>> {
+    let idx: Option<serde_json::Value> = r.get(kind::IMPORT_SOURCE, &attachment_index_id(sha256))?;
+    let Some(idx) = idx else { return Ok(None) };
+    let blob = idx.get("blob").and_then(|b| b.as_str()).unwrap_or_default();
+    Ok(r.get_blob(blob)?.map(|z| z.to_vec()))
+}
+
+/// Where in `reqs` the request each of `keys` names is, by id, name or
 /// `Folder/Sub/Name` path. An exact id wins; names and paths ignore ASCII
-/// case. The folders are read once, for the first key that is no id.
-struct RequestKeys<'a> {
-    app: &'a App,
-    ws: &'a Id,
-    reqs: &'a [RequestDefinition],
-    by_id: HashMap<String, usize>,
-    /// Each name and path in ASCII lowercase, with the request it names
-    /// (`None`: several).
-    by_text: Option<HashMap<String, Option<usize>>>,
+/// case. `folders` is called once, and only when a key is no id. The first
+/// key that names no single request is the error.
+fn locate_requests(
+    reqs: &[RequestDefinition],
+    folders: impl FnOnce() -> anvil_storage::store::Result<Vec<Folder>>,
+    keys: &[&str],
+) -> anvil_storage::store::Result<Result<Vec<usize>>> {
+    let ids: HashMap<String, usize> = reqs.iter().enumerate().map(|(i, r)| (r.meta.id.to_string(), i)).collect();
+    // The keys that are no id, in ASCII lowercase, each with the requests
+    // named so far. Only these are kept, never the path of every request.
+    let mut named: HashMap<String, Named> =
+        keys.iter().filter(|key| !ids.contains_key(**key)).map(|key| (key.to_ascii_lowercase(), Named::Nothing)).collect();
+    if !named.is_empty() {
+        name_requests(reqs, &folders()?, &mut named);
+    }
+    let locate = |key: &&str| match ids.get(*key) {
+        Some(at) => Ok(*at),
+        None => match named.get(&key.to_ascii_lowercase()) {
+            Some(Named::One(at)) => Ok(*at),
+            Some(Named::Several) => Err(AppError::Invalid(format!("'{key}' matches several requests; use the folder path or id"))),
+            Some(Named::Nothing) | None => Err(AppError::NotFound(format!("request '{key}'"))),
+        },
+    };
+    Ok(keys.iter().map(locate).collect())
 }
 
-impl<'a> RequestKeys<'a> {
-    fn new(app: &'a App, ws: &'a Id, reqs: &'a [RequestDefinition]) -> Self {
-        let by_id = reqs.iter().enumerate().map(|(i, r)| (r.meta.id.to_string(), i)).collect();
-        RequestKeys { app, ws, reqs, by_id, by_text: None }
-    }
-
-    /// Where in the listing the request `key` names is.
-    fn find(&mut self, key: &str) -> Result<usize> {
-        if let Some(at) = self.by_id.get(key) {
-            return Ok(*at);
-        }
-        let by_text = match &mut self.by_text {
-            Some(by_text) => by_text,
-            none => none.insert(names_and_paths(self.reqs, &self.app.folders(self.ws)?)),
-        };
-        match by_text.get(&key.to_ascii_lowercase()) {
-            Some(Some(at)) => Ok(*at),
-            Some(None) => Err(AppError::Invalid(format!("'{key}' matches several requests; use the folder path or id"))),
-            None => Err(AppError::NotFound(format!("request '{key}'"))),
-        }
-    }
+/// What a name or path names in a list of requests.
+#[derive(Clone, Copy)]
+enum Named {
+    Nothing,
+    One(usize),
+    Several,
 }
 
-/// [`RequestKeys::by_text`] of `reqs`.
-fn names_and_paths(reqs: &[RequestDefinition], folders: &[Folder]) -> HashMap<String, Option<usize>> {
+/// Record in `named`, whose keys are in ASCII lowercase, the requests whose
+/// name or path is one of its keys.
+fn name_requests(reqs: &[RequestDefinition], folders: &[Folder], named: &mut HashMap<String, Named>) {
     let folders: HashMap<Id, &Folder> = folders.iter().map(|f| (f.meta.id, f)).collect();
-    let mut by_text: HashMap<String, Option<usize>> = HashMap::new();
+    // A path is put together only when it is as long as a key.
+    let lengths: HashSet<usize> = named.keys().map(String::len).collect();
     for (i, r) in reqs.iter().enumerate() {
         let mut parts = vec![r.name.as_str()];
+        let mut length = r.name.len();
         let mut cur = r.folder_id;
         // `seen` stops the walk at a parent cycle (possible in saved or
         // imported data) instead of looping forever.
@@ -135,15 +163,27 @@ fn names_and_paths(reqs: &[RequestDefinition], folders: &[Folder]) -> HashMap<St
             && let Some(f) = folders.get(&c)
         {
             parts.push(&f.name);
+            length += 1 + f.name.len();
             cur = f.parent_id;
         }
-        parts.reverse();
-        for text in [r.name.to_ascii_lowercase(), parts.join("/").to_ascii_lowercase()] {
-            // A request at the top level has its name as its path.
-            by_text.entry(text).and_modify(|at| *at = at.filter(|at| *at == i)).or_insert(Some(i));
+        let mut record = |text: String| {
+            if let Some(found) = named.get_mut(&text.to_ascii_lowercase()) {
+                *found = match *found {
+                    Named::Nothing => Named::One(i),
+                    // A request at the top level has its name as its path.
+                    Named::One(at) if at == i => Named::One(at),
+                    _ => Named::Several,
+                };
+            }
+        };
+        if lengths.contains(&r.name.len()) {
+            record(r.name.clone());
+        }
+        if parts.len() > 1 && lengths.contains(&length) {
+            parts.reverse();
+            record(parts.join("/"));
         }
     }
-    by_text
 }
 
 /// What a move checked against import isolation did.
@@ -346,9 +386,7 @@ impl App {
     // ------------------------------------------------------------ folders
 
     pub fn folders(&self, ws: &Id) -> Result<Vec<Folder>> {
-        #[cfg(test)]
-        tests::FOLDER_LISTS.set(tests::FOLDER_LISTS.get() + 1);
-        Ok(self.store.list(kind::FOLDER, Some(ws))?)
+        Ok(self.store.read_consistently(|r| folders_in(r, ws))?)
     }
 
     pub fn folder(&self, id: &Id) -> Result<Folder> {
@@ -520,9 +558,7 @@ impl App {
     // ------------------------------------------------------------ requests
 
     pub fn requests(&self, ws: &Id) -> Result<Vec<RequestDefinition>> {
-        #[cfg(test)]
-        tests::REQUEST_LISTS.set(tests::REQUEST_LISTS.get() + 1);
-        Ok(self.store.list(kind::REQUEST, Some(ws))?)
+        Ok(self.store.read_consistently(|r| requests_in(r, ws))?)
     }
 
     pub fn request(&self, id: &Id) -> Result<RequestDefinition> {
@@ -757,8 +793,8 @@ impl App {
 
     /// Find a request by id, name or `Folder/Sub/Name` path.
     pub fn find_request(&self, ws: &Id, key: &str) -> Result<RequestDefinition> {
-        let mut reqs = self.requests(ws)?;
-        let at = RequestKeys::new(self, ws, &reqs).find(key)?;
+        let (mut reqs, at) = self.locate_requests(ws, &[key])?;
+        let at = at.first().copied().ok_or_else(|| AppError::NotFound(format!("request '{key}'")))?;
         Ok(reqs.swap_remove(at))
     }
 
@@ -769,9 +805,21 @@ impl App {
         if keys.is_empty() {
             return Ok(vec![]);
         }
-        let reqs = self.requests(ws)?;
-        let mut index = RequestKeys::new(self, ws, &reqs);
-        keys.iter().map(|key| index.find(key).map(|at| reqs[at].meta.id)).collect()
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let (reqs, at) = self.locate_requests(ws, &keys)?;
+        Ok(at.into_iter().map(|at| reqs[at].meta.id).collect())
+    }
+
+    /// The requests of `ws` and where among them each of `keys` is. Requests
+    /// and folders are read in one read transaction, so a path never joins a
+    /// request with folders of another version of the workspace.
+    fn locate_requests(&self, ws: &Id, keys: &[&str]) -> Result<(Vec<RequestDefinition>, Vec<usize>)> {
+        let (reqs, at) = self.store.read_consistently(|r| {
+            let reqs = requests_in(r, ws)?;
+            let at = locate_requests(&reqs, || folders_in(r, ws), keys)?;
+            Ok((reqs, at))
+        })?;
+        Ok((reqs, at?))
     }
 
     pub fn tree(&self, ws: &Id) -> Result<Vec<TreeNode>> {
@@ -1119,12 +1167,7 @@ impl App {
     /// releases the old one ([`index_attachment_in`]) commits before or after
     /// both reads, never between them.
     pub fn get_attachment(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
-        Ok(self.store.read_consistently(|r| {
-            let idx: Option<serde_json::Value> = r.get(kind::IMPORT_SOURCE, &attachment_index_id(sha256))?;
-            let Some(idx) = idx else { return Ok(None) };
-            let blob = idx.get("blob").and_then(|b| b.as_str()).unwrap_or_default();
-            Ok(r.get_blob(blob)?.map(|z| z.to_vec()))
-        })?)
+        Ok(self.store.read_consistently(|r| attachment_in(r, sha256))?)
     }
 }
 
@@ -1559,13 +1602,31 @@ pub(crate) fn attachment_index_id(sha: &str) -> Id {
 pub(crate) mod tests {
     use super::*;
     use anvil_storage::KdfParams;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     thread_local! {
+        /// Runs before this thread's next [`between_reads`] point.
+        pub(crate) static BETWEEN: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         /// How often this thread listed a workspace's requests
-        /// ([`App::requests`]) and folders ([`App::folders`]).
+        /// ([`requests_in`]) and folders ([`folders_in`]).
         pub(crate) static REQUEST_LISTS: Cell<usize> = const { Cell::new(0) };
         pub(crate) static FOLDER_LISTS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A point between two reads, where a test can write on another
+    /// connection ([`BETWEEN`]).
+    pub(crate) fn between_reads() {
+        let write = BETWEEN.take();
+        if let Some(write) = write {
+            write();
+        }
+    }
+
+    /// The profile of `app` ([`new_app`]) opened again, on its own connection.
+    pub(crate) fn second_app(app: &App) -> App {
+        use crate::profiles::{ProfileManager, Unlock};
+        let (h, key) = ProfileManager::unlock(&app.dir, Unlock::Passphrase("correct horse battery")).unwrap();
+        App::open(app.dir.clone(), h, key).unwrap()
     }
 
     /// What `f` returns, with how many request and folder lists it read.
@@ -1681,6 +1742,46 @@ pub(crate) mod tests {
         assert!(!want.contains("unreached") && !want.contains("orphan") && !want.contains("cycle"), "{want}");
         assert_eq!(serde_json::to_string(&tree_of(folders, reqs)).unwrap(), want);
         assert!(tree_of(vec![], vec![]).is_empty());
+    }
+
+    #[test]
+    fn request_keys_are_resolved_in_one_version_of_the_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let app = new_app(root.path());
+        let ws = app.create_workspace("Renamed").unwrap().meta.id;
+        let folder = app.create_folder(&ws, None, "Admin").unwrap();
+        let users = app.create_request(&ws, Some(folder.meta.id), "Users", RequestSpec::http("GET", "https://api.invalid/")).unwrap();
+        let id = users.meta.id;
+        // Once the requests are read, both names change together.
+        let other = second_app(&app);
+        BETWEEN.set(Some(Box::new(move || {
+            let mut folder = folder;
+            folder.name = "Administration".into();
+            put_folder(&other, &folder);
+            let mut users = users;
+            users.name = "Members".into();
+            other.save_request(users).unwrap();
+        })));
+        let e = app.find_request_ids(&ws, &[id.to_string(), "Administration/Users".into()]).unwrap_err();
+        assert!(matches!(e, AppError::NotFound(_)), "{e}");
+        assert!(BETWEEN.take().is_none(), "the rename ran");
+        assert_eq!(app.find_request(&ws, "administration/members").unwrap().meta.id, id);
+    }
+
+    /// Only the texts asked for are kept, however long the paths are.
+    #[test]
+    fn only_requested_texts_are_recorded() {
+        let ws = Id::new();
+        let long = folder(ws, None, &"f".repeat(4096), 0.0);
+        let reqs: Vec<RequestDefinition> = (0..50).map(|i| request(ws, Some(long.meta.id), &format!("r{i}"), 0.0)).collect();
+        let path = format!("{}/r7", "F".repeat(4096)).to_ascii_lowercase();
+        let mut named =
+            HashMap::from([("r3".to_string(), Named::Nothing), (path.clone(), Named::Nothing), ("r99".to_string(), Named::Nothing)]);
+        name_requests(&reqs, &[long], &mut named);
+        assert_eq!(named.len(), 3);
+        assert!(matches!(named["r3"], Named::One(3)));
+        assert!(matches!(named[&path], Named::One(7)));
+        assert!(matches!(named["r99"], Named::Nothing));
     }
 
     #[test]
