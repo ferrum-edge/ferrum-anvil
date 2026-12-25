@@ -1904,8 +1904,16 @@ impl Store {
     }
 
     pub fn list_load_reports<T: DeserializeOwned>(&self, workspace_id: Option<&Id>) -> Result<Vec<T>> {
+        self.list_load_reports_with(workspace_id, |report| report)
+    }
+
+    /// As [`Store::list_load_reports`], in the same order and failing on the
+    /// same reports, keeping only what `project` returns for each: a listing
+    /// holds one decoded report at a time. `project` runs while the
+    /// connection is locked, so it must not call this `Store`.
+    pub fn list_load_reports_with<T: DeserializeOwned, R>(&self, workspace_id: Option<&Id>, project: impl FnMut(T) -> R) -> Result<Vec<R>> {
         let (conn, key) = self.sealing()?;
-        Records { key, conn: &conn, manifest: None }.list_load_reports(workspace_id)
+        Records { key, conn: &conn, manifest: None }.list_load_reports_with(workspace_id, project)
     }
 
     pub fn delete_load_report(&self, id: &Id) -> Result<bool> {
@@ -2342,14 +2350,16 @@ impl StoreRead<'_> {
     }
 
     pub fn list_load_reports<T: DeserializeOwned>(&self, workspace_id: Option<&Id>) -> Result<Vec<T>> {
-        self.records()?.list_load_reports(workspace_id)
+        self.records()?.list_load_reports_with(workspace_id, |report| report)
     }
 
     /// Id and workspace of every stored load report, each checked against
     /// the workspace it seals. A report that fails names its id
     /// (`ObjectIntegrity`), so it can be found and deleted.
     pub fn load_report_entries(&self) -> Result<Vec<(String, Option<String>)>> {
-        Ok(self.records()?.load_report_rows(None)?.into_iter().map(|(id, ws, _)| (id, ws)).collect())
+        let mut entries = Vec::new();
+        self.records()?.scan_load_reports(None, |id, ws, _| entries.push((id, ws)))?;
+        Ok(entries)
     }
 }
 
@@ -2404,10 +2414,6 @@ fn row_integrity(kind: &str, id: &str, e: StoreError) -> StoreError {
         other => other,
     }
 }
-
-/// A load report checked against its sealed workspace: id, workspace index
-/// and the decrypted report.
-type ReportRow = (String, Option<String>, Zeroizing<Vec<u8>>);
 
 struct ObjectRow {
     owner: Option<String>,
@@ -3111,31 +3117,44 @@ impl Records<'_> {
         Ok(Some(serde_json::from_slice(&pt)?))
     }
 
-    /// Every load report of `workspace_id` (`None`: of every workspace),
-    /// newest first, each checked against the workspace it seals: a decrypted
-    /// report and its row id and workspace index. A report that fails names
-    /// its id.
-    fn load_report_rows(&self, workspace_id: Option<&Id>) -> Result<Vec<ReportRow>> {
+    /// Hand every load report of `workspace_id` (`None`: of every workspace)
+    /// to `each`, newest first: its row id, workspace index and decrypted
+    /// report, checked against the workspace it seals and zeroized once
+    /// `each` returns. One report is decrypted at a time. A report that fails
+    /// names its id.
+    fn scan_load_reports(&self, workspace_id: Option<&Id>, mut each: impl FnMut(String, Option<String>, &[u8])) -> Result<()> {
         let mut st = self
             .conn
             .prepare("SELECT id,workspace_id,payload FROM load_reports WHERE (?1 IS NULL OR workspace_id=?1) ORDER BY started_at DESC")?;
         let filter = workspace_id.map(|w| w.to_string());
         let rows = st.query_map(params![filter], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        let mut out = Vec::new();
         for row in rows {
             let (id, ws, env): (String, Option<String>, Vec<u8>) = row?;
             let pt = self.open_report(&id, ws.as_deref(), &env).map_err(|e| row_integrity("load report", &id, e))?;
-            out.push((id, ws, pt));
+            each(id, ws, &pt);
         }
-        Ok(out)
+        Ok(())
     }
 
-    fn list_load_reports<T: DeserializeOwned>(&self, workspace_id: Option<&Id>) -> Result<Vec<T>> {
+    /// Every load report of `workspace_id`, newest first, each decoded and
+    /// passed through `project` before the next one is read. A report that
+    /// does not decode fails the listing, but only once every report was
+    /// checked: one that does not authenticate is reported before it.
+    fn list_load_reports_with<T: DeserializeOwned, R>(&self, workspace_id: Option<&Id>, mut project: impl FnMut(T) -> R) -> Result<Vec<R>> {
         let mut out = Vec::new();
-        for (_, _, pt) in self.load_report_rows(workspace_id)? {
-            out.push(serde_json::from_slice(&pt)?);
+        let mut undecodable = None;
+        self.scan_load_reports(workspace_id, |_, _, pt| {
+            if undecodable.is_none() {
+                match serde_json::from_slice(pt) {
+                    Ok(report) => out.push(project(report)),
+                    Err(e) => undecodable = Some(e),
+                }
+            }
+        })?;
+        match undecodable {
+            Some(e) => Err(e.into()),
+            None => Ok(out),
         }
-        Ok(out)
     }
 }
 

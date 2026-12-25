@@ -572,26 +572,25 @@ impl App {
     }
 
     pub fn load_reports(&self, ws: &Id) -> Result<Vec<LoadReportSummary>> {
-        let v: Vec<LoadReport> = self.store.list_load_reports(Some(ws))?;
-        Ok(v.into_iter()
-            .map(|r| LoadReportSummary {
-                run_id: r.run_id,
-                plan_id: r.plan.id,
-                plan_name: r.plan.name.clone(),
-                started_at: r.started_at,
-                completion: r.completion,
-                partial: r.partial,
-                achieved_rate_per_sec: r.achieved_rate_per_sec,
-                started: r.counts.started,
-                // Distinct failed protocol units (a unit that fails both an
-                // application check and an assertion counts once). This is a
-                // per-unit denominator, unlike `started`/`achieved_rate_per_sec`
-                // above, which count iterations.
-                failures: anvil_load::distinct_failed_units(&r.requests, r.latency_failure.count),
-                p95_us: (r.latency_success.count > 0).then_some(r.latency_success.p95_us),
-                unit: r.protocol_metrics.as_ref().map(|m| m.unit).unwrap_or_default(),
-            })
-            .collect())
+        // Each report is reduced to its row before the next is decoded: a
+        // full one carries its whole timeline.
+        Ok(self.store.list_load_reports_with(Some(ws), |r: LoadReport| LoadReportSummary {
+            run_id: r.run_id,
+            plan_id: r.plan.id,
+            plan_name: r.plan.name.clone(),
+            started_at: r.started_at,
+            completion: r.completion,
+            partial: r.partial,
+            achieved_rate_per_sec: r.achieved_rate_per_sec,
+            started: r.counts.started,
+            // Distinct failed protocol units (a unit that fails both an
+            // application check and an assertion counts once). This is a
+            // per-unit denominator, unlike `started`/`achieved_rate_per_sec`
+            // above, which count iterations.
+            failures: anvil_load::distinct_failed_units(&r.requests, r.latency_failure.count),
+            p95_us: (r.latency_success.count > 0).then_some(r.latency_success.p95_us),
+            unit: r.protocol_metrics.as_ref().map(|m| m.unit).unwrap_or_default(),
+        })?)
     }
 
     pub fn load_report(&self, run_id: &Id) -> Result<LoadReport> {
