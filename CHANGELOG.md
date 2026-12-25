@@ -6,12 +6,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
-## [1.4.0] - 2026-12-25
+## [1.4.0] - 2026-12-26
 
 Minor release: Anvil `1.4.0` adds the `ferrum-edge-1.4.0` gateway
 compatibility catalog and pins to Ferrum Edge `v1.4.0`
 (`51db83be5d135b3d0351914a5555d52622a98865`) and `contracts-edge-1.4.0`
-(`PENDING-CONTRACTS-1.4.0-COMMIT`); the catalogs for Edge `v1.2.0`, `v1.1.0` and
+(`8f10c57c3293cae0a578bc73a908a60deaeea2f6`); the catalogs for Edge `v1.2.0`, `v1.1.0` and
 `v1.0.1` stay embedded and supported. Load runs do less work per request,
 large profiles list faster, and the desktop app stays responsive with large
 requests, plans and reports. cURL import sends form data as the command has it,

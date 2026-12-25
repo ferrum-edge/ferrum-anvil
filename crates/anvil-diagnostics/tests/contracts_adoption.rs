@@ -308,7 +308,7 @@ fn pinned_contract_hashes_and_anvil_copies_match() {
     let pin = parse_pin(&pin).unwrap_or_else(|error| panic!("contracts/ferrum-contracts/PIN: {error}"));
     let tag = pin.tag.as_str();
     assert_eq!(tag, "contracts-edge-1.4.0");
-    assert_eq!(pin.commit, "PENDING-CONTRACTS-1.4.0-COMMIT");
+    assert_eq!(pin.commit, "8f10c57c3293cae0a578bc73a908a60deaeea2f6");
     assert!(pin.edge_version.as_deref().is_none_or(|version| version == "v1.4.0"), "edge_version {:?}", pin.edge_version);
     let hashes: BTreeMap<String, String> = pin.rows.into_iter().collect();
     let expected_files: BTreeSet<String> = [

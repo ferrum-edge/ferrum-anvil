@@ -3,8 +3,8 @@
 Anvil vendors the Ferrum Edge contracts it consumes under
 [`contracts/ferrum-contracts`](../contracts/ferrum-contracts). The current pin
 is recorded in `contracts/ferrum-contracts/PIN`: signed tag
-`contracts-edge-1.4.0`, commit `PENDING-CONTRACTS-1.4.0-COMMIT` (the merge commit of
-ferrum-contracts#PENDING-CONTRACTS-1.4.0-PR), targeting published immutable Ferrum Edge `v1.4.0`
+`contracts-edge-1.4.0`, commit `8f10c57c3293cae0a578bc73a908a60deaeea2f6` (the merge commit of
+ferrum-contracts#135), targeting published immutable Ferrum Edge `v1.4.0`
 (`51db83be5d135b3d0351914a5555d52622a98865`). Its release record is
 `docs/releases/contracts-edge-1.4.0.md` at that tag, and the
 [tag release](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.4.0)

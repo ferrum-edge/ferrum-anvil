@@ -1,8 +1,8 @@
 # Ferrum Edge v1.4.0 source delta audit
 
 Audited target:
-- **Ferrum Edge `v1.4.0`**: immutable commit `51db83be5d135b3d0351914a5555d52622a98865` (GitHub release `PENDING-EDGE-1.4.0-RELEASE-ID`, published `PENDING-EDGE-1.4.0-RELEASE-DATE`)
-- **Ferrum Contracts `contracts-edge-1.4.0`**: tag `contracts-edge-1.4.0`, commit `PENDING-CONTRACTS-1.4.0-COMMIT`
+- **Ferrum Edge `v1.4.0`**: immutable commit `51db83be5d135b3d0351914a5555d52622a98865` (GitHub release `497835922`, published `2026-12-25`)
+- **Ferrum Contracts `contracts-edge-1.4.0`**: tag `contracts-edge-1.4.0`, commit `8f10c57c3293cae0a578bc73a908a60deaeea2f6`
 
 Baseline: Ferrum Edge `v1.2.0` (`409d89d65fa3df52f014e669d43735337dbd9865`) and `contracts-edge-1.2.0` (`119cafd9bb306fb0bad461cd97b5189134538935`).
 
@@ -127,7 +127,7 @@ catalog. Two points were checked:
 - **Catalog state:** `source_audited_pending_hosted_lab`
   (`live_1_4_0_evidence: false`). Source-audited against immutable Edge
   `v1.4.0` (`51db83be5d135b3d0351914a5555d52622a98865`) and
-  `contracts-edge-1.4.0` (`PENDING-CONTRACTS-1.4.0-COMMIT`).
+  `contracts-edge-1.4.0` (`8f10c57c3293cae0a578bc73a908a60deaeea2f6`).
 - **Hosted Lab:** No run against a `v1.4.0` binary is recorded yet. The Lab
   runs against this pin on PRs that touch the engine, diagnostics or lab (all
   profiles on Linux, `core` on macOS) and on the schedule (Tuesday and Friday,
