@@ -379,8 +379,14 @@ fn splitmix64(mut z: u64) -> u64 {
 /// Deterministic weighted choice for iteration `iteration` under `seed`.
 pub fn pick_weighted(seed: u64, cumulative: &[u64], iteration: u64) -> usize {
     let total = *cumulative.last().expect("non-empty mix");
-    let r = splitmix64(seed ^ splitmix64(iteration)) % total;
-    cumulative.iter().position(|c| r < *c).expect("r < total")
+    first_above(cumulative, splitmix64(seed ^ splitmix64(iteration)) % total)
+}
+
+/// The first entry of the non-decreasing `cumulative` that is above `draw`
+/// (below the last one): never an entry of zero weight, whose cumulative
+/// weight is the one before it.
+fn first_above(cumulative: &[u64], draw: u64) -> usize {
+    cumulative.partition_point(|c| *c <= draw)
 }
 
 fn derive_seed(plan_seed: u64, ctx_seed: u64, iteration: u64, step: u64) -> u64 {
@@ -745,10 +751,11 @@ impl Drop for SlotGuard {
 async fn run_iteration(sh: &Arc<Shared>, slot: usize, measured: bool) {
     let iter = sh.iteration_seq.fetch_add(1, Ordering::Relaxed);
     let engine = sh.engine(slot);
-    let steps: Vec<usize> = if sh.mix_cumulative.is_empty() {
-        (0..sh.steps.len()).collect()
+    let steps = if sh.mix_cumulative.is_empty() {
+        0..sh.steps.len()
     } else {
-        vec![pick_weighted(sh.plan.seed, &sh.mix_cumulative, iter)]
+        let picked = pick_weighted(sh.plan.seed, &sh.mix_cumulative, iter);
+        picked..picked + 1
     };
     let load = VarLayer {
         label: "load".into(),
@@ -773,7 +780,7 @@ async fn run_iteration(sh: &Arc<Shared>, slot: usize, measured: bool) {
     let mut iter_redactor: Option<Redactor> = None;
     let mut redactor_dirty = !sensitive_values.is_empty() || !sensitive_names.is_empty();
     let (mut terminal, mut app, mut assertion) = (Terminal::Completed, false, false);
-    for (pos, &si) in steps.iter().enumerate() {
+    for (pos, si) in steps.enumerate() {
         // Checked before the first step too: an iteration admitted just
         // before a cancel or lock (its task not yet run) sends nothing.
         if sh.chains_halted() {
@@ -1553,6 +1560,32 @@ mod tests {
         assert_ne!(a, c, "different seed, different sequence");
         let first = a.iter().filter(|x| **x == 0).count() as f64 / a.len() as f64;
         assert!((first - 0.75).abs() < 0.03, "3:1 weights → {first}");
+    }
+
+    /// Every draw of a mix picks the entry a search from the first one picks.
+    #[test]
+    fn weighted_draws_pick_the_entry_a_linear_search_picks() {
+        let mixes: [&[u64]; 7] = [&[1], &[3, 1], &[0, 0, 2, 0, 3, 0, 0], &[5, 0], &[0, 5], &[1; 100], &[1, 1_000, 0, 1, 0, 0, 40]];
+        for weights in mixes {
+            let cumulative: Vec<u64> = weights
+                .iter()
+                .scan(0u64, |acc, w| {
+                    *acc += w;
+                    Some(*acc)
+                })
+                .collect();
+            let total = *cumulative.last().unwrap();
+            // Every draw, so each boundary, the one before it and the last.
+            for draw in 0..total {
+                let linear = cumulative.iter().position(|c| draw < *c).unwrap();
+                assert_eq!(first_above(&cumulative, draw), linear, "draw {draw} of {weights:?}");
+                assert!(weights[linear] > 0, "an entry of zero weight is never picked");
+            }
+        }
+        let widest = [u64::from(u32::MAX), u64::from(u32::MAX) * 2];
+        assert_eq!(first_above(&widest, widest[0] - 1), 0);
+        assert_eq!(first_above(&widest, widest[0]), 1);
+        assert_eq!(first_above(&widest, widest[1] - 1), 1);
     }
 
     /// A request in several positions is prepared once, and every position
