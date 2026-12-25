@@ -271,6 +271,33 @@ describe("PlanEditor", () => {
     await waitFor(() => expect(screen.queryByTestId("load-unit")).toBeNull());
   });
 
+  it("labels a mix without searching the requests for every step on each edit", async () => {
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "load_plan_check") return { protocols: [["req-49", "grpc"]] } satisfies LoadPlanCheck;
+      throw new Error(`unexpected ${cmd}`);
+    });
+    let reads = 0;
+    const requests = Array.from({ length: 50 }, (_, i) => ({
+      get id() {
+        reads += 1;
+        return `req-${i}`;
+      },
+      label: `Request ${i}`,
+      method: "GET",
+    }));
+    const mix = [...Array.from({ length: 30 }, () => "req-49"), "gone"].map((request_id) => ({ request_id, weight: 1 }));
+    render(<PlanEditor plan={{ ...plan(), chain: [], mix }} {...editorProps} requests={requests} />);
+    await waitFor(() => expect(screen.getAllByText("gRPC")).toHaveLength(30));
+
+    reads = 0;
+    fireEvent.change(screen.getAllByLabelText("Weight")[0], { target: { value: "5" } });
+    // Only the request picker reads the ids; one search per step would read 1500 more.
+    expect(reads).toBeLessThan(requests.length * 5);
+    const names = [...document.querySelectorAll(".step-row .step-name")].map((x) => x.textContent);
+    expect(names).toEqual([...Array.from({ length: 30 }, () => "Request 49"), "(missing request)"]);
+    expect((screen.getAllByLabelText("Weight")[0] as HTMLInputElement).value).toBe("5");
+  });
+
   it("refuses to save, run or delete a plan of another workspace", async () => {
     invoke.mockImplementation(async (cmd: string) => {
       throw new Error(`unexpected ${cmd}`);

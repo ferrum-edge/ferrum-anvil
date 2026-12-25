@@ -1501,6 +1501,71 @@ describe("saving a request", () => {
   });
 });
 
+describe("unsaved markers", () => {
+  /** Counts how often each request (by the host of its URL) is serialized for a dirty check, and baselines parsed. */
+  function countSnapshots() {
+    const taken: string[] = [];
+    let parsed = 0;
+    const stringify = JSON.stringify;
+    const parse = JSON.parse;
+    vi.spyOn(JSON, "stringify").mockImplementation(((v: unknown, ...rest: []) => {
+      const spec = v && typeof v === "object" && "n" in v && "s" in v ? (v.s as RequestSpec) : null;
+      if (spec) taken.push(new URL(spec.url).host);
+      return stringify(v, ...rest);
+    }) as typeof JSON.stringify);
+    vi.spyOn(JSON, "parse").mockImplementation(((text: string, ...rest: []) => {
+      if (text.startsWith('{"n":')) parsed += 1;
+      return parse(text, ...rest);
+    }) as typeof JSON.parse);
+    return { taken, parsed: () => parsed };
+  }
+  const option = (name: RegExp) => screen.getByRole("option", { name }).textContent;
+
+  it("serializes no request again for progress or session events, and keeps every marker", async () => {
+    backend({ session_open: ({ executionId }) => executionId, session_messages_shown: () => null });
+    await boot();
+    await openTab("Socket");
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(calls("session_open")).toHaveLength(1));
+    const { executionId: session, attemptId } = cancelArgs();
+    await openTab("Alpha");
+    fireEvent.change(urlField(), { target: { value: "https://alpha-edited.test/" } });
+    await selectWorkspace("B", "Gamma");
+    await openTab("Gamma");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(calls("send_request")).toHaveLength(1));
+    const { executionId } = calls("send_request")[0];
+
+    const counted = countSnapshots();
+    for (const bytes of [64, 128]) emit("execution-event", { event: "body_progress", execution_id: executionId, bytes });
+    emit("session-messages", { execution_id: session, attempt_id: attemptId, batch: 1, messages: [sessionMessage("hello")], left_out: 0 });
+    expect(screen.getByText("128 B received")).toBeTruthy();
+    expect(counted.taken).toEqual([]);
+    expect(counted.parsed()).toBe(0);
+    expect(option(/One/)).toBe("One (1 unsaved, 1 live)");
+    expect(option(/Two/)).toBe("Two (1 live)");
+    expect(screen.queryByLabelText("unsaved")).toBeNull();
+  });
+
+  it("serializes only the edited request, once per edit, and an edit typed back is clean", async () => {
+    backend();
+    await boot();
+    await openTab("Beta");
+    await openTab("Alpha");
+    const counted = countSnapshots();
+
+    fireEvent.change(urlField(), { target: { value: "https://alpha-edited.test/" } });
+    expect(counted.taken).toEqual(["alpha-edited.test"]);
+    expect(screen.getAllByLabelText("unsaved")).toHaveLength(1);
+    expect(option(/One/)).toBe("One (1 unsaved)");
+
+    fireEvent.change(urlField(), { target: { value: "https://r1.test/" } });
+    expect(counted.taken).toEqual(["alpha-edited.test", "r1.test"]);
+    expect(screen.queryByLabelText("unsaved")).toBeNull();
+    expect(option(/One/)).toBe("One");
+  });
+});
+
 describe("renaming an open request", () => {
   const startRename = () => {
     fireEvent.click(

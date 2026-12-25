@@ -456,6 +456,8 @@ export interface RemovedRevisions {
   /** The file name of the one checkpoint taken first, which keeps them. */
   checkpoint: string;
 }
+/** A saved collection-run report as the Reports list shows it; `runReport` reads the whole report. */
+export type RunReportSummary = Pick<RunReport, "run_id" | "name" | "started_at" | "completion" | "totals">;
 export interface LoadReportSummary {
   run_id: string;
   plan_id: string;
@@ -984,7 +986,7 @@ export const api = {
   deleteScenario: (scenarioId: string) => call<void>("scenario_delete", { scenarioId }),
   runStart: (target: RunTarget, input: RunInput) => call<string>("run_start", { target, input }),
   runCancel: (runId: string) => call<boolean>("run_cancel", { runId }),
-  runReports: (workspaceId: string) => call<RunReport[]>("run_reports", { workspaceId }),
+  runReports: (workspaceId: string) => call<RunReportSummary[]>("run_reports", { workspaceId }),
   runReport: (runId: string) => call<RunReport>("run_report", { runId }),
   deleteRunReport: (runId: string) => call<void>("run_report_delete", { runId }),
   exportRunReport: (runId: string, format: "json" | "junit" | "html", grant: string) => call<number>("run_report_export", { runId, format, grant }),

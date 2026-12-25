@@ -357,7 +357,9 @@ ones get 2 000 more. Totals always count everything.
 
 The app stores reports encrypted as `run_report` objects (newest 100 per
 workspace; deleted with the workspace) and records each executed step in
-history exactly like a Send (subject to the history policy).
+history exactly like a Send (subject to the history policy). The desktop's
+Reports list receives only each report's id, name, start time, completion and
+totals; the whole report is read when one is opened or exported.
 
 ### Exports
 

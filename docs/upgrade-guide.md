@@ -113,8 +113,9 @@ RUSTSEC-2024-0429. Installed apps and their data need nothing, and the Linux
 packages need the same system libraries as before. To build the desktop app
 yourself you now need Rust 1.94 or later; the CLI crates still build with
 1.90. The native E2E tooling (`npm run e2e`) now uses `@wdio/tauri-service`
-2 with `tauri-plugin-wdio-webdriver` 2, which need Node.js 22.23.4 or later;
-run `npm ci` in `apps/desktop` after updating.
+2 with `tauri-plugin-wdio-webdriver` 2, which need Node.js 22.23.4 or
+later in 22.x, 24.22.1 or later in 24.x, or 26.12.1 or later; run `npm ci` in
+`apps/desktop` after updating.
 
 ## 1.1.0
 
