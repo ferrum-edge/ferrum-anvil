@@ -1176,22 +1176,27 @@ impl LoadRun {
             return Err(LoadError::Invalid("the plan references a dataset but none was provided".into()));
         }
 
+        let not_resolved = |id: &Id| LoadError::Invalid(format!("request {id} referenced by the plan was not resolved into the job"));
         let mut resolved = Vec::with_capacity(ids.len());
         for id in &ids {
-            let ctx = job
-                .requests
-                .get(id)
-                .ok_or_else(|| LoadError::Invalid(format!("request {id} referenced by the plan was not resolved into the job")))?;
+            let ctx = job.requests.get(id).ok_or_else(|| not_resolved(id))?;
             resolved.push((*id, ctx));
         }
         // One unit kind per plan; unsupported combinations are refused here,
         // before any traffic (LOAD-013).
         let (unit, units) =
             protocol::classify_plan(resolved.iter().map(|(id, c)| (*id, *c)), plan.connection_mode).map_err(LoadError::Refused)?;
-        let mut steps = Vec::with_capacity(ids.len());
+        // One context per distinct request, shared by every position that
+        // sends it: a send layers its own values over a copy.
+        let mut steps: Vec<Arc<ExecutionContext>> = Vec::with_capacity(ids.len());
+        let mut prepared: HashMap<Id, Arc<ExecutionContext>> = HashMap::new();
         let mut revisions = Vec::new();
-        for (_, ctx) in resolved {
-            let mut ctx = ctx.clone();
+        for id in &ids {
+            if let Some(ctx) = prepared.get(id) {
+                steps.push(ctx.clone());
+                continue;
+            }
+            let mut ctx = job.requests.remove(id).ok_or_else(|| not_resolved(id))?;
             // Run-level override layer (highest precedence): the plan's
             // connection mode and a bounded per-send capture.
             let effective = anvil_engine::settings::resolve(&ctx.settings_layers);
@@ -1209,7 +1214,9 @@ impl LoadRun {
             {
                 revisions.push(r);
             }
-            steps.push(Arc::new(ctx));
+            let ctx = Arc::new(ctx);
+            prepared.insert(*id, ctx.clone());
+            steps.push(ctx);
         }
         let dataset = job.dataset.take();
         let meta = RunMeta {
@@ -1548,9 +1555,43 @@ mod tests {
         assert!((first - 0.75).abs() < 0.03, "3:1 weights → {first}");
     }
 
+    /// A request in several positions is prepared once, and every position
+    /// refers to that one context.
     #[test]
-    fn unacknowledged_runs_never_start() {
-        let plan = LoadPlan {
+    fn a_repeated_request_is_prepared_once() {
+        use anvil_domain::request::RequestSpec;
+        let (a, b) = (Id::new(), Id::new());
+        let context = |id: Id, url: &str| {
+            let mut ctx = ExecutionContext::standalone(RequestSpec::http("GET", url));
+            ctx.request_id = Some(id);
+            ctx
+        };
+        let job = || LoadJob {
+            requests: HashMap::from([(a, context(a, "http://127.0.0.1:9/a")), (b, context(b, "http://127.0.0.1:9/b"))]),
+            dataset: None,
+        };
+        let mut plan = one_iteration_plan();
+        plan.chain = vec![a, b, a, a];
+        let opts = RunOptions { acknowledged: true, ..Default::default() };
+        let run = LoadRun::prepare(plan.clone(), job(), opts.clone()).unwrap();
+        assert_eq!(run.steps.iter().map(|s| s.request_id.unwrap()).collect::<Vec<_>>(), [a, b, a, a]);
+        assert!(Arc::ptr_eq(&run.steps[0], &run.steps[2]) && Arc::ptr_eq(&run.steps[0], &run.steps[3]));
+        assert_eq!(run.units.len(), 4, "one unit per position");
+        assert_eq!(run.meta.request_revisions, [a, b]);
+        for step in &run.steps {
+            assert_eq!(step.settings_layers.iter().filter(|(label, _)| label == "run:load").count(), 1);
+        }
+        plan.chain.clear();
+        plan.mix = [(b, 1), (a, 2), (b, 3)].map(|(request_id, weight)| WeightedStep { request_id, weight }).to_vec();
+        let run = LoadRun::prepare(plan.clone(), job(), opts.clone()).unwrap();
+        assert!(Arc::ptr_eq(&run.steps[0], &run.steps[2]) && !Arc::ptr_eq(&run.steps[0], &run.steps[1]));
+        assert_eq!(run.mix_cumulative, [1, 3, 6], "each position keeps its weight");
+        plan.mix[1].request_id = Id::new();
+        assert!(matches!(LoadRun::prepare(plan, job(), opts), Err(LoadError::Invalid(m)) if m.contains("was not resolved")));
+    }
+
+    fn one_iteration_plan() -> LoadPlan {
+        LoadPlan {
             id: Id::new(),
             workspace_id: Id::new(),
             name: "x".into(),
@@ -1566,7 +1607,12 @@ mod tests {
             trusted: true,
             created_at: Timestamp::now(),
             updated_at: Timestamp::now(),
-        };
+        }
+    }
+
+    #[test]
+    fn unacknowledged_runs_never_start() {
+        let plan = one_iteration_plan();
         let job = || LoadJob { requests: HashMap::new(), dataset: None };
         assert!(matches!(LoadRun::prepare(plan.clone(), job(), RunOptions::default()), Err(LoadError::NotAcknowledged)));
         let ack = RunOptions { acknowledged: true, ..Default::default() };

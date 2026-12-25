@@ -602,6 +602,35 @@ fn a_load_plan_runs_only_requests_of_its_own_workspace() {
     app.save_load_plan(plan(ws.meta.id, req.meta.id)).unwrap();
 }
 
+/// #795: a request in several steps is prepared once, from one version of its
+/// definition: the one saved when the job is prepared, not the one an earlier
+/// preflight saw. An edit after that refuses the job's contexts.
+#[test]
+fn a_load_job_holds_one_version_of_each_request() {
+    let root = tempfile::tempdir().unwrap();
+    let app = new_app(root.path());
+    let ws = app.create_workspace("Load").unwrap().meta.id;
+    let create = |name: &str| app.create_request(&ws, None, name, RequestSpec::http("GET", "https://api.example.test/v1")).unwrap();
+    let (first, second) = (create("first"), create("second"));
+    let chain = vec![first.meta.id, second.meta.id, first.meta.id];
+    let p = app.save_load_plan(LoadPlan { chain, ..plan(ws, first.meta.id) }).unwrap();
+    app.load_preflight(&p).unwrap();
+
+    let mut edited = first.clone();
+    edited.spec = RequestSpec::http("POST", "https://api.example.test/v2");
+    app.save_request(edited).unwrap();
+    let job = app.load_job(&p).unwrap();
+    assert_eq!(job.requests.len(), 2);
+    let ctx = &job.requests[&first.meta.id];
+    assert_eq!((ctx.spec.method.as_str(), ctx.spec.url.as_str()), ("POST", "https://api.example.test/v2"));
+    assert_eq!(ctx.revision_id, app.request(&first.meta.id).unwrap().revision_id);
+    assert_eq!(job.requests[&second.meta.id].spec.method, "GET");
+    assert!(job.requests.values().all(|c| c.secrets.validate_context().is_ok()));
+
+    app.save_request(first).unwrap();
+    assert!(job.requests.values().all(|c| c.secrets.validate_context().is_err()), "a job of an older version is not used");
+}
+
 #[tokio::test]
 async fn load_plan_requires_acknowledgement_runs_and_stores_report() {
     anvil_fixtures::init();

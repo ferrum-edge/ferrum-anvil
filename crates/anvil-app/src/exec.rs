@@ -316,6 +316,15 @@ fn layer(
     Ok((VarLayer { label, vars: out }, deferred))
 }
 
+/// The saved request an execution context is built for.
+pub(crate) enum SavedRequest {
+    Id(Id),
+    /// Its definition, already read by the caller with the same
+    /// [`ContextRead`]: the same snapshot, and already one of its
+    /// dependencies.
+    Read(Box<RequestDefinition>),
+}
+
 /// Options for one send.
 #[derive(Default, Clone)]
 pub struct SendOptions {
@@ -369,7 +378,7 @@ impl App {
         draft: Option<RequestSpec>,
         opts: &SendOptions,
     ) -> Result<ExecutionContext> {
-        let ctx = self.read_context(|read| self.build_context_in(read, request_id, ws_id, draft, opts))?;
+        let ctx = self.read_context(|read| self.build_context_in(read, request_id.map(SavedRequest::Id), ws_id, draft, opts))?;
         ctx.secrets.validate_context().map_err(AppError::Invalid)?;
         Ok(ctx)
     }
@@ -385,12 +394,12 @@ impl App {
     pub(crate) fn build_context_in(
         &self,
         read: &ContextRead<'_, '_>,
-        request_id: Option<Id>,
+        request: Option<SavedRequest>,
         ws_id: &Id,
         draft: Option<RequestSpec>,
         opts: &SendOptions,
     ) -> Result<ExecutionContext> {
-        self.build_context_in_with_vault_mode(read, request_id, ws_id, draft, opts, false)
+        self.build_context_in_with_vault_mode(read, request, ws_id, draft, opts, false)
     }
 
     /// Build an execution context inside an existing snapshot transaction. When
@@ -402,7 +411,7 @@ impl App {
     pub(crate) fn build_context_in_with_vault_mode(
         &self,
         read: &ContextRead<'_, '_>,
-        request_id: Option<Id>,
+        request: Option<SavedRequest>,
         ws_id: &Id,
         draft: Option<RequestSpec>,
         opts: &SendOptions,
@@ -420,16 +429,16 @@ impl App {
             refuse_linked_files(d)?;
         }
         let ws = read.get::<Workspace>(kind::WORKSPACE, ws_id)?.ok_or_else(|| AppError::NotFound("workspace".into()))?;
-        let (req, spec) = match (request_id, draft) {
-            (Some(id), Some(d)) => {
-                (Some(read.get::<RequestDefinition>(kind::REQUEST, &id)?.ok_or_else(|| AppError::NotFound("request".into()))?), d)
+        let req = match request {
+            Some(SavedRequest::Id(id)) => {
+                Some(read.get::<RequestDefinition>(kind::REQUEST, &id)?.ok_or_else(|| AppError::NotFound("request".into()))?)
             }
-            (Some(id), None) => {
-                let r = read.get::<RequestDefinition>(kind::REQUEST, &id)?.ok_or_else(|| AppError::NotFound("request".into()))?;
-                let s = r.spec.clone();
-                (Some(r), s)
-            }
-            (None, Some(d)) => (None, d),
+            Some(SavedRequest::Read(r)) => Some(*r),
+            None => None,
+        };
+        let spec = match (draft, &req) {
+            (Some(d), _) => d,
+            (None, Some(r)) => r.spec.clone(),
             (None, None) => return Err(AppError::Invalid("nothing to send".into())),
         };
         // Secrets, variables and profiles below all come from `ws_id`, so a

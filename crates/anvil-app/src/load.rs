@@ -3,7 +3,7 @@
 //! the same `ExecutionContext` a manual Send uses, resolves the dataset, and
 //! stores plans and reports in the encrypted store.
 
-use crate::exec::SendOptions;
+use crate::exec::{SavedRequest, SendOptions};
 use crate::file_grants::FilePurpose;
 use crate::{App, AppError, Result};
 use anvil_domain::Id;
@@ -271,12 +271,17 @@ impl App {
             let opts = SendOptions { environment: p.environment_id, ..Default::default() };
             let mut requests = HashMap::new();
             for id in Self::plan_requests(p) {
+                // A chain can send one request in several steps.
+                if requests.contains_key(&id) {
+                    continue;
+                }
                 let r: anvil_domain::workspace::RequestDefinition =
                     read.get(kind::REQUEST, &id)?.ok_or_else(|| AppError::NotFound(format!("request {id}")))?;
                 if r.workspace_id != p.workspace_id {
                     return Err(AppError::Invalid(format!("request '{}' in this load plan belongs to another workspace", r.name)));
                 }
-                requests.insert(id, self.build_context_in_with_vault_mode(read, Some(id), &p.workspace_id, None, &opts, defer_vault)?);
+                let request = Some(SavedRequest::Read(Box::new(r)));
+                requests.insert(id, self.build_context_in_with_vault_mode(read, request, &p.workspace_id, None, &opts, defer_vault)?);
             }
             let (source, stored) = match p.dataset_id {
                 Some(id) => {
