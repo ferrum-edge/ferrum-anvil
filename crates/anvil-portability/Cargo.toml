@@ -31,7 +31,6 @@ base64.workspace = true
 regex.workspace = true
 aho-corasick.workspace = true
 zeroize.workspace = true
-bytes.workspace = true
 percent-encoding.workspace = true
 url.workspace = true
 

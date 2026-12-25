@@ -83,7 +83,7 @@ pub fn check_request_balance(r: &RequestCounts) -> Result<(), String> {
 
 fn mean(v: impl Iterator<Item = u64>) -> Option<f64> {
     let (n, s) = v.fold((0u64, 0u128), |(n, s), x| (n + 1, s + x as u128));
-    (n > 0).then(|| s as f64 / n as f64)
+    (n > 0).then_some(s as f64 / n as f64)
 }
 
 /// Whether start lag grows over the measured window: the mean per-bucket p99

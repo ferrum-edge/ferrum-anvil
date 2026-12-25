@@ -318,7 +318,7 @@ pub fn compare(a: &LoadReport, b: &LoadReport) -> Comparison {
         .collect();
     let compatible = blocking.is_empty();
     let latency = if compatible {
-        let pct = |a: f64, b: f64| (a != 0.0).then(|| (b - a) / a * 100.0);
+        let pct = |a: f64, b: f64| (a != 0.0).then_some((b - a) / a * 100.0);
         let mk = |m: &str, va: f64, vb: f64| MetricDelta { metric: m.into(), a: va, b: vb, delta: vb - va, delta_percent: pct(va, vb) };
         let (la, lb) = (&a.latency_success, &b.latency_success);
         let mut deltas = Vec::new();

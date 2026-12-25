@@ -255,119 +255,6 @@ pub async fn op_log_field(gw: &Gateway, from: usize, proxy_id: &str, pointer: &s
     wait_for_op_field(|| op_lines(gw, from, proxy_id), proxy_id, pointer, allowed).await
 }
 
-#[cfg(test)]
-mod op_log_tests {
-    use super::{poll_op_log, wait_for_op_class, wait_for_op_field, wait_for_op_log, wait_for_op_status};
-    use std::time::Duration;
-
-    #[tokio::test]
-    async fn waits_until_a_transaction_line_appears() {
-        let mut reads = 0;
-        let lines = wait_for_op_log(|| {
-            reads += 1;
-            if reads == 2 { vec!["transaction".to_owned()] } else { vec![] }
-        })
-        .await;
-
-        assert_eq!(reads, 2);
-        assert_eq!(lines, vec!["transaction".to_owned()]);
-    }
-
-    /// A refused CONNECT-UDP: the gateway's WARN for the proxy comes first,
-    /// its transaction line with the status a moment later (#701).
-    #[tokio::test]
-    async fn waits_for_the_transaction_line_with_the_status_not_the_first_line() {
-        let warn = r#"{"level":"WARN","fields":{"message":"Rejected HTTP/3 CONNECT-UDP","proxy_id":"p","reason":"connect_udp_target_not_allowed"}}"#;
-        let txn = r#"{"http_method":"CONNECT","proxy_id":"p","response_status_code":403}"#;
-        let mut reads = 0;
-        let lines = wait_for_op_status(
-            || {
-                reads += 1;
-                if reads < 3 { vec![warn.to_owned()] } else { vec![warn.to_owned(), txn.to_owned()] }
-            },
-            403,
-            &["connect_udp_target_not_allowed"],
-        )
-        .await;
-        assert_eq!(reads, 3, "returned once the transaction line appeared, not at the WARN");
-        assert_eq!(lines, vec![warn.to_owned(), txn.to_owned()]);
-        // The status alone is not enough while a needle is still missing.
-        let mut reads = 0;
-        let lines = wait_for_op_status(
-            || {
-                reads += 1;
-                if reads < 2 { vec![txn.to_owned()] } else { vec![txn.to_owned(), warn.to_owned()] }
-            },
-            403,
-            &["connect_udp_target_not_allowed"],
-        )
-        .await;
-        assert_eq!((reads, lines.len()), (2, 2));
-    }
-
-    #[tokio::test]
-    async fn waits_for_the_expected_error_class_record() {
-        let mut reads = 0;
-        let lines = wait_for_op_class(
-            || {
-                reads += 1;
-                match reads {
-                    1 => vec![r#"{"proxy_id":"p","error_class":null}"#.to_owned()],
-                    2 => vec![r#"{"proxy_id":"p","error_class":"read_write_timeout"}"#.to_owned()],
-                    _ => vec![r#"{"proxy_id":"p","error_class":"read_write_timeout"}"#.to_owned()],
-                }
-            },
-            "p",
-            &["read_write_timeout"],
-        )
-        .await;
-
-        assert_eq!(reads, 2, "returned as soon as the class appeared");
-        assert!(lines.iter().any(|l| l.contains("read_write_timeout")));
-    }
-
-    #[tokio::test]
-    async fn waits_for_the_expected_transaction_field() {
-        let mut reads = 0;
-        let (lines, matched) = wait_for_op_field(
-            || {
-                reads += 1;
-                if reads == 1 {
-                    vec![r#"{"proxy_id":"p","metadata":{}}"#.to_owned()]
-                } else {
-                    vec![r#"{"proxy_id":"p","metadata":{"rejection_phase":"before_proxy"}}"#.to_owned()]
-                }
-            },
-            "p",
-            "/metadata/rejection_phase",
-            &["before_proxy"],
-        )
-        .await;
-
-        assert!(matched);
-        assert_eq!(reads, 2);
-        assert!(lines[0].contains("before_proxy"));
-    }
-
-    #[tokio::test]
-    async fn a_missing_record_returns_the_last_read() {
-        let mut reads = 0;
-        let lines = poll_op_log(
-            || {
-                reads += 1;
-                vec![r#"{"proxy_id":"p","error_class":null}"#.to_owned()]
-            },
-            |_lines| false,
-            Duration::from_millis(40),
-            Duration::from_millis(10),
-        )
-        .await;
-
-        assert!(reads > 1, "polled until the deadline");
-        assert_eq!(lines, vec![r#"{"proxy_id":"p","error_class":null}"#.to_owned()]);
-    }
-}
-
 /// Explicit skip records for scenarios a profile cannot drive live (filtered
 /// by `--scenario`). A skip is reported separately and never counts as a pass.
 pub fn skips(ctx: &RunCtx, only: &[String], list: &[(&str, &str, &str)]) -> Vec<ScenarioResult> {
@@ -573,5 +460,118 @@ mod tests {
         for n in ["policy", "admission", "drain"] {
             assert!(names.contains(&n), "{n} is registered");
         }
+    }
+}
+
+#[cfg(test)]
+mod op_log_tests {
+    use super::{poll_op_log, wait_for_op_class, wait_for_op_field, wait_for_op_log, wait_for_op_status};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn waits_until_a_transaction_line_appears() {
+        let mut reads = 0;
+        let lines = wait_for_op_log(|| {
+            reads += 1;
+            if reads == 2 { vec!["transaction".to_owned()] } else { vec![] }
+        })
+        .await;
+
+        assert_eq!(reads, 2);
+        assert_eq!(lines, vec!["transaction".to_owned()]);
+    }
+
+    /// A refused CONNECT-UDP: the gateway's WARN for the proxy comes first,
+    /// its transaction line with the status a moment later (#701).
+    #[tokio::test]
+    async fn waits_for_the_transaction_line_with_the_status_not_the_first_line() {
+        let warn = r#"{"level":"WARN","fields":{"message":"Rejected HTTP/3 CONNECT-UDP","proxy_id":"p","reason":"connect_udp_target_not_allowed"}}"#;
+        let txn = r#"{"http_method":"CONNECT","proxy_id":"p","response_status_code":403}"#;
+        let mut reads = 0;
+        let lines = wait_for_op_status(
+            || {
+                reads += 1;
+                if reads < 3 { vec![warn.to_owned()] } else { vec![warn.to_owned(), txn.to_owned()] }
+            },
+            403,
+            &["connect_udp_target_not_allowed"],
+        )
+        .await;
+        assert_eq!(reads, 3, "returned once the transaction line appeared, not at the WARN");
+        assert_eq!(lines, vec![warn.to_owned(), txn.to_owned()]);
+        // The status alone is not enough while a needle is still missing.
+        let mut reads = 0;
+        let lines = wait_for_op_status(
+            || {
+                reads += 1;
+                if reads < 2 { vec![txn.to_owned()] } else { vec![txn.to_owned(), warn.to_owned()] }
+            },
+            403,
+            &["connect_udp_target_not_allowed"],
+        )
+        .await;
+        assert_eq!((reads, lines.len()), (2, 2));
+    }
+
+    #[tokio::test]
+    async fn waits_for_the_expected_error_class_record() {
+        let mut reads = 0;
+        let lines = wait_for_op_class(
+            || {
+                reads += 1;
+                match reads {
+                    1 => vec![r#"{"proxy_id":"p","error_class":null}"#.to_owned()],
+                    2 => vec![r#"{"proxy_id":"p","error_class":"read_write_timeout"}"#.to_owned()],
+                    _ => vec![r#"{"proxy_id":"p","error_class":"read_write_timeout"}"#.to_owned()],
+                }
+            },
+            "p",
+            &["read_write_timeout"],
+        )
+        .await;
+
+        assert_eq!(reads, 2, "returned as soon as the class appeared");
+        assert!(lines.iter().any(|l| l.contains("read_write_timeout")));
+    }
+
+    #[tokio::test]
+    async fn waits_for_the_expected_transaction_field() {
+        let mut reads = 0;
+        let (lines, matched) = wait_for_op_field(
+            || {
+                reads += 1;
+                if reads == 1 {
+                    vec![r#"{"proxy_id":"p","metadata":{}}"#.to_owned()]
+                } else {
+                    vec![r#"{"proxy_id":"p","metadata":{"rejection_phase":"before_proxy"}}"#.to_owned()]
+                }
+            },
+            "p",
+            "/metadata/rejection_phase",
+            &["before_proxy"],
+        )
+        .await;
+
+        assert!(matched);
+        assert_eq!(reads, 2);
+        assert!(lines[0].contains("before_proxy"));
+    }
+
+    #[tokio::test]
+    async fn a_missing_record_returns_the_last_read() {
+        let mut reads = 0;
+        let lines = poll_op_log(
+            || {
+                reads += 1;
+                vec![r#"{"proxy_id":"p","error_class":null}"#.to_owned()]
+            },
+            |_lines| false,
+            Duration::from_millis(40),
+            Duration::from_millis(10),
+        )
+        .await;
+
+        assert!(reads > 1, "polled until the deadline");
+        assert_eq!(lines, vec![r#"{"proxy_id":"p","error_class":null}"#.to_owned()]);
     }
 }

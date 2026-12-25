@@ -69,11 +69,13 @@ jobs:
           tauri-deps: "false"
           node: "false"
           cache-key: jmeter
-      - name: Java (Temurin 21.0.13+9)
+      # Azul's name for 21.0.13.1, build 2. The action checks the download
+      # against the SHA-256 that Azul publishes.
+      - name: Java (Azul Zulu 21.0.13+1.2)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
-          java-version: "21.0.13+9"
+          distribution: zulu
+          java-version: "21.0.13+1.2"
       - name: Install Apache JMeter (pinned, checksum-verified)
         run: |
           set -euo pipefail
