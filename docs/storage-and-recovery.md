@@ -358,7 +358,14 @@ In either bundle mode **only the vault is encrypted**. The objects (names,
 URLs, header and body text), attachments and history are ordinary zip
 entries that anyone holding the file can read. Secrets and literal secrets
 never appear in them, but a credential typed into a body, or into free text
-outside the URL fields described next, is exported as written. The preview
+outside the URL fields described next, is exported as written. The one body
+read pair by pair is raw text with the content type
+`application/x-www-form-urlencoded` (its own, or a `Content-Type` header's):
+the literal value of each pair under a credential name, by the rule below and
+the redaction names at the time of the export, becomes a placeholder and the
+rest of the text stays byte for byte. That value is taken as written, so a
+share-safely recipient supplies it URL-encoded. An Anvil version without this
+rule refuses an encrypted-transfer bundle that holds such a body. The preview
 checks selected fields for one (body text, a GraphQL query and its
 variables, a SOAP envelope, extra JSON, a URL, a name-value entry such as a
 header, and a variable's value) and warns when it finds a JWT, a bearer

@@ -4,7 +4,8 @@
 //! keys…), every *secret* variable value, and every header, query or form
 //! field with a literal value that is flagged `sensitive` or whose name is a
 //! credential name ([`sensitive_name`]) is replaced by a `{{placeholder}}`
-//! reference. The originals are returned so encrypted bundles can carry them
+//! reference. So is the value of such a pair in a body kept as URL-encoded
+//! form text, whose other text is not touched. The originals are returned so encrypted bundles can carry them
 //! in the authenticated vault and restore them on import. `objects.json`
 //! therefore never contains secret material, in any export mode.
 
@@ -1240,6 +1241,7 @@ fn walk(v: &mut serde_json::Value, ptr: String, key: &str, extra: &[String], s: 
                 }
                 return;
             }
+            extract_form_text(map, &ptr, extra, s);
             let keys: Vec<String> = map.keys().cloned().collect();
             for k in keys {
                 let child_ptr = format!("{ptr}/{}", escape_ptr(&k));
@@ -1315,6 +1317,89 @@ fn walk(v: &mut serde_json::Value, ptr: String, key: &str, extra: &[String], s: 
     }
 }
 
+/// Where a request spec holds the text of a raw body.
+const BODY_TEXT: &str = "/body/text";
+
+/// Replace the literal value of each credential-named pair in the raw body
+/// of the request spec `spec` when it is URL-encoded form text, by the body's
+/// own media type or a `Content-Type` header. The names are judged now, so a
+/// redaction name added after the text was stored counts. Pairs are read as
+/// those of a URL's query are ([`credential_pair`]); every other byte stays.
+/// A value is taken out as written, still encoded, and is recorded once per
+/// placeholder.
+fn extract_form_text(spec: &mut serde_json::Map<String, serde_json::Value>, ptr: &str, extra: &[String], s: &mut Sanitized) {
+    let is_form = |media_type: Option<&serde_json::Value>| {
+        media_type
+            .and_then(|m| m.as_str())
+            .and_then(|m| m.split(';').next())
+            .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+    };
+    let form_header = spec.get("headers").and_then(|h| h.as_array()).is_some_and(|headers| {
+        headers.iter().any(|h| {
+            h.get("name").and_then(|n| n.as_str()).is_some_and(|n| n.trim().eq_ignore_ascii_case("content-type")) && is_form(h.get("value"))
+        })
+    });
+    let Some(body) = spec.get_mut("body").filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("raw")) else { return };
+    if !form_header && !is_form(body.get("content_type")) {
+        return;
+    }
+    let Some(serde_json::Value::String(text)) = body.get_mut("text") else { return };
+    let (read, _) = mask_references(text, &s.values);
+    let mut out = String::with_capacity(text.len());
+    let mut recorded: HashSet<String> = HashSet::new();
+    let mut at = 0;
+    for (n, pair) in read.split('&').enumerate() {
+        if n > 0 {
+            out.push('&');
+        }
+        // Masking keeps every byte where it was.
+        let original = &text[at..at + pair.len()];
+        at += pair.len() + 1;
+        let credential = credential_pair(pair, original, extra, Some(&s.values)).is_some();
+        let Some(eq) = pair.find('=').filter(|_| credential) else {
+            out.push_str(original);
+            continue;
+        };
+        let value = &original[eq + 1..];
+        let ph = s.placeholder_for(&form_decoded(&original[..eq]), value);
+        out.push_str(&original[..=eq]);
+        out.push_str(&placeholder_text(&ph));
+        if recorded.insert(ph.clone()) {
+            s.extracted.push(Extracted { pointer: format!("{ptr}{BODY_TEXT}"), placeholder: ph, value: value.to_string() });
+        }
+    }
+    if !recorded.is_empty() {
+        *text = out;
+    }
+}
+
+/// The form text [`extract_form_text`] wrote, with the values of `extracted`
+/// back in place. `None` when a placeholder is listed twice or is not the
+/// whole value of any pair.
+fn restore_form_text(text: &str, extracted: &[Extracted]) -> Option<String> {
+    let values: HashMap<String, &str> = extracted.iter().map(|e| (placeholder_text(&e.placeholder), e.value.as_str())).collect();
+    if values.len() != extracted.len() || values.contains_key("") {
+        return None;
+    }
+    let mut used: HashSet<&str> = HashSet::new();
+    let mut out = String::with_capacity(text.len());
+    for (n, pair) in text.split('&').enumerate() {
+        if n > 0 {
+            out.push('&');
+        }
+        match pair.rsplit_once('=').and_then(|(name, held)| Some((name, held, values.get(held)?))) {
+            Some((name, held, value)) => {
+                used.insert(held);
+                out.push_str(name);
+                out.push('=');
+                out.push_str(value);
+            }
+            None => out.push_str(pair),
+        }
+    }
+    (used.len() == values.len()).then_some(out)
+}
+
 /// What a free-text credential warning advises. Free text is never
 /// extracted, so it stays readable in every bundle mode: encrypted transfer
 /// seals only the vault (secrets and extracted values), not the objects.
@@ -1334,15 +1419,24 @@ fn placeholder_text(placeholder: &str) -> String {
 /// only while that field still holds the text [`sanitize`] wrote there. A
 /// pointer that is missing, or whose field holds anything else (as a field
 /// already restored by an earlier value usually does), refuses the whole
-/// restore and leaves `v` unchanged.
+/// restore and leaves `v` unchanged. A raw body's form text may hold several,
+/// each as the whole value of a pair ([`extract_form_text`]).
 pub fn restore(v: &mut serde_json::Value, extracted: &[Extracted]) -> Result<(), String> {
     let mut restored = v.clone();
-    for e in extracted {
-        match restored.pointer_mut(&e.pointer) {
-            Some(serde_json::Value::String(slot)) if *slot == placeholder_text(&e.placeholder) => *slot = e.value.clone(),
-            Some(_) => return Err(format!("encrypted vault refers to {}, which does not hold its placeholder", e.pointer)),
-            None => return Err(format!("encrypted vault refers to {} which does not exist in the bundle", e.pointer)),
-        }
+    for field in extracted.chunk_by(|a, b| a.pointer == b.pointer) {
+        let pointer = &field[0].pointer;
+        let Some(held) = restored.pointer_mut(pointer) else {
+            return Err(format!("encrypted vault refers to {pointer} which does not exist in the bundle"));
+        };
+        let value = match (held.as_str(), field) {
+            (Some(text), [e]) if text == placeholder_text(&e.placeholder) => Some(e.value.clone()),
+            (Some(text), _) if pointer.ends_with(BODY_TEXT) => restore_form_text(text, field),
+            _ => None,
+        };
+        let Some(value) = value else {
+            return Err(format!("encrypted vault refers to {pointer}, which does not hold its placeholder"));
+        };
+        *held = serde_json::Value::String(value);
     }
     *v = restored;
     Ok(())
@@ -1351,6 +1445,41 @@ pub fn restore(v: &mut serde_json::Value, extracted: &[Extracted]) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Form text loses only the values under names that are credential names
+    /// now; every other byte stays, and a restore gives the exact text.
+    #[test]
+    fn form_text_is_extracted_pair_by_pair_and_restored_exactly() {
+        let text = "mail=a@b.example&&flag&x%2Dtenant=%6cit+1&code=lit-2&code=lit-3&otp=lit-2&otp={{t}}&otp=&a==lit-4&pin=lit=5&pin={{a&b}}lit-6&e=%e9";
+        let raw = |content_type: &str| serde_json::json!({"type": "raw", "text": text, "content_type": content_type});
+        let form = "Application/x-www-form-urlencoded; charset=iso-8859-1";
+        let header = |value: &str| serde_json::json!([{"name": "content-type", "value": value, "enabled": true}]);
+        let mut v = serde_json::json!({"requests": [
+            {"spec": {"headers": [], "body": raw(form)}},
+            {"spec": {"headers": header(form), "body": raw("text/plain")}},
+            {"spec": {"headers": [], "body": raw("text/plain")}},
+        ]});
+        let original = v.clone();
+        let s = sanitize(&mut v, &["X-Tenant".to_string()]);
+        let expected = "mail=a@b.example&&flag&x%2Dtenant={{secret_x_tenant}}&code={{secret_code}}&code={{secret_code_2}}&otp={{secret_otp}}\
+                        &otp={{t}}&otp=&a==lit-4&pin={{secret_pin}}&pin={{secret_pin_2}}&e=%e9";
+        assert_eq!(v["requests"][0]["spec"]["body"]["text"], expected);
+        assert_eq!(v["requests"][1]["spec"]["body"]["text"], expected, "by its header");
+        assert_eq!(v["requests"][2], original["requests"][2], "other text is not read as a form");
+        assert_eq!(s.extracted[0].value, "%6cit+1", "as written");
+        let mut restored = v.clone();
+        restore(&mut restored, &s.extracted).unwrap();
+        assert_eq!(restored, original);
+
+        // Not a placeholder the text holds as a value, or one listed twice.
+        let one =
+            |placeholder: &str| Extracted { pointer: s.extracted[0].pointer.clone(), placeholder: placeholder.into(), value: "x".into() };
+        for refused in [vec![one("other")], vec![one("")], vec![one("secret_code"), one("secret_code")]] {
+            let mut held = v.clone();
+            assert!(restore(&mut held, &refused).is_err(), "{refused:?}");
+            assert_eq!(held, v);
+        }
+    }
 
     #[test]
     fn replaces_literals_keeps_references_and_restores() {

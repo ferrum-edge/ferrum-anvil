@@ -58,6 +58,8 @@ pub(crate) struct Builder<'o> {
     /// The key credential placeholder names are made with
     /// ([`crate::CredentialKey`]): the caller's, or a random one.
     pub credential_key: [u8; 32],
+    /// The user's extra redaction names ([`crate::import_with_redaction_names`]).
+    pub redaction_names: Vec<String>,
     /// The sentinel each literal got (by its full HMAC), so equal literals
     /// share one placeholder ([`crate::common::literal_name`]).
     pub literal_names: HashMap<String, String>,
@@ -114,6 +116,7 @@ impl<'o> Builder<'o> {
             template_syntax: Default::default(),
             credential_names: Default::default(),
             credential_key,
+            redaction_names: vec![],
             literal_names: HashMap::new(),
             sentinel_nonce: {
                 let mut bytes = [0u8; 16];
@@ -354,7 +357,7 @@ impl<'o> Builder<'o> {
             size_bytes: size as u64,
             imported_at: self.now,
             // The credential key stays with the caller.
-            options: ImportOptions { credential_key: None, redaction_names: vec![], ..self.opts.clone() },
+            options: ImportOptions { credential_key: None, ..self.opts.clone() },
         };
         ImportResult {
             workspace: self.workspace,

@@ -827,16 +827,17 @@ fn get_data_that_would_be_reencoded_stays_in_the_url() {
 #[test]
 fn data_an_export_would_extract_from_stays_in_fields() {
     let names = ["code", "assertion", "X-Tenant", "%63ode", "{{name}}"];
-    let o = ImportOptions { redaction_names: vec!["x-tenant".into()], ..opts() };
+    let extra = vec!["x-tenant".to_string()];
+    let import = |command: String| anvil_import::import_with_redaction_names(command.as_bytes(), &opts(), &extra).unwrap();
     for name in names {
         let data = format!("mail=a@b.example&{name}=value-1");
-        let form = import(format!("curl -d '{data}' https://e.test").as_bytes(), &o).unwrap();
+        let form = import(format!("curl -d '{data}' https://e.test"));
         match &form.requests[0].spec.body {
             Body::FormUrlEncoded { fields } => assert_eq!(fields[1].value, "value-1", "{name}"),
             other => panic!("{name}: {other:?}"),
         }
         assert!(has(&form, "curl_data_reencoded"), "{name}");
-        let query = import(format!("curl -G -d '{data}' https://e.test/x").as_bytes(), &o).unwrap();
+        let query = import(format!("curl -G -d '{data}' https://e.test/x"));
         assert_eq!((query.requests[0].spec.url.as_str(), query.requests[0].spec.params.len()), ("https://e.test/x", 2), "{name}");
         assert!(has(&query, "curl_data_reencoded"), "{name}");
     }
@@ -844,6 +845,70 @@ fn data_an_export_would_extract_from_stays_in_fields() {
     // An escaped reference stays data.
     let r = curl("curl -G -d 'a=%7B%7Bid%7D%7D&code=x' https://e.test/x");
     assert_eq!(param(&r.requests[0].spec, "a").unwrap().value, "%7B%7Bid%7D%7D");
+}
+
+/// The options struct is public and built field by field: naming every field
+/// must keep compiling, so a new input gets a function of its own
+/// (`import_with_redaction_names`), and `import` keeps its meaning.
+#[test]
+fn import_options_can_be_built_field_by_field() {
+    let d = opts();
+    let o = ImportOptions {
+        mode: d.mode,
+        seed: d.seed,
+        group_by: d.group_by,
+        include_optional: d.include_optional,
+        server_index: d.server_index,
+        include_credentials: d.include_credentials,
+        max_operations: d.max_operations,
+        max_bytes: d.max_bytes,
+        max_ref_depth: d.max_ref_depth,
+        max_nodes: d.max_nodes,
+        max_ref_expansions: d.max_ref_expansions,
+        max_sample_nodes: d.max_sample_nodes,
+        id_namespace: d.id_namespace,
+        imported_at: d.imported_at,
+        credential_key: d.credential_key,
+    };
+    let command = b"curl -d 'mail=a@b.example&x-tenant=t1' https://e.test";
+    assert_eq!(raw_text(&import(command, &o).unwrap()), "mail=a@b.example&x-tenant=t1");
+    let named = anvil_import::import_with_redaction_names(command, &o, &["X-Tenant".to_string()]).unwrap();
+    assert!(matches!(named.requests[0].spec.body, Body::FormUrlEncoded { .. }));
+}
+
+/// A name is decoded once: `%256Bey` is the field `%6Bey`, not `key`. An
+/// escaped reference keeps its spelling and is judged by its decoded name.
+#[test]
+fn a_data_name_is_decoded_once() {
+    for command in ["curl -d", "curl -G -d"] {
+        for data in ["%256Bey=blue", "%256Bey=blue&token=placeholder-secret&mail=a%20b@c"] {
+            let r = curl(&format!("{command} '{data}' https://e.test/x"));
+            let s = &r.requests[0].spec;
+            let fields = match &s.body {
+                Body::FormUrlEncoded { fields } => fields,
+                _ => &s.params,
+            };
+            assert_eq!(
+                (fields[0].name.as_str(), fields[0].value.as_str(), fields[0].sensitive),
+                ("%6Bey", "blue", false),
+                "{command} {data}"
+            );
+        }
+        let r = curl(&format!("{command} '%7B%7Bapi_key%7D%7D=placeholder-secret' https://e.test/x"));
+        let text = serde_json::to_string(&r.requests).unwrap();
+        assert!(text.contains("%7B%7Bapi_key%7D%7D") && !text.contains("placeholder-secret"), "{command}: {text}");
+    }
+}
+
+/// The URL's own query is read with a `+` as a plus throughout, and a
+/// parameter taken out of it is not left in it too.
+#[test]
+fn a_plus_as_a_url_credential_is_taken_out_once() {
+    let r = curl("curl -G -d 'q=a+b' 'https://e.test/x?flag&token=+'");
+    let s = &r.requests[0].spec;
+    assert_eq!(s.url, "https://e.test/x?flag");
+    assert_eq!(s.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["token", "q"]);
+    assert_eq!(s.params[1].value, "a b");
 }
 
 /// Shell escapes write bytes: UTF-8 in pieces is text, and bytes that are not

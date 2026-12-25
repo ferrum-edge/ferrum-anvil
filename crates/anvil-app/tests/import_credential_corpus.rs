@@ -1135,3 +1135,30 @@ fn curl_data_beside_text_kept_as_written_is_extracted_on_export() {
         }
     }
 }
+
+/// A redaction name added after the import counts at the next export, also
+/// for cURL data the import kept as written: in a body the matching values
+/// are extracted from the text, and a URL is extracted whole. An encrypted
+/// transfer restores both exactly.
+#[test]
+fn a_redaction_name_added_after_the_import_applies_to_data_kept_as_written() {
+    let data = "mail=a@b.example&x-tenant=tok-SENSITIVE-c84%20z&word=caf%E9";
+    for (command, kept) in [("curl -d", "/requests/0/spec/body/text"), ("curl -G -d", "/requests/0/spec/url")] {
+        let source = format!("{command} '{data}' https://api.example.test/v1");
+        let original = stored(&import(source.as_bytes(), &ImportOptions::default()).unwrap());
+        let text = original.pointer(kept).and_then(|t| t.as_str()).unwrap_or_else(|| panic!("{command}: not kept as text"));
+        assert!(text.ends_with(data), "{command}: {text}");
+
+        let mut objects = original.clone();
+        let s = anvil_portability::sanitize::sanitize(&mut objects, &["X-Tenant".to_string()]);
+        assert!(!leaks(&objects.to_string()), "{command}: the export left the value readable");
+        let exported = objects.pointer(kept).unwrap();
+        if kept.ends_with("text") {
+            assert_eq!(exported, "mail=a@b.example&x-tenant={{secret_x_tenant}}&word=caf%E9");
+        } else {
+            assert_eq!(exported, "{{secret_url}}");
+        }
+        anvil_portability::sanitize::restore(&mut objects, &s.extracted).unwrap();
+        assert_eq!(objects, original, "{command}: restored exactly");
+    }
+}
