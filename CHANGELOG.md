@@ -93,6 +93,10 @@ bundle that holds an extracted form body.
   is written. Before, the JSON Patch silently replaced the revised description.
   An in-place update of the description is refused too: write to a new file
   (#779).
+- **In-app updates on Windows wait until the installed app can be replaced:**
+  The installer could stop with "Error opening file for writing" and wait for the
+  user when Windows had not yet released the file of the app that had just closed.
+  It now waits for that as well, within the same 15 seconds.
 - **DTLS no longer offers DTLS-SRTP,** which some servers refuse (#774).
 - **Node.js versions for building from source:** The README and the CI guide list
   the versions that the build, the frontend tests and the native E2E tooling
