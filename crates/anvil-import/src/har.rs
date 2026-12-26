@@ -10,8 +10,8 @@
 
 use crate::builder::Builder;
 use crate::common::{
-    body_from_text, dedupe_content_type, keep_declared_content_type, maybe_redact, parse_form, redact_raw_query, scrub_json_text,
-    split_query, warn_query_conversions,
+    body_from_text, dedupe_content_type, form_text_body, is_form_media, keep_declared_content_type, maybe_redact, redact_raw_query,
+    scrub_json_text, split_query, warn_query_conversions,
 };
 use crate::report::Message;
 use crate::util::{is_json_media, media_essence, ptr, scalar_text, str_of};
@@ -214,25 +214,20 @@ fn post_data(b: &mut Builder, pd: &Value, at: &str, declared: &mut Option<String
         }
         return Body::Multipart { parts };
     }
-    if essence == "application/x-www-form-urlencoded" {
-        let fields = if !text.is_empty() {
-            parse_form(&text)
-        } else {
-            Some(
-                params
-                    .iter()
-                    .map(|p| KeyValue::new(str_of(p, "name").unwrap_or(""), p.get("value").map(scalar_text).unwrap_or_default()))
-                    .collect(),
-            )
-        };
-        if let Some(mut fields) = fields {
-            for (n, f) in fields.iter_mut().enumerate() {
-                let (value, sensitive) = maybe_redact(b, &f.name, &f.value, &format!("{at}/params/{n}"), "form field");
-                f.value = value;
-                f.sensitive = sensitive;
-            }
-            return Body::FormUrlEncoded { fields };
+    if is_form_media(&mime) {
+        if !text.is_empty() {
+            let (body, ct) = form_text_body(b, &mime, text, at, &format!("{at}/params/"));
+            *declared = ct;
+            return body;
         }
+        let mut fields = vec![];
+        for (n, p) in params.iter().enumerate() {
+            let name = str_of(p, "name").unwrap_or("").to_string();
+            let raw = p.get("value").map(scalar_text).unwrap_or_default();
+            let (value, sensitive) = maybe_redact(b, &name, &raw, &format!("{at}/params/{n}"), "form field");
+            fields.push(KeyValue { name, value, enabled: true, description: String::new(), sensitive });
+        }
+        return Body::FormUrlEncoded { fields };
     }
     if text.is_empty() {
         return Body::None;

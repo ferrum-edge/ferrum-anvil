@@ -13,8 +13,8 @@
 
 use crate::builder::Builder;
 use crate::common::{
-    auth_credential, body_from_text, dedupe_content_type, encodes_back, engine_form_encode, engine_query_encode, form_decode,
-    map_literal_text, maybe_redact, query_decode, redact_raw_query, same_references, split_query, strip_fragment,
+    AsWritten, StoredData, auth_credential, body_from_text, dedupe_content_type, engine_query_encode, form_body, holds_credential,
+    is_form_media, map_literal_text, maybe_redact, query_decode, redact_raw_query, split_query, strip_fragment,
 };
 use crate::report::Message;
 use crate::util::is_json_media;
@@ -992,8 +992,8 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
     // follow it as parameters, or repeated names would change order. Nor is
     // the URL's own text used again once a parameter was taken out of it.
     let query_data = if get && form.is_empty() {
-        let never_verbatim = encoded_reference || quarantined || !verbatim_credentials.is_empty() || query_holds_credential(b, &url);
-        StoredData::of(b, &joined, engine_query_encode, never_verbatim)
+        let never = encoded_reference || quarantined || !verbatim_credentials.is_empty() || query_holds_credential(b, &url);
+        StoredData::of(b, &joined, engine_query_encode, if never { AsWritten::Never } else { AsWritten::WhereChanged })
     } else {
         StoredData::Pairs(vec![])
     };
@@ -1061,7 +1061,7 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
         let all_encoded = data.iter().all(|d| d.encoded);
         if !get {
             let mime = ct.clone().unwrap_or_else(|| "application/x-www-form-urlencoded".into());
-            let is_form = crate::util::media_essence(&mime) == "application/x-www-form-urlencoded";
+            let is_form = is_form_media(&mime);
             if is_form && ct.is_none() && !all_encoded && joined.trim_start().starts_with(['{', '[']) {
                 b.report.warn(
                     "curl_json_as_form",
@@ -1108,7 +1108,13 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
                 body = Body::Soap { version: SoapVersion::Soap11, envelope: joined, action: Some(action) };
             } else {
                 let mut bd = if is_form {
-                    form_body(b, joined, mime, encoded_reference, &mut scanned)
+                    let as_written = if encoded_reference { AsWritten::Never } else { AsWritten::WhereChanged };
+                    let form = form_body(b, joined, &mime, as_written, "/args#data");
+                    if form.reencoded {
+                        warn_reencoded(b);
+                    }
+                    scanned = form.scanned;
+                    form.body
                 } else {
                     body_from_text(Some(&mime), joined).0
                 };
@@ -1166,79 +1172,6 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
     Ok(())
 }
 
-/// How URL-encoded form data, or `-G` query data, is stored.
-enum StoredData {
-    /// As fields or parameters, which the engine encodes back to the data's
-    /// own bytes.
-    Pairs(Vec<DataPair>),
-    /// As written: as fields or parameters it would be sent differently.
-    Verbatim,
-    /// As fields or parameters although they are sent differently (reported):
-    /// a credential is never left in text, where neither the credential
-    /// policy nor an export finds it, and the value of a reference that curl
-    /// encodes must be encoded.
-    Reencoded(Vec<DataPair>),
-}
-
-/// One `name=value` of URL-encoded data, decoded once.
-struct DataPair {
-    name: String,
-    value: String,
-    /// The decoded name, where `name` keeps the escapes because decoding them
-    /// would make or change a `{{reference}}`. The credential policy judges
-    /// this one.
-    decoded_name: Option<String>,
-}
-
-impl DataPair {
-    /// A segment without `=` (a bare flag) becomes a pair of that name, so
-    /// the credential policy still sees every `name=value` beside it.
-    fn of(segment: &str) -> Self {
-        let (k, v) = segment.split_once('=').unwrap_or((segment, ""));
-        let (name, decoded_name) = decode_once(k);
-        DataPair { name, value: decode_once(v).0, decoded_name }
-    }
-
-    fn redacted(self, b: &mut Builder, pointer: &str, what: &str) -> KeyValue {
-        let (value, sensitive) = maybe_redact(b, self.decoded_name.as_deref().unwrap_or(&self.name), &self.value, pointer, what);
-        KeyValue { name: self.name, value, enabled: true, description: String::new(), sensitive }
-    }
-}
-
-/// `s` form-decoded; or, when that would make or change a `{{reference}}`,
-/// `s` as written and what it decodes to.
-fn decode_once(s: &str) -> (String, Option<String>) {
-    let decoded = form_decode(s);
-    if same_references(s, &decoded) { (decoded, None) } else { (s.to_string(), Some(decoded)) }
-}
-
-impl StoredData {
-    fn of(b: &Builder, joined: &str, encode: fn(&str) -> String, never_verbatim: bool) -> Self {
-        let segments = || joined.split('&').filter(|segment| !segment.is_empty());
-        let encodes = |s: &str| encodes_back(s, &decode_once(s).0, encode);
-        let exact = joined.is_empty()
-            || joined.split('&').all(|segment| segment.split_once('=').is_some_and(|(name, value)| encodes(name) && encodes(value)));
-        // The list of pairs is built only for data that does not stay text.
-        if exact {
-            StoredData::Pairs(segments().map(DataPair::of).collect())
-        } else if never_verbatim
-            || segments().filter_map(|s| s.split_once('=')).any(|(k, v)| holds_credential(b, k, &form_decode(k), &form_decode(v)))
-        {
-            StoredData::Reencoded(segments().map(DataPair::of).collect())
-        } else {
-            StoredData::Verbatim
-        }
-    }
-}
-
-/// Whether an export would extract the value of a field or parameter whose
-/// name is written `source` and decodes to `name`: by the export's own rule,
-/// which covers the importer's credential names too, or because a templated
-/// name may resolve to one.
-fn holds_credential(b: &Builder, source: &str, name: &str, value: &str) -> bool {
-    !value.trim().is_empty() && (source.contains("{{") || anvil_domain::credential_names::is_export_secret_name(name, &b.redaction_names))
-}
-
 /// [`holds_credential`] for a URL's own query, decoded as
 /// [`redact_raw_query`] decodes it: a `+` is a plus.
 fn query_holds_credential(b: &Builder, url: &str) -> bool {
@@ -1269,25 +1202,6 @@ fn changed_in_a_query(data: &str) -> bool {
         String::new()
     });
     changed
-}
-
-/// The body for URL-encoded form data ([`StoredData`]): fields, or the text
-/// as written. `scanned` is set when every name in the text was checked.
-fn form_body(b: &mut Builder, joined: String, mime: String, encoded_reference: bool, scanned: &mut bool) -> Body {
-    let pairs = match StoredData::of(b, &joined, engine_form_encode, encoded_reference) {
-        StoredData::Verbatim => {
-            // Text without `=` may itself be a secret.
-            *scanned = joined.split('&').all(|segment| segment.is_empty() || segment.contains('='));
-            return Body::Raw { text: joined, content_type: Some(mime) };
-        }
-        StoredData::Pairs(pairs) => pairs,
-        StoredData::Reencoded(pairs) => {
-            warn_reencoded(b);
-            pairs
-        }
-    };
-    let fields = pairs.into_iter().enumerate().map(|(n, pair)| pair.redacted(b, &format!("/args#data{n}"), "form field")).collect();
-    Body::FormUrlEncoded { fields }
 }
 
 fn warn_reencoded(b: &mut Builder) {

@@ -116,3 +116,26 @@ pub fn is_secret_ref(text: &str) -> bool {
         .and_then(|t| t.strip_suffix("}}"))
         .is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
+
+pub const FORM_MEDIA: &str = "application/x-www-form-urlencoded";
+
+/// URL-encoded form text that fields would send differently: `%20`,
+/// lower-case and needless escapes, a field without `=`, empty segments, an
+/// escape that is not UTF-8, an escaped reference and a variable.
+pub const FORM_TEXT_KEPT: &[&str] =
+    &["a=b%20c&d=e+f", "l=%c3%a9", "mail=a@b.example", "x=1&flag&x=2", "a=1&&b=", "word=caf%E9", "q=%7B%7Bid%7D%7D", "a={{id}}&b=1"];
+
+/// The first request's body is exactly `text`, as form text, and nothing says
+/// that it is sent differently.
+pub fn assert_form_text(r: &ImportResult, text: &str) {
+    match &r.requests[0].spec.body {
+        Body::Raw { text: kept, content_type } => {
+            assert_eq!(kept, text);
+            assert_eq!(content_type.as_deref(), Some(FORM_MEDIA), "{text}");
+        }
+        other => panic!("{text}: {other:?}"),
+    }
+    assert!(!has(r, "form_text_reencoded"), "{text}");
+    // Only text without a name cannot be checked by name.
+    assert_eq!(has(r, "body_not_scanned"), text.split('&').any(|p| !p.is_empty() && !p.contains('=')), "{text}");
+}

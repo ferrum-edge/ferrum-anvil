@@ -1,4 +1,5 @@
-//! An imported cURL command puts its data on the wire as written (#787), and
+//! An imported cURL command puts its data on the wire as written (#787), as
+//! does the form text of the other importers (at the end), and
 //! says so when it cannot (#788). Real loopback sockets, no mocks. The
 //! expected bytes follow curl 8.7.1, observed on loopback for the joining,
 //! encoding, `-G` and `-F` rules, with one difference: curl lowercases the
@@ -55,15 +56,22 @@ async fn replay(args: &str) -> (ImportResult, Wire) {
 }
 
 async fn replay_with(args: &str, options: &ImportOptions) -> (ImportResult, Wire) {
+    replay_source(|url| format!("curl {}", args.replace("URL", url)), options).await
+}
+
+/// Import the source that `source` writes for a loopback URL, send its first
+/// request, and return what arrived.
+async fn replay_source(source: impl Fn(&str) -> String, options: &ImportOptions) -> (ImportResult, Wire) {
     anvil_transport::init();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/wire", listener.local_addr().unwrap());
-    let imported = import(format!("curl {}", args.replace("URL", &url)).as_bytes(), options).unwrap();
+    let source = source(&url);
+    let imported = import(source.as_bytes(), options).unwrap();
     let context = ExecutionContext::standalone(imported.requests[0].spec.clone());
     let engine = Engine::new();
     let exchange = async { tokio::join!(engine.execute(&context, EventCtx::none(), CancellationToken::new()), receive(listener)) };
     let (sent, wire) = tokio::time::timeout(std::time::Duration::from_secs(20), exchange).await.expect("the request arrives");
-    assert!(sent.record.attempts[0].failure.is_none(), "{args}: {:?}", sent.record.attempts[0].failure);
+    assert!(sent.record.attempts[0].failure.is_none(), "{source}: {:?}", sent.record.attempts[0].failure);
     (imported, wire)
 }
 
@@ -170,5 +178,46 @@ async fn http10_is_sent_as_http11_and_reported() {
         let (imported, wire) = replay(args).await;
         assert_eq!(wire.line, "HEAD /wire HTTP/1.1", "{args}");
         assert_eq!(imported.report.warnings.iter().any(|w| w.code == "curl_http10_sent_as_http11"), reported, "{args}");
+    }
+}
+
+/// A document of each other importer whose request posts the form text `text`
+/// to `url`.
+fn form_documents(url: &str, text: &str) -> [(&'static str, String); 3] {
+    use serde_json::json;
+    let har = json!({ "log": { "version": "1.2", "entries": [{ "request": {
+        "method": "POST", "url": url, "headers": [{ "name": "Content-Type", "value": FORM }], "postData": { "mimeType": FORM, "text": text }
+    } }] } });
+    let postman = json!({
+        "info": { "name": "c", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+        "item": [{ "name": "r", "request": {
+            "method": "POST", "url": url, "header": [{ "key": "Content-Type", "value": FORM }], "body": { "mode": "raw", "raw": text }
+        } }]
+    });
+    let insomnia = json!({ "_type": "export", "__export_format": 4, "resources": [
+        { "_id": "wrk_1", "_type": "workspace", "parentId": null, "name": "W", "scope": "collection" },
+        { "_id": "req_1", "_type": "request", "parentId": "wrk_1", "name": "R", "method": "POST", "url": url,
+          "body": { "mimeType": FORM, "text": text } }
+    ] });
+    [("HAR", har.to_string()), ("Postman", postman.to_string()), ("Insomnia", insomnia.to_string())]
+}
+
+#[tokio::test]
+async fn form_text_of_the_other_importers_arrives_byte_for_byte() {
+    for text in [
+        "a=b+c&d=e%20f",
+        "l=%c3%a9&u=%C3%A9&m=a@b.example",
+        "=v&a=&a=1&b=2&a=3",
+        "x=1&flag&&y=",
+        "word=caf%E9",
+        "q=%7B%7Bid%7D%7D",
+        "a=1&\r\nb=2",
+    ] {
+        for n in 0..3 {
+            let (_, wire) = replay_source(|url| form_documents(url, text)[n].1.clone(), &ImportOptions::default()).await;
+            let importer = form_documents("", text)[n].0;
+            assert_eq!(String::from_utf8_lossy(&wire.body), text, "{importer}");
+            assert_eq!(wire.content_type.as_deref(), Some(FORM), "{importer}: {text}");
+        }
     }
 }

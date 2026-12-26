@@ -517,9 +517,61 @@ fn unscannable_bodies_are_flagged() {
     assert!(has_at(&r, "body_not_scanned", "/resources/1/body"));
     let r = v4_request(serde_json::json!({
         "url": "https://example.test/x",
-        "body": { "mimeType": "application/x-www-form-urlencoded", "text": "flag&password=placeholder-secret" },
+        "body": { "mimeType": "application/x-www-form-urlencoded", "text": "placeholder-secret" },
     }));
     assert!(has_at(&r, "body_not_scanned", "/resources/1/body"));
+    // Form text with a credential name is scanned, a bare flag beside it or not.
+    let r = v4_request(serde_json::json!({
+        "url": "https://example.test/x",
+        "body": { "mimeType": "application/x-www-form-urlencoded", "text": "flag&password=placeholder-secret" },
+    }));
+    assert!(
+        matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields[0].name == "flag" && is_secret_ref(&fields[1].value))
+    );
+    assert!(has_at(&r, "form_text_reencoded", "/resources/1/body/text"));
+    assert!(!serde_json::to_string(&r.requests).unwrap().contains("placeholder-secret"));
+}
+
+/// Form text is kept as written where fields would change it, under the
+/// type it declares.
+#[test]
+fn form_text_follows_the_shared_rule() {
+    for text in FORM_TEXT_KEPT {
+        let r = v4_request(serde_json::json!({ "url": "https://example.test/x", "body": { "mimeType": FORM_MEDIA, "text": text } }));
+        assert_form_text(&r, text);
+    }
+    // The source inserts a variable's value into the text as it is.
+    let r =
+        v4_request(serde_json::json!({ "url": "https://example.test/x", "body": { "mimeType": FORM_MEDIA, "text": "a={{ _.id }}&b=1" } }));
+    assert_form_text(&r, "a={{id}}&b=1");
+    let r = v4_request(serde_json::json!({
+        "url": "https://example.test/x",
+        "body": { "mimeType": "application/x-www-form-urlencoded; charset=iso-8859-1", "text": "a=1&a=2" },
+    }));
+    assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields.len() == 2));
+    assert_eq!(header(&r.requests[0].spec, "Content-Type").unwrap().value, "application/x-www-form-urlencoded; charset=iso-8859-1");
+}
+
+/// The entries of a parameter list are decoded: they stay fields, as written.
+/// Insomnia sends a value without a name.
+#[test]
+fn form_params_stay_fields() {
+    let r = v4_request(serde_json::json!({
+        "url": "https://example.test/x",
+        "body": { "mimeType": FORM_MEDIA, "params": [
+            { "name": "a", "value": "x+y%20z" }, { "name": "a", "value": "" }, { "name": "", "value": "v" }, { "name": "", "value": "" }
+        ] },
+    }));
+    match &r.requests[0].spec.body {
+        Body::FormUrlEncoded { fields } => {
+            assert_eq!(
+                fields.iter().map(|f| (f.name.as_str(), f.value.as_str())).collect::<Vec<_>>(),
+                [("a", "x+y%20z"), ("a", ""), ("", "v")]
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!has(&r, "form_text_reencoded"));
 }
 
 fn v4_with(request: serde_json::Value, env: serde_json::Value, o: &anvil_import::ImportOptions) -> anvil_import::ImportResult {

@@ -210,6 +210,18 @@ The engine percent-encodes a stored query parameter once when it sends it
   (`query_plus_sent_encoded`, also for a Postman list name or value), and an escape
   that is not UTF-8 becomes U+FFFD (`query_not_utf8`). A query whose decoding
   would make or change a `{{reference}}` stays in the URL as written.
+- URL-encoded form *text* (HAR `postData.text`, a Postman raw body with a form
+  `Content-Type`, Insomnia `body.text`) becomes editable fields only when
+  sending them gives the same bytes back. Other text (`a=b%20c`, `x=%c3%a9`,
+  `word=caf%E9`, a field without `=`, a `{{variable}}`, whose value the source
+  inserts as it is) is kept as text and sent as written. Text that holds a
+  field an export would extract (a credential name, an OAuth `code`, one of
+  your extra redaction names) always becomes fields, so that the credential
+  policy and the export find it, and `form_text_reencoded` reports it when
+  that changes what is sent. cURL data follows [its own](#curl) version of
+  this rule. Form fields the source stores as a decoded list (Postman
+  `urlencoded`, Insomnia and HAR `params` without text) stay fields; Anvil
+  encodes them once, a space as `+`.
 
 ### Limits
 
@@ -1155,7 +1167,7 @@ other schemes are reported and skipped. HTTP/2 pseudo-headers and
 connection headers (`Host`, `Content-Length`, …) are dropped (reported
 once); cookies come from the `Cookie` header or the `cookies` array; URL
 userinfo becomes Basic auth. Bodies: JSON (credential members scrubbed
-recursively), form-urlencoded (from `text` or `params`), multipart `params`
+recursively), form-urlencoded (from `text`, else from `params`), multipart `params`
 (file parts as placeholders), other text verbatim with a `body_not_scanned`
 warning, base64 bodies reported. A `postData.mimeType` the body kind cannot
 express (a vendor `+json` type, `text/xml`, parameters) is kept as an

@@ -266,3 +266,73 @@ fn har_entries_mime(texts: &[&str], mime: &str, o: &ImportOptions) -> anvil_impo
     let doc = serde_json::json!({ "log": { "version": "1.2", "entries": entries } });
     anvil_import::import(doc.to_string().as_bytes(), o).unwrap()
 }
+
+#[test]
+fn form_text_follows_the_shared_rule() {
+    for text in FORM_TEXT_KEPT {
+        assert_form_text(&har_post(serde_json::json!([]), FORM_MEDIA, text), text);
+    }
+    // Fields that are sent as the same bytes, empty and repeated names too.
+    let typed = "application/x-www-form-urlencoded; charset=UTF-8";
+    let r = har_post(serde_json::json!([]), typed, "a=b+c&=v&a=&d=%C3%A9");
+    match &r.requests[0].spec.body {
+        Body::FormUrlEncoded { fields } => {
+            let fields: Vec<_> = fields.iter().map(|f| (f.name.as_str(), f.value.as_str())).collect();
+            assert_eq!(fields, [("a", "b c"), ("", "v"), ("a", ""), ("d", "\u{e9}")]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(content_types(&r), [typed]);
+    assert!(codes(&r).is_empty(), "{:?}", codes(&r));
+}
+
+/// A credential in form text is found by the export's names, the user's extra
+/// ones included: the text becomes fields, which is reported when that
+/// changes it.
+#[test]
+fn a_credential_in_form_text_gives_fields() {
+    let import = |text: &str, extra: &[String]| {
+        let doc = serde_json::json!({ "log": { "version": "1.2", "entries": [{ "request": {
+            "method": "POST", "url": "https://example.test/x", "headers": [], "postData": { "mimeType": FORM_MEDIA, "text": text }
+        } }] } });
+        anvil_import::import_with_redaction_names(doc.to_string().as_bytes(), &opts(), extra).unwrap()
+    };
+    for text in [
+        "mail=a@b.example&password=placeholder-secret",
+        "flag&%70assword=placeholder-secret",
+        "w=%E9&%7B%7Bapi_key%7D%7D=placeholder-secret",
+    ] {
+        let r = import(text, &[]);
+        assert!(
+            matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields[1].sensitive && is_secret_ref(&fields[1].value))
+        );
+        assert!(!serde_json::to_string(&r.requests).unwrap().contains("placeholder-secret"), "{text}");
+        assert!(has_at(&r, "form_text_reencoded", "/log/entries/0/request/postData"), "{text}");
+        assert!(!r.report.redactions.is_empty(), "{text}");
+    }
+    let r = import("user=ab&password=placeholder-secret", &[]);
+    assert!(!has(&r, "form_text_reencoded"), "the fields give the same bytes back");
+    let text = "mail=a@b.example&x-tenant=t1";
+    assert_form_text(&import(text, &[]), text);
+    for (text, extra) in [(text, vec!["X-Tenant".to_string()]), ("mail=a@b.example&code=c1", vec![])] {
+        let r = import(text, &extra);
+        assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { .. }) && has(&r, "form_text_reencoded"), "{text}");
+    }
+}
+
+/// Without text, only the decoded parameters are known: they stay fields.
+#[test]
+fn form_params_without_text_stay_fields() {
+    let doc = serde_json::json!({ "log": { "version": "1.2", "entries": [{ "request": {
+        "method": "POST", "url": "https://example.test/x", "headers": [],
+        "postData": { "mimeType": FORM_MEDIA, "params": [{ "name": "a", "value": "x+y%20z" }, { "name": "", "value": "v" }, { "name": "token", "value": "placeholder-secret" }] }
+    } }] } });
+    let r = anvil_import::import(doc.to_string().as_bytes(), &opts()).unwrap();
+    match &r.requests[0].spec.body {
+        Body::FormUrlEncoded { fields } => {
+            assert_eq!((fields[0].value.as_str(), fields[1].name.as_str(), fields[1].value.as_str()), ("x+y%20z", "", "v"));
+            assert!(is_secret_ref(&fields[2].value) && fields[2].sensitive);
+        }
+        other => panic!("{other:?}"),
+    }
+}
