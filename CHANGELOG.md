@@ -6,6 +6,42 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Added
+
+- **Build provenance:** The files that the release workflow uploads have a signed
+  build provenance attestation, from the first release after `1.4.0`. Verify a
+  download with `gh attestation verify` (see [SECURITY.md](SECURITY.md)).
+
+### Changed
+
+- **Release profile stays at `opt-level = 3`:** In the hosted comparison,
+  optimizing for size cost the load worker about 14% of its requests per second
+  on Linux, and a hybrid profile made the worker larger without making it faster
+  (#753).
+- **Hosted Lab results for Ferrum Edge `v1.4.0`:** The `ferrum-edge-1.4.0`
+  catalog records its hosted Lab qualification against the published Edge
+  binaries. No outcome changed.
+
+### Fixed
+
+- **Form text in imports:** HAR, Postman and Insomnia import keeps URL-encoded
+  form text as the source has it where Anvil's form fields would encode it
+  differently, or where it holds a variable. Text with a credential name still
+  becomes fields, and the import reports when that can change what is sent
+  (`form_text_reencoded`).
+- **Credentials in raw form bodies:** A raw body with a URL-encoded form type is
+  judged by its decoded field names, under the current redaction names. When a
+  field is named as a credential, a 307 or 308 redirect to another origin does
+  not resend the body, and a JMeter export refuses it (`body_credential`). This
+  also covers cURL form data that `1.4.0` imported as text. White space around a
+  form field's name no longer hides a credential name from the redirect check.
+- **Insomnia form parameters without a name** are imported, as Insomnia sends
+  them.
+- **Escaped closing braces in imports:** A value with an escaped `}}` that belongs
+  to no reference (`%7D%7D`) is decoded, and no longer encoded twice when sent. A
+  cURL form password of this kind gets a new placeholder: fill it in once more
+  after a new import.
+
 ## [1.4.0] - 2026-12-26
 
 Minor release: Anvil `1.4.0` adds the `ferrum-edge-1.4.0` gateway
