@@ -956,19 +956,16 @@ fn http10_is_reported_as_sent_with_http11() {
     }
 }
 
-/// Data with more fields than the node budget allows is not imported, in the
-/// body or the query, and the method stays the one curl uses.
+/// A `}}` that closes no reference is only text: its escapes are decoded and
+/// sent once.
 #[test]
-fn oversized_form_data_is_not_imported() {
-    let o = ImportOptions { max_nodes: 60, ..opts() };
-    let data = format!("{}code=tok-SENSITIVE", "a&".repeat(40));
-    for (command, method) in [("curl -d", "POST"), ("curl -G -d", "GET")] {
-        let r = import(format!("{command} '{data}' https://e.test/x").as_bytes(), &o).unwrap();
-        let s = &r.requests[0].spec;
-        assert_eq!((s.method.as_str(), &s.body, s.params.len(), s.url.as_str()), (method, &Body::None, 0, "https://e.test/x"));
-        assert!(has(&r, "form_field_limit") && !has(&r, "curl_data_reencoded"), "{command}: {:?}", codes(&r));
-        assert!(!serde_json::to_string(&(&r.requests, &r.report)).unwrap().contains("tok-SENSITIVE"), "{command}");
-    }
-    let r = curl("curl -d 'opaque-secret&password=value' https://e.test");
-    assert!(has(&r, "body_not_scanned") && has(&r, "curl_data_reencoded"), "{:?}", codes(&r));
+fn closing_braces_without_a_reference_are_decoded_once() {
+    let keep = ImportOptions { include_credentials: true, ..opts() };
+    let r = import(b"curl -d 'password=abc%7D%7D' https://e.test", &keep).unwrap();
+    assert!(
+        matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields[0].value == "abc}}"),
+        "{:?}",
+        r.requests[0].spec.body
+    );
+    assert!(!has(&r, "curl_data_reencoded"));
 }

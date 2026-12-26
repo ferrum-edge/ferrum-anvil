@@ -8,7 +8,6 @@ use crate::util::{
     has_literal_secret, is_credential_name, is_json_media, is_numeric_credential_name, is_xml_media, media_essence, sanitize_var,
 };
 use anvil_domain::auth::AuthConfig;
-use anvil_domain::credential_names::is_export_secret_name;
 use anvil_domain::request::{Body, KeyValue};
 use anvil_domain::secret::SensitiveValue;
 use anvil_domain::workspace::Variable;
@@ -871,13 +870,20 @@ pub fn scrub_json_text(b: &mut Builder, text: &mut String, pointer: &str) -> boo
 }
 
 /// Apply the credential policy to a mapped text body: credential-like JSON
-/// members (unless `include_credentials` is set). A non-empty XML, SOAP or
-/// other text body cannot be scanned and gets a `body_not_scanned` warning
-/// ([`warn_unscanned`]). URL-encoded form text goes to [`form_text_body`].
+/// members (unless `include_credentials` is set) and URL-encoded form fields.
+/// A non-empty XML, SOAP or other text body cannot be scanned and gets a
+/// `body_not_scanned` warning ([`warn_unscanned`]).
 pub fn scrub_body(b: &mut Builder, body: &mut Body, pointer: &str) {
     match body {
         Body::Json { text } if !text.trim().is_empty() && !b.opts.include_credentials => {
             scrub_json_text(b, text, pointer);
+        }
+        Body::FormUrlEncoded { fields } => {
+            for (n, f) in fields.iter_mut().enumerate() {
+                let (value, sensitive) = maybe_redact(b, &f.name, &f.value, &format!("{pointer}#field{n}"), "form field");
+                f.value = value;
+                f.sensitive |= sensitive;
+            }
         }
         _ => warn_unscanned(b, body, pointer),
     }
@@ -989,8 +995,7 @@ pub fn redact_raw_query(b: &mut Builder, url: &str, pointer: &str, what: &str) -
 
 /// Map a text body to the matching [`Body`] variant by media type. Returns
 /// the body and, when the variant's inferred content type would differ from
-/// `mime`, the explicit `Content-Type` header to keep. URL-encoded form text
-/// goes to [`form_text_body`] instead.
+/// `mime`, the explicit `Content-Type` header to keep.
 pub fn body_from_text(mime: Option<&str>, text: String) -> (Body, Option<String>) {
     let Some(m) = mime.filter(|m| !m.trim().is_empty()) else {
         return (Body::Raw { text, content_type: None }, None);
@@ -1002,9 +1007,53 @@ pub fn body_from_text(mime: Option<&str>, text: String) -> (Body, Option<String>
     } else if is_xml_media(m) {
         let explicit = (e != "application/xml" || m.contains(';')).then(|| m.to_string());
         (Body::Xml { text }, explicit)
+    } else if e == "application/x-www-form-urlencoded" {
+        match parse_form(&text) {
+            Some(fields) => (Body::FormUrlEncoded { fields }, None),
+            None => (Body::Raw { text, content_type: Some(m.to_string()) }, None),
+        }
     } else {
         (Body::Raw { text, content_type: Some(m.to_string()) }, None)
     }
+}
+
+/// Form text (HAR, Postman, Insomnia) kept as written, because fields would
+/// send other bytes, or because it holds a `{{variable}}`, whose value the
+/// source inserts unencoded. `None` leaves the text to [`parse_form`]: every
+/// text with a name that is, or may resolve to, one an export extracts (a
+/// credential becomes a field), and text with a part without `=`.
+pub fn kept_form_text(b: &mut Builder, mime: Option<&str>, text: &str, pointer: &str) -> Option<Body> {
+    let mime = mime.filter(|m| media_essence(m) == "application/x-www-form-urlencoded")?;
+    let pairs = text.split('&').map(|pair| pair.split_once('=')).collect::<Option<Vec<_>>>()?;
+    let exact = |s: &str| encodes_back(s, &form_decode(s), engine_form_encode);
+    if !text.contains("{{") && pairs.iter().all(|(name, value)| exact(name) && exact(value)) {
+        return None;
+    }
+    let secret = |name: &str| anvil_domain::credential_names::is_export_secret_name(name, &b.redaction_names);
+    if pairs.iter().any(|(name, _)| name.contains("{{") || secret(&form_decode(name)) || secret(&query_decode(name))) {
+        b.report.warn(
+            "form_text_reencoded",
+            pointer,
+            "form text with a credential is imported as form fields, which Anvil encodes itself: the bytes sent can differ from the \
+             source's; check it before sending",
+        );
+        return None;
+    }
+    Some(Body::Raw { text: text.to_string(), content_type: Some(mime.to_string()) })
+}
+
+/// Parse `a=1&b=2` into fields. `None` when any pair lacks `=` (kept raw to
+/// preserve the exact bytes).
+pub fn parse_form(text: &str) -> Option<Vec<KeyValue>> {
+    if text.is_empty() {
+        return Some(vec![]);
+    }
+    let mut out = vec![];
+    for pair in text.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        out.push(KeyValue::new(form_decode(k), form_decode(v)));
+    }
+    Some(out)
 }
 
 pub fn form_decode(s: &str) -> String {
@@ -1089,8 +1138,12 @@ fn template_tokens(s: &str) -> Vec<&str> {
 /// `source`: the same tokens in the same order, and no new `{{` or `}}`.
 /// Escaped text (`%7B%7Bid%7D%7D`, `%7B{{id}}`, `{{i%64}}`) is data in the
 /// source and must never become, or change, a reference the engine
-/// resolves.
+/// resolves. Without a `{{` in either there is no reference, and a `}}` is
+/// only text.
 pub fn same_references(source: &str, decoded: &str) -> bool {
+    if !source.contains("{{") && !decoded.contains("{{") {
+        return true;
+    }
     template_tokens(source) == template_tokens(decoded)
         && source.matches("{{").count() == decoded.matches("{{").count()
         && source.matches("}}").count() == decoded.matches("}}").count()
@@ -1137,183 +1190,6 @@ pub fn engine_query_encode(s: &str) -> String {
     const QUERY_COMPONENT: &percent_encoding::AsciiSet =
         &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
     percent_encoding::utf8_percent_encode(s, QUERY_COMPONENT).to_string()
-}
-
-/// When URL-encoded data is kept as written instead of as fields.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum AsWritten {
-    /// Never: the value of a reference in it must be encoded.
-    Never,
-    /// Where the engine would encode a field differently.
-    WhereChanged,
-    /// There, and where it holds a `{{reference}}`: the source inserts the
-    /// value into the text as it is, and a field would encode it.
-    WhereChangedOrTemplated,
-}
-
-/// How URL-encoded form data, or a cURL command's `-G` query data, is stored.
-pub enum StoredData {
-    /// As fields or parameters, which the engine encodes back to the data's
-    /// own bytes.
-    Pairs(Vec<DataPair>),
-    /// As written: as fields or parameters it would be sent differently.
-    Verbatim,
-    /// As fields or parameters although they are sent differently (reported):
-    /// a credential is never left in text, where the credential policy does
-    /// not find it, and [`AsWritten::Never`] data must be encoded.
-    Reencoded(Vec<DataPair>),
-    /// Not at all: more fields than the import's node budget has left
-    /// ([`form_not_imported`]).
-    TooLarge,
-}
-
-/// What one form field costs of the budget for embedded documents
-/// ([`parse_embedded_json`]): as much as its entry in a parameter list, an
-/// object with a name and a value.
-const NODES_PER_FIELD: usize = 3;
-
-/// One `name=value` of URL-encoded data, decoded once.
-pub struct DataPair {
-    name: String,
-    value: String,
-    /// The decoded name, where `name` keeps the escapes because decoding them
-    /// would make or change a `{{reference}}`. The credential policy judges
-    /// this one.
-    decoded_name: Option<String>,
-    /// The value as the source wrote it, where `value` is not exactly the
-    /// literal it stands for: its escapes were kept to protect a
-    /// `{{reference}}`, or are not UTF-8. A placeholder is then bound to it
-    /// too, so that no other literal gets the same one.
-    source_value: Option<String>,
-}
-
-impl DataPair {
-    /// A segment without `=` (a bare flag) becomes a pair of that name, so
-    /// the credential policy still sees every `name=value` beside it.
-    fn of(segment: &str) -> Self {
-        let (k, v) = segment.split_once('=').unwrap_or((segment, ""));
-        let (name, decoded_name) = decode_once(k);
-        let (value, decoded_value) = decode_once(v);
-        let inexact = decoded_value.is_some() || percent_encoding::percent_decode_str(v).decode_utf8().is_err();
-        DataPair { name, value, decoded_name, source_value: inexact.then(|| v.to_string()) }
-    }
-
-    pub fn redacted(self, b: &mut Builder, pointer: &str, what: &str) -> KeyValue {
-        let name = self.decoded_name.as_deref().unwrap_or(&self.name);
-        let filled = !self.value.trim().is_empty();
-        let (value, mut sensitive) = match &self.source_value {
-            Some(source) if filled && is_credential_name(name) => {
-                let decoded = form_decode(source);
-                let (field, label) = (("secret", name, None), format!("{what} {name}"));
-                (credential_placeholder_bound(b, &self.value, &["escaped", &decoded, source], true, field, pointer, &label), true)
-            }
-            _ => maybe_redact(b, name, &self.value, pointer, what),
-        };
-        // An export judges the stored name, which here is not the decoded one.
-        sensitive |= filled && self.decoded_name.is_some() && is_export_secret_name(name, &b.redaction_names);
-        KeyValue { name: self.name, value, enabled: true, description: String::new(), sensitive }
-    }
-}
-
-/// `s` form-decoded; or, when that would make or change a `{{reference}}`,
-/// `s` as written and what it decodes to.
-fn decode_once(s: &str) -> (String, Option<String>) {
-    let decoded = form_decode(s);
-    if same_references(s, &decoded) { (decoded, None) } else { (s.to_string(), Some(decoded)) }
-}
-
-impl StoredData {
-    pub fn of(b: &mut Builder, joined: &str, encode: fn(&str) -> String, as_written: AsWritten) -> Self {
-        let segments = || joined.split('&').filter(|segment| !segment.is_empty());
-        let encodes = |s: &str| encodes_back(s, &decode_once(s).0, encode);
-        let templated = as_written == AsWritten::WhereChangedOrTemplated && joined.contains("{{");
-        let exact = joined.is_empty()
-            || !templated
-                && joined.split('&').all(|segment| segment.split_once('=').is_some_and(|(name, value)| encodes(name) && encodes(value)));
-        let holds = |b: &Builder| {
-            segments().filter_map(|s| s.split_once('=')).any(|(k, v)| holds_credential(b, k, &form_decode(k), &form_decode(v)))
-        };
-        if !exact && as_written != AsWritten::Never && !holds(b) {
-            return StoredData::Verbatim;
-        }
-        // The list of pairs is built only for data that does not stay text,
-        // and only within the budget.
-        let nodes = segments().count().saturating_mul(NODES_PER_FIELD);
-        if nodes > b.embedded_nodes_left {
-            return StoredData::TooLarge;
-        }
-        b.embedded_nodes_left -= nodes;
-        let pairs = segments().map(DataPair::of).collect();
-        if exact { StoredData::Pairs(pairs) } else { StoredData::Reencoded(pairs) }
-    }
-}
-
-/// Whether an export would extract the value of a field or parameter whose
-/// name is written `source` and decodes to `name`: by the export's own rule,
-/// which covers the importer's credential names too, or because a templated
-/// name may resolve to one.
-pub fn holds_credential(b: &Builder, source: &str, name: &str, value: &str) -> bool {
-    !value.trim().is_empty() && (source.contains("{{") || is_export_secret_name(name, &b.redaction_names))
-}
-
-/// Report form data over the import's node budget. It is not kept as text
-/// either, which may hold a credential.
-pub fn form_not_imported(b: &mut Builder, pointer: &str) {
-    b.report.unsupported(
-        "form_field_limit",
-        pointer,
-        "the form data was not imported: it has more fields than the import's node limit (max_nodes) leaves room for; add it to the \
-         request before sending",
-    );
-}
-
-/// The body for URL-encoded form text ([`StoredData`]): fields with the
-/// credential policy applied, the text as written, or none when it has too
-/// many fields (reported at `pointer`). `field_pointer` is followed by a
-/// field's index in the report. Also returns whether the fields are sent
-/// differently from the text.
-pub fn form_body(b: &mut Builder, text: String, mime: &str, as_written: AsWritten, pointer: &str, field_pointer: &str) -> (Body, bool) {
-    let (pairs, reencoded) = match StoredData::of(b, &text, engine_form_encode, as_written) {
-        StoredData::TooLarge => {
-            form_not_imported(b, pointer);
-            return (Body::None, false);
-        }
-        StoredData::Verbatim => (None, false),
-        StoredData::Pairs(pairs) => (Some(pairs), false),
-        StoredData::Reencoded(pairs) => (Some(pairs), true),
-    };
-    // Text without `=` may itself be a secret, in a field's name too.
-    if !b.opts.include_credentials && text.split('&').any(|segment| !segment.trim().is_empty() && !segment.contains('=')) {
-        b.report.warn(
-            "body_not_scanned",
-            pointer,
-            "a part of the form text without '=' was not scanned for credentials (review it before sharing)",
-        );
-    }
-    let Some(pairs) = pairs else {
-        return (Body::Raw { text, content_type: Some(mime.to_string()) }, false);
-    };
-    let fields = pairs.into_iter().enumerate().map(|(n, pair)| pair.redacted(b, &format!("{field_pointer}{n}"), "form field")).collect();
-    (Body::FormUrlEncoded { fields }, reencoded)
-}
-
-/// [`form_body`] for the text of a source that sends it as it is, once the
-/// source's own variables are inserted (HAR, Postman, Insomnia). Returns the
-/// body and, as [`body_from_text`] does, the explicit `Content-Type` header
-/// to keep.
-pub fn form_text_body(b: &mut Builder, mime: &str, text: String, pointer: &str, field_pointer: &str) -> (Body, Option<String>) {
-    let (body, reencoded) = form_body(b, text, mime, AsWritten::WhereChangedOrTemplated, pointer, field_pointer);
-    if reencoded {
-        b.report.warn(
-            "form_text_reencoded",
-            pointer,
-            "the form text is not sent byte for byte: it cannot be kept as written beside a credential, and Anvil encodes some of it \
-             differently from the source (a variable's value is encoded, an escape that is not UTF-8 is replaced by U+FFFD): check it \
-             before sending",
-        );
-    }
-    let declared = (matches!(body, Body::FormUrlEncoded { .. }) && mime.contains(';')).then(|| mime.to_string());
-    (body, declared)
 }
 
 /// The text to store for a name or value of a source's query parameter list
@@ -1576,11 +1452,6 @@ pub fn check_dynamic_vars(b: &mut Builder, s: &str, pointer: &str) {
         }
         rest = &after[end + 2..];
     }
-}
-
-/// Whether `mime` is the media type of URL-encoded form text.
-pub fn is_form_media(mime: &str) -> bool {
-    media_essence(mime) == "application/x-www-form-urlencoded"
 }
 
 /// `Content-Type` value from a header list (last one wins, enabled only).

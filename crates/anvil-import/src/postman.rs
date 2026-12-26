@@ -9,9 +9,9 @@
 
 use crate::builder::Builder;
 use crate::common::{
-    TakenUrl, apply_userinfo, auth_credential, body_from_text, check_dynamic_vars, dedupe_content_type, env_var, form_text_body,
-    header_content_type, is_form_media, listed_query_param, maybe_redact, quarantine_url, redact_raw_query, scrub_body,
-    scrub_graphql_variables, split_query, take_userinfo, warn_query_conversions,
+    TakenUrl, apply_userinfo, auth_credential, body_from_text, check_dynamic_vars, dedupe_content_type, env_var, header_content_type,
+    kept_form_text, listed_query_param, maybe_redact, quarantine_url, redact_raw_query, scrub_body, scrub_graphql_variables, split_query,
+    take_userinfo, warn_query_conversions,
 };
 use crate::report::{Message, ScriptOwner};
 use crate::util::{is_credential_name, ptr, sanitize_var, scalar_text, str_of};
@@ -458,9 +458,8 @@ fn body(b: &mut Builder, v: &Value, at: &str, header_ct: Option<&str>) -> Body {
                     .to_string(),
                 )
             });
-            if let Some(m) = mime.as_deref().filter(|m| is_form_media(m)) {
-                let at = ptr(at, "raw");
-                return form_text_body(b, m, text, &at, &format!("{at}#field")).0;
+            if let Some(body) = kept_form_text(b, mime.as_deref(), &text, &ptr(at, "raw")) {
+                return body;
             }
             let (mut body, _) = body_from_text(mime.as_deref(), text);
             scrub_body(b, &mut body, &ptr(at, "raw"));

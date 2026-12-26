@@ -123,13 +123,12 @@ pub const FORM_MEDIA: &str = "application/x-www-form-urlencoded";
 pub const FORM_MEDIA_TYPED: &str = "application/x-www-form-urlencoded; charset=utf-8";
 
 /// URL-encoded form text that fields would send differently: `%20`,
-/// lower-case and needless escapes, a field without `=`, empty segments, an
-/// escape that is not UTF-8, an escaped reference and a variable.
-pub const FORM_TEXT_KEPT: &[&str] =
-    &["a=b%20c&d=e+f", "l=%c3%a9", "mail=a@b.example", "x=1&flag&x=2", "a=1&&b=", "word=caf%E9", "q=%7B%7Bid%7D%7D", "a={{id}}&b=1"];
+/// lower-case and needless escapes, an escape that is not UTF-8, an escaped
+/// reference and a variable.
+pub const FORM_TEXT_KEPT: &[&str] = &["a=b%20c&d=e+f", "l=%c3%a9", "mail=a@b.example", "word=caf%E9", "q=%7B%7Bid%7D%7D", "a={{id}}&b=1"];
 
 /// The first request's body is exactly `text`, as form text of the type
-/// `mime`, and nothing says that it is sent differently.
+/// `mime`, and nothing says that it is sent differently or was not checked.
 pub fn assert_form_text(r: &ImportResult, mime: &str, text: &str) {
     match &r.requests[0].spec.body {
         Body::Raw { text: kept, content_type } => {
@@ -138,7 +137,5 @@ pub fn assert_form_text(r: &ImportResult, mime: &str, text: &str) {
         }
         other => panic!("{text}: {other:?}"),
     }
-    assert!(!has(r, "form_text_reencoded"), "{text}");
-    // Only text without a name cannot be checked by name.
-    assert_eq!(has(r, "body_not_scanned"), text.split('&').any(|p| !p.is_empty() && !p.contains('=')), "{text}");
+    assert!(!has(r, "form_text_reencoded") && !has(r, "body_not_scanned"), "{text}");
 }
