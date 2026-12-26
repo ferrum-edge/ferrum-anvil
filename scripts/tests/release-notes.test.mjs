@@ -693,9 +693,11 @@ test("attest signs provenance for the final release assets, in tagged runs only,
   assert.match(sign, /\n          subject-path: upload\/\*\n/, "every release asset is a subject");
   assert.match(sign, /\n          create-storage-record: false\n/);
   // The release job uploads the same bundle, and only once it is attested.
-  const bundle = "          name: release-evidence-${{ needs.preflight.outputs.version }}\n          path: upload/\n";
-  assert.ok(download.includes("uses: actions/download-artifact@") && download.includes(bundle));
-  assert.ok(jobSteps(jobs.release).some((s) => s.includes("uses: actions/download-artifact@") && s.includes(bundle)));
+  // jobSteps drops the newline between two steps, so the path ends the step.
+  const bundle = "\n          name: release-evidence-${{ needs.preflight.outputs.version }}\n          path: upload/";
+  const downloadsBundle = (s) => s.includes("uses: actions/download-artifact@") && s.trimEnd().endsWith(bundle);
+  assert.ok(downloadsBundle(download), "attest downloads the evidence bundle");
+  assert.ok(jobSteps(jobs.release).some(downloadsBundle), "release uploads the same bundle");
   assert.match(jobs.release, /\n    needs: \[[^\]]*\battest\b[^\]]*\]\n/);
 });
 
