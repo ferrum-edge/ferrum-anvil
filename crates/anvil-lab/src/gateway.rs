@@ -503,11 +503,11 @@ mod tests {
     /// Every supported release has a well-formed lock and an embedded
     /// diagnostics catalog, so the lab's trusted profile never falls back.
     /// Pre-1.0 releases (`0.9.x`) are retired; the 1.x releases v1.0.1,
-    /// v1.1.0 and v1.2.0 (the default pin) are supported.
+    /// v1.1.0, v1.2.0 and v1.4.0 (the default pin) are supported.
     #[test]
     fn every_supported_release_has_a_lock_and_a_catalog() {
         let releases = available_releases();
-        let expected = ["v1.0.1", "v1.1.0", "v1.2.0"];
+        let expected = ["v1.0.1", "v1.1.0", "v1.2.0", "v1.4.0"];
         assert_eq!(releases, expected);
         for r in releases {
             let l = lock_at(&format!("{RELEASES_DIR}/{r}.lock"));
@@ -592,6 +592,7 @@ mod tests {
         assert!(release_order("v1.0.1") > release_order("v1.0.0"));
         assert!(release_order("v1.1.0") > release_order("v1.0.1"));
         assert!(release_order("v1.2.0") > release_order("v1.1.0"));
+        assert!(release_order("v1.4.0") > release_order("v1.2.0"));
         assert_eq!(release_order(" v0.9.8"), release_order("0.9.8"));
         // Lock files sort as text ("v0.9.10" before "v0.9.5"); the list is in release order.
         let releases = available_releases();
@@ -601,7 +602,7 @@ mod tests {
     #[test]
     fn a_lock_compares_with_a_release_by_version() {
         let mut l = lock_at(DEFAULT_LOCK);
-        for (release, expected) in [("v1.0.1", false), ("v1.1.0", false), ("v1.2.0", true), ("v1.10.0", true)] {
+        for (release, expected) in [("v1.0.1", false), ("v1.1.0", false), ("v1.2.0", true), ("v1.4.0", true), ("v1.10.0", true)] {
             l.release = release.into();
             assert_eq!(l.is_at_least("v1.2.0"), expected, "{release}");
         }

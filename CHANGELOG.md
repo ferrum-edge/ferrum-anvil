@@ -6,8 +6,33 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
+Minor release: Anvil `1.4.0` adds the `ferrum-edge-1.4.0` gateway
+compatibility catalog and pins to Ferrum Edge `v1.4.0`
+(`51db83be5d135b3d0351914a5555d52622a98865`) and `contracts-edge-1.4.0`
+(`8f10c57c3293cae0a578bc73a908a60deaeea2f6`); the catalogs for Edge `v1.2.0`, `v1.1.0` and
+`v1.0.1` stay embedded and supported. Load runs do less work per request,
+large profiles list faster, and the desktop app stays responsive with large
+requests, plans and reports. cURL import sends form data as the command has it,
+and exports no longer keep credentials inside form text. There is no Anvil
+`1.3.0`: all Ferrum products move to `1.4.0` together. Read the
+[upgrade guide](docs/upgrade-guide.md#140) before you share encrypted bundles
+with someone on an older version: Anvil `1.2.0` and older refuse an encrypted
+bundle that holds an extracted form body.
+
 ### Added
 
+- **Ferrum Edge `v1.4.0` compatibility:** The `ferrum-edge-1.4.0` catalog
+  (643 outcomes, source-audited against Edge `v1.4.0`; see
+  [docs/audit/gateway-1.4.0-delta.md](docs/audit/gateway-1.4.0-delta.md)) is
+  the default for new gateway profiles. Edge has no new error token or
+  response text since `v1.2.0`. The catalog records when known failures now
+  appear: a response that an HTTP/2 backend cuts short fails instead of passing
+  as complete, an HTTP/3 backend body that does not match its `Content-Length`
+  is reset, and a sidecar request that the peer refused carries
+  `connection_failure` instead of `backend_error`. A gateway on Edge `v1.3.0`
+  uses `ferrum-edge-1.4.0`, one on `v1.2.1` uses `ferrum-edge-1.2.0`.
 - **Release profile comparison:** A manual workflow compares the throughput, p99
   latency and CPU of the load worker across release-profile optimization levels
   (#753).
@@ -50,7 +75,7 @@ and the [security and support policy](SECURITY.md#supported-versions).
   backend no longer matches a gRPC call that already received a message, and a
   gRPC-Web trailer frame refusal no longer matches native trailers. Each detail
   text of the `ai_request_guard` "Request body uninspectable" refusal is
-  recognized, in all three catalogs.
+  recognized, in every catalog.
 - **Upgrade guide for `1.2.0`:** It names `--location-trusted`, `Authorization`
   schemes Anvil does not know, report paths that are only opened after a load
   run, and the schema an empty JSON response needs to count as drift.
@@ -68,6 +93,10 @@ and the [security and support policy](SECURITY.md#supported-versions).
   is written. Before, the JSON Patch silently replaced the revised description.
   An in-place update of the description is refused too: write to a new file
   (#779).
+- **In-app updates on Windows wait until the installed app can be replaced:**
+  The installer could stop with "Error opening file for writing" and wait for the
+  user when Windows had not yet released the file of the app that had just closed.
+  It now waits for that as well, within the same 15 seconds.
 - **DTLS no longer offers DTLS-SRTP,** which some servers refuse (#774).
 - **Node.js versions for building from source:** The README and the CI guide list
   the versions that the build, the frontend tests and the native E2E tooling

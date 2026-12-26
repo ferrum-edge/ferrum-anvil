@@ -60,8 +60,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-26.04, macos-15]
-        # "" = the default pin (RELEASE.lock, v1.2.0). Scheduled runs use it alone;
-        # the other supported releases (v1.1.0 and v1.0.1, lab/gateway/releases/)
+        # "" = the default pin (RELEASE.lock, v1.4.0). Scheduled runs use it alone;
+        # the other supported releases (v1.2.0, v1.1.0 and v1.0.1, lab/gateway/releases/)
         # run on demand with the release input. Pre-1.0 releases (0.9.x) are retired
         # (docs/lab/README.md).
         release: ${{ fromJSON(format('["{0}"]', inputs.release || '')) }}

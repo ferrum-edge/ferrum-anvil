@@ -512,10 +512,12 @@ How each route signs:
 - **NSIS in-app updates**: `apps/desktop/src-tauri/windows/installer-hooks.nsh`
   (`bundle.windows.nsis.installerHooks`) adds one step before the template's
   running-app check. An installer started by the in-app updater (`/UPDATE`)
-  waits up to 15 seconds until no process has the installed executable open.
-  The template's check has a single try; if a service or a scanner still has
-  the file open then, the installer stops with "Failed to kill Ferrum Anvil"
-  and waits for the user. Interactive and silent installs are unchanged.
+  waits up to 15 seconds until no process has the installed executable open
+  and the file can be opened for writing. The template tries both once: if a
+  service or a scanner still has the file open, the installer stops with
+  "Failed to kill Ferrum Anvil"; if Windows has not released the file of the
+  app that just exited, it stops with "Error opening file for writing". Both
+  wait for the user. Interactive and silent installs are unchanged.
 
 **Failure rules.** A half-configured route (for example `APPLE_API_KEY`
 without `APPLE_API_KEY_P8`, a certificate without notarization credentials,

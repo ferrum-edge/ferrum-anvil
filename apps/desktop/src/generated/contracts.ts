@@ -933,7 +933,7 @@ export type IntegrationProfile1 = {
    */
   hosts: HostBinding[];
   /**
-   * Compatibility catalog id, e.g. `ferrum-edge-1.2.0`.
+   * Compatibility catalog id, e.g. `ferrum-edge-1.4.0`.
    */
   compatibility_id: string;
   /**

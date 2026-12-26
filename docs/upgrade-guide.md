@@ -1,5 +1,31 @@
 # Upgrade guide
 
+## 1.4.0
+
+`1.4.0` reads every `1.2.0` profile, bundle and backup as it is. There is no
+Anvil `1.3.0`. These behaviors change:
+
+- **Encrypted bundles and older versions:** An export now replaces credentials
+  inside URL-encoded form text with placeholders. Anvil `1.2.0` and older refuse
+  an encrypted bundle that holds such a form body. Upgrade Anvil on the
+  receiving side before you share one.
+- **Gateway compatibility:** New Ferrum gateway profiles, and the profile
+  `anvil send --trust-ferrum` creates, use `ferrum-edge-1.4.0`. Existing
+  profiles keep the compatibility id they name, and the earlier catalogs stay
+  embedded. Switch a profile to `ferrum-edge-1.4.0` once its gateway runs Edge
+  `v1.4.0` or `v1.3.0`. A gateway on `v1.2.1` keeps `ferrum-edge-1.2.0`.
+- **cURL imports:** Literal `-d`, `--data-*`, `--json` and `-F` data is sent byte
+  for byte as the command has it. Form data that editable fields would change,
+  such as `word=caf%E9`, is imported as text. Reimporting an earlier cURL import
+  can show this as a change.
+- **`anvil spec-drift` in CI:** It exits with `3` before it writes anything when
+  `--revised` and `--patch` lead to the same file, or when an output is the
+  description or the `--har` capture being read. Write an updated description to
+  a new file.
+- **DTLS:** The ClientHello no longer offers DTLS-SRTP, and it also lists the
+  hybrid group X25519MLKEM768. A DTLS 1.3 server that prefers this group costs
+  one more round trip.
+
 ## 1.2.0
 
 `1.2.0` reads every `1.1.0` profile, bundle and backup as it is. After
