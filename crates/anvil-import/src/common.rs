@@ -8,6 +8,7 @@ use crate::util::{
     has_literal_secret, is_credential_name, is_json_media, is_numeric_credential_name, is_xml_media, media_essence, sanitize_var,
 };
 use anvil_domain::auth::AuthConfig;
+use anvil_domain::credential_names::is_export_secret_name;
 use anvil_domain::request::{Body, KeyValue};
 use anvil_domain::secret::SensitiveValue;
 use anvil_domain::workspace::Variable;
@@ -1161,7 +1162,15 @@ pub enum StoredData {
     /// a credential is never left in text, where the credential policy does
     /// not find it, and [`AsWritten::Never`] data must be encoded.
     Reencoded(Vec<DataPair>),
+    /// Not at all: more fields than the import's node budget has left
+    /// ([`form_not_imported`]).
+    TooLarge,
 }
+
+/// What one form field costs of the budget for embedded documents
+/// ([`parse_embedded_json`]): as much as its entry in a parameter list, an
+/// object with a name and a value.
+const NODES_PER_FIELD: usize = 3;
 
 /// One `name=value` of URL-encoded data, decoded once.
 pub struct DataPair {
@@ -1171,6 +1180,11 @@ pub struct DataPair {
     /// would make or change a `{{reference}}`. The credential policy judges
     /// this one.
     decoded_name: Option<String>,
+    /// The value as the source wrote it, where `value` is not exactly the
+    /// literal it stands for: its escapes were kept to protect a
+    /// `{{reference}}`, or are not UTF-8. A placeholder is then bound to it
+    /// too, so that no other literal gets the same one.
+    source_value: Option<String>,
 }
 
 impl DataPair {
@@ -1179,11 +1193,24 @@ impl DataPair {
     fn of(segment: &str) -> Self {
         let (k, v) = segment.split_once('=').unwrap_or((segment, ""));
         let (name, decoded_name) = decode_once(k);
-        DataPair { name, value: decode_once(v).0, decoded_name }
+        let (value, decoded_value) = decode_once(v);
+        let inexact = decoded_value.is_some() || percent_encoding::percent_decode_str(v).decode_utf8().is_err();
+        DataPair { name, value, decoded_name, source_value: inexact.then(|| v.to_string()) }
     }
 
     pub fn redacted(self, b: &mut Builder, pointer: &str, what: &str) -> KeyValue {
-        let (value, sensitive) = maybe_redact(b, self.decoded_name.as_deref().unwrap_or(&self.name), &self.value, pointer, what);
+        let name = self.decoded_name.as_deref().unwrap_or(&self.name);
+        let filled = !self.value.trim().is_empty();
+        let (value, mut sensitive) = match &self.source_value {
+            Some(source) if filled && is_credential_name(name) => {
+                let decoded = form_decode(source);
+                let (field, label) = (("secret", name, None), format!("{what} {name}"));
+                (credential_placeholder_bound(b, &self.value, &["escaped", &decoded, source], true, field, pointer, &label), true)
+            }
+            _ => maybe_redact(b, name, &self.value, pointer, what),
+        };
+        // An export judges the stored name, which here is not the decoded one.
+        sensitive |= filled && self.decoded_name.is_some() && is_export_secret_name(name, &b.redaction_names);
         KeyValue { name: self.name, value, enabled: true, description: String::new(), sensitive }
     }
 }
@@ -1196,23 +1223,28 @@ fn decode_once(s: &str) -> (String, Option<String>) {
 }
 
 impl StoredData {
-    pub fn of(b: &Builder, joined: &str, encode: fn(&str) -> String, as_written: AsWritten) -> Self {
+    pub fn of(b: &mut Builder, joined: &str, encode: fn(&str) -> String, as_written: AsWritten) -> Self {
         let segments = || joined.split('&').filter(|segment| !segment.is_empty());
         let encodes = |s: &str| encodes_back(s, &decode_once(s).0, encode);
         let templated = as_written == AsWritten::WhereChangedOrTemplated && joined.contains("{{");
         let exact = joined.is_empty()
             || !templated
                 && joined.split('&').all(|segment| segment.split_once('=').is_some_and(|(name, value)| encodes(name) && encodes(value)));
-        // The list of pairs is built only for data that does not stay text.
-        if exact {
-            StoredData::Pairs(segments().map(DataPair::of).collect())
-        } else if as_written == AsWritten::Never
-            || segments().filter_map(|s| s.split_once('=')).any(|(k, v)| holds_credential(b, k, &form_decode(k), &form_decode(v)))
-        {
-            StoredData::Reencoded(segments().map(DataPair::of).collect())
-        } else {
-            StoredData::Verbatim
+        let holds = |b: &Builder| {
+            segments().filter_map(|s| s.split_once('=')).any(|(k, v)| holds_credential(b, k, &form_decode(k), &form_decode(v)))
+        };
+        if !exact && as_written != AsWritten::Never && !holds(b) {
+            return StoredData::Verbatim;
         }
+        // The list of pairs is built only for data that does not stay text,
+        // and only within the budget.
+        let nodes = segments().count().saturating_mul(NODES_PER_FIELD);
+        if nodes > b.embedded_nodes_left {
+            return StoredData::TooLarge;
+        }
+        b.embedded_nodes_left -= nodes;
+        let pairs = segments().map(DataPair::of).collect();
+        if exact { StoredData::Pairs(pairs) } else { StoredData::Reencoded(pairs) }
     }
 }
 
@@ -1221,41 +1253,56 @@ impl StoredData {
 /// which covers the importer's credential names too, or because a templated
 /// name may resolve to one.
 pub fn holds_credential(b: &Builder, source: &str, name: &str, value: &str) -> bool {
-    !value.trim().is_empty() && (source.contains("{{") || anvil_domain::credential_names::is_export_secret_name(name, &b.redaction_names))
+    !value.trim().is_empty() && (source.contains("{{") || is_export_secret_name(name, &b.redaction_names))
 }
 
-/// URL-encoded form text as a body ([`form_body`]).
-pub struct FormBody {
-    pub body: Body,
-    /// The fields are not sent as the text's own bytes.
-    pub reencoded: bool,
-    /// Every name in the text was checked for credentials.
-    pub scanned: bool,
+/// Report form data over the import's node budget. It is not kept as text
+/// either, which may hold a credential.
+pub fn form_not_imported(b: &mut Builder, pointer: &str) {
+    b.report.unsupported(
+        "form_field_limit",
+        pointer,
+        "the form data was not imported: it has more fields than the import's node limit (max_nodes) leaves room for; add it to the \
+         request before sending",
+    );
 }
 
 /// The body for URL-encoded form text ([`StoredData`]): fields with the
-/// credential policy applied, or the text as written. `field_pointer` is
-/// followed by a field's index in the report.
-pub fn form_body(b: &mut Builder, text: String, mime: &str, as_written: AsWritten, field_pointer: &str) -> FormBody {
+/// credential policy applied, the text as written, or none when it has too
+/// many fields (reported at `pointer`). `field_pointer` is followed by a
+/// field's index in the report. Also returns whether the fields are sent
+/// differently from the text.
+pub fn form_body(b: &mut Builder, text: String, mime: &str, as_written: AsWritten, pointer: &str, field_pointer: &str) -> (Body, bool) {
     let (pairs, reencoded) = match StoredData::of(b, &text, engine_form_encode, as_written) {
-        StoredData::Verbatim => {
-            // Text without `=` may itself be a secret.
-            let scanned = text.split('&').all(|segment| segment.is_empty() || segment.contains('='));
-            return FormBody { body: Body::Raw { text, content_type: Some(mime.to_string()) }, reencoded: false, scanned };
+        StoredData::TooLarge => {
+            form_not_imported(b, pointer);
+            return (Body::None, false);
         }
-        StoredData::Pairs(pairs) => (pairs, false),
-        StoredData::Reencoded(pairs) => (pairs, true),
+        StoredData::Verbatim => (None, false),
+        StoredData::Pairs(pairs) => (Some(pairs), false),
+        StoredData::Reencoded(pairs) => (Some(pairs), true),
+    };
+    // Text without `=` may itself be a secret, in a field's name too.
+    if !b.opts.include_credentials && text.split('&').any(|segment| !segment.trim().is_empty() && !segment.contains('=')) {
+        b.report.warn(
+            "body_not_scanned",
+            pointer,
+            "a part of the form text without '=' was not scanned for credentials (review it before sharing)",
+        );
+    }
+    let Some(pairs) = pairs else {
+        return (Body::Raw { text, content_type: Some(mime.to_string()) }, false);
     };
     let fields = pairs.into_iter().enumerate().map(|(n, pair)| pair.redacted(b, &format!("{field_pointer}{n}"), "form field")).collect();
-    FormBody { body: Body::FormUrlEncoded { fields }, reencoded, scanned: true }
+    (Body::FormUrlEncoded { fields }, reencoded)
 }
 
 /// [`form_body`] for the text of a source that sends it as it is, once the
-/// source's own variables are inserted (HAR, Postman, Insomnia), with its
-/// findings reported at `pointer`. Returns the body and, as
-/// [`body_from_text`] does, the explicit `Content-Type` header to keep.
+/// source's own variables are inserted (HAR, Postman, Insomnia). Returns the
+/// body and, as [`body_from_text`] does, the explicit `Content-Type` header
+/// to keep.
 pub fn form_text_body(b: &mut Builder, mime: &str, text: String, pointer: &str, field_pointer: &str) -> (Body, Option<String>) {
-    let FormBody { body, reencoded, scanned } = form_body(b, text, mime, AsWritten::WhereChangedOrTemplated, field_pointer);
+    let (body, reencoded) = form_body(b, text, mime, AsWritten::WhereChangedOrTemplated, pointer, field_pointer);
     if reencoded {
         b.report.warn(
             "form_text_reencoded",
@@ -1264,9 +1311,6 @@ pub fn form_text_body(b: &mut Builder, mime: &str, text: String, pointer: &str, 
              differently from the source (a variable's value is encoded, an escape that is not UTF-8 is replaced by U+FFFD): check it \
              before sending",
         );
-    }
-    if !scanned {
-        warn_unscanned(b, &body, pointer);
     }
     let declared = (matches!(body, Body::FormUrlEncoded { .. }) && mime.contains(';')).then(|| mime.to_string());
     (body, declared)

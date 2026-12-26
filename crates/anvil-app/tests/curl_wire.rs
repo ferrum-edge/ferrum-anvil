@@ -76,6 +76,9 @@ async fn replay_source(source: impl Fn(&str) -> String, options: &ImportOptions)
 }
 
 const FORM: &str = "application/x-www-form-urlencoded";
+/// Insomnia sends a form's text only for a type that is not exactly [`FORM`],
+/// and its parameter list only for that one.
+const INSOMNIA_TEXT_FORM: &str = "application/x-www-form-urlencoded; charset=utf-8";
 
 #[tokio::test]
 async fn literal_data_arrives_byte_for_byte() {
@@ -182,7 +185,7 @@ async fn http10_is_sent_as_http11_and_reported() {
 }
 
 /// A document of each other importer whose request posts the form text `text`
-/// to `url`.
+/// to `url`, and its `Content-Type`.
 fn form_documents(url: &str, text: &str) -> [(&'static str, String); 3] {
     use serde_json::json;
     let har = json!({ "log": { "version": "1.2", "entries": [{ "request": {
@@ -197,9 +200,9 @@ fn form_documents(url: &str, text: &str) -> [(&'static str, String); 3] {
     let insomnia = json!({ "_type": "export", "__export_format": 4, "resources": [
         { "_id": "wrk_1", "_type": "workspace", "parentId": null, "name": "W", "scope": "collection" },
         { "_id": "req_1", "_type": "request", "parentId": "wrk_1", "name": "R", "method": "POST", "url": url,
-          "body": { "mimeType": FORM, "text": text } }
+          "body": { "mimeType": INSOMNIA_TEXT_FORM, "text": text } }
     ] });
-    [("HAR", har.to_string()), ("Postman", postman.to_string()), ("Insomnia", insomnia.to_string())]
+    [(FORM, har.to_string()), (FORM, postman.to_string()), (INSOMNIA_TEXT_FORM, insomnia.to_string())]
 }
 
 #[tokio::test]
@@ -215,9 +218,27 @@ async fn form_text_of_the_other_importers_arrives_byte_for_byte() {
     ] {
         for n in 0..3 {
             let (_, wire) = replay_source(|url| form_documents(url, text)[n].1.clone(), &ImportOptions::default()).await;
-            let importer = form_documents("", text)[n].0;
-            assert_eq!(String::from_utf8_lossy(&wire.body), text, "{importer}");
-            assert_eq!(wire.content_type.as_deref(), Some(FORM), "{importer}: {text}");
+            assert_eq!(String::from_utf8_lossy(&wire.body), text, "importer {n}");
+            assert_eq!(wire.content_type.as_deref(), Some(form_documents("", text)[n].0), "importer {n}: {text}");
         }
     }
+}
+
+/// Insomnia's sender encodes the list with `URLSearchParams` and skips no
+/// enabled entry.
+#[tokio::test]
+async fn insomnia_form_parameters_arrive_as_insomnia_sends_them() {
+    let source = |url: &str| {
+        serde_json::json!({ "_type": "export", "__export_format": 4, "resources": [
+            { "_id": "wrk_1", "_type": "workspace", "parentId": null, "name": "W", "scope": "collection" },
+            { "_id": "req_1", "_type": "request", "parentId": "wrk_1", "name": "R", "method": "POST", "url": url,
+              "body": { "mimeType": FORM, "params": [
+                { "name": "a b", "value": "x+y%20~*" }, { "name": "", "value": "" }, { "name": "off", "value": "1", "disabled": true },
+                { "name": "", "value": "v" }, { "name": "a b", "value": "" }
+              ] } }
+        ] })
+        .to_string()
+    };
+    let (_, wire) = replay_source(source, &ImportOptions::default()).await;
+    assert_eq!(String::from_utf8_lossy(&wire.body), "a+b=x%2By%2520%7E*&=&=v&a+b=");
 }

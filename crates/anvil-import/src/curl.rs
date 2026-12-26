@@ -13,8 +13,8 @@
 
 use crate::builder::Builder;
 use crate::common::{
-    AsWritten, StoredData, auth_credential, body_from_text, dedupe_content_type, engine_query_encode, form_body, holds_credential,
-    is_form_media, map_literal_text, maybe_redact, query_decode, redact_raw_query, split_query, strip_fragment,
+    AsWritten, StoredData, auth_credential, body_from_text, dedupe_content_type, engine_query_encode, form_body, form_not_imported,
+    holds_credential, is_form_media, map_literal_text, maybe_redact, query_decode, redact_raw_query, split_query, strip_fragment,
 };
 use crate::report::Message;
 use crate::util::is_json_media;
@@ -1034,6 +1034,10 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
             warn_reencoded(b);
             pairs
         }
+        StoredData::TooLarge => {
+            form_not_imported(b, "/args");
+            vec![]
+        }
     };
     for pair in data_pairs {
         params.push(pair.redacted(b, "/args", "query"));
@@ -1050,8 +1054,11 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
     }
     let ct = crate::common::header_content_type(&headers);
     let mut body = Body::None;
-    // Whether a verbatim body's field names were checked for credentials.
+    // Whether the body was checked for credentials, and what was not checked
+    // reported.
     let mut scanned = false;
+    // Data that curl sends but that has too many fields to import.
+    let mut not_imported = false;
     if !form.is_empty() {
         body = Body::Multipart { parts: form };
         if !data.is_empty() {
@@ -1109,12 +1116,13 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
             } else {
                 let mut bd = if is_form {
                     let as_written = if encoded_reference { AsWritten::Never } else { AsWritten::WhereChanged };
-                    let form = form_body(b, joined, &mime, as_written, "/args#data");
-                    if form.reencoded {
+                    let (form, reencoded) = form_body(b, joined, &mime, as_written, "/args", "/args#data");
+                    if reencoded {
                         warn_reencoded(b);
                     }
-                    scanned = form.scanned;
-                    form.body
+                    scanned = true;
+                    not_imported = matches!(form, Body::None);
+                    form
                 } else {
                     body_from_text(Some(&mime), joined).0
                 };
@@ -1125,7 +1133,7 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
                 body = bd;
             }
             // Only a form field's value is encoded once its reference resolves.
-            if encoded_reference && !matches!(body, Body::FormUrlEncoded { .. }) {
+            if encoded_reference && !not_imported && !matches!(body, Body::FormUrlEncoded { .. }) {
                 warn_reencoded(b);
             }
         }
@@ -1143,7 +1151,7 @@ fn finish(b: &mut Builder, p: Parsed) -> Result<(), ImportError> {
     let method = method.unwrap_or_else(|| {
         if head {
             "HEAD".into()
-        } else if get || (matches!(body, Body::None) && !file_data) {
+        } else if get || (matches!(body, Body::None) && !file_data && !not_imported) {
             "GET".into()
         } else {
             "POST".into()

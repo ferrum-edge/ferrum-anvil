@@ -532,46 +532,62 @@ fn unscannable_bodies_are_flagged() {
     assert!(!serde_json::to_string(&r.requests).unwrap().contains("placeholder-secret"));
 }
 
-/// Form text is kept as written where fields would change it, under the
-/// type it declares.
+fn insomnia_form(body: serde_json::Value) -> anvil_import::ImportResult {
+    v4_request(serde_json::json!({ "url": "https://example.test/x", "body": body }))
+}
+
+/// Insomnia sends the text for a form type with parameters: it is kept as
+/// written where fields would change it, under the type it declares.
 #[test]
 fn form_text_follows_the_shared_rule() {
     for text in FORM_TEXT_KEPT {
-        let r = v4_request(serde_json::json!({ "url": "https://example.test/x", "body": { "mimeType": FORM_MEDIA, "text": text } }));
-        assert_form_text(&r, text);
+        // The parameter list is not sent for this type.
+        for params in [serde_json::Value::Null, serde_json::json!([{ "name": "unsent", "value": "1" }])] {
+            let mut body = serde_json::json!({ "mimeType": FORM_MEDIA_TYPED, "text": text });
+            if !params.is_null() {
+                body["params"] = params;
+            }
+            let r = insomnia_form(body);
+            assert_form_text(&r, FORM_MEDIA_TYPED, text);
+            assert!(!has(&r, "insomnia_form_not_sent"), "{text}");
+        }
     }
     // The source inserts a variable's value into the text as it is.
-    let r =
-        v4_request(serde_json::json!({ "url": "https://example.test/x", "body": { "mimeType": FORM_MEDIA, "text": "a={{ _.id }}&b=1" } }));
-    assert_form_text(&r, "a={{id}}&b=1");
-    let r = v4_request(serde_json::json!({
-        "url": "https://example.test/x",
-        "body": { "mimeType": "application/x-www-form-urlencoded; charset=iso-8859-1", "text": "a=1&a=2" },
-    }));
+    let r = insomnia_form(serde_json::json!({ "mimeType": FORM_MEDIA_TYPED, "text": "a={{ _.id }}&b=1" }));
+    assert_form_text(&r, FORM_MEDIA_TYPED, "a={{id}}&b=1");
+    let r = insomnia_form(serde_json::json!({ "mimeType": FORM_MEDIA_TYPED, "text": "a=1&a=2" }));
     assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields.len() == 2));
-    assert_eq!(header(&r.requests[0].spec, "Content-Type").unwrap().value, "application/x-www-form-urlencoded; charset=iso-8859-1");
+    assert_eq!(header(&r.requests[0].spec, "Content-Type").unwrap().value, FORM_MEDIA_TYPED);
+}
+
+/// A form Insomnia would send without a body is imported, and the report says
+/// that Insomnia does not send it.
+#[test]
+fn a_form_insomnia_does_not_send_is_reported() {
+    let r = insomnia_form(serde_json::json!({ "mimeType": FORM_MEDIA, "text": "a=b%20c" }));
+    assert_form_text(&r, FORM_MEDIA, "a=b%20c");
+    assert!(has_at(&r, "insomnia_form_not_sent", "/resources/1/body"));
+    let r = insomnia_form(serde_json::json!({ "mimeType": FORM_MEDIA_TYPED, "params": [{ "name": "a", "value": "1" }] }));
+    assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields.len() == 1));
+    assert!(has(&r, "insomnia_form_not_sent"));
+    assert!(!has(&insomnia_form(serde_json::json!({ "mimeType": FORM_MEDIA, "text": "" })), "insomnia_form_not_sent"));
 }
 
 /// The entries of a parameter list are decoded: they stay fields, as written.
-/// Insomnia sends a value without a name.
+/// Insomnia sends each enabled entry, one without a name or a value too.
 #[test]
 fn form_params_stay_fields() {
-    let r = v4_request(serde_json::json!({
-        "url": "https://example.test/x",
-        "body": { "mimeType": FORM_MEDIA, "params": [
-            { "name": "a", "value": "x+y%20z" }, { "name": "a", "value": "" }, { "name": "", "value": "v" }, { "name": "", "value": "" }
-        ] },
-    }));
+    let r = insomnia_form(serde_json::json!({ "mimeType": FORM_MEDIA, "params": [
+        { "name": "a", "value": "x+y%20z" }, { "name": "a", "value": "" }, { "name": "", "value": "v" }, { "name": "", "value": "" }
+    ] }));
     match &r.requests[0].spec.body {
         Body::FormUrlEncoded { fields } => {
-            assert_eq!(
-                fields.iter().map(|f| (f.name.as_str(), f.value.as_str())).collect::<Vec<_>>(),
-                [("a", "x+y%20z"), ("a", ""), ("", "v")]
-            );
+            let fields: Vec<_> = fields.iter().map(|f| (f.name.as_str(), f.value.as_str())).collect();
+            assert_eq!(fields, [("a", "x+y%20z"), ("a", ""), ("", "v"), ("", "")]);
         }
         other => panic!("{other:?}"),
     }
-    assert!(!has(&r, "form_text_reencoded"));
+    assert!(!has(&r, "form_text_reencoded") && !has(&r, "insomnia_form_not_sent"));
 }
 
 fn v4_with(request: serde_json::Value, env: serde_json::Value, o: &anvil_import::ImportOptions) -> anvil_import::ImportResult {

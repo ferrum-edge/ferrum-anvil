@@ -510,7 +510,7 @@ fn postman_form(text: &str) -> anvil_import::ImportResult {
 #[test]
 fn raw_form_text_follows_the_shared_rule() {
     for text in FORM_TEXT_KEPT {
-        assert_form_text(&postman_form(text), text);
+        assert_form_text(&postman_form(text), FORM_MEDIA, text);
     }
     let r = postman_form("a=b+c&=v&a=");
     assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields.len() == 3 && fields[0].value == "b c"));

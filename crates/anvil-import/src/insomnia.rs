@@ -633,8 +633,8 @@ fn kv_list(b: &mut Builder, v: Option<&Value>, at: &str, what: &str) -> Vec<KeyV
         let p = format!("{at}/{i}");
         let name = template(b, str_of(h, "name").unwrap_or(""), &p);
         let raw = template(b, &h.get("value").map(scalar_text).unwrap_or_default(), &p);
-        // Insomnia sends a form field without a name (`=value`).
-        if name.is_empty() && (what != "form field" || raw.is_empty()) {
+        // Insomnia sends a form field without a name (`=value`, `=`).
+        if name.is_empty() && what != "form field" {
             continue;
         }
         let (value, sensitive) = maybe_redact(b, &name, &raw, &p, what);
@@ -822,16 +822,37 @@ fn body(b: &mut Builder, v: Option<&Value>, at: &str, header_ct: Option<&str>, d
     let essence = mime.as_deref().map(crate::util::media_essence).unwrap_or_default();
     let text = template(b, str_of(v, "text").unwrap_or(""), &ptr(at, "text"));
     match essence.as_str() {
-        "application/x-www-form-urlencoded" => match v.get("params") {
-            Some(_) => Body::FormUrlEncoded { fields: kv_list(b, v.get("params"), &ptr(at, "params"), "form field") },
-            None => {
+        "application/x-www-form-urlencoded" => {
+            // Insomnia sends `params`, and never the text, for exactly this
+            // `mimeType`. For any other spelling (parameters, or only a
+            // header) it sends the text, and never `params`. What it would
+            // not send is imported when there is nothing else, and reported.
+            let sends_params = str_of(v, "mimeType") == Some("application/x-www-form-urlencoded");
+            let use_params = v.get("params").is_some() && (sends_params || text.is_empty());
+            let unsent = if use_params {
+                !sends_params && v.get("params").and_then(Value::as_array).is_some_and(|p| !p.is_empty())
+            } else {
+                sends_params && !text.is_empty()
+            };
+            if unsent {
+                b.report.warn(
+                    "insomnia_form_not_sent",
+                    at,
+                    "Insomnia sends an empty body for this form: it reads the parameter list only for the exact type \
+                     application/x-www-form-urlencoded, and the text only for other types. The form is imported and Anvil sends it: remove \
+                     it if no body is meant",
+                );
+            }
+            if use_params {
+                Body::FormUrlEncoded { fields: kv_list(b, v.get("params"), &ptr(at, "params"), "form field") }
+            } else {
                 let mime = mime.unwrap_or_default();
                 let at = ptr(at, "text");
                 let (body, ct) = form_text_body(b, &mime, text, &at, &format!("{at}#field"));
                 *declared = ct;
                 body
             }
-        },
+        }
         "multipart/form-data" => {
             let mut parts = vec![];
             for (i, p) in v.get("params").and_then(Value::as_array).into_iter().flatten().enumerate() {
