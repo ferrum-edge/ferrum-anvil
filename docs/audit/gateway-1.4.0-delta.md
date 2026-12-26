@@ -132,8 +132,9 @@ catalog. Two points were checked:
   still says `source_audited_pending_hosted_lab`: these runs were recorded
   after that release. Nothing else in it differs.
 - **Hosted Lab:** Both runs fetched the published `v1.4.0` binaries, checked
-  them against `RELEASE.lock` and ran every scenario with and without a trusted
-  Ferrum profile.
+  them against `RELEASE.lock` and ran the profiles below with
+  `--untrusted-pass`: each scenario that could run there ran with and without a
+  trusted Ferrum profile. The others are recorded as skipped and did not run.
 
   | Run | Commit | macOS 15 | Ubuntu 26.04 |
   |---|---|---|---|
@@ -141,7 +142,7 @@ catalog. Two points were checked:
   | [51870532953](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/51870532953), release pull request, 2026-12-26 | head `1a147471` | `core` only: 46 passed, 0 failed, 0 skipped | all 14 profiles: 592 passed, 0 failed, 20 skipped |
 
   The counts of the release commit are those of the `v1.2.0` runs. The skipped
-  scenarios give their reason in the results. Ubuntu's extra skip is AUTH-031,
+  scenarios (none in `core`) give their reason in the results. Ubuntu's extra skip is AUTH-031,
   whose lab SAML identity provider needs `xmllint`, which that runner lacks.
 - **What the runs do not show:** No scenario was added for the
   [conditions that changed](#changed-conditions-and-signals) since `v1.2.0`,
