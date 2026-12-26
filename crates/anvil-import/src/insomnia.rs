@@ -11,8 +11,8 @@
 use crate::builder::Builder;
 use crate::common::{
     TakenUrl, apply_userinfo, auth_credential, body_from_text, dedupe_content_type, env_var, header_content_type,
-    keep_declared_content_type, listed_query_param, maybe_redact, parse_embedded_json, parse_form, quarantine_url, redact_raw_query,
-    render_json, scrub_body, scrub_graphql_variables, scrub_json, scrub_stored_json, take_userinfo, warn_unscanned,
+    keep_declared_content_type, kept_form_text, listed_query_param, maybe_redact, parse_embedded_json, parse_form, quarantine_url,
+    redact_raw_query, render_json, scrub_body, scrub_graphql_variables, scrub_json, scrub_stored_json, take_userinfo, warn_unscanned,
 };
 use crate::report::{Message, ScriptOwner};
 use crate::util::{is_credential_name, ptr, sanitize_var, scalar_text, str_of};
@@ -632,7 +632,8 @@ fn kv_list(b: &mut Builder, v: Option<&Value>, at: &str, what: &str) -> Vec<KeyV
     for (i, h) in v.and_then(Value::as_array).into_iter().flatten().enumerate() {
         let p = format!("{at}/{i}");
         let name = template(b, str_of(h, "name").unwrap_or(""), &p);
-        if name.is_empty() {
+        // Insomnia sends a form entry without a name (`=value`).
+        if name.is_empty() && what != "form field" {
             continue;
         }
         let raw = template(b, &h.get("value").map(scalar_text).unwrap_or_default(), &p);
@@ -823,18 +824,23 @@ fn body(b: &mut Builder, v: Option<&Value>, at: &str, header_ct: Option<&str>, d
     match essence.as_str() {
         "application/x-www-form-urlencoded" => match v.get("params") {
             Some(_) => Body::FormUrlEncoded { fields: kv_list(b, v.get("params"), &ptr(at, "params"), "form field") },
-            None => match parse_form(&text) {
-                Some(fields) => {
-                    let mut body = Body::FormUrlEncoded { fields };
-                    scrub_body(b, &mut body, &ptr(at, "text"));
-                    body
+            None => {
+                if let Some(body) = kept_form_text(b, mime.as_deref(), &text, &ptr(at, "text")) {
+                    return body;
                 }
-                None => {
-                    let body = Body::Raw { text, content_type: mime };
-                    warn_unscanned(b, &body, &ptr(at, "text"));
-                    body
+                match parse_form(&text) {
+                    Some(fields) => {
+                        let mut body = Body::FormUrlEncoded { fields };
+                        scrub_body(b, &mut body, &ptr(at, "text"));
+                        body
+                    }
+                    None => {
+                        let body = Body::Raw { text, content_type: mime };
+                        warn_unscanned(b, &body, &ptr(at, "text"));
+                        body
+                    }
                 }
-            },
+            }
         },
         "multipart/form-data" => {
             let mut parts = vec![];

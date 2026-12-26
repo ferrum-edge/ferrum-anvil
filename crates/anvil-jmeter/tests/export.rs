@@ -463,6 +463,38 @@ fn load_012_credentials_in_the_url_query_never_reach_the_test_plan() {
     assert_eq!(doc.prop(doc.first("HTTPSamplerProxy"), "HTTPSampler.path"), "/echo?access_token=${__P(anvil.secret.var.tok,)}");
 }
 
+/// Form text kept as written is judged by its decoded names under the current
+/// settings, so a redaction name added after an import counts.
+#[test]
+fn load_012_credentials_in_form_text_never_reach_the_test_plan() {
+    let media = "application/x-www-form-urlencoded; charset=utf-8";
+    let typed = |text: &str, names: &[&str], header: bool| {
+        let mut spec = RequestSpec::http("POST", "http://127.0.0.1:8080/echo");
+        spec.body = Body::Raw { text: text.into(), content_type: (!header).then(|| media.to_string()) };
+        if header {
+            spec.headers.push(KeyValue { sensitive: true, ..KeyValue::new("Content-Type", media) });
+        }
+        let (id, mut c) = step(spec);
+        c.redaction_names = names.iter().map(|n| n.to_string()).collect();
+        c.var_layers.push(layer("workspace", &[("tok", "tok-SENSITIVE", true)]));
+        Fx::new(iterations(1, 1), vec![(id, c, "form")], None)
+    };
+    let form = |text: &str, names: &[&str]| typed(text, names, false);
+    let text = "mail=a%20b&x%2Dtenant=lit-SENSITIVE&flag";
+    let out = form(text, &[]).export(&ExportOptions::default()).expect("no credential name");
+    assert!(out.jmx.contains("lit-SENSITIVE"));
+    assert_eq!(export_codes(&form(text, &["X-Tenant"])), ["body_credential"]);
+    assert_eq!(export_codes(&form("{{$uuid}}=lit-SENSITIVE", &[])), ["body_credential"]);
+    // The escape before the marker would take its first letter.
+    assert_eq!(export_codes(&form("x%2{{$uuid}}tenant=lit-SENSITIVE", &[])), ["body_credential"]);
+    // The type is known although the header is masked, and one refusal is enough.
+    assert_eq!(export_codes(&typed("pin=x&pin=x&password=y", &[], true)), ["body_credential"]);
+    // A secret variable there becomes a property, and an empty value is none.
+    let out = form("x-tenant={{tok}}&password=&pin=%20+", &["X-Tenant"]).export(&ExportOptions::default()).expect("exported");
+    assert!(!out.jmx.contains("tok-SENSITIVE"));
+    assert_eq!(out.report.secret_properties.len(), 1);
+}
+
 #[test]
 fn load_012_open_workloads_need_a_cap_that_never_binds_and_fresh_connections() {
     let open = |cap: u64| Workload::OpenArrivalRate {

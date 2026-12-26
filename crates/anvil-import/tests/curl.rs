@@ -955,3 +955,17 @@ fn http10_is_reported_as_sent_with_http11() {
         assert!(!has(&curl(cmd), "curl_http10_sent_as_http11"), "{cmd}");
     }
 }
+
+/// A `}}` that closes no reference is only text: its escapes are decoded and
+/// sent once.
+#[test]
+fn closing_braces_without_a_reference_are_decoded_once() {
+    let keep = ImportOptions { include_credentials: true, ..opts() };
+    let r = import(b"curl -d 'password=abc%7D%7D' https://e.test", &keep).unwrap();
+    assert!(
+        matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields[0].value == "abc}}"),
+        "{:?}",
+        r.requests[0].spec.body
+    );
+    assert!(!has(&r, "curl_data_reencoded"));
+}

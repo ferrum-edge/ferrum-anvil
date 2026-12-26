@@ -1917,10 +1917,15 @@ fn translate_step(
         AuthConfig::ApiKey { location: KeyLocation::Cookie, .. } => Some("cookie".into()),
         _ => None,
     };
+    let is_form = anvil_engine::prepare::is_form_media_type;
+    let mut form_text = matches!(&spec.body, Body::Raw { content_type: Some(c), .. } if is_form(c));
     for (i, h) in spec.headers.iter_mut().enumerate().filter(|(_, h)| h.enabled) {
         let original = h.value.clone();
         h.name = mask_helpers(&h.name, &mut t.markers);
         h.value = mask_helpers(&h.value, &mut t.markers);
+        // Read before a sensitive value becomes a marker.
+        let resolved = |s: &str| fresh_resolver().resolve(s, "header").unwrap_or_default();
+        form_text |= resolved(h.name.trim()).eq_ignore_ascii_case("content-type") && is_form(&resolved(&h.value));
         let overridden_auth = auth_overridden_header
             .as_deref()
             .is_some_and(|overridden| fresh_resolver().resolve(h.name.trim(), "header").is_ok_and(|n| n.eq_ignore_ascii_case(overridden)));
@@ -2126,6 +2131,30 @@ fn translate_step(
             rq,
             "lint",
             format!("the body fails Anvil's lint ({msg}) and the request's lint policy blocks it, so Anvil never sends it"),
+        ));
+    }
+
+    // Form text follows the rule of the URL's own query below: literal
+    // material under a credential name is never copied into the test plan.
+    // One refusal is enough for a request.
+    let form_text = body.iter().filter(|_| form_text && matches!(spec.body, Body::Raw { .. })).flat_map(|b| &b.0);
+    let credential = form_text.flat_map(|(text, _)| text.split('&')).find_map(|pair| {
+        // Decoding can take the start of a marker into an escape before it.
+        let dynamic = t.markers.has_marks(pair.split('=').next().unwrap_or(""));
+        let (n, value) = anvil_engine::prepare::form_text_pairs(pair, |n| {
+            dynamic || t.markers.has_marks(n) || anvil_domain::credential_names::is_export_secret_name(n, &ctx.redaction_names)
+        })
+        .next()?;
+        let literal = t.markers.split(value).iter().any(|p| matches!(p, Part::Lit(l) if !percent_decode(l).trim().is_empty()));
+        literal.then(|| if dynamic || t.markers.has_marks(&n) { "a dynamic name".to_string() } else { format!("the credential '{n}'") })
+    });
+    if let Some(what) = credential {
+        rs.push(reason(
+            rq,
+            "body_credential",
+            format!(
+                "the body's form text holds a literal value for {what}; the export would copy it into the test plan. Make the body form fields, or the value a secret variable, so that it becomes a JMeter property"
+            ),
         ));
     }
 

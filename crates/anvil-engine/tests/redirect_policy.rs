@@ -405,6 +405,36 @@ async fn redirect_that_would_resend_a_secret_body_to_another_origin_is_not_follo
     assert_eq!(o.record.outcome.application, ApplicationState::Success);
 }
 
+/// Form text is judged by its names under the current settings, as fields are:
+/// a redaction name added after the text was imported counts.
+#[tokio::test]
+async fn redirect_that_would_resend_form_text_with_a_credential_name_is_not_followed() {
+    init();
+    let a = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let b = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let e = Engine::new();
+    for status in [307u16, 308] {
+        for names in [vec![], vec!["X-Tenant".to_string()]] {
+            b.log.clear();
+            let mut ctx = ctx_for(&a.url(&format!("/redirect?to={}&status={status}", url_encode(&b.url("/echo")))));
+            ctx.spec.method = "POST".into();
+            ctx.spec.body = Body::Raw {
+                text: "mail=a@b.example&x%2Dtenant=private".into(),
+                content_type: Some("application/x-www-form-urlencoded".into()),
+            };
+            ctx.redaction_names = names.clone();
+            let o = run(&e, &ctx).await;
+            if names.is_empty() {
+                assert_eq!(b.log.count_requests(), 1, "{status}: no credential name");
+                assert!(not_refused(&o));
+            } else {
+                assert_eq!(b.log.count_requests(), 0, "{status}: the body never reached the other origin");
+                assert_refused_outcome(&o, &format!("a {status} redirect would resend a body holding a secret to another origin"));
+            }
+        }
+    }
+}
+
 /// A secret in a form field is encoded in the body, so its bytes do not appear
 /// there as such, and one in GraphQL variables can be a part of their JSON; the
 /// body still stays at its origin.

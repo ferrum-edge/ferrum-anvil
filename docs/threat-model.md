@@ -269,11 +269,13 @@ against it).
   - a redirect that would resend a body to another origin is not followed
     when preparing the body substituted a secret variable or included a
     URL-encoded or multipart text form field marked sensitive or named as a
-    credential, literal value or not. JSON, GraphQL, XML, SOAP and raw bodies
-    have no field notion and are covered only when they contain an explicitly
-    sensitive value (or a resolved secret value detected byte for byte). This
-    applies to 301/302 redirects that keep the body, such as for PUT, PATCH
-    and DELETE.
+    credential, literal value or not. A raw body whose media type is
+    `application/x-www-form-urlencoded` is judged by its decoded names in the
+    same way, under the current redaction names. JSON, GraphQL, XML, SOAP and
+    other raw bodies have no field notion and are covered only when they
+    contain an explicitly sensitive value (or a resolved secret value detected
+    byte for byte). This applies to 301/302 redirects that keep the body, such
+    as for PUT, PATCH and DELETE.
 
   A redirect that is not followed for this reason, because its hop's
   proxy route, TLS settings or request cannot be prepared, because the
@@ -961,5 +963,7 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   Development builds are never signed, and released installers stay
   unsigned until the owner configures the platform signing credentials the
   release workflow already supports; until then integrity rests on
-  `SHA256SUMS` and `release-evidence.json` (see
-  [release.md](release.md#signing-and-what-unsigned-means)).
+  `SHA256SUMS`, `release-evidence.json` and, for releases after 1.4.0, build
+  provenance attestations, which the operating system does not check (see
+  [release.md](release.md#signing-and-what-unsigned-means) and
+  [Build provenance](release.md#build-provenance)).

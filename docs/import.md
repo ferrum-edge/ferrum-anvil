@@ -210,6 +210,16 @@ The engine percent-encodes a stored query parameter once when it sends it
   (`query_plus_sent_encoded`, also for a Postman list name or value), and an escape
   that is not UTF-8 becomes U+FFFD (`query_not_utf8`). A query whose decoding
   would make or change a `{{reference}}` stays in the URL as written.
+- URL-encoded form *text* (HAR `postData.text`, a Postman raw body with a form
+  `Content-Type`, Insomnia `body.text` without `params`) is kept as text and
+  sent as written when form fields would send other bytes (`a=b%20c`,
+  `x=%c3%a9`, `word=caf%E9`) or when it holds a `{{variable}}`, whose value the
+  source inserts as it is. All other text becomes fields. So does text in which
+  a name is, or as a template may be, one that an export extracts (a credential
+  name, an OAuth `code`, one of your extra redaction names):
+  `form_text_reencoded` reports it when that can change what is sent. Text with
+  a part without `=` is kept and reported (`body_not_scanned`). cURL data
+  follows [its own](#curl) version of this rule.
 
 ### Limits
 

@@ -1017,6 +1017,31 @@ pub fn body_from_text(mime: Option<&str>, text: String) -> (Body, Option<String>
     }
 }
 
+/// Form text (HAR, Postman, Insomnia) kept as written, because fields would
+/// send other bytes, or because it holds a `{{variable}}`, whose value the
+/// source inserts unencoded. `None` leaves the text to [`parse_form`]: every
+/// text with a name that is, or may resolve to, one an export extracts (a
+/// credential becomes a field), and text with a part without `=`.
+pub fn kept_form_text(b: &mut Builder, mime: Option<&str>, text: &str, pointer: &str) -> Option<Body> {
+    let mime = mime.filter(|m| media_essence(m) == "application/x-www-form-urlencoded")?;
+    let pairs = text.split('&').map(|pair| pair.split_once('=')).collect::<Option<Vec<_>>>()?;
+    let exact = |s: &str| encodes_back(s, &form_decode(s), engine_form_encode);
+    if !text.contains("{{") && pairs.iter().all(|(name, value)| exact(name) && exact(value)) {
+        return None;
+    }
+    let secret = |name: &str| anvil_domain::credential_names::is_export_secret_name(name, &b.redaction_names);
+    if pairs.iter().any(|(name, _)| name.contains("{{") || secret(&form_decode(name)) || secret(&query_decode(name))) {
+        b.report.warn(
+            "form_text_reencoded",
+            pointer,
+            "form text with a credential is imported as form fields, which Anvil encodes itself: the bytes sent can differ from the \
+             source's; check it before sending",
+        );
+        return None;
+    }
+    Some(Body::Raw { text: text.to_string(), content_type: Some(mime.to_string()) })
+}
+
 /// Parse `a=1&b=2` into fields. `None` when any pair lacks `=` (kept raw to
 /// preserve the exact bytes).
 pub fn parse_form(text: &str) -> Option<Vec<KeyValue>> {
@@ -1113,8 +1138,12 @@ fn template_tokens(s: &str) -> Vec<&str> {
 /// `source`: the same tokens in the same order, and no new `{{` or `}}`.
 /// Escaped text (`%7B%7Bid%7D%7D`, `%7B{{id}}`, `{{i%64}}`) is data in the
 /// source and must never become, or change, a reference the engine
-/// resolves.
+/// resolves. Without a `{{` in either there is no reference, and a `}}` is
+/// only text.
 pub fn same_references(source: &str, decoded: &str) -> bool {
+    if !source.contains("{{") && !decoded.contains("{{") {
+        return true;
+    }
     template_tokens(source) == template_tokens(decoded)
         && source.matches("{{").count() == decoded.matches("{{").count()
         && source.matches("}}").count() == decoded.matches("}}").count()

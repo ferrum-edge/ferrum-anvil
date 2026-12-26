@@ -496,3 +496,24 @@ fn collection_and_folder_protocol_profile_behavior_is_inherited() {
     let unsupported: Vec<&str> = r.report.unsupported.iter().filter(|u| u.code == "request_setting").map(|u| u.pointer.as_str()).collect();
     assert_eq!(unsupported, ["/item/0/protocolProfileBehavior/someFutureKey"]);
 }
+
+/// A raw body is sent as it is, also when its header says it is a form.
+#[test]
+fn raw_form_text_is_kept_where_fields_would_change_it() {
+    let form = |text: &str| {
+        let request = serde_json::json!({
+            "url": "https://x.example.com/a", "method": "POST",
+            "header": [{ "key": "Content-Type", "value": FORM_MEDIA }],
+            "body": { "mode": "raw", "raw": text },
+        });
+        postman_request(request, &opts())
+    };
+    for text in FORM_TEXT_KEPT {
+        assert_form_text(&form(text), FORM_MEDIA, text);
+    }
+    let r = form("a=b+c&=v&a=");
+    assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields.len() == 3 && fields[0].value == "b c"));
+    let r = form("id={{id}}&password=placeholder-secret");
+    assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if is_secret_ref(&fields[1].value)));
+    assert!(has_at(&r, "form_text_reencoded", "/body/raw"));
+}

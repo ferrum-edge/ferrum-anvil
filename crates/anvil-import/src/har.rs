@@ -10,8 +10,8 @@
 
 use crate::builder::Builder;
 use crate::common::{
-    body_from_text, dedupe_content_type, keep_declared_content_type, maybe_redact, parse_form, redact_raw_query, scrub_json_text,
-    split_query, warn_query_conversions,
+    body_from_text, dedupe_content_type, keep_declared_content_type, kept_form_text, maybe_redact, parse_form, redact_raw_query,
+    scrub_json_text, split_query, warn_query_conversions,
 };
 use crate::report::Message;
 use crate::util::{is_json_media, media_essence, ptr, scalar_text, str_of};
@@ -215,6 +215,9 @@ fn post_data(b: &mut Builder, pd: &Value, at: &str, declared: &mut Option<String
         return Body::Multipart { parts };
     }
     if essence == "application/x-www-form-urlencoded" {
+        if let Some(body) = kept_form_text(b, Some(&mime), &text, at) {
+            return body;
+        }
         let fields = if !text.is_empty() {
             parse_form(&text)
         } else {

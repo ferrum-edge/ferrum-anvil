@@ -809,3 +809,36 @@ fn nunjucks_expressions_and_delimiters_in_passwords_are_redacted() {
         assert!(!report.contains("tok-SENSITIVE-in14") && !report.contains("57157157"), "the report holds a literal");
     }
 }
+
+#[test]
+fn form_text_is_kept_where_fields_would_change_it() {
+    let form = |text: &str| {
+        v4_request(serde_json::json!({
+            "url": "https://example.test/x",
+            "headers": [{ "name": "Content-Type", "value": FORM_MEDIA_TYPED }],
+            "body": { "mimeType": FORM_MEDIA_TYPED, "text": text },
+        }))
+    };
+    for text in FORM_TEXT_KEPT {
+        assert_form_text(&form(text), FORM_MEDIA_TYPED, text);
+    }
+    assert_form_text(&form("a={{ _.id }}&b=1"), FORM_MEDIA_TYPED, "a={{id}}&b=1");
+    let r = form("a=b%20c&password=placeholder-secret");
+    assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if is_secret_ref(&fields[1].value)));
+    assert!(has_at(&r, "form_text_reencoded", "/resources/1/body/text"));
+}
+
+/// Insomnia sends each enabled entry, one without a name too.
+#[test]
+fn form_params_without_a_name_are_kept() {
+    let r = v4_request(serde_json::json!({ "url": "https://example.test/x", "body": { "mimeType": FORM_MEDIA, "params": [
+        { "name": "a", "value": "x+y%20z" }, { "name": "", "value": "v" }, { "name": "", "value": "" }
+    ] } }));
+    match &r.requests[0].spec.body {
+        Body::FormUrlEncoded { fields } => {
+            let fields: Vec<_> = fields.iter().map(|f| (f.name.as_str(), f.value.as_str())).collect();
+            assert_eq!(fields, [("a", "x+y%20z"), ("", "v"), ("", "")]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
