@@ -22,21 +22,35 @@ change it, which is how a new pin is tried.
 
 ## Current pin
 
-`3a96dfa637ff760a2fc0fa61bd81bd75d25b3db4`: ferrumedge `main` after ferrum-edge/ferrumedge#215. The Anvil pages
+`0bd93149ce2887cc3433933d69a16a17c9a219b0`: ferrumedge `main` after ferrum-edge/ferrumedge#216. The Anvil pages
 and the website's Anvil fixtures (`tests/fixtures/anvil-capabilities.json`, `tests/fixtures/release-audit.json`)
-describe the published `anvil-v1.2.0`.
+describe the published `anvil-v1.4.0`.
 
-| Run | Event | Anvil commit | Result |
-|---|---|---|---|
-| [51867143854](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/51867143854) | workflow_dispatch, 2026-12-25 | `066ae834` (the pin change) | `pass`: 741 tests, 739 pass, 0 fail, 0 cancelled, 2 skipped |
+No hosted run at this pin is recorded yet. A local run of the same command on a `git archive` extract of the pin,
+with Node 23.11.0 instead of the workflow's 22.23.5, passed 742 of 744 tests, with 0 failed and 2 skipped. It is not
+the hosted check.
 
 The 2 skipped tests are the live highlight.js CDN checks in `tests/components.test.js`
 (`skip: RUN_LIVE_ASSET_CHECKS !== '1'`, the only two skips in the suite), which do not concern Anvil.
 
-The `anvil-v1.4.0` release run uses this pin, so its website evidence covers the 1.2.0 pages, not the 1.4.0 ones.
-The website describes 1.4.0 only after that release is published.
+Between `3a96dfa` and this pin the website merged one pull request, #216, which updated the site for the 1.4.0
+releases. It moved `anvil.html`, the five Anvil guides, `tests/anvil.test.js`, `tests/anvil-capabilities.test.js`,
+`tests/fixtures/anvil-vocabulary.json` and both Anvil fixtures to `anvil-v1.4.0` and its four gateway catalogs.
 
-Between `bc6ae9b` and this pin the website merged 6 pull requests. For Anvil:
+At this pin, the claim check reads 850 claim elements in 22 regions (`node tests/anvil-claims.js --counts`, run on
+the same extract).
+
+## Previous pins
+
+`3a96dfa637ff760a2fc0fa61bd81bd75d25b3db4` (ferrumedge `main` after #215), which described `anvil-v1.2.0`. 739 of
+741 tests passed, with 0 failed and the same 2 skipped, in workflow_dispatch run
+[51867143854](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/51867143854) on `066ae834` (the pin change),
+2026-12-25, and again in the `anvil-v1.4.0` release run
+[51883501173](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/51883501173), 2026-12-26. The website
+evidence of that release therefore covers the 1.2.0 pages, not the 1.4.0 ones: the website describes a release only
+after it is published.
+
+Between `bc6ae9b` and `3a96dfa` the website merged 6 pull requests. For Anvil:
 - #208 (version claims): `anvil.html` says that the desktop app needs Rust 1.94, with its source in
   `tests/fixtures/anvil-capabilities.json`;
 - #209 updated the site for Ferrum Edge v1.3.0: `anvil.html` says "newer release" instead of "newer patch release"
@@ -47,9 +61,7 @@ Between `bc6ae9b` and this pin the website merged 6 pull requests. For Anvil:
   guides a smaller icon, and extended `tests/components.test.js`;
 - #206 and #207 change no `anvil*` page, guide, test or fixture.
 
-The claim-element count (`node tests/anvil-claims.js --counts`) was not re-measured for this pin.
-
-## Previous pins
+The claim-element count was not measured at that pin.
 
 `bc6ae9bcf190e2570f701e19a5d3f4599a74ae6b` (ferrumedge `main` after #205), which described `anvil-v1.2.0`. 682 of
 684 tests passed, with 0 failed and the same 2 skipped, in pull_request run
@@ -161,14 +173,14 @@ page with a checked Anvil region.
 ## Scope
 
 These limits apply to all three cases:
-- **The pinned commit only.** The check covers the website at the pinned commit, which describes `anvil-v1.2.0`. It
+- **The pinned commit only.** The check covers the website at the pinned commit, which describes `anvil-v1.4.0`. It
   re-runs the website's tests against that commit and its recorded audit, not against the live site or the
   release being built, so it gives the same result whenever it runs. A later release's pages are covered once the
   pin moves to a website commit that describes that release.
 - **Recorded, not re-fetched.** Release assets and digests are compared as recorded in the website's
   `tests/fixtures/release-audit.json`, and Anvil capabilities as recorded in
   `tests/fixtures/anvil-capabilities.json`. Neither is re-fetched on each run. The website repository's own CI
-  re-verifies the capability fixture against a checkout of the release it records (`anvil-v1.2.0`)
+  re-verifies the capability fixture against a checkout of the release it records (`anvil-v1.4.0`)
   (`scripts/verify_anvil_capabilities.py --anvil`); this workflow does not run that step.
 - **Stated limits elsewhere.** Each case's own limits are in its `matrix-status.json` entry. The residual limits
   of the REL-008 claim check are listed in ferrumedge's `README.md` ("Residual limits of a word-level check").
