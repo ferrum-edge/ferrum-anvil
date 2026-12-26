@@ -231,7 +231,7 @@ For a tagged release only, the **attest** job signs a
 [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations)
 (SLSA provenance v1, through Sigstore) with `actions/attest-build-provenance`.
 It names this repository, the commit, the tag and `release.yml` as the source
-of every file of the release: installers, CLI archives, updater files and
+of every file that the workflow uploads to the release: installers, CLI archives, updater files and
 signatures, SBOMs, reports, `latest.json`, `release-evidence.json` and
 `SHA256SUMS`. A dry run shows the job as skipped.
 
@@ -253,8 +253,10 @@ gh attestation verify Ferrum-Anvil_X.Y.Z_aarch64.dmg -R ferrum-edge/ferrum-anvil
 ```
 
 It fails for a file that was changed, or that this workflow did not build for
-that tag. Releases up to `anvil-v1.4.0` have no attestation, so the command
-fails for their files; check those against `SHA256SUMS`. An attestation says
+that tag. It also fails for files that have no attestation: those of
+`anvil-v1.4.0` and older releases (check them against `SHA256SUMS`), and the
+"Source code" archives that GitHub adds to every release, which the workflow
+does not upload and `SHA256SUMS` does not list. An attestation says
 where a file was built. It is not platform code signing: Gatekeeper and
 SmartScreen do not read it.
 
