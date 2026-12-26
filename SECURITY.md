@@ -52,6 +52,18 @@ published.
   `release-evidence.json` (each artifact's hash, platform, release check,
   signing status and the CI runs for the commit), CycloneDX SBOMs and a
   license report. Check a download against `SHA256SUMS` before running it.
+- **Build provenance.** Every file of a release after `anvil-v1.4.0` has a
+  signed attestation that this repository's release workflow built it from the
+  release tag. Verify a download with the GitHub CLI:
+
+  ```bash
+  gh attestation verify <file> -R ferrum-edge/ferrum-anvil \
+    --signer-workflow ferrum-edge/ferrum-anvil/.github/workflows/release.yml \
+    --source-ref refs/tags/anvil-vX.Y.Z
+  ```
+
+  `anvil-v1.4.0` and older releases have no attestation, so the command fails
+  for their files.
 - **In-app updates are signed.** Update detection is off by default; when on,
   the app asks `api.github.com` for the latest published release and contacts
   nothing else. An in-app install verifies the update's minisign signature

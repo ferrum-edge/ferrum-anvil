@@ -4,8 +4,8 @@ Releases are built by `.github/workflows/release.yml` and, for tagged runs, are
 published automatically as a GitHub release whose body is the final
 [release notes](#release-notes), generated from `CHANGELOG.md`, once preflight,
 all four platform builds, `bundle-windows`, `check-windows`, `sign-updater`,
-`website-evidence` and all `publish` integrity/signature/checksum verifications
-pass. Complete the [release checklist](#release-checklist) before tagging;
+`website-evidence`, all `publish` integrity/signature/checksum verifications
+and `attest` ([build provenance](#build-provenance)) pass. Complete the [release checklist](#release-checklist) before tagging;
 announcing the release, updating the website and the
 [after-publishing checks](#after-publishing) follow publication. After the
 GitHub release, the `crates-io` job publishes the library crates and the CLI
@@ -91,9 +91,10 @@ build produced:
   `compiled-x86_64-pc-windows-msvc` artifact (kept 35 days, like every build
   artifact of the release workflow: longer than GitHub's 30-day workflow re-run
   window).
-- **bundle-windows** (Windows 2025, the `release` environment for a tag) is
-  the only job with `id-token: write`, which Azure Artifact Signing's OIDC
-  route needs. It checks out the same commit and installs only the toolchain
+- **bundle-windows** (Windows 2025, the `release` environment for a tag) has
+  `id-token: write`, which Azure Artifact Signing's OIDC route needs. No other
+  job in that environment has it; the only other job that does, **attest**,
+  runs in no environment ([build provenance](#build-provenance)). It checks out the same commit and installs only the toolchain
   (for `cargo metadata --no-deps`) and the Tauri CLI (`npm ci
   --ignore-scripts`: no npm lifecycle script; no Rust build cache, no
   compiler, no dependency build script). It requires the downloaded binaries
@@ -196,8 +197,9 @@ runs for the release commit, `latest.json` (only with signed updater
 artifacts), `SHA256SUMS`, `release-evidence.json` and an uploaded evidence
 bundle, then the [release notes](#release-notes) as a separate artifact (also
 shown in the run summary, so a dry run previews them). For a non-dry-run tag
-only, a separate `release` job (the only job with `contents: write`, needing
-`preflight`, `publish` and `website`) downloads both artifacts, re-verifies
+only, `attest` signs [build provenance](#build-provenance) for the bundle, and
+then a separate `release` job (the only job with `contents: write`, needing
+`preflight`, `publish`, `website` and `attest`) downloads both artifacts, re-verifies
 `SHA256SUMS` and `release-evidence.json`, refuses notes that are not a regular
 file, are empty or over 100 kB, contain draft-only text, name another commit or
 state a signing status other than `release-evidence.json`'s `signed`, confirms
@@ -222,6 +224,39 @@ Re-running the `release` job is safe and idempotent:
   upload), the job fails closed without modifying or publishing it and prints
   the release ID(s); inspect and delete the leftover draft(s) before
   re-running.
+
+### Build provenance
+
+For a tagged release only, the **attest** job signs a
+[build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations)
+(SLSA provenance v1, through Sigstore) with `actions/attest-build-provenance`.
+It names this repository, the commit, the tag and `release.yml` as the source
+of every file of the release: installers, CLI archives, updater files and
+signatures, SBOMs, reports, `latest.json`, `release-evidence.json` and
+`SHA256SUMS`. A dry run shows the job as skipped.
+
+The job runs after `publish` and `website`, when every byte is final, and
+before `release`: if it fails, nothing is published, and re-running the failed
+jobs resumes the release. Its permissions are exactly `id-token: write`,
+`attestations: write` and `contents: read`. It downloads the evidence bundle
+that `release` uploads, checks it against `SHA256SUMS` and signs the digests.
+It checks out no code, installs nothing, executes no downloaded file and reads
+no secret. It runs in no environment, so its OIDC subject is the tag's and
+Azure Artifact Signing does not accept it.
+
+To verify a downloaded file (GitHub CLI):
+
+```bash
+gh attestation verify Ferrum-Anvil_X.Y.Z_aarch64.dmg -R ferrum-edge/ferrum-anvil \
+  --signer-workflow ferrum-edge/ferrum-anvil/.github/workflows/release.yml \
+  --source-ref refs/tags/anvil-vX.Y.Z
+```
+
+It fails for a file that was changed, or that this workflow did not build for
+that tag. Releases up to `anvil-v1.4.0` have no attestation, so the command
+fails for their files; check those against `SHA256SUMS`. An attestation says
+where a file was built. It is not platform code signing: Gatekeeper and
+SmartScreen do not read it.
 
 ### Release notes
 
@@ -450,7 +485,7 @@ secrets and variables exist. It reads only whether each one is set
 | Windows | Azure Artifact Signing with a client secret | the same variables plus secret `AZURE_CLIENT_SECRET` |
 | Windows | exportable `.pfx` (certificates issued before June 2023 only) | secrets `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` |
 | Windows | none: unsigned | nothing set |
-| Linux | none: no platform code signing for `.deb`, `.rpm` or AppImage; integrity is via `SHA256SUMS` | — |
+| Linux | none: no platform code signing for `.deb`, `.rpm` or AppImage; integrity is via `SHA256SUMS` and [build provenance](#build-provenance) | — |
 
 `APPLE_SIGNING_IDENTITY` is optional with either macOS route (Tauri reads the
 identity from the certificate; when it is set, the certificate must match it).
@@ -657,9 +692,10 @@ route is only for an older certificate you already have.
       **Artifact Signing Certificate Profile Signer** role on the certificate
       profile (or the account).
 - [ ] On the app registration add a **federated credential** with the
-      **exact** subject of the `bundle-windows` job, the only job in this
-      repository that can request an OIDC token. This repository was created
-      after GitHub's July 15, 2026 switch to immutable subject claims, so the
+      **exact** subject of the `bundle-windows` job, the only job in the
+      `release` environment that can request an OIDC token (`attest` can too,
+      but its subject is the tag, which this credential does not trust). This
+      repository was created after GitHub's July 15, 2026 switch to immutable subject claims, so the
       subject carries the owner and repository IDs, not just their names:
 
   ```text
@@ -1205,7 +1241,7 @@ published output immediately afterwards:
 - [ ] CI, Desktop E2E and Lab runs on the release commit concluded `success` on
       all platforms, and advisory ignores in `deny.toml` were re-reviewed.
 - [ ] Preflight, every build job, `bundle-windows`, `check-windows`,
-      `sign-updater`, `website`, `publish`, `release`, `smoke` and `crates-io`
+      `sign-updater`, `website`, `publish`, `attest`, `release`, `smoke` and `crates-io`
       succeeded (re-run `crates-io` until it does; see [crates.io](#cratesio));
       `release-evidence.json` has an empty `problems` list and every target's
       `release_check.result` is `pass`.
@@ -1235,6 +1271,9 @@ published output immediately afterwards:
 
 ## After publishing
 
+- [ ] Download one installer and one CLI archive from the published release and
+      verify their [build provenance](#build-provenance) with
+      `gh attestation verify`.
 - [ ] Run the [release smoke](#clean-install-smoke-rel-001) against the
       published release (`gh workflow run release-smoke.yml -f tag=anvil-vX.Y.Z`;
       GitHub Actions does not trigger `on: release` workflows for releases

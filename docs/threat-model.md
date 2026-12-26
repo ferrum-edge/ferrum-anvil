@@ -961,5 +961,7 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   Development builds are never signed, and released installers stay
   unsigned until the owner configures the platform signing credentials the
   release workflow already supports; until then integrity rests on
-  `SHA256SUMS` and `release-evidence.json` (see
-  [release.md](release.md#signing-and-what-unsigned-means)).
+  `SHA256SUMS`, `release-evidence.json` and, for releases after 1.4.0, build
+  provenance attestations, which the operating system does not check (see
+  [release.md](release.md#signing-and-what-unsigned-means) and
+  [Build provenance](release.md#build-provenance)).

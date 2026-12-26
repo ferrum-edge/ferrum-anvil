@@ -5,7 +5,11 @@ pinned to a full commit SHA (the version is in a trailing comment) and every
 tool to an exact version. Workflows default to `permissions: contents: read`.
 The release `publish` job gets `actions: read` (to list the test runs for the
 release commit). Only the `release` job, which runs for a tag and not for a dry
-run, gets `contents: write` (to publish the GitHub release). The
+run, gets `contents: write` (to publish the GitHub release). Two release jobs get
+`id-token: write`: `bundle-windows` (Azure Artifact Signing) and, for a tag
+only, `attest`, which also gets `attestations: write` (to sign
+[build provenance](release.md#build-provenance)); neither executes build
+output. The
 `edge-main-drift.yml` `issue` job gets `issues: write` (to open, update or close
 its one tracking issue); it checks out and runs no code.
 `website-evidence.yml` requests no token permissions. `ferrum-edge/ferrumedge`
@@ -20,7 +24,7 @@ pass.
 | `ci.yml` | every PR, push to `main`, manual | Ubuntu 26.04, macOS 15, Windows 2025 (Rust); Ubuntu (the rest) | Formatting, clippy `-D warnings`, workspace tests, both desktop feature sets compile, the OS credential store round trip, renderer tests and build, contracts and the diagnostic catalog in sync, supply-chain policy, no secrets |
 | `lab.yml` | PRs touching `crates/`, `lab/`, `catalog/`, Cargo files, `vendor/`, the workflow or the setup action (all profiles; core profile on macOS); Tuesday and Friday schedule, and manual (all profiles by default) | Ubuntu 26.04, macOS 15 | Failure-matrix scenarios against the real, checksum-pinned Ferrum Edge release binary, with and without a trusted Ferrum profile |
 | `e2e.yml` | PRs touching the desktop app, crates, catalog, `lab/` or the release check; push to `main`; manual | macOS 15, Windows 2025, Ubuntu 26.04 (under Xvfb) | The native app, built with the test-only `e2e` feature, works end to end through the real Rust engine (and, on macOS and Linux, through the core lab gateway), and the release check rejects that build |
-| `release.yml` | tag `anvil-v*`; manual (dry run by default; set `dry_run: false` from a tag to publish a release) | macOS 15 (arm64 + x86_64 cross), Ubuntu 26.04, Windows 2025 | Installers and CLI binaries without test hooks, checksums, SBOMs, license report, release evidence, and (for tagged non-dry-run runs) a **published** GitHub release, then the `ferrum-anvil-*` crates on crates.io (preflight dry-runs that publish on every run). See [release.md](release.md) |
+| `release.yml` | tag `anvil-v*`; manual (dry run by default; set `dry_run: false` from a tag to publish a release) | macOS 15 (arm64 + x86_64 cross), Ubuntu 26.04, Windows 2025 | Installers and CLI binaries without test hooks, checksums, SBOMs, license report, release evidence, and (for tagged non-dry-run runs) build provenance attestations and a **published** GitHub release, then the `ferrum-anvil-*` crates on crates.io (preflight dry-runs that publish on every run). See [release.md](release.md) |
 | `release-smoke.yml` | manual (`gh workflow run release-smoke.yml -f tag=anvil-vX.Y.Z`, required after automated `GITHUB_TOKEN` publishing); manual UI release publication (`release: published`); PRs touching the workflow or `scripts/release-smoke/` | macOS 15 (arm64), macOS 15 Intel, Windows 2025 (NSIS, MSI), Ubuntu 26.04 (`.deb`, AppImage), Fedora 44 container (`.rpm`) | The published, unsigned packages install natively on fresh runners, the installed app launches with its window and webview, and the release CLI imports the example and makes a loopback call (REL-001). See [release.md](release.md#clean-install-smoke-rel-001) |
 | `bundle-resources.yml` | PRs touching `crates/anvil-portability/**`, `crates/anvil-app/src/port.rs`, `crates/anvil-app/tests/bundle_import.rs` or the workflow itself; manual | Ubuntu 26.04, macOS 15 | Peak-memory regression ceilings for bundle preview/import against the policy and two baselines. See [bundle-resource-policy.md](security/bundle-resource-policy.md#hosted-qualification) |
 | `website-evidence.yml` | every release run (called from `release.yml`, tagged or dry run, beside the build; gates tagged release publishing); manual; PRs and pushes to `main` that change the workflow (e.g. the pin) | Ubuntu 26.04 | The website's JavaScript tests, including its Anvil navigation, download and capability tests (`node --test "tests/**/*.test.js"`, as its own `test.yml` runs them, no live network checks) pass at the pinned `ferrum-edge/ferrumedge` commit; uploads `website-evidence.json` (website SHA, command, counts, Anvil release tag). Failure-matrix REL-006, REL-007, REL-008 |
@@ -44,7 +48,7 @@ runs every profile against the default pin (about 11 to 12 minutes, inside the
 time the Rust jobs already take), and its macOS job runs the core profile. The
 scheduled run (Tuesday and Friday) runs every profile on both systems against
 the default pin in `lab/gateway/RELEASE.lock` only. Other supported pins
-(`lab/gateway/releases/*.lock`, currently `v1.1.0` and `v1.0.1`) are exercised only when
+(`lab/gateway/releases/*.lock`, currently `v1.2.0`, `v1.1.0` and `v1.0.1`) are exercised only when
 the workflow is dispatched with that `release`. Before this,
 pull requests ran only the core profile, so a dependency bump that broke the
 `tls` profile's DTLS mTLS scenario (PROTO-022) merged green and failed every
@@ -270,6 +274,7 @@ artifact per OS and release.
 | Swatinem/rust-cache | v2.9.3 `d1527c8f67ef9af357290475d4af4b0fab8f12e0` |
 | taiki-e/install-action | v2.90.13 `b581dad4aab2de49d9f6c9a8dfadeeef765c8960` |
 | azure/login | v3.1.0 `a641126d1b8aa4d1fa005f4f92df94a3a4c4c906` (release workflow, Artifact Signing OIDC route only) |
+| actions/attest-build-provenance | v4.2.2 `4d101475d8b20a2381f78447822ac1eab6504dd8` (release workflow, tagged releases only) |
 | Microsoft.ArtifactSigning.Client | 1.0.151, nuget.org SHA-512 pinned in `release.yml` (Artifact Signing routes only) |
 | actions/setup-java | v6.3.0 `d1374f8ac74474200d16ef8ecee22c7ae7a51880` (JMeter round trip only) |
 | Java (Azul Zulu) | 21.0.13+1.2 (JMeter round trip only) |
