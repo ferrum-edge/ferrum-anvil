@@ -516,7 +516,7 @@ test("signing-route.sh: half-configured routes fail, precedence applies only to 
   assert.deepEqual(run([...mac, ...api, ...ats], "macOS", "").outputs, { route: "none", macos: "none", windows: "none" });
 });
 
-test("only bundle-windows can request an OIDC token, and it runs no release check", () => {
+test("only bundle-windows and attest can request an OIDC token, and bundle-windows runs no release check", () => {
   const workflow = readFileSync(join(root, ".github", "workflows", "release.yml"), "utf8");
   // Top-level jobs, each with its own text.
   const jobs = Object.fromEntries(
@@ -526,7 +526,10 @@ test("only bundle-windows can request an OIDC token, and it runs no release chec
       .map((block) => [block.match(/^  ([a-z][a-z0-9-]*):/)[1], block]),
   );
   const withToken = Object.entries(jobs).filter(([, text]) => /^\s+id-token: write/m.test(text)).map(([name]) => name);
-  assert.deepEqual(withToken, ["bundle-windows"]);
+  assert.deepEqual(withToken, ["bundle-windows", "attest"]);
+  // Azure Artifact Signing trusts the `release` environment's subject: of the
+  // two, only bundle-windows may present it.
+  assert.ok(!/^\s+environment:/m.test(jobs.attest), "attest runs in no environment");
   assert.ok(!jobs["bundle-windows"].includes("check-artifacts.sh"), "the release check (runtime probe) is not in the job with OIDC");
   assert.ok(jobs["check-windows"].includes("bash scripts/release/check-artifacts.sh"));
   assert.ok(!/environment:|secrets\./.test(jobs["check-windows"]), "check-windows has no environment and no secret");
@@ -670,7 +673,35 @@ test("check-targets.sh expects exactly the release matrix's targets, and both do
   assert.ok(retention.every((d) => d >= 35 || d === 7), `retention days ${retention.join(", ")}`);
 });
 
-test("the release job publishes automatically after preflight, publish and website succeed, and stays idempotent on reruns", () => {
+test("attest signs provenance for the final release assets, in tagged runs only, and runs no build output", () => {
+  const jobs = workflowJobs();
+  const code = (text) => text.replace(/^\s*#.*$/gm, "");
+  const attest = code(jobs.attest);
+  assert.match(attest, /\n    if: needs\.preflight\.outputs\.tag != ''\n/, "a dry run skips the job");
+  assert.match(attest, /\n    needs: \[preflight, publish, website\]\n/, "after the last byte is written");
+  assert.match(attest, /\n    permissions:\n      id-token: write\n      attestations: write\n      contents: read\n    steps:\n/, "exactly these permissions");
+  assert.ok(!/secrets\.|actions\/checkout@|uses: \.\/|continue-on-error/.test(attest), "no secret, no checkout, no repository code");
+  const granted = Object.entries(jobs).filter(([, text]) => /^\s+attestations: write/m.test(text)).map(([name]) => name);
+  assert.deepEqual(granted, ["attest"], "only attest can write an attestation");
+
+  // Download, verify, attest: nothing else runs beside the token.
+  const steps = jobSteps(attest);
+  assert.equal(steps.length, 3);
+  const [download, verify, sign] = steps;
+  assert.match(verify, /sha256sum --strict -c SHA256SUMS/);
+  assert.match(sign, /uses: actions\/attest-build-provenance@[0-9a-f]{40} /);
+  assert.match(sign, /\n          subject-path: upload\/\*\n/, "every release asset is a subject");
+  assert.match(sign, /\n          create-storage-record: false\n/);
+  // The release job uploads the same bundle, and only once it is attested.
+  // jobSteps drops the newline between two steps, so the path ends the step.
+  const bundle = "\n          name: release-evidence-${{ needs.preflight.outputs.version }}\n          path: upload/";
+  const downloadsBundle = (s) => s.includes("uses: actions/download-artifact@") && s.trimEnd().endsWith(bundle);
+  assert.ok(downloadsBundle(download), "attest downloads the evidence bundle");
+  assert.ok(jobSteps(jobs.release).some(downloadsBundle), "release uploads the same bundle");
+  assert.match(jobs.release, /\n    needs: \[[^\]]*\battest\b[^\]]*\]\n/);
+});
+
+test("the release job publishes automatically after preflight, publish, website and attest succeed, and stays idempotent on reruns", () => {
   const workflow = readFileSync(join(root, ".github", "workflows", "release.yml"), "utf8");
   assert.match(workflow, /concurrency:\n  group: release-\$\{\{ github\.ref \}\}\n  cancel-in-progress: false/);
   const jobs = workflowJobs();
@@ -679,7 +710,7 @@ test("the release job publishes automatically after preflight, publish and websi
   const rel = jobs.release;
   assert.ok(rel, "release job exists");
   assert.match(rel, /if: needs\.preflight\.outputs\.tag != ''/);
-  assert.match(rel, /needs: \[preflight, publish, website\]/);
+  assert.match(rel, /needs: \[preflight, publish, website, attest\]/);
   const writers = Object.entries(jobs)
     .filter(([, text]) => /^\s+contents: write/m.test(text))
     .map(([name]) => name);

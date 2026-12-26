@@ -28,13 +28,18 @@
 # notarization) does not verify: a release never ships unsigned by accident.
 # Each credential is mapped only into the steps of the platform and route that
 # use it. Windows is compiled by the build matrix, bundled and signed by the
-# separate bundle-windows job (the only job with `id-token: write`; it
-# compiles nothing and never executes build output) and release-checked by
-# check-windows, which has no credential (see docs/release.md).
+# separate bundle-windows job (the only job in the `release` environment with
+# `id-token: write`; it compiles nothing and never executes build output) and
+# release-checked by check-windows, which has no credential (see
+# docs/release.md).
 # A target is recorded as signed only after the signature is verified on the
 # runner; otherwise it is "unsigned — owner credentials not configured".
 # Signed updater artifacts and latest.json also need the variable
 # ANVIL_UPDATER_PUBKEY. See docs/release.md.
+#
+# A tagged release also gets a build provenance attestation for every release
+# asset (the attest job), before the GitHub release is published. Dry runs
+# skip it.
 name: Release
 
 on:
@@ -196,7 +201,8 @@ jobs:
     # tag deployment policy; the updater key and the Apple credentials live
     # there). A dry run uses no environment and never sees a credential. No
     # build job can request an OIDC token (no id-token permission): only
-    # bundle-windows, which compiles nothing, can.
+    # bundle-windows, which compiles nothing, and attest, which runs nothing
+    # from the build, can.
     environment: ${{ needs.preflight.outputs.tag != '' && 'release' || '' }}
     permissions:
       contents: read
@@ -510,10 +516,11 @@ jobs:
           retention-days: 35
 
   # The Windows installers are bundled and signed here, from the binaries the
-  # build job compiled. This is the only job with `id-token: write`: Azure
-  # Artifact Signing's OIDC login trusts this repository's `release`
-  # environment subject, and no other job in that environment can request a
-  # token. It never executes anything the build produced: the binaries are
+  # build job compiled. It has `id-token: write` because Azure Artifact
+  # Signing's OIDC login trusts this repository's `release` environment
+  # subject, and no other job in that environment can request a token (attest
+  # can, but runs in no environment, so its subject is not the trusted one).
+  # It never executes anything the build produced: the binaries are
   # only checked against the build job's recorded digests, patched and
   # packaged by the Tauri bundler and passed to SignTool. It installs no Rust
   # build cache and runs no compiler, dependency build script or npm
@@ -1126,10 +1133,47 @@ jobs:
     secrets:
       FERRUMEDGE_READ_TOKEN: ${{ secrets.FERRUMEDGE_READ_TOKEN }}
 
+  # Build provenance (SLSA, signed through Sigstore with this run's OIDC
+  # identity) for every file of the release, once publish has written the last
+  # byte and before the release exists, so no release is published without it.
+  # Tagged releases only: a dry run shows this job as skipped. It checks out no
+  # code, installs nothing and never executes a downloaded file. It runs in no
+  # environment and reads no secret: its OIDC subject is the tag, not the
+  # `release` environment that Azure Artifact Signing trusts.
+  attest:
+    name: Attest build provenance
+    if: needs.preflight.outputs.tag != ''
+    needs: [preflight, publish, website]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+      contents: read
+    steps:
+      # The bundle the release job uploads, byte for byte.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-evidence-${{ needs.preflight.outputs.version }}
+          path: upload/
+      - name: Verify the release assets
+        run: |
+          set -euo pipefail
+          for f in upload/*; do
+            [ -f "$f" ] && [ ! -L "$f" ] || { echo "::error::upload entry $f must be a regular file"; exit 1; }
+          done
+          (cd upload && sha256sum --strict -c SHA256SUMS)
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: upload/*
+          # Storage records describe registry artifacts and need artifact-metadata:write.
+          create-storage-record: false
+
   release:
     name: Publish release
     if: needs.preflight.outputs.tag != ''
-    needs: [preflight, publish, website]
+    needs: [preflight, publish, website, attest]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:

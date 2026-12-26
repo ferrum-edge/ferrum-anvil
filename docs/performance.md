@@ -83,6 +83,7 @@ Sizes of the macOS release assets as GitHub reports them (`gh release view <tag>
 | `anvil-v1.0.0` | 26.2 MiB | 27.8 MiB | 24.9 MiB |
 | `anvil-v1.1.0` (`d1b05166`) | 27.1 MiB | 28.7 MiB | 25.8 MiB |
 | `anvil-v1.2.0` (`b311d797`) | 25.9 MiB | 27.7 MiB | 24.6 MiB |
+| `anvil-v1.4.0` (`305a9ac6`) | 26.3 MiB | 28.0 MiB | 25.0 MiB |
 
 The `.dmg` and the updater archive are compressed; the installed `.app` is
 not, and is almost entirely the `anvil-desktop` binary. Where its size comes

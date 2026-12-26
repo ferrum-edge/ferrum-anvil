@@ -21,7 +21,8 @@ happened on the wire. No account, works offline.
 
 > **Code signing:** installers are published on the
 > [Releases](https://github.com/ferrum-edge/ferrum-anvil/releases) page.
-> Check downloads against `SHA256SUMS`; each release's notes and
+> Check downloads against `SHA256SUMS` and, for releases after 1.4.0, their
+> [build provenance](SECURITY.md#release-integrity); each release's notes and
 > `release-evidence.json` state per platform whether its installers are signed
 > (unsigned installers trigger macOS Gatekeeper or Windows SmartScreen
 > warnings). You can also build from source (see
