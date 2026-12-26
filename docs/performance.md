@@ -153,9 +153,8 @@ Optimizing for size (`opt-level = "s"`) would cut the binary to about 35 MiB
 and the `.dmg` to about 18 MiB, but it slows the code that sends requests,
 including the load worker, which is CPU-bound at tens of thousands of
 iterations per second ([load.md](load.md#measured-on-this-hardware-not-product-claims)):
-its own overhead limits what a load run can measure. It was not adopted
-without a release-profile throughput benchmark to weigh it against; that
-benchmark is described next.
+its own overhead limits what a load run can measure. The benchmark described
+next measured how much, and it was not adopted.
 
 ## Load throughput by release profile
 
@@ -179,9 +178,50 @@ every sample is in the `load-profile-*` artifact. The target shares the
 runner's cores with the worker, so read the differences between builds of one
 job, not the absolute rates, and treat a difference inside the range as noise.
 
-**No comparison has been recorded yet, and the release profile is unchanged.**
-The numbers from a hosted run, and the decision they support, belong here
-([#753](https://github.com/ferrum-edge/ferrum-anvil/issues/753)).
+**Decision (2026-12-26): the release profile stays at `opt-level = 3`**
+([#753](https://github.com/ferrum-edge/ferrum-anvil/issues/753)). It rests on run
+[51962421724](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/51962421724)
+of that day, on `main` at `305a9ac6` (the `anvil-v1.4.0` commit), 10 s per
+measurement. The figures are medians over the five rounds; the range is the
+lowest and highest round.
+
+GitHub-hosted `ubuntu-26.04` (x86_64, 4 CPUs):
+
+| Protocol | Worker | Worker size (MiB) | Requests/s | Range | Against the first worker | p99 (µs) | Mean CPU (% of one core) |
+|---|---|---|---|---|---|---|---|
+| http/1.1 | opt-3 | 35.3 | 22842 | 21362 to 23110 | +0.0 % | 2457 | 323 |
+| http/1.1 | size | 27.0 | 19592 | 19124 to 19982 | -14.2 % | 2849 | 331 |
+| http/1.1 | hybrid | 38.4 | 22614 | 21847 to 22871 | -1.0 % | 2495 | 323 |
+| h2 | opt-3 | 35.3 | 19434 | 18773 to 19519 | +0.0 % | 3003 | 294 |
+| h2 | size | 27.0 | 16782 | 16598 to 16942 | -13.6 % | 3459 | 306 |
+| h2 | hybrid | 38.4 | 19192 | 18485 to 19281 | -1.2 % | 3049 | 296 |
+
+GitHub-hosted `macos-15` (arm64, 3 CPUs):
+
+| Protocol | Worker | Worker size (MiB) | Requests/s | Range | Against the first worker | p99 (µs) | Mean CPU (% of one core) |
+|---|---|---|---|---|---|---|---|
+| http/1.1 | opt-3 | 30.9 | 23794 | 22246 to 27296 | +0.0 % | 3885 | 180 |
+| http/1.1 | size | 27.2 | 22892 | 21560 to 23998 | -3.8 % | 3949 | 198 |
+| http/1.1 | hybrid | 35.7 | 24979 | 17671 to 33182 | +5.0 % | 3719 | 187 |
+| h2 | opt-3 | 30.9 | 21171 | 19731 to 26115 | +0.0 % | 4935 | 178 |
+| h2 | size | 27.2 | 19895 | 18018 to 21072 | -6.0 % | 4947 | 184 |
+| h2 | hybrid | 35.7 | 21468 | 19031 to 23265 | +1.4 % | 4363 | 180 |
+
+- **`size` is too slow.** On Linux it sends about 14% fewer requests per second
+  with a p99 about 15 to 16% higher, over both protocols, and its fastest round
+  is slower than the slowest `opt-3` round. That costs more than a smaller
+  download is worth.
+- **`hybrid` gains nothing.** Its median speed is within the range of `opt-3` on
+  both systems, but its worker is larger: 38.4 against 35.3 MiB on Linux, 35.7
+  against 30.9 MiB on macOS. The cause was not investigated.
+- **macOS decides nothing on its own.** Its rounds scatter widely (`hybrid` over
+  HTTP/1.1 from 17671 to 33182 requests per second).
+
+Only the worker was built, not the desktop app. Run the comparison again if a
+new Rust toolchain or a large dependency change makes size-optimized code
+faster or smaller, or if download size becomes a problem. A smaller profile
+needs a Linux throughput and p99 within the range of `opt-3`, and a `hybrid`
+has to be smaller than `opt-3` as well.
 
 ## Size check at release
 
@@ -228,8 +268,6 @@ application outcome of a SOAP or GraphQL request.
 
 ## Not measured yet
 
-- Load throughput with `opt-level = "s"`, globally or outside the send path
-  ([how to measure it](#load-throughput-by-release-profile)).
 - Sustained memory and responsiveness under very large responses and long
   sessions (hours) in the desktop app.
 - Platform-specific CI enforcement thresholds (Linux, Windows, and macOS
