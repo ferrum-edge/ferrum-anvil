@@ -2129,6 +2129,29 @@ fn translate_step(
         ));
     }
 
+    // Form text follows the rule of the URL's own query below: literal
+    // material under a credential name is never copied into the test plan.
+    let is_form = |v: &String| anvil_engine::prepare::is_form_media_type(v);
+    let form_text = matches!(&spec.body, Body::Raw { content_type, .. } if content_type.as_ref().is_some_and(is_form))
+        || matches!(&spec.body, Body::Raw { .. })
+            && prepared.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("content-type") && is_form(v));
+    for (text, _) in body.iter().filter(|_| form_text).flat_map(|b| &b.0) {
+        let credential = |n: &str| t.markers.has_marks(n) || anvil_domain::credential_names::is_export_secret_name(n, &ctx.redaction_names);
+        for (n, value) in anvil_engine::prepare::form_text_pairs(text, credential) {
+            if needs_property(&t.markers, value, false) == Ok(false) {
+                continue;
+            }
+            let what = if t.markers.has_marks(&n) { "a dynamic name".to_string() } else { format!("the credential '{n}'") };
+            rs.push(reason(
+                rq,
+                "body_credential",
+                format!(
+                    "the body's form text holds a literal value for {what}; the export would copy it into the test plan. Make the body form fields, or the value a secret variable, so that it becomes a JMeter property"
+                ),
+            ));
+        }
+    }
+
     // ---- URL ----
     let Ok(resolved_url) = fresh_resolver().resolve(&spec.url, "url") else {
         rs.push(reason(
