@@ -210,6 +210,20 @@ The engine percent-encodes a stored query parameter once when it sends it
   (`query_plus_sent_encoded`, also for a Postman list name or value), and an escape
   that is not UTF-8 becomes U+FFFD (`query_not_utf8`). A query whose decoding
   would make or change a `{{reference}}` stays in the URL as written.
+- URL-encoded form *text* (HAR `postData.text`, a Postman raw body with a form
+  `Content-Type`, Insomnia `body.text`) becomes editable fields only when
+  sending them gives the same bytes back. Other text (`a=b%20c`, `x=%c3%a9`,
+  `word=caf%E9`, a field without `=`, a `{{variable}}`, whose value the source
+  inserts as it is) is kept as text and sent as written. Text that holds a
+  field an export would extract (a credential name, an OAuth `code`, one of
+  your extra redaction names) always becomes fields, so that the credential
+  policy and the export find it, and `form_text_reencoded` reports it when
+  that changes what is sent; a part without `=` in it is also reported
+  (`body_not_scanned`). cURL data follows [its own](#curl) version of
+  this rule. The fields made from form text count against `max_nodes`, three
+  nodes each; text with more is not imported at all (`form_field_limit`). Form fields the source stores as a decoded list (Postman
+  `urlencoded`, Insomnia and HAR `params` without text) stay fields; Anvil
+  encodes them once, a space as `+`.
 
 ### Limits
 
@@ -232,6 +246,7 @@ The engine percent-encodes a stored query parameter once when it sends it
 | XML text, counted before parsing (relies on DTDs being refused) | 1,024 `xmlns` declarations per document; 256 attributes per element; 2^24 attribute pairs per document (n·(n−1)/2 per element); 1 KiB per attribute name; 256 bytes per namespace prefix; 2 KiB per namespace URI; 256 namespace declarations in scope of any element (a prefix declared again counts again); 2^26 for the squares of the declarations in scope, summed over the elements that declare one | `LimitExceeded` |
 | XML namespaces in scope of any element after parsing | 256 | `LimitExceeded` |
 | JSON documents embedded in string fields (HAR, cURL, Postman and Insomnia JSON bodies, Insomnia GraphQL payloads) | the per-document bounds above; together at most `max_nodes` nodes per import | kept as text, `body_not_scanned` warning |
+| Fields made from URL-encoded form text or cURL `-G` data | three nodes each, from the same `max_nodes` budget as embedded JSON | the form data is not imported, `form_field_limit` |
 | cURL arguments, as shell words and after short-option clusters are expanded | 10,000 | shell `ImportError::Syntax` |
 
 Byte budgets are charged before the copy is made. The 1,024 `xmlns` cap can
@@ -1054,7 +1069,10 @@ collection v1 (refused).
 Request groups → folders (environment → folder variables, folder auth,
 scripts listed by metadata), requests (URL, parameters, headers, path parameters, body
 by MIME type: JSON, XML, form-urlencoded, multipart with file placeholders,
-GraphQL, other text), auth (basic, bearer with prefix, API key
+GraphQL, other text; a form is read as Insomnia sends it: the parameter list,
+nameless entries included, for exactly `application/x-www-form-urlencoded`,
+else the text, and a form that has only the part Insomnia would not send is
+imported and reported, `insomnia_form_not_sent`), auth (basic, bearer with prefix, API key
 header/query/cookie, OAuth 2 client credentials/authorization code/refresh
 token, `none`, `{}`/`inherit` → inherit), base environment → workspace
 variables (nested data flattened to dotted names), sub-environments →
@@ -1155,7 +1173,7 @@ other schemes are reported and skipped. HTTP/2 pseudo-headers and
 connection headers (`Host`, `Content-Length`, …) are dropped (reported
 once); cookies come from the `Cookie` header or the `cookies` array; URL
 userinfo becomes Basic auth. Bodies: JSON (credential members scrubbed
-recursively), form-urlencoded (from `text` or `params`), multipart `params`
+recursively), form-urlencoded (from `text`, else from `params`), multipart `params`
 (file parts as placeholders), other text verbatim with a `body_not_scanned`
 warning, base64 bodies reported. A `postData.mimeType` the body kind cannot
 express (a vendor `+json` type, `text/xml`, parameters) is kept as an

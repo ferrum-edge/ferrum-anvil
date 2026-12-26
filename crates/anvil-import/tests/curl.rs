@@ -955,3 +955,20 @@ fn http10_is_reported_as_sent_with_http11() {
         assert!(!has(&curl(cmd), "curl_http10_sent_as_http11"), "{cmd}");
     }
 }
+
+/// Data with more fields than the node budget allows is not imported, in the
+/// body or the query, and the method stays the one curl uses.
+#[test]
+fn oversized_form_data_is_not_imported() {
+    let o = ImportOptions { max_nodes: 60, ..opts() };
+    let data = format!("{}code=tok-SENSITIVE", "a&".repeat(40));
+    for (command, method) in [("curl -d", "POST"), ("curl -G -d", "GET")] {
+        let r = import(format!("{command} '{data}' https://e.test/x").as_bytes(), &o).unwrap();
+        let s = &r.requests[0].spec;
+        assert_eq!((s.method.as_str(), &s.body, s.params.len(), s.url.as_str()), (method, &Body::None, 0, "https://e.test/x"));
+        assert!(has(&r, "form_field_limit") && !has(&r, "curl_data_reencoded"), "{command}: {:?}", codes(&r));
+        assert!(!serde_json::to_string(&(&r.requests, &r.report)).unwrap().contains("tok-SENSITIVE"), "{command}");
+    }
+    let r = curl("curl -d 'opaque-secret&password=value' https://e.test");
+    assert!(has(&r, "body_not_scanned") && has(&r, "curl_data_reencoded"), "{:?}", codes(&r));
+}

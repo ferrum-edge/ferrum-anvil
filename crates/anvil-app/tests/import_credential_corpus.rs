@@ -1162,3 +1162,55 @@ fn a_redaction_name_added_after_the_import_applies_to_data_kept_as_written() {
         assert_eq!(objects, original, "{command}: restored exactly");
     }
 }
+
+/// The form text of the other importers follows the same rules as cURL data:
+/// a field the export extracts is never left in text, and a redaction name
+/// added after the import still applies to text that was kept.
+#[test]
+fn form_text_of_the_other_importers_is_extracted_on_export() {
+    let form = "application/x-www-form-urlencoded";
+    let documents = |text: &str| {
+        let mut request = insomnia_request("https://api.example.test/v1");
+        request["body"] = json!({ "mimeType": format!("{form}; charset=utf-8"), "text": text });
+        [
+            json!({ "log": { "version": "1.2", "entries": [{ "request": { "method": "POST", "url": "https://api.example.test/v1",
+                "headers": [], "postData": { "mimeType": form, "text": text } } }] } })
+            .to_string()
+            .into_bytes(),
+            json!({ "info": { "name": "c", "schema": POSTMAN_SCHEMA }, "item": [{ "name": "r", "request": {
+                "method": "POST", "url": "https://api.example.test/v1", "header": [{ "key": "Content-Type", "value": form }],
+                "body": { "mode": "raw", "raw": text } } }] })
+            .to_string()
+            .into_bytes(),
+            insomnia_doc(request, json!({})),
+        ]
+    };
+    for (n, document) in documents("mail=a@b.example&code=tok-SENSITIVE-c140&flag").iter().enumerate() {
+        let mut objects = stored(&import(document, &ImportOptions::default()).unwrap());
+        assert!(leaks(&objects.to_string()), "importer {n} keeps an OAuth code");
+        let s = anvil_portability::sanitize::sanitize(&mut objects, &[]);
+        assert!(!leaks(&objects.to_string()), "importer {n}: the export left the code readable");
+        assert!(s.extracted.iter().any(|e| leaks(&e.value)), "importer {n}: the export did not extract the code");
+    }
+    // Escapes that spell a reference are kept in the name; the export must
+    // still know what it decodes to.
+    for (n, document) in documents("%7B%7Btenant%7D%7D%2Dkey=tok-SENSITIVE-c142").iter().enumerate() {
+        let original = stored(&import(document, &ImportOptions::default()).unwrap());
+        assert_eq!(original.pointer("/requests/0/spec/body/fields/0/name"), Some(&json!("%7B%7Btenant%7D%7D%2Dkey")), "importer {n}");
+        let mut objects = original.clone();
+        let s = anvil_portability::sanitize::sanitize(&mut objects, &[]);
+        assert!(!leaks(&objects.to_string()), "importer {n}: the export left the value readable");
+        anvil_portability::sanitize::restore(&mut objects, &s.extracted).unwrap();
+        assert_eq!(objects, original, "importer {n}: restored exactly");
+    }
+    let text = "mail=a@b.example&x-tenant=tok-SENSITIVE-c141%20z&word=caf%E9";
+    for (n, document) in documents(text).iter().enumerate() {
+        let original = stored(&import(document, &ImportOptions::default()).unwrap());
+        assert_eq!(original.pointer("/requests/0/spec/body/text"), Some(&json!(text)), "importer {n}");
+        let mut objects = original.clone();
+        let s = anvil_portability::sanitize::sanitize(&mut objects, &["X-Tenant".to_string()]);
+        assert!(!leaks(&objects.to_string()), "importer {n}: the export left the value readable");
+        anvil_portability::sanitize::restore(&mut objects, &s.extracted).unwrap();
+        assert_eq!(objects, original, "importer {n}: restored exactly");
+    }
+}

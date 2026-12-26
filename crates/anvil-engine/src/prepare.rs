@@ -662,6 +662,10 @@ pub(crate) fn prepare_http_with_redaction_names(
         Body::None => (vec![], None, None),
         Body::Raw { text, content_type } => {
             let t = r.resolve(text, "body")?;
+            // Form text is judged by its names, as form fields are.
+            let form = content_type.as_deref().is_some_and(is_form_media_type)
+                || headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("content-type") && is_form_media_type(v));
+            sensitive_body_field |= form && form_text_pairs(&t, |n| crate::redact::is_credential_name(n, redaction_names)).next().is_some();
             (t.into_bytes(), Some(content_type.clone().unwrap_or_else(|| "text/plain; charset=utf-8".into())), None)
         }
         Body::Json { text } => {
@@ -869,6 +873,27 @@ pub(crate) fn prepare_http_with_redaction_names(
         content_type,
         inferred,
         lint_bypassed,
+    })
+}
+
+/// Whether a media type, parameters allowed, is that of URL-encoded form text.
+pub fn is_form_media_type(content_type: &str) -> bool {
+    content_type.split(';').next().is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+}
+
+/// The pairs of URL-encoded form text whose decoded name `matches` accepts:
+/// that name and the value as written (empty for a part without `=`). A name
+/// is tried form-decoded and, where it differs, percent-decoded (`+` kept),
+/// without the white space around it.
+pub fn form_text_pairs<'a>(text: &'a str, matches: impl Fn(&str) -> bool + 'a) -> impl Iterator<Item = (String, &'a str)> + 'a {
+    let decode = |s: &str| percent_encoding::percent_decode_str(s).decode_utf8_lossy().trim().to_string();
+    text.split('&').filter(|pair| !pair.is_empty()).filter_map(move |pair| {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let form = decode(&name.replace('+', " "));
+        if matches(&form) {
+            return Some((form, value));
+        }
+        name.contains('+').then(|| decode(name)).filter(|n| matches(n)).map(|n| (n, value))
     })
 }
 
@@ -1322,6 +1347,30 @@ mod tests {
         let disabled = KeyValue { enabled: false, ..password };
         spec.body = Body::FormUrlEncoded { fields: vec![KeyValue::new("user", "alice"), disabled] };
         assert!(!prepared(&spec).body_uses_secret);
+    }
+
+    #[test]
+    fn raw_form_text_is_judged_by_its_decoded_names() {
+        let marked = |text: &str, body_type: Option<&str>, header: Option<&str>| {
+            let mut spec = RequestSpec::http("POST", "https://api.example.com/login");
+            spec.body = Body::Raw { text: text.into(), content_type: body_type.map(str::to_string) };
+            spec.headers.extend(header.map(|h| anvil_domain::request::KeyValue::new("content-type", h)));
+            let vars = Resolver::new(vec![], Some(1));
+            let attachments = crate::context::MemoryAttachments::default();
+            let names = ["X-Tenant".to_string()];
+            let p = prepare_http_with_redaction_names(&spec, &vars, &attachments, &EffectiveSettings::default(), &names, false, &["https"])
+                .unwrap();
+            assert_eq!(p.body, text.as_bytes(), "the bytes stay as written");
+            p.body_uses_secret
+        };
+        let form = "Application/x-www-form-urlencoded; charset=utf-8";
+        for text in ["mail=a%20b&x-tenant=t1", "a=1&\r\nx%2Dtenant=t1", "flag&%70assword=%E9", "a&token"] {
+            assert!(marked(text, Some(form), None), "{text}");
+            assert!(marked(text, Some("text/plain"), Some(form)), "{text}");
+            assert!(marked(text, None, Some(form)), "{text}");
+            assert!(!marked(text, Some("text/plain"), None), "{text}: not a form");
+        }
+        assert!(!marked("mail=x-tenant&a=b%26x-tenant=1&flag", Some(form), None), "only names count");
     }
 
     #[test]

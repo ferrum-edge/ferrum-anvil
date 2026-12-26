@@ -269,8 +269,10 @@ against it).
   - a redirect that would resend a body to another origin is not followed
     when preparing the body substituted a secret variable or included a
     URL-encoded or multipart text form field marked sensitive or named as a
-    credential, literal value or not. JSON, GraphQL, XML, SOAP and raw bodies
-    have no field notion and are covered only when they contain an explicitly
+    credential, literal value or not. A raw body whose media type is
+    `application/x-www-form-urlencoded` is judged by its decoded names in the
+    same way, under the current redaction names. JSON, GraphQL, XML, SOAP and
+    other raw bodies have no field notion and are covered only when they contain an explicitly
     sensitive value (or a resolved secret value detected byte for byte). This
     applies to 301/302 redirects that keep the body, such as for PUT, PATCH
     and DELETE.
