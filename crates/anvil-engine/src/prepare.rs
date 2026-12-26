@@ -684,7 +684,7 @@ pub(crate) fn prepare_http_with_redaction_names(
                 if f.sensitive {
                     r.mark_sensitive(&k, &v);
                 }
-                if f.sensitive || crate::redact::is_credential_name(&k, redaction_names) {
+                if f.sensitive || crate::redact::is_credential_name(k.trim(), redaction_names) {
                     sensitive_body_field = true;
                 }
                 parts.push(format!(
@@ -709,7 +709,7 @@ pub(crate) fn prepare_http_with_redaction_names(
                         let v = r.resolve(value, &format!("body.parts[{i}].value"))?;
                         // Multipart parts carry no sensitive flag; a credential-like name alone
                         // keeps the body off cross-origin redirects.
-                        if crate::redact::is_credential_name(&resolved_name, redaction_names) {
+                        if crate::redact::is_credential_name(resolved_name.trim(), redaction_names) {
                             sensitive_body_field = true;
                         }
                         out.extend_from_slice(format!("Content-Disposition: form-data; name=\"{name}\"\r\n").as_bytes());
@@ -1371,6 +1371,21 @@ mod tests {
             assert!(!marked(text, Some("text/plain"), None), "{text}: not a form");
         }
         assert!(!marked("mail=x-tenant&a=b%26x-tenant=1&flag", Some(form), None), "only names count");
+    }
+
+    #[test]
+    fn a_form_field_name_is_judged_without_the_white_space_around_it() {
+        let spec = RequestSpec {
+            body: Body::FormUrlEncoded { fields: vec![anvil_domain::request::KeyValue::new("\r\nx-tenant ", "t1")] },
+            ..RequestSpec::http("POST", "https://api.example.com/login")
+        };
+        let vars = Resolver::new(vec![], Some(1));
+        let attachments = crate::context::MemoryAttachments::default();
+        let names = ["X-Tenant".to_string()];
+        let p = prepare_http_with_redaction_names(&spec, &vars, &attachments, &EffectiveSettings::default(), &names, false, &["https"])
+            .unwrap();
+        assert!(p.body_uses_secret);
+        assert_eq!(p.body, b"%0D%0Ax-tenant+=t1".as_slice(), "the name is sent as it is");
     }
 
     #[test]

@@ -200,6 +200,7 @@ fn form_documents(url: &str, text: &str) -> [(&'static str, String); 3] {
     let insomnia = json!({ "_type": "export", "__export_format": 4, "resources": [
         { "_id": "wrk_1", "_type": "workspace", "parentId": null, "name": "W", "scope": "collection" },
         { "_id": "req_1", "_type": "request", "parentId": "wrk_1", "name": "R", "method": "POST", "url": url,
+          "headers": [{ "name": "Content-Type", "value": INSOMNIA_TEXT_FORM }],
           "body": { "mimeType": INSOMNIA_TEXT_FORM, "text": text } }
     ] });
     [(FORM, har.to_string()), (FORM, postman.to_string()), (INSOMNIA_TEXT_FORM, insomnia.to_string())]

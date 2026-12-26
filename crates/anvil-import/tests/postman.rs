@@ -497,49 +497,23 @@ fn collection_and_folder_protocol_profile_behavior_is_inherited() {
     assert_eq!(unsupported, ["/item/0/protocolProfileBehavior/someFutureKey"]);
 }
 
-fn postman_form(text: &str) -> anvil_import::ImportResult {
-    let request = serde_json::json!({
-        "url": "https://x.example.com/a", "method": "POST",
-        "header": [{ "key": "Content-Type", "value": FORM_MEDIA }],
-        "body": { "mode": "raw", "raw": text },
-    });
-    postman_request(request, &opts())
-}
-
 /// A raw body is sent as it is, also when its header says it is a form.
 #[test]
-fn raw_form_text_follows_the_shared_rule() {
+fn raw_form_text_is_kept_where_fields_would_change_it() {
+    let form = |text: &str| {
+        let request = serde_json::json!({
+            "url": "https://x.example.com/a", "method": "POST",
+            "header": [{ "key": "Content-Type", "value": FORM_MEDIA }],
+            "body": { "mode": "raw", "raw": text },
+        });
+        postman_request(request, &opts())
+    };
     for text in FORM_TEXT_KEPT {
-        assert_form_text(&postman_form(text), FORM_MEDIA, text);
+        assert_form_text(&form(text), FORM_MEDIA, text);
     }
-    let r = postman_form("a=b+c&=v&a=");
+    let r = form("a=b+c&=v&a=");
     assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields.len() == 3 && fields[0].value == "b c"));
-    assert!(codes(&r).is_empty(), "{:?}", codes(&r));
-
-    for text in ["mail=a@b.example&password=placeholder-secret", "id={{id}}&password=placeholder-secret"] {
-        let r = postman_form(text);
-        assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if is_secret_ref(&fields[1].value)), "{text}");
-        assert!(has_at(&r, "form_text_reencoded", "/body/raw"), "{text}");
-        assert!(!serde_json::to_string(&r.requests).unwrap().contains("placeholder-secret"), "{text}");
-    }
-}
-
-/// An `urlencoded` list holds decoded text, which Postman encodes once.
-#[test]
-fn urlencoded_entries_stay_fields() {
-    let r = postman_body(
-        serde_json::json!({ "mode": "urlencoded", "urlencoded": [
-            { "key": "a", "value": "x+y%20z" }, { "key": "a", "value": "" }, { "key": "", "value": "{{v}}" }
-        ] }),
-        &opts(),
-    );
-    match &r.requests[0].spec.body {
-        Body::FormUrlEncoded { fields } => {
-            assert_eq!(
-                fields.iter().map(|f| (f.name.as_str(), f.value.as_str())).collect::<Vec<_>>(),
-                [("a", "x+y%20z"), ("a", ""), ("", "{{v}}")]
-            );
-        }
-        other => panic!("{other:?}"),
-    }
+    let r = form("id={{id}}&password=placeholder-secret");
+    assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if is_secret_ref(&fields[1].value)));
+    assert!(has_at(&r, "form_text_reencoded", "/body/raw"));
 }

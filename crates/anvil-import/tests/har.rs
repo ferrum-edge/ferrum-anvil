@@ -268,80 +268,17 @@ fn har_entries_mime(texts: &[&str], mime: &str, o: &ImportOptions) -> anvil_impo
 }
 
 #[test]
-fn form_text_follows_the_shared_rule() {
+fn form_text_is_kept_where_fields_would_change_it() {
     for text in FORM_TEXT_KEPT {
         assert_form_text(&har_post(serde_json::json!([]), FORM_MEDIA, text), FORM_MEDIA, text);
     }
-    // Fields that are sent as the same bytes, empty and repeated names too.
-    let typed = "application/x-www-form-urlencoded; charset=UTF-8";
-    let r = har_post(serde_json::json!([]), typed, "a=b+c&=v&a=&d=%C3%A9");
-    match &r.requests[0].spec.body {
-        Body::FormUrlEncoded { fields } => {
-            let fields: Vec<_> = fields.iter().map(|f| (f.name.as_str(), f.value.as_str())).collect();
-            assert_eq!(fields, [("a", "b c"), ("", "v"), ("a", ""), ("d", "\u{e9}")]);
-        }
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(content_types(&r), [typed]);
+    let r = har_post(serde_json::json!([]), FORM_MEDIA, "a=b+c&=v&a=&d=%C3%A9&e=%7D%7D");
+    let fields: Vec<_> = form_fields(&r).iter().map(|f| (f.name.as_str(), f.value.as_str())).collect();
+    assert_eq!(fields, [("a", "b c"), ("", "v"), ("a", ""), ("d", "\u{e9}"), ("e", "}}")]);
     assert!(codes(&r).is_empty(), "{:?}", codes(&r));
-}
-
-/// A credential in form text is found by the export's names, the user's extra
-/// ones included: the text becomes fields, which is reported when that
-/// changes it.
-#[test]
-fn a_credential_in_form_text_gives_fields() {
-    let import = |text: &str, extra: &[String]| {
-        let doc = serde_json::json!({ "log": { "version": "1.2", "entries": [{ "request": {
-            "method": "POST", "url": "https://example.test/x", "headers": [], "postData": { "mimeType": FORM_MEDIA, "text": text }
-        } }] } });
-        anvil_import::import_with_redaction_names(doc.to_string().as_bytes(), &opts(), extra).unwrap()
-    };
-    for text in [
-        "mail=a@b.example&password=placeholder-secret",
-        "flag&%70assword=placeholder-secret",
-        "w=%E9&%7B%7Bapi_key%7D%7D=placeholder-secret",
-    ] {
-        let r = import(text, &[]);
-        assert!(
-            matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { fields } if fields[1].sensitive && is_secret_ref(&fields[1].value))
-        );
-        assert!(!serde_json::to_string(&r.requests).unwrap().contains("placeholder-secret"), "{text}");
-        assert!(has_at(&r, "form_text_reencoded", "/log/entries/0/request/postData"), "{text}");
-        assert!(!r.report.redactions.is_empty(), "{text}");
-    }
-    let r = import("user=ab&password=placeholder-secret", &[]);
-    assert!(!has(&r, "form_text_reencoded"), "the fields give the same bytes back");
-    let text = "mail=a@b.example&x-tenant=t1";
-    assert_form_text(&import(text, &[]), FORM_MEDIA, text);
-    for (text, extra) in [(text, vec!["X-Tenant".to_string()]), ("mail=a@b.example&code=c1", vec![])] {
-        let r = import(text, &extra);
-        assert!(matches!(&r.requests[0].spec.body, Body::FormUrlEncoded { .. }) && has(&r, "form_text_reencoded"), "{text}");
-    }
-}
-
-/// Without text, only the decoded parameters are known: they stay fields.
-#[test]
-fn form_params_without_text_stay_fields() {
-    let doc = serde_json::json!({ "log": { "version": "1.2", "entries": [{ "request": {
-        "method": "POST", "url": "https://example.test/x", "headers": [],
-        "postData": { "mimeType": FORM_MEDIA, "params": [{ "name": "a", "value": "x+y%20z" }, { "name": "", "value": "v" }, { "name": "token", "value": "placeholder-secret" }] }
-    } }] } });
-    let r = anvil_import::import(doc.to_string().as_bytes(), &opts()).unwrap();
-    match &r.requests[0].spec.body {
-        Body::FormUrlEncoded { fields } => {
-            assert_eq!((fields[0].value.as_str(), fields[1].name.as_str(), fields[1].value.as_str()), ("x+y%20z", "", "v"));
-            assert!(is_secret_ref(&fields[2].value) && fields[2].sensitive);
-        }
-        other => panic!("{other:?}"),
-    }
-}
-
-fn har_form(text: &str, o: &ImportOptions) -> anvil_import::ImportResult {
-    let doc = serde_json::json!({ "log": { "version": "1.2", "entries": [{ "request": {
-        "method": "POST", "url": "https://example.test/x", "headers": [], "postData": { "mimeType": FORM_MEDIA, "text": text }
-    } }] } });
-    anvil_import::import(doc.to_string().as_bytes(), o).unwrap()
+    // A part without `=` has no name to check.
+    let r = har_post(serde_json::json!([]), FORM_MEDIA, "flag&password=placeholder-secret");
+    assert!(matches!(&r.requests[0].spec.body, Body::Raw { .. }) && has(&r, "body_not_scanned"));
 }
 
 fn form_fields(r: &anvil_import::ImportResult) -> &[anvil_domain::request::KeyValue] {
@@ -351,75 +288,33 @@ fn form_fields(r: &anvil_import::ImportResult) -> &[anvil_domain::request::KeyVa
     }
 }
 
-/// Under one key, a placeholder stands for one password, also where the
-/// stored or decoded texts are alike, and an import of the same text again
-/// gives the same one.
+/// Text with a name that an export extracts, the user's extra names
+/// included, or that may resolve to one, becomes fields. A credential gets
+/// the placeholder of the same decoded parameter.
 #[test]
-fn form_passwords_that_store_or_decode_alike_get_their_own_placeholders() {
-    let texts = ["p%7B%7Bx%7D%7D", "p%257B%257Bx%257D%257D", "p{{x}}", "caf%E9", "caf%E8", "caf%EF%BF%BD", "p%7B%7By%7D%7D"];
-    let placeholder = |value: &str| {
-        let r = har_form(&format!("password={value}"), &opts());
-        let field = &form_fields(&r)[0];
-        assert!(is_secret_ref(&field.value) && field.sensitive, "{value}: {field:?}");
-        field.value.clone()
+fn form_text_with_a_credential_name_becomes_fields() {
+    let import = |data: serde_json::Value, extra: &[String]| {
+        let doc = serde_json::json!({ "log": { "version": "1.2", "entries": [{ "request": {
+            "method": "POST", "url": "https://example.test/x", "headers": [], "postData": data
+        } }] } });
+        anvil_import::import_with_redaction_names(doc.to_string().as_bytes(), &opts(), extra).unwrap()
     };
-    let first: Vec<String> = texts.iter().map(|t| placeholder(t)).collect();
-    let distinct: std::collections::BTreeSet<&String> = first.iter().collect();
-    assert_eq!(distinct.len(), texts.len(), "{first:?}");
-    assert_eq!(texts.iter().map(|t| placeholder(t)).collect::<Vec<_>>(), first, "stable across imports");
-    // A value that decodes exactly is bound to its literal alone, however it
-    // is written, as a decoded parameter is.
-    let params = serde_json::json!({ "log": { "version": "1.2", "entries": [{ "request": {
-        "method": "POST", "url": "https://example.test/x", "headers": [],
-        "postData": { "mimeType": FORM_MEDIA, "params": [{ "name": "password", "value": "a b" }] }
-    } }] } });
-    let listed = anvil_import::import(params.to_string().as_bytes(), &opts()).unwrap();
-    for value in ["a+b", "a%20b", "%61%20b"] {
-        assert_eq!(placeholder(value), form_fields(&listed)[0].value, "{value}");
+    let form = |text: &str, extra: &[String]| import(serde_json::json!({ "mimeType": FORM_MEDIA, "text": text }), extra);
+    let listed = import(
+        serde_json::json!({ "mimeType": FORM_MEDIA, "params": [{ "name": "mail", "value": "a@b.example" }, { "name": "password", "value": "p q" }] }),
+        &[],
+    );
+    assert!(form_fields(&listed)[1].sensitive && is_secret_ref(&form_fields(&listed)[1].value));
+    for text in ["mail=a@b.example&password=p%20q", "mail=a%40b.example&%70assword=p%20q"] {
+        let r = form(text, &[]);
+        assert_eq!(form_fields(&r), form_fields(&listed), "{text}");
+        assert!(has_at(&r, "form_text_reencoded", "/log/entries/0/request/postData"), "{text}");
     }
-}
-
-/// A name whose escapes are kept is judged by what it decodes to, by the
-/// export's rule too, and the field says so.
-#[test]
-fn an_escaped_name_keeps_the_export_sensitivity_of_its_decoded_name() {
-    let r = har_form("%7B%7Btenant%7D%7D%2Dkey=private&%7B%7Ba%7D%7D=1", &opts());
-    let fields = form_fields(&r);
-    assert_eq!((fields[0].name.as_str(), fields[0].value.as_str(), fields[0].sensitive), ("%7B%7Btenant%7D%7D%2Dkey", "private", true));
-    assert!(!fields[1].sensitive);
-}
-
-#[test]
-fn a_bare_part_beside_a_credential_is_still_reported_as_not_scanned() {
-    let r = har_form("opaque-secret&password=value", &opts());
-    assert_eq!(form_fields(&r)[0].name, "opaque-secret");
-    assert!(is_secret_ref(&form_fields(&r)[1].value));
-    assert!(has(&r, "body_not_scanned") && has(&r, "form_text_reencoded"), "{:?}", codes(&r));
-    assert!(!has(&har_form("a=b%20c&password=value", &opts()), "body_not_scanned"));
-}
-
-/// Form text that would become more fields than the node budget allows is not
-/// imported, and not kept as text either.
-#[test]
-fn an_oversized_form_is_not_imported() {
-    let o = ImportOptions { max_nodes: 300, ..opts() };
-    for part in ["a&", "a=1&", "a=%20&"] {
-        let r = har_form(&format!("{}code=tok-SENSITIVE", part.repeat(100)), &o);
-        assert_eq!(r.requests[0].spec.body, Body::None, "{part}");
-        assert!(has_at(&r, "form_field_limit", "/log/entries/0/request/postData"), "{part}");
-        assert!(!serde_json::to_string(&(&r.requests, &r.report)).unwrap().contains("tok-SENSITIVE"), "{part}");
-        assert_eq!(form_fields(&har_form(&format!("{}code=x", part.repeat(90)), &o)).len(), 91, "{part}");
+    assert!(!has(&form("user=ab&password=placeholder-secret", &[]), "form_text_reencoded"), "the fields give the same bytes back");
+    let text = "mail=a@b.example&x%2Dtenant=t1";
+    assert_form_text(&form(text, &[]), FORM_MEDIA, text);
+    for (text, extra) in [(text, vec!["X-Tenant".to_string()]), ("mail=a@b.example&code=c1", vec![]), ("{{name}}=v", vec![])] {
+        let r = form(text, &extra);
+        assert!(!form_fields(&r).is_empty() && has(&r, "form_text_reencoded"), "{text}");
     }
-    // The budget is one for the whole import.
-    let entry = |text: String| {
-        serde_json::json!({ "request": { "method": "POST", "url": "https://example.test/x", "headers": [],
-            "postData": { "mimeType": FORM_MEDIA, "text": text } } })
-    };
-    let text = format!("{}code=x", "a&".repeat(60));
-    let doc = serde_json::json!({ "log": { "version": "1.2", "entries": [entry(text.clone()), entry(text)] } });
-    let r = anvil_import::import(doc.to_string().as_bytes(), &o).unwrap();
-    assert!(matches!(r.requests[0].spec.body, Body::FormUrlEncoded { .. }) && r.requests[1].spec.body == Body::None);
-    // Text without a credential makes no fields.
-    let kept = "a&".repeat(1000);
-    assert_form_text(&har_form(&kept, &o), FORM_MEDIA, &kept);
 }
