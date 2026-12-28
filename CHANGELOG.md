@@ -42,6 +42,16 @@ and the [security and support policy](SECURITY.md#supported-versions).
   cURL form password of this kind gets a new placeholder: fill it in once more
   after a new import.
 
+### Security
+
+- **D-Bus denial of service on Linux:** `zbus` moves to `5.19.1`
+  (RUSTSEC-2026-0724). A message with an unknown header field could cut Anvil
+  off from the session bus, which it uses for the system keyring.
+- **Yanked `field-offset`:** The Linux GTK stack moves to `field-offset`
+  `0.3.8`, which fixes a use-after-free reachable from safe code.
+- **Test tooling:** `parse5` moves to `8.1.1` and `ws` to `8.23.4` for denial of
+  service advisories. Neither is part of the shipped app.
+
 ## [1.4.0] - 2026-12-26
 
 Minor release: Anvil `1.4.0` adds the `ferrum-edge-1.4.0` gateway
