@@ -150,7 +150,7 @@ jobs:
           node: "false"
           # Release jobs neither restore nor save the Rust build cache.
           rust-cache: "false"
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-deny@0.20.2
       - name: cargo deny
@@ -297,7 +297,7 @@ jobs:
           echo "$LINUXDEPLOY_SHA256  $tools/linuxdeploy-download" | sha256sum --check --strict -
           mv "$tools/linuxdeploy-download" "$tools/$LINUXDEPLOY_CACHED"
           chmod 0755 "$tools/$LINUXDEPLOY_CACHED"
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-cyclonedx@0.5.9
 
@@ -740,7 +740,7 @@ jobs:
 
       - name: Azure login for Artifact Signing (OIDC route, tagged release only)
         if: steps.route.outputs.windows == 'artifact-signing-oidc'
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
