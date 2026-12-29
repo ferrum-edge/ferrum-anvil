@@ -28,9 +28,9 @@ use anvil_domain::execution::{BodyCapture, BodyCompleteness, HeaderEntry, Respon
 use anvil_domain::outcome::ProtocolStatus;
 use anvil_domain::request::Protocol;
 
-/// The catalog's public signal shared by DNS / refused / connect-timeout /
-/// TLS setup / pool cancellation / port exhaustion / pooled connection
-/// ceiling / trust withdrawal (`upstream.*` with `shared_signal_with`).
+/// The catalog's public signal shared by DNS / refused / TLS setup / pool
+/// cancellation / port exhaustion / trust withdrawal (`upstream.*` with
+/// `shared_signal_with`).
 const BACKEND_UNAVAILABLE: &[u8] = br#"{"error":"Backend unavailable"}"#;
 
 fn response(status: u16, headers: &[(&str, &str)], body: &[u8]) -> ResponseRecord {
