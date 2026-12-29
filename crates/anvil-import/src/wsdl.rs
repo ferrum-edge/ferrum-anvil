@@ -409,6 +409,9 @@ fn index_binding_op<'a, 'i>(op: Node<'a, 'i>, bind_ns: Option<&str>) -> BindingO
 
 /// A portType operation's `input` and `documentation`, found once.
 struct PortTypeOp<'a, 'i> {
+    /// The message that starts the operation. `None` when the server starts
+    /// it: a notification has no `input`, and a solicit-response has its
+    /// `output` first (WSDL 1.1 §2.4).
     input: Option<Node<'a, 'i>>,
     doc: Option<Node<'a, 'i>>,
 }
@@ -416,8 +419,11 @@ struct PortTypeOp<'a, 'i> {
 impl<'a, 'i> PortTypeOp<'a, 'i> {
     fn of(op: Node<'a, 'i>) -> Self {
         let mut o = PortTypeOp { input: None, doc: None };
+        let mut output_first = false;
         for c in op.children() {
-            if o.input.is_none() && is(&c, WSDL_NS, "input") {
+            if o.input.is_none() && is(&c, WSDL_NS, "output") {
+                output_first = true;
+            } else if o.input.is_none() && !output_first && is(&c, WSDL_NS, "input") {
                 o.input = Some(c);
             } else if o.doc.is_none() && is(&c, WSDL_NS, "documentation") {
                 o.doc = Some(c);
@@ -514,7 +520,7 @@ fn import_binding(b: &mut Builder, ctx: &WsdlCtx, binding: Node, parent: Option<
             b.report.unsupported(
                 "wsdl_notification_operation",
                 &opath,
-                "notification / solicit-response operations (no input) are server-initiated and not imported",
+                "notification (no input) and solicit-response (output first) operations are started by the server and not imported",
             );
             b.skipped();
             continue;

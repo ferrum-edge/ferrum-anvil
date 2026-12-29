@@ -233,6 +233,30 @@ fn numeric_facets_bound_the_sample() {
     assert!(env.contains(">200<"), "{env}");
 }
 
+/// The server starts an operation whose output comes first, so there is no
+/// request to import.
+#[test]
+fn solicit_response_operations_are_reported_not_imported() {
+    let operation = |messages: &str| {
+        let doc = WSDL_TEMPLATE
+            .replace("{schema}", r#"<xsd:element name="Req" type="xsd:string"/>"#)
+            .replace("{parts}", r#"<part name="body" element="tns:Req"/>"#)
+            .replace(
+                r#"<operation name="Op"><input message="tns:In"/></operation>"#,
+                &format!(r#"<operation name="Op">{messages}</operation>"#),
+            );
+        assert!(doc.contains(messages), "{doc}");
+        import(doc.as_bytes(), &opts()).unwrap()
+    };
+    let r = operation(r#"<output message="tns:In"/><input message="tns:In"/>"#);
+    assert!(r.requests.is_empty(), "{:?}", keys(&r));
+    assert!(has(&r, "wsdl_notification_operation"), "{:?}", codes(&r));
+
+    let r = operation(r#"<input message="tns:In"/><output message="tns:In"/>"#);
+    assert_eq!(keys(&r), ["S/P/Op"]);
+    assert!(!has(&r, "wsdl_notification_operation"), "{:?}", codes(&r));
+}
+
 /// `Ids` and `Items` reference themselves where `{refs}` is.
 const RECURSIVE_GROUPS: &str = r#"
 <xsd:attributeGroup name="Ids">
