@@ -67,6 +67,16 @@ fn load_012_the_documented_refusal_codes_are_the_ones_the_export_returns() {
 }
 
 #[test]
+fn load_012_a_method_from_the_dataset_does_not_prepare() {
+    let (id, c) = step(RequestSpec::http("{{verb}}", "http://127.0.0.1:9/items"));
+    let fx = Fx::new(iterations(1, 1), vec![(id, c, "templated")], Some(dataset("verb\nGET\n")));
+    assert_eq!(export_codes(&fx), ["does_not_prepare"]);
+
+    let (id, c) = step(RequestSpec::http("BREW", "http://127.0.0.1:9/items"));
+    assert_eq!(export_codes(&Fx::new(iterations(1, 1), vec![(id, c, "unknown")], None)), ["method"]);
+}
+
+#[test]
 fn load_012_strict_tls_request_is_refused_never_exported() {
     // Default TLS: Anvil verifies the certificate and host name.
     let (id, c) = step(RequestSpec::http("GET", "https://api.example.test/health"));
