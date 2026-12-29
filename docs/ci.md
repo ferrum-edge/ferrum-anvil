@@ -1,7 +1,7 @@
 # Continuous integration
 
-Ferrum Anvil runs twelve GitHub Actions workflows. Every third-party action is
-pinned to a full commit SHA (the version is in a trailing comment) and every
+Ferrum Anvil runs the GitHub Actions workflows below. Every third-party action
+is pinned to a full commit SHA (the version is in a trailing comment) and every
 tool to an exact version. Workflows default to `permissions: contents: read`.
 The release `publish` job gets `actions: read` (to list the test runs for the
 release commit). Only the `release` job, which runs for a tag and not for a dry
@@ -91,10 +91,10 @@ packages together by hand, then update both lockfiles in the same change.
 
 | Job | Steps |
 | --- | --- |
-| **Rust** (3 OSes) | `npm run build` (anvil-desktop embeds `apps/desktop/dist` at compile time) → `cargo fmt --check` (Linux) → `cargo clippy --locked --workspace --all-targets -- -D warnings` → `cargo check -p anvil-desktop` → `cargo check -p anvil-desktop --features e2e` → `cargo check --target x86_64-apple-darwin -p ferrum-anvil-auth -p ferrum-anvil-transport` (macOS only, the AWS-LC crates for the cross-built release target) → `cargo check -p ferrum-anvil-auth` (Windows only, the crate on its own) → `cargo test --locked --workspace --exclude anvil-desktop --no-fail-fast` → `cargo test --locked -p anvil-desktop --lib` (not on Windows) → `cargo test -p ferrum-anvil-storage --test os_keychain -- --ignored` (the real OS credential store; on Linux inside a D-Bus session with an unlocked gnome-keyring) |
+| **Rust** (3 OSes) | `npm run build` (anvil-desktop embeds `apps/desktop/dist` at compile time) → `cargo fmt --check` (Linux) → `cargo clippy --locked --workspace --all-targets -- -D warnings` → `cargo check -p anvil-desktop` → `cargo check -p anvil-desktop --features e2e` → `cargo check --target x86_64-apple-darwin -p ferrum-anvil-auth -p ferrum-anvil-transport` (macOS only, the AWS-LC crates for the cross-built release target) → `cargo check -p ferrum-anvil-auth` (Windows only, the crate on its own) → `cargo test --locked --workspace --exclude anvil-desktop --no-fail-fast` → `cargo test --manifest-path vendor/h3-0.0.8-rfc9220/Cargo.toml --lib frame::tests -- --skip proto::` (Linux only, the vendored h3's own tests for Anvil's frame-stream patch; `vendor/` is outside the workspace) → `cargo test --locked -p anvil-desktop --lib` (not on Windows), then the same tests built for the Microsoft Store channel (`ANVIL_DISTRIBUTION=microsoft-store`) and for the Homebrew channel (`ANVIL_INSTALL_CHANNEL=homebrew`) → `cargo test -p ferrum-anvil-storage --test os_keychain -- --ignored` (the real OS credential store; on Linux inside a D-Bus session with an unlocked gnome-keyring) |
 | **Frontend** | `npm ci` → `npm run typecheck` → `npm run e2e:typecheck` → `npm test` (vitest, jsdom) → `npm run build` → `npm audit --omit=dev --audit-level=high` |
 | **Contract & catalog drift** | `cargo run -p ferrum-anvil-cli -- schema --out contracts/schemas` and `npm run contracts`, then fail if `contracts/` or `apps/desktop/src/generated/` changed; `cargo test -p ferrum-anvil-diagnostics --test catalog_drift` |
-| **Supply chain & licensing** | `cargo deny --locked check` (cargo-deny 0.20.2); `node scripts/licenses.mjs --check`; `node --test scripts/tests/release-notes.test.mjs` (release notes generator, including the current version's CHANGELOG section, per-platform signing and version 1 evidence; the release signing-route selection; the vendored NSIS template against its Tauri CLI version; the release jobs' `github.sha` checkouts and preflight's moved-ref guard, run in a git fixture; the `crates-io` job's guards: last, upstream tag releases only, `release` environment, the token in its publish step alone); `node --test scripts/tests/updater-manifest.test.mjs` (the signature checks behind `latest.json` refuse another key, a bad signature, an altered artifact and a wrong signed version); `python3 -I scripts/tests/test_release_smoke_record.py` (the release smoke's failure classes: step, finalize and summary, including a job that stopped before recording); `python3 -I scripts/tests/test_matrix_coverage.py` (the failure-matrix classifier's `pinned` cap and `requires` gate; on pull requests, `ci.yml` runs as it is on `main`, because the "trusted required workflows" ruleset pins it there, so `release-smoke.yml`'s `unit-tests` job also runs both Python test files against the PR's own scripts); `scripts/release-check.sh` (dependency-graph check only) |
+| **Supply chain & licensing** | `cargo deny --locked check` (cargo-deny 0.20.2); `node scripts/licenses.mjs --check`; `node --test scripts/tests/release-notes.test.mjs` (release notes generator, including the current version's CHANGELOG section, per-platform signing and version 1 evidence; the release signing-route selection; the vendored NSIS template against its Tauri CLI version; the release jobs' `github.sha` checkouts and preflight's moved-ref guard, run in a git fixture; the `crates-io` job's guards: last, upstream tag releases only, `release` environment, the token in its publish step alone); `node --test scripts/tests/updater-manifest.test.mjs` (the signature checks behind `latest.json` refuse another key, a bad signature, an altered artifact and a wrong signed version); `node --test scripts/tests/msix.test.mjs` (the Microsoft Store packaging rules: MSIX version, identity, manifest and evidence); `python3 -I scripts/tests/test_release_smoke_record.py` (the release smoke's failure classes: step, finalize and summary, including a job that stopped before recording); `python3 -I scripts/tests/test_matrix_coverage.py` (the failure-matrix classifier's `pinned` cap and `requires` gate; on pull requests, `ci.yml` runs as it is on `main`, because the "trusted required workflows" ruleset pins it there, so `release-smoke.yml`'s `unit-tests` job also runs both Python test files against the PR's own scripts); `python3 -I scripts/tests/test_release_size.py` (the release size check, and that its budget file agrees with [performance.md](performance.md)); the agent-skill resolver and launcher tests under `.agents/skills/` (fake agent executables only); `scripts/release-check.sh` (dependency-graph check only) |
 | **Release checker** (Ubuntu 26.04) | the pinned trusted AppImage extractor (`.github/actions/trusted-appimage-extractor`) → `python3 -I scripts/tests/test_release_check.py` |
 | **Secret scan** | gitleaks 8.30.1 (downloaded and SHA-256 verified) over the full history of the checked-out commit and over the working tree, with `.gitleaks.toml`. For a PR the commit is its merge commit, so the PR's commits and all of `main` are scanned; other branches are not |
 
@@ -198,7 +198,10 @@ cargo check --locked -p anvil-desktop --features e2e
 rustup target add x86_64-apple-darwin && cargo check --locked --target x86_64-apple-darwin -p ferrum-anvil-auth -p ferrum-anvil-transport   # macOS only
 cargo check --locked -p ferrum-anvil-auth       # Windows only
 ulimit -n 4096; cargo test --locked --workspace --exclude anvil-desktop --no-fail-fast
-cargo test --locked -p anvil-desktop --lib   # not on Windows
+cargo test --manifest-path vendor/h3-0.0.8-rfc9220/Cargo.toml --lib frame::tests -- --skip proto::   # CI: Linux only
+cargo test --locked -p anvil-desktop --lib   # not on Windows, nor the next two
+ANVIL_DISTRIBUTION=microsoft-store cargo test --locked -p anvil-desktop --lib
+ANVIL_INSTALL_CHANNEL=homebrew cargo test --locked -p anvil-desktop --lib
 cargo test --locked -p ferrum-anvil-storage --test os_keychain -- --ignored   # uses your real OS credential store
 
 # Frontend
@@ -216,8 +219,14 @@ cargo deny --locked check
 node scripts/licenses.mjs --check        # regenerate with: node scripts/licenses.mjs
 node --test scripts/tests/release-notes.test.mjs
 node --test scripts/tests/updater-manifest.test.mjs
+node --test scripts/tests/msix.test.mjs
 python3 -I scripts/tests/test_release_smoke_record.py
 python3 -I scripts/tests/test_matrix_coverage.py
+python3 -I scripts/tests/test_release_size.py
+python3 -I .agents/skills/_lib/test_resolve_agent_bin.py
+python3 -I .agents/skills/_lib/test_worktree_isolation.py
+python3 -I .agents/skills/sol-agents/scripts/test_dispatch.py
+python3 -I .agents/skills/antigravity-neon-agents/scripts/test_dispatch.py
 scripts/release-check.sh                 # graph check only
 gitleaks git --config .gitleaks.toml --log-opts="--full-history --diff-filter=tuxdb HEAD" --redact .   # gitleaks 8.30.1
 
