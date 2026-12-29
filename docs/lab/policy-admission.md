@@ -19,7 +19,7 @@ audit ([gateway-0.9.8-delta.md](../audit/gateway-0.9.8-delta.md); unchanged in
 | Profile | Gateway listeners | Fixture ports | Config | Scenarios |
 |---|---|---|---|---|
 | `policy` | HTTP 127.0.0.1:18280, admin :18290 | 19201–19210 (19207 and 19209 stay unbound on purpose) | `lab/gateway/policy.{conf,yaml}` | `crates/anvil-lab/src/policy.rs` |
-| `admission` | HTTP 127.0.0.1:18580, admin :18590; **mesh instance**: egress mTLS 127.0.0.1:18589, admin :18592 (plus loopback 18581/18586/18588) | 19501–19503 | `lab/gateway/admission.{conf,yaml}`, `lab/gateway/admission-mesh.{conf,json}` | `crates/anvil-lab/src/admission.rs`, `fixtures_admission_mesh.rs` |
+| `admission` | HTTP 127.0.0.1:18580, admin :18590; **mesh instance**: egress mTLS 127.0.0.1:18589, admin :18592 | 19501–19503 | `lab/gateway/admission.{conf,yaml}`, `lab/gateway/admission-mesh.{conf,json}` | `crates/anvil-lab/src/admission.rs`, `fixtures_admission_mesh.rs` |
 | `drain` | HTTP 127.0.0.1:18680, admin :18690 | 19601–19602 | `lab/gateway/drain.{conf,yaml}` | `crates/anvil-lab/src/drain.rs` |
 
 Fixtures and shared helpers are in `crates/anvil-lab/src/fixtures_policy.rs`. The OPA and AI-provider
