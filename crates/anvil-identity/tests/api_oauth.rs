@@ -168,10 +168,25 @@ async fn auth_011_pkce_round_trip_then_real_api_request_with_the_token() {
     assert_eq!(idp.api_requests(), (1, 1));
 }
 
-/// `ctx` with `audience` in its OAuth profile.
+/// Give the OAuth profile of `ctx` the audience `audience`.
 fn set_audience(ctx: &mut ExecutionContext, audience: &str) {
     let AuthConfig::OAuth2 { config } = &mut ctx.spec.auth else { panic!("an OAuth 2 profile") };
     config.audience = audience.into();
+    ctx.auth_layers = vec![("request".into(), ctx.spec.auth.clone())];
+}
+
+/// A sign-in that goes wrong ends here, not after the default 5 minutes.
+fn short_wait() -> FlowOptions {
+    FlowOptions { timeout: Duration::from_secs(20), ..Default::default() }
+}
+
+/// The authorization URL the browser was given.
+fn opened_url(events: &Events) -> String {
+    let opened = events.all().into_iter().find_map(|e| match e {
+        FlowEvent::BrowserOpened { authorization_url } => Some(authorization_url),
+        _ => None,
+    });
+    opened.expect("the browser was opened")
 }
 
 #[tokio::test]
@@ -181,21 +196,10 @@ async fn the_configured_audience_is_sent_to_the_authorization_endpoint() {
     let mut ctx = oauth_ctx(&idp);
     set_audience(&mut ctx, "https://api.example/v1");
     let events = Events::new();
-    authorize_api(
-        &Engine::new(),
-        &ctx,
-        &Browser::new(None).opener(),
-        &events.observer(),
-        &FlowOptions::default(),
-        &CancellationToken::new(),
-    )
-    .await
-    .expect("sign-in completes");
-    let opened = events.all().into_iter().find_map(|e| match e {
-        FlowEvent::BrowserOpened { authorization_url } => Some(authorization_url),
-        _ => None,
-    });
-    let opened = opened.expect("the browser was opened");
+    authorize_api(&Engine::new(), &ctx, &Browser::new(None).opener(), &events.observer(), &short_wait(), &CancellationToken::new())
+        .await
+        .expect("sign-in completes");
+    let opened = opened_url(&events);
     assert!(opened.contains("audience=https%3A%2F%2Fapi.example%2Fv1&response_type=code"), "{opened}");
 }
 
@@ -219,7 +223,7 @@ async fn a_secret_audience_is_refused_before_the_browser() {
             *count.lock().unwrap() += 1;
             if opens { Ok(()) } else { Err("no browser".to_string()) }
         };
-        let r = authorize_api(&Engine::new(), &ctx, &opener, &events.observer(), &FlowOptions::default(), &CancellationToken::new()).await;
+        let r = authorize_api(&Engine::new(), &ctx, &opener, &events.observer(), &short_wait(), &CancellationToken::new()).await;
         let Err(FlowError::Configuration(message)) = r else { panic!("the sign-in is refused: {r:?}") };
         assert!(message.contains("audience"), "{message}");
         assert_eq!(*opened.lock().unwrap(), 0, "no browser was asked for");
@@ -227,6 +231,17 @@ async fn a_secret_audience_is_refused_before_the_browser() {
     }
     // The cached token can still be read and forgotten.
     assert!(api_oauth::token_status(&Engine::new(), &ctx).unwrap().is_none());
+
+    // An audience in the authorization URL is used instead: nothing to refuse.
+    let AuthConfig::OAuth2 { config } = &mut ctx.spec.auth else { panic!("an OAuth 2 profile") };
+    config.authorization_url.push_str("?audience=own");
+    set_audience(&mut ctx, "{{api}}");
+    let events = Events::new();
+    authorize_api(&Engine::new(), &ctx, &Browser::new(None).opener(), &events.observer(), &short_wait(), &CancellationToken::new())
+        .await
+        .expect("sign-in completes");
+    let opened = opened_url(&events);
+    assert!(opened.contains("audience=own&") && !opened.contains("s3cr3t-tenant"), "{opened}");
 }
 
 /// The references of a profile count toward one limit (16,384), so its

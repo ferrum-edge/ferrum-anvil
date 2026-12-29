@@ -99,9 +99,9 @@ Cancellation and invalidation:
    `redirect_uri`, `state` (24 random bytes), `code_challenge` (S256 of a
    48-byte random verifier), `code_challenge_method=S256`, `scope`, and
    `audience` when the profile sets one and the authorization URL's own query
-   does not. The browser shows this URL, so an audience that uses a secret
-   variable is refused. The authorization URL, the client id and the scope are
-   not checked: use no secret variable in them. A client-credentials profile
+   does not. The browser shows this URL, so a profile audience that would be
+   added and uses a secret variable is refused. The authorization URL, the
+   client id and the scope are not checked: use no secret variable in them. A client-credentials profile
    sends its audience in the token request instead; a code exchange or a refresh
    sends none.
 5. Calls the caller's `BrowserOpener` to launch the **system browser** (never

@@ -399,9 +399,11 @@ pub struct InteractiveOAuth {
 impl InteractiveOAuth {
     /// The authorization endpoint a browser sign-in opens, with the profile's
     /// audience in its query. An audience that holds a secret variable is
-    /// refused: the URL is shown in the browser and in the sign-in's events.
+    /// refused there: the URL is shown in the browser and in the sign-in's
+    /// events. An endpoint with an audience of its own does not take it.
     pub fn sign_in_endpoint(&self) -> Result<String, TransportFailure> {
-        if self.secret_audience {
+        let endpoint = anvil_auth::oauth::endpoint_with_audience(&self.authorization_endpoint, &self.resolved.audience);
+        if self.secret_audience && endpoint != self.authorization_endpoint {
             return Err(TransportFailure::new(
                 Phase::Prepare,
                 FailureKind::AuthPreparationFailed,
@@ -409,7 +411,7 @@ impl InteractiveOAuth {
             )
             .with_field("auth.audience"));
         }
-        Ok(anvil_auth::oauth::endpoint_with_audience(&self.authorization_endpoint, &self.resolved.audience))
+        Ok(endpoint)
     }
 
     /// The engine token-cache key (contains no secret).
