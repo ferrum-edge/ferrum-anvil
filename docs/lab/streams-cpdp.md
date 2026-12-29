@@ -234,9 +234,8 @@ What these runs showed:
     outcomes that answer with that `grpc-status`, as candidates
     (`ferrum.grpc_status_outcomes`, confidence and owner unknown;
     [diagnostics.md](../diagnostics.md#grpc-and-grpc-web)).
-  - An outcome whose entry has that field is matched by its marker (or none), `grpc-status`
-    and exact message. An open circuit breaker, for example, needs
-    `X-Gateway-Error: circuit_breaker_open`.
+  - An outcome whose entry has that field, such as an open circuit breaker, can match exactly,
+    under the conditions given there.
   - The gRPC variant of the stale fence (200 / 14 without a marker on H1/H2) is not
     exercised.
 - **gRPC over HTTP/3 and gRPC-Web** (the PROTO-016-h3 … GRPCWEB-refused rows, 11 scenarios).

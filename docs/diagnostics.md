@@ -518,11 +518,16 @@ shape, so:
   the status (the transcript's whole-session received count, not only its
   retained entries, decides); the RPC failure itself is still confirmed. After
   a message the service answered, and the status stays the API owner's.
-- On a trusted profile, such a status is compared with the catalog outcomes
-  that answer that way (HTTP 200, the token if any, and the `grpc-status`; there
-  is no body to compare): `ferrum.grpc_status_outcomes` (warning, confidence
-  and owner `unknown`) lists them and says the gateway may not have produced
-  the status. It is never a `ferrum.outcome` match, and it lists only matched
+- On a trusted profile, an outcome whose catalog entry has a `grpc_message`
+  matches exactly, as a body does (`ferrum.outcome` if it is the only
+  candidate), when the HTTP status, the token if any, the `grpc-status`, that
+  message and the response shape (whether response messages came before the
+  status, and for some outcomes a gRPC-Web trailer frame) all fit.
+- Without an exact match, a status that no response message came before is
+  compared with the catalog outcomes that answer that way (HTTP 200, the token
+  if any, and the `grpc-status`): `ferrum.grpc_status_outcomes` (warning,
+  confidence and owner `unknown`) lists them and says the gateway may not have
+  produced the status. It is never a `ferrum.outcome` match and lists only matched
   outcomes, not the catalog's look-alike siblings (one may answer HTTP 400
   JSON instead). `plugin.grpc_web.invalid_request` answers `grpc-status 3`
   (the plugin's HTTP 400 mapped to INVALID_ARGUMENT); the generic gRPC-Web
