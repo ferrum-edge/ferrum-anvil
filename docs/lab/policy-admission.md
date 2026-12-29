@@ -150,7 +150,7 @@ hook-based tests.
 
 | Test | Matrix | Why not live |
 |---|---|---|
-| `up_017_port_exhaustion_signal_is_coarse_and_hook_free`, `up_017_untrusted_destination_gets_no_gateway_family` | UP-017 | 0.9.5 assigns `port_exhaustion` only to EADDRNOTAVAIL at connect and ships no dial hook. Exhausting the host's real ephemeral ports is unsafe. |
+| `up_017_port_exhaustion_signal_is_coarse_and_hook_free`, `up_017_untrusted_destination_gets_no_gateway_family` | UP-017 | It needs a backend dial that fails with EADDRNOTAVAIL, and 0.9.5 ships no dial hook. Exhausting the host's real ephemeral ports is unsafe. |
 | `up_019_trust_withdrawn_signal_makes_no_certificate_claim` | UP-019 | Trust withdrawal is emitted only on mesh HBONE / sidecar-mTLS transports, and no such trust-publication lab exists. |
 | `up_018_reqwest_lane_ceiling_is_a_gateway_limit_not_a_backend_failure` | UP-018 | The reqwest lane's 503 `backend_error` was asserted live on retired releases (through 0.9.10) and is retained as a contract on every embedded catalog. |
 | `own_setup_signals_name_one_outcome_from_0_9_19` | UP-018, UP-007 | Direct H2/gRPC/H3 remain outside the live ceiling reproduction (see UP-018-H2). From 0.9.19 the ceiling's 503 and the connect timeout's 504 (both `connection_failure`; HTTP only, native gRPC answers HTTP 200 with `grpc-status` 14 or 4) each name one catalog outcome at most likely (`upstream.connection_limit.pooled`, `upstream.connect.timeout`), never the ambiguous family or a backend/application failure. Live UP-018 asserts the 503 on 0.9.20 ([hosted qualification](../audit/gateway-0.9.20-delta.md#qualification-status) recorded). |

@@ -2079,7 +2079,7 @@
     }
    ],
    "lab": null,
-   "note": "Live reproduction blocked: Ferrum Edge (checked at v1.4.0) assigns port_exhaustion only to EADDRNOTAVAIL at connect (src/retry.rs:572 at 51db83b) and the release binary has no lab dial-admission hook (its configuration has no fault-injection setting for backend dials), while draining the lab host's real ephemeral ports would be unsafe. Covered instead by the public-signal contract test up_017_port_exhaustion_signal_is_coarse_and_hook_free (crates/anvil-diagnostics/tests/upstream_setup_contract.rs): the catalog's shared 502 connection_failure 'Backend unavailable' signal keeps the connection-failure family ambiguous, names port exhaustion only as an unknown-confidence candidate, never states port exhaustion or host resources at likely or above, and makes no TLS/DNS claim. It is neither a live nor a hook-based test."
+   "note": "Live reproduction blocked: it needs a backend dial that fails with EADDRNOTAVAIL, and the Ferrum Edge release binary (checked at v1.4.0) has no lab dial-admission hook (its configuration has no fault-injection setting for backend dials), while draining the lab host's real ephemeral ports would be unsafe. Covered instead by the public-signal contract test up_017_port_exhaustion_signal_is_coarse_and_hook_free (crates/anvil-diagnostics/tests/upstream_setup_contract.rs): the catalog's shared 502 connection_failure 'Backend unavailable' signal keeps the connection-failure family ambiguous, names port exhaustion only as an unknown-confidence candidate, never states port exhaustion or host resources at likely or above, and makes no TLS/DNS claim. It is neither a live nor a hook-based test."
   },
   {
    "id": "UP-018",

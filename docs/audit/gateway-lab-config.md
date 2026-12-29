@@ -483,7 +483,7 @@ Evidence levels:
 
 **UP-017 · ephemeral-port exhaustion**
 - **Not feasible live.**
-- The class is only assigned for EADDRNOTAVAIL during connect (`src/retry.rs:500-513,1505-1513`). The release build has no lab hook; features are crypto, secrets, acme, pkcs11 and fuzzing only (`Cargo.toml:356-436`; `src/lib.rs:82-88`). Reaching it would mean exhausting the host's ephemeral port range.
+- It needs a backend dial that fails with EADDRNOTAVAIL (`src/retry.rs:500-513,1505-1513`). The release build has no lab hook; features are crypto, secrets, acme, pkcs11 and fuzzing only (`Cargo.toml:356-436`; `src/lib.rs:82-88`). Reaching it would mean exhausting the host's ephemeral port range.
 - Keep this as an Anvil-side typed unit/hook test, labeled hook-based (build plan §15.4).
 
 **UP-018 · backend connection ceiling**
