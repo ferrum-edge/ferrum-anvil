@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.29-1",
+  "version": "2026.12.29-2",
   "locale": "en",
   "note": "User-facing wording for diagnostic finding codes. Classification lives in anvil-diagnostics rules; this file never decides confidence. Placeholders use {name}.",
   "findings": {
@@ -340,7 +340,7 @@
       ],
       "remediation": [
         {
-          "text": "Check resolver reachability from this machine, or test without DNS by putting the server's address in the URL.",
+          "text": "Check resolver reachability from this machine. To test without DNS, put the server's IP address in the URL and set the host name in the Host header and as the TLS profile's SNI / verification name override.",
           "owner": "network_administrator"
         }
       ],
