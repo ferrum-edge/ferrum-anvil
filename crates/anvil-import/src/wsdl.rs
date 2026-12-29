@@ -576,6 +576,7 @@ fn import_binding(b: &mut Builder, ctx: &WsdlCtx, binding: Node, parent: Option<
             b.skipped();
             continue;
         };
+        let key = format!("{key_prefix}/{oname}");
         if overloads.len() > MAX_OVERLOADS {
             b.report.warn(
                 "overload_limit",
@@ -584,6 +585,7 @@ fn import_binding(b: &mut Builder, ctx: &WsdlCtx, binding: Node, parent: Option<
                     .num(MAX_OVERLOADS)
                     .text(" operations of this name; they were not compared, and this one is not imported"),
             );
+            b.skip_key(&key, &opath);
             b.skipped();
             continue;
         }
@@ -593,6 +595,7 @@ fn import_binding(b: &mut Builder, ctx: &WsdlCtx, binding: Node, parent: Option<
                 &opath,
                 "the portType has several operations of this name, and the one meant was not found by the input and output names; not imported",
             );
+            b.skip_key(&key, &opath);
             b.skipped();
             continue;
         };
@@ -602,6 +605,7 @@ fn import_binding(b: &mut Builder, ctx: &WsdlCtx, binding: Node, parent: Option<
                 &opath,
                 "notification (no input) and solicit-response (output first) operations are started by the server and not imported",
             );
+            b.skip_key(&key, &opath);
             b.skipped();
             continue;
         };
@@ -619,7 +623,6 @@ fn import_binding(b: &mut Builder, ctx: &WsdlCtx, binding: Node, parent: Option<
         let rpc_ns = body_el.and_then(|e| e.attribute("namespace")).unwrap_or(ctx.tns);
         let parts_filter = bop.parts_filter.as_ref();
 
-        let key = format!("{key_prefix}/{oname}");
         let seed = b.opts.seed ^ fnv1a64(&key);
         let envelope = {
             let max_bytes = MAX_ENVELOPE_BYTES.min(ctx.envelope_bytes.get());
@@ -850,6 +853,8 @@ struct Content {
     text: Option<String>,
 }
 
+/// The characters XML counts as white space: fewer than `char::is_whitespace`.
+const XML_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 /// Digits after the point an exact [`Decimal`] keeps.
 const MAX_PLACES: u32 = 38;
 /// The longest facet value read, as a number or a count. A shared type's
@@ -1080,13 +1085,14 @@ impl<'a, 'i> Facets<'a, 'i> {
             "string" | "normalizedString" => Some(value.chars().count()),
             // White space around the words does not count.
             "token" | "Name" | "NCName" | "NMTOKEN" | "ID" | "IDREF" | "ENTITY" | "language" | "anyURI" => {
-                Some(value.split_whitespace().map(|w| w.chars().count() + 1).sum::<usize>().saturating_sub(1))
+                let words = value.split(XML_SPACE).filter(|w| !w.is_empty());
+                Some(words.map(|w| w.chars().count() + 1).sum::<usize>().saturating_sub(1))
             }
             _ => None,
         };
         let exact = t == "decimal" || int_type(t).is_some();
         (!self.has_length() || length.is_some_and(|l| self.admits_length(l)))
-            && (!self.has_range() || (exact && Decimal::parse(value).is_some_and(|v| self.admits(v))))
+            && (!self.has_range() || (exact && Decimal::parse(value.trim_matches(XML_SPACE)).is_some_and(|v| self.admits(v))))
     }
 }
 
@@ -1496,6 +1502,9 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
                 "extension" | "restriction" => {
                     // Facets and attributes: charged before they are looked at.
                     let inner = self.kids(d);
+                    if self.exhausted {
+                        return;
+                    }
                     let f = facets(d).narrowed(outer);
                     let base = d.attribute("base").map(|b| qname(d, b));
                     let complex = base
@@ -1791,17 +1800,19 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         Some(self.doc_text_if_fits(restriction, value.unwrap_or(first)).unwrap_or_default())
     }
 
-    /// The built-in type `restriction` derives from through named types.
+    /// The built-in type `restriction` derives from through other types.
     /// `None` also for a string type with a `whiteSpace` facet, declared by
     /// one of them or, with `white_space`, by the caller's: its length is not
     /// the one written.
     fn builtin_base(&mut self, mut restriction: Node<'a, 'i>, mut white_space: bool) -> Option<String> {
         for _ in 0..MAX_DEPTH {
-            let q = qname(restriction, restriction.attribute("base")?);
-            if q.0 == XSD_NS {
-                return (!white_space || !matches!(q.1.as_str(), "string" | "normalizedString")).then_some(q.1);
-            }
-            let mut from = self.set.types.get(&q)?;
+            let mut from = match restriction.attribute("base").map(|b| qname(restriction, b)) {
+                Some(q) if q.0 == XSD_NS => {
+                    return (!white_space || !matches!(q.1.as_str(), "string" | "normalizedString")).then_some(q.1);
+                }
+                Some(q) => self.set.types.get(&q)?,
+                None => self.kids(restriction).into_iter().find(|k| k.tag_name().name() == "simpleType")?,
+            };
             if from.tag_name().name() == "complexType" {
                 from = self.kids(from).into_iter().find(|k| k.tag_name().name() == "simpleContent")?;
             }
@@ -2089,7 +2100,7 @@ fn facets<'a, 'i>(restriction: Node<'a, 'i>) -> Facets<'a, 'i> {
         let facet = e.tag_name().name();
         let Some(v) = e.attribute("value") else { continue };
         // A number that long is not read, and so reported.
-        let v = if v.len() > MAX_NUMBER_BYTES { "" } else { v.trim() };
+        let v = if v.len() > MAX_NUMBER_BYTES { "" } else { v.trim_matches(XML_SPACE) };
         let bound = |exclusive| Decimal::parse(v).map(|value| Bound { value, exclusive });
         let count = || v.parse::<usize>().ok();
         let mut f = Facets::default();

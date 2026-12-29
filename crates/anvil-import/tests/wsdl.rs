@@ -436,15 +436,31 @@ fn an_enumeration_value_satisfies_the_other_facets() {
         restriction("Color", "xsd:string", colors),
         restriction("DerivedColor", "tns:Color", short),
         restriction("ShortColor", "xsd:token", &format!("{colors}{short}")),
-        restriction("Size", "xsd:int", r#"<xsd:enumeration value="5"/><xsd:enumeration value="50"/><xsd:minInclusive value="10"/>"#),
+        restriction("Size", "xsd:int", r#"<xsd:enumeration value="5"/><xsd:enumeration value=" 50 "/><xsd:minInclusive value="10"/>"#),
+        // The base is written inside the type.
+        format!(
+            r#"<xsd:simpleType name="Inline"><xsd:restriction><xsd:simpleType><xsd:restriction base="xsd:string"/></xsd:simpleType>{colors}</xsd:restriction></xsd:simpleType>"#
+        ),
+        restriction("ShortInline", "tns:Inline", short),
+        // A no-break space is not white space in XML: it counts.
+        restriction("Letter", "xsd:token", r#"<xsd:enumeration value="A&#160;"/><xsd:enumeration value="B"/><xsd:maxLength value="1"/>"#),
     ]
     .concat();
-    let members = [("any", "tns:Color"), ("derived", "tns:DerivedColor"), ("short", "tns:ShortColor"), ("size", "tns:Size")];
+    let members = [
+        ("any", "tns:Color"),
+        ("derived", "tns:DerivedColor"),
+        ("short", "tns:ShortColor"),
+        ("size", "tns:Size"),
+        ("inline", "tns:ShortInline"),
+        ("letter", "tns:Letter"),
+    ];
     let (r, env) = typed_members(&types, &members);
     assert_eq!(member(&env, "any"), "magenta");
     assert_eq!(member(&env, "derived"), "red");
     assert_eq!(member(&env, "short"), "red");
-    assert_eq!(member(&env, "size"), "50");
+    assert_eq!(member(&env, "size"), " 50 ");
+    assert_eq!(member(&env, "inline"), "red");
+    assert_eq!(member(&env, "letter"), "B");
     assert!(codes(&r).is_empty(), "{:?}", codes(&r));
 
     // Not compared: the first value is used and reported.
@@ -605,12 +621,21 @@ fn overloaded_operations_are_matched_by_their_message_names() {
     };
     let ask = r#"<operation name="Op"><input name="Ask" message="tns:In"/><output name="Answer" message="tns:In"/></operation>"#;
     let push = r#"<operation name="Op"><output name="Push" message="tns:In"/><input name="Ack" message="tns:In"/></operation>"#;
-    let both = [bound("urn:ask", r#" name="Ask""#, r#" name="Answer""#), bound("urn:push", r#" name="Ack""#, r#" name="Push""#)].concat();
+    let [ask_bound, push_bound] =
+        [bound("urn:ask", r#" name="Ask""#, r#" name="Answer""#), bound("urn:push", r#" name="Ack""#, r#" name="Push""#)];
+    let both = [ask_bound.as_str(), &push_bound].concat();
+    let reversed = [push_bound.as_str(), &ask_bound].concat();
     for port_type in [[ask, push], [push, ask]] {
         let r = import_ops(&port_type, &both);
         assert_eq!(keys(&r), ["S/P/Op"]);
         assert_eq!(soap(&r, "S/P/Op").2.as_deref(), Some("urn:ask"));
         assert_eq!(codes(&r), ["wsdl_notification_operation"]);
+
+        // The skipped operation keeps its key, so a reimport finds the other
+        // one under the key it had when both were imported.
+        let r = import_ops(&port_type, &reversed);
+        assert_eq!(keys(&r), ["S/P/Op#2"]);
+        assert_eq!(soap(&r, "S/P/Op#2").2.as_deref(), Some("urn:ask"));
 
         // Without the names either could be meant.
         let r = import_ops(&port_type, &bound("urn:any", "", ""));
