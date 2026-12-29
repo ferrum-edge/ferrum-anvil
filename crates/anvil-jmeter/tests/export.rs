@@ -12,6 +12,7 @@ use anvil_domain::secret::SensitiveValue;
 use anvil_domain::settings::{HttpVersionPolicy, RedirectPolicy, SettingsOverrides, TimeoutOverrides};
 use anvil_jmeter::{ExportOptions, ExportRefused};
 use common::*;
+use std::collections::BTreeSet;
 
 fn refused(r: Result<anvil_jmeter::Export, ExportRefused>) -> ExportRefused {
     match r {
@@ -22,6 +23,47 @@ fn refused(r: Result<anvil_jmeter::Export, ExportRefused>) -> ExportRefused {
 
 fn codes(e: &ExportRefused) -> Vec<&'static str> {
     e.reasons.iter().map(|r| r.code).collect()
+}
+
+/// Every code literal passed to the exporter's `reason(request, code, message)`.
+fn refusal_codes_in_source() -> BTreeSet<&'static str> {
+    let src = include_str!("../src/export.rs");
+    let mut out = BTreeSet::new();
+    for (at, call) in src.match_indices("reason(") {
+        let args = &src[at + call.len()..];
+        let mut depth = 0usize;
+        let Some(comma) = args.find(|c: char| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            c == ',' && depth == 0
+        }) else {
+            continue;
+        };
+        // A code held in a variable is a literal at another call.
+        if let Some(code) = args[comma + 1..].trim_start().strip_prefix('"') {
+            out.insert(&code[..code.find('"').expect("a closed string literal")]);
+        }
+    }
+    out
+}
+
+#[test]
+fn load_012_the_documented_refusal_codes_are_the_ones_the_export_returns() {
+    let doc = include_str!("../../../docs/load.md");
+    let refused = doc.split_once("**Refused**").expect("the refusal table").1.split_once("**Listed**").expect("the end of the table").0;
+    let mut documented = BTreeSet::new();
+    for row in refused.lines().filter(|l| l.starts_with("| `")) {
+        let codes = row.split('|').nth(1).expect("the code column");
+        for code in codes.split(',') {
+            assert!(documented.insert(code.trim().trim_matches('`')), "{code} has two rows in docs/load.md");
+        }
+    }
+    let returned = refusal_codes_in_source();
+    assert!(returned.contains("strict_tls") && returned.len() >= 40, "the source scan found only {returned:?}");
+    assert_eq!(documented, returned, "docs/load.md (left) must list exactly the codes in src/export.rs (right)");
 }
 
 #[test]
