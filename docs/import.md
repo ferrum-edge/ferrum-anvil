@@ -36,7 +36,8 @@ content-addressed attachment keyed by `ImportedSource::sha256`, and saves.
   parameters, form fields and JSON members, auth helper secrets, secret
   variables, cached OAuth tokens) are replaced by `{{placeholder}}` variables
   and listed in `report.redactions`, unless `ImportOptions::include_credentials`
-  is set (kept values are then marked sensitive).
+  (`anvil import-spec --include-credentials`) is set (kept values are then
+  marked sensitive).
 - An `Authorization` or `Proxy-Authorization` header whose value starts with
   an auth scheme word (`Bearer`, `Basic`, `Token`, `Digest`, `ApiKey`, `DPoP`,
   `HMAC`, `Negotiate`, `JWT`) and a space keeps the word as written: only the
@@ -1062,7 +1063,8 @@ globals exports. `protocolProfileBehavior.followRedirects`/`maxRedirects`/
 `disableCookies` map to settings; set on the collection or a folder, they
 apply to every request under it, key by key, the nearest level winning (each
 request carries the result). Native dynamic variables (`$guid`,
-`$randomUUID`, `$timestamp`, `$isoTimestamp`, `$randomInt`) are kept;
+`$randomUUID`, `$timestamp`, `$isoTimestamp`, `$randomInt`) are kept (see
+[Dynamic variables](requests.md#dynamic-variables));
 the faker family (`$randomAlphaNumeric`, …) is reported per location.
 
 Reported: pre-request/test scripts (listed by metadata, never imported), auth types digest,
@@ -1194,6 +1196,14 @@ MCP session (a cursor belongs to the session that issued it; each page is
 recorded in history like any send), and saves one request per listed tool in
 the same folder
 (`anvil_import::mcp::mcp_tool_requests` builds them; nothing it saves is run).
+
+From the CLI, `anvil add` with an MCP option saves the MCP request to start
+from (see [MCP requests](cli.md#mcp-requests)):
+
+```bash
+anvil add Demo Tools --url "$MCP_URL" --mcp-list-tools
+anvil mcp-discover Tools --workspace Demo
+```
 
 * Each request is a copy of the MCP request (URL, headers, auth, settings,
   session options) whose operation calls the tool (`tools/call`), named after

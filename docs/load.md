@@ -32,7 +32,8 @@ dataset row and only values extracted by chain steps under the same root;
 values it extracts reach only those steps (`ExecutionContext::scope`, carried
 to the worker). Each send gets a seed derived from the plan seed, the
 iteration and the step, so `{{$randomInt}}` / `{{$randomFrom}}` are
-reproducible per iteration.
+reproducible per iteration (see
+[Dynamic variables](requests.md#dynamic-variables)).
 
 ### Slots, connections and tokens
 
@@ -770,7 +771,7 @@ name) shows `${` as `$ {`. JMeter never evaluates such text.
 | `http_version` | HTTP/2, h2c or HTTP/3, and the automatic policy over `https` (it negotiates HTTP/2). JMeter's HttpClient 4 speaks HTTP/1.1 only. |
 | `unsupported_protocol` | WebSocket, gRPC, SSE, TCP, UDP/DTLS and MCP units. JMeter's core samplers have no equivalent. |
 | `load_refusal` | Any plan a native run refuses (LOAD-013 refusals such as early data). |
-| `proxy`, `dns`, `retries`, `proxy_protocol` | A proxy profile, DNS overrides or a custom resolver or IP preference, automatic retries, a PROXY protocol header. |
+| `proxy`, `dns`, `retries`, `proxy_protocol` | A proxy profile, DNS overrides or a custom resolver (which only a bundle or a backup can bring) or an IP preference, automatic retries, a PROXY protocol header. |
 | `body` | GraphQL and SOAP bodies: Anvil judges their outcome from the response body, JMeter judges by status. Multipart and binary bodies, whose attachments stay in encrypted storage. A body on GET, HEAD, OPTIONS or TRACE. |
 | `auth` | JWT, OAuth 2, HMAC, DPoP, WS-Security, JWT-SVID and multi-auth (Anvil generates them per send, which JMeter core cannot do); invalid Basic auth user names (containing `:`, non-ASCII characters, or unverifiable runtime substitutions); invalid Cookie API key names/values; or Bearer / header API key values that are not valid ASCII HTTP header values or substitute runtime values whose ASCII validity cannot be established at export. |
 | `header` | A header whose name comes from a per-iteration value or secret, or whose value holds a line break, control character, non-ASCII character (JMeter's HttpClient 4 alters non-ASCII header bytes on the wire), or a runtime substitution (such as a response extraction) whose ASCII validity cannot be verified at export. (A configured header with a literal CR/LF value may fail native request preparation first as `does_not_prepare`.) |
