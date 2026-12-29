@@ -1435,15 +1435,29 @@ export function ImportDialog(props: {
 
 // ---------------------------------------------------------------- settings
 
+const MIB = 1024 * 1024;
+
+/** The whole number `text` spells (up to nine digits), or null. */
+const wholeNumber = (text: string): number | null => (/^\d{1,9}$/.test(text.trim()) ? Number(text) : null);
+
 export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSettings) => void }) {
   const [s, setS] = useState<AppSettings | null>(null);
+  // The history limits as typed: an emptied field is not 0, which would
+  // delete all history on the next send.
+  const [limits, setLimits] = useState({ days: "", mb: "" });
   const [info, setInfo] = useState<SystemInfo | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // Why the settings could not be read: the dialog opens to say so.
   const [loadErr, setLoadErr] = useState<string | null>(null);
   useEffect(() => {
-    api.settings().then(setS, (e) => setLoadErr(String((e as Error).message)));
+    api.settings().then(
+      (loaded) => {
+        setLimits({ days: String(loaded.history.max_age_days), mb: String(Math.round(loaded.history.max_total_bytes / MIB)) });
+        setS(loaded);
+      },
+      (e) => setLoadErr(String((e as Error).message)),
+    );
     api.systemInfo().then(setInfo, (e) => setErr(`System information could not be read: ${String((e as Error).message)}`));
   }, []);
   const close = () => props.onClose();
@@ -1464,6 +1478,7 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
       </Modal>
     );
   if (!s) return null;
+  const limitsValid = wholeNumber(limits.days) !== null && wholeNumber(limits.mb) !== null;
   return (
     <Modal
       title="Settings"
@@ -1475,6 +1490,7 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
           </button>
           <button
             className="btn primary"
+            disabled={!limitsValid}
             onClick={async () => {
               try {
                 await api.saveSettings(s);
@@ -1525,14 +1541,26 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
         <div className="fields">
           <label className="lbl">
             History retention (days)
-            <input className="field mono num" value={s.history.max_age_days} onChange={(e) => setS({ ...s, history: { ...s.history, max_age_days: Number(e.target.value) || 0 } })} />
+            <input
+              className="field mono num"
+              value={limits.days}
+              onChange={(e) => {
+                setLimits({ ...limits, days: e.target.value });
+                const days = wholeNumber(e.target.value);
+                if (days !== null) setS({ ...s, history: { ...s.history, max_age_days: days } });
+              }}
+            />
           </label>
           <label className="lbl">
             History size cap (MB)
             <input
               className="field mono num"
-              value={Math.round(s.history.max_total_bytes / 1024 / 1024)}
-              onChange={(e) => setS({ ...s, history: { ...s.history, max_total_bytes: (Number(e.target.value) || 0) * 1024 * 1024 } })}
+              value={limits.mb}
+              onChange={(e) => {
+                setLimits({ ...limits, mb: e.target.value });
+                const mb = wholeNumber(e.target.value);
+                if (mb !== null) setS({ ...s, history: { ...s.history, max_total_bytes: mb * MIB } });
+              }}
             />
           </label>
           <button
@@ -1552,6 +1580,13 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
             Clear all history
           </button>
         </div>
+        {limitsValid ? (
+          <p className="hint">Records past either limit are deleted after each send. 0 is not unlimited: it keeps no history.</p>
+        ) : (
+          <div className="bad-box" role="alert">
+            Enter whole numbers for the history retention and size cap.
+          </div>
+        )}
       </section>
       <StorageSection />
       <section className="settings-section">

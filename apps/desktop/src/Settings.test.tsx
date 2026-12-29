@@ -66,6 +66,35 @@ describe("failures", () => {
   });
 });
 
+describe("history limits", () => {
+  const saved = () => invoke.mock.calls.filter(([cmd]) => cmd === "settings_save").map(([, args]) => (args as { settings: AppSettings }).settings.history);
+
+  it("does not save an emptied limit as 0, which deletes all history", async () => {
+    backend({ settings_save: () => null });
+    render(<SettingsDialog onClose={() => {}} onSaved={() => {}} />);
+    const days = await screen.findByLabelText("History retention (days)");
+    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    for (const text of ["", "-1", "1.5", "forever"]) {
+      fireEvent.change(days, { target: { value: text } });
+      expect(save.disabled).toBe(true);
+      expect(screen.getByRole("alert").textContent).toBe("Enter whole numbers for the history retention and size cap.");
+    }
+    fireEvent.change(days, { target: { value: "90" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(save);
+    await waitFor(() => expect(saved()).toEqual([{ ...settings.history, max_age_days: 90 }]));
+  });
+
+  it("says that 0 keeps no history", async () => {
+    backend({ settings_save: () => null });
+    render(<SettingsDialog onClose={() => {}} onSaved={() => {}} />);
+    fireEvent.change(await screen.findByLabelText("History size cap (MB)"), { target: { value: "0" } });
+    expect(screen.getByText(/0 is not unlimited: it keeps no history/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saved()).toEqual([{ ...settings.history, max_total_bytes: 0 }]));
+  });
+});
+
 async function fillPassphrase() {
   const field = await screen.findByLabelText("New passphrase");
   fireEvent.change(field, { target: { value: "new passphrase 1" } });

@@ -160,7 +160,9 @@ reports are not kept. Backend commands return `LOCKED` until unlock.
 Locking does not clear the system clipboard: a response body or support
 bundle copied before the lock stays there.
 
-The idle timeout counts the app's activity reports, but only within four
+By default the profile locks after 15 minutes without activity and when the
+computer sleeps; both are in Settings, where 0 minutes means never. The
+idle timeout counts the app's activity reports, but only within four
 hours (or the idle timeout, if longer) of the last native sign of the user:
 an unlock, an answer in one of the backend's confirmation dialogs, or the
 window gaining focus. A long session in one window that never loses focus
@@ -1233,7 +1235,9 @@ historical data is an intentional owner choice.
 ## History retention
 
 Configurable in Settings: enable or disable history, keep or drop response
-bodies, maximum age (days) and total size. Pruning (after every recorded
+bodies, maximum age (30 days by default) and total size (512 MiB by default).
+Neither limit has an "unlimited" value: 0 for either keeps no history, not
+even the record of the send just made. Pruning (after every recorded
 send) keeps the newest records within the budget and releases the response
 bodies of the records it removes; when no record is too old and all fit, it
 reads only their oldest time and total size, and removes and releases
