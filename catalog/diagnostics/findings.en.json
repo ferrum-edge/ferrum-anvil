@@ -252,7 +252,7 @@
       ],
       "remediation": [
         {
-          "text": "Reduce the body or raise the local request-body limit in settings.",
+          "text": "Reduce or split the body; neither the app nor the CLI has a setting for this limit.",
           "owner": "caller"
         }
       ],
@@ -282,7 +282,7 @@
       ],
       "remediation": [
         {
-          "text": "Raise the maximum response size for this request if you need the full body.",
+          "text": "If you need the full body, ask for less at a time (a page or a byte range); neither the app nor the CLI has a setting for this limit.",
           "owner": "caller"
         }
       ],
@@ -340,7 +340,7 @@
       ],
       "remediation": [
         {
-          "text": "Check resolver reachability from this machine, or use a DNS override for testing.",
+          "text": "Check resolver reachability from this machine, or test without DNS by putting the server's address in the URL.",
           "owner": "network_administrator"
         }
       ],
@@ -1145,7 +1145,7 @@
       "does_not_prove": [],
       "remediation": [
         {
-          "text": "Raise the response header limit if this is expected.",
+          "text": "Check why the response headers are this large; neither the app nor the CLI has a setting for Anvil's limit.",
           "owner": "caller"
         }
       ],
