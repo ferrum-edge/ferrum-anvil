@@ -970,6 +970,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unedited_history_size_cap_is_kept_exactly() {
+        let (_root, st, _dir) = opened();
+        let app = st.app().unwrap();
+        let mut stored = app.settings().unwrap();
+        stored.history.max_total_bytes = u64::MAX;
+        app.save_settings(&stored).unwrap();
+        // What the dialog sends for a cap past 2^53.
+        let mut sent = stored.clone();
+        sent.history.max_total_bytes = 1 << 53;
+        sent.history.max_age_days = 7;
+        let sent = crate::commands::stored_size_cap(&st, sent).unwrap();
+        save_settings(&st, &Answer::no(), sent).await.unwrap();
+        let saved = app.settings().unwrap().history;
+        assert_eq!((saved.max_total_bytes, saved.max_age_days), (u64::MAX, 7));
+    }
+
+    #[tokio::test]
     async fn a_confirmation_is_not_applied_over_a_lock_policy_changed_while_it_was_asked() {
         let (_root, st, _dir) = opened();
         let app = st.app().unwrap();

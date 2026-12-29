@@ -858,7 +858,8 @@ export const api = {
   /** Opens the saved profile's console link in the system browser (http(s) only, checked by the backend). */
   openIntegrationConsole: (profileId: string) => call<void>("integration_open_console", { profileId }),
   settings: () => call<AppSettings>("settings_get"),
-  saveSettings: (settings: AppSettings) => call<void>("settings_save", { settings }),
+  /** `keepSizeCap`: the stored history size cap stays as it is, whatever `settings` says. */
+  saveSettings: (settings: AppSettings, keepSizeCap: boolean) => call<void>("settings_save", { settings, keepSizeCap }),
   /** The last storage cleanup (at most once a day when the profile opens); null before the first. */
   storageCleanupLast: () => call<StorageCleanupRecord | null>("storage_cleanup_last"),
   /** Run a storage cleanup pass now and keep it as the last one. */

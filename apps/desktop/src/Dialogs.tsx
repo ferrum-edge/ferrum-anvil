@@ -1447,8 +1447,9 @@ const wholeNumber = (text: string, max: number): number | null => (/^\d+$/.test(
 export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSettings) => void }) {
   const [s, setS] = useState<AppSettings | null>(null);
   // The history limits as typed: an emptied field is not 0, which would
-  // delete all history on the next send.
-  const [limits, setLimits] = useState({ days: "", mb: "" });
+  // delete all history on the next send. A size cap that was not edited is
+  // null, and stays as it is stored.
+  const [limits, setLimits] = useState<{ days: string; mb: string | null }>({ days: "", mb: null });
   const { confirm, prompt, open: asking } = useConfirm();
   const saveButton = useRef<HTMLButtonElement>(null);
   // Focus goes back to Save after a declined prompt, once this dialog is no
@@ -1468,12 +1469,8 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
   useEffect(() => {
     api.settings().then(
       (loaded) => {
-        // A larger cap, which a restored backup can hold, is no limit in
-        // practice, and would not survive being sent back as a number.
-        const max_total_bytes = Math.min(loaded.history.max_total_bytes, MAX_HISTORY_MB * MIB);
-        // Rounded up: a cap below 1 MB is not shown as 0.
-        setLimits({ days: String(loaded.history.max_age_days), mb: String(Math.ceil(max_total_bytes / MIB)) });
-        setS({ ...loaded, history: { ...loaded.history, max_total_bytes } });
+        setLimits({ days: String(loaded.history.max_age_days), mb: null });
+        setS(loaded);
       },
       (e) => setLoadErr(String((e as Error).message)),
     );
@@ -1497,7 +1494,10 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
       </Modal>
     );
   if (!s) return null;
-  const limitsValid = wholeNumber(limits.days, MAX_HISTORY_DAYS) !== null && wholeNumber(limits.mb, MAX_HISTORY_MB) !== null;
+  const keepSizeCap = limits.mb === null;
+  // Rounded up: a stored cap below 1 MB is not shown as 0.
+  const mbShown = limits.mb ?? String(Math.ceil(s.history.max_total_bytes / MIB));
+  const limitsValid = wholeNumber(limits.days, MAX_HISTORY_DAYS) !== null && (keepSizeCap || wholeNumber(mbShown, MAX_HISTORY_MB) !== null);
   const keepsNoHistory = s.history.max_age_days === 0 || s.history.max_total_bytes === 0;
   const save = async () => {
     if (
@@ -1512,7 +1512,9 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
       return;
     }
     try {
-      await api.saveSettings(s);
+      // A stored cap near 2^64 is rounded to a number the backend cannot read.
+      const max_total_bytes = Math.min(s.history.max_total_bytes, MAX_HISTORY_MB * MIB);
+      await api.saveSettings({ ...s, history: { ...s.history, max_total_bytes } }, keepSizeCap);
       props.onSaved(s);
       close();
     } catch (e) {
@@ -1585,7 +1587,7 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
             History size cap (MB)
             <input
               className="field mono num"
-              value={limits.mb}
+              value={mbShown}
               onChange={(e) => {
                 setLimits({ ...limits, mb: e.target.value });
                 const mb = wholeNumber(e.target.value, MAX_HISTORY_MB);

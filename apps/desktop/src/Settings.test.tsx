@@ -120,11 +120,22 @@ describe("history limits", () => {
     await waitFor(() => expect(saved()).toEqual([{ ...settings, theme: "dark", history: { ...settings.history, ...stored } }]));
   });
 
-  it("sends back a size cap no number holds exactly as one that is as good as unlimited", async () => {
+  it("leaves a stored size cap alone until it is edited", async () => {
+    const keeps = () => invoke.mock.calls.filter(([cmd]) => cmd === "settings_save").map(([, args]) => (args as { keepSizeCap: boolean }).keepSizeCap);
+    // More than a number holds exactly, and more than the field accepts.
     const { cap, save } = await show({ max_total_bytes: 2 ** 64 });
-    expect(cap.value).toBe("8589934592");
+    expect(cap.value).toBe("17592186044416");
+    fireEvent.change(screen.getByLabelText("Theme"), { target: { value: "dark" } });
+    expect(save.disabled).toBe(false);
     fireEvent.click(save);
-    await waitFor(() => expect(saved().map((s) => s.history.max_total_bytes)).toEqual([2 ** 53]));
+    await waitFor(() => expect(keeps()).toEqual([true]));
+
+    fireEvent.change(cap, { target: { value: "17592186044415" } });
+    expect(save.disabled).toBe(true);
+    fireEvent.change(cap, { target: { value: "64" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(keeps()).toEqual([true, false]));
+    expect(saved()[1].history.max_total_bytes).toBe(64 * 1024 * 1024);
   });
 });
 

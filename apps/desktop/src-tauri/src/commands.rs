@@ -560,10 +560,19 @@ pub fn settings_get(st: State<'_, DesktopState>) -> R<AppSettings> {
 /// API standards change only through their own commands (`cmd_standards`),
 /// so a settings dialog opened earlier never undoes them. A weaker lock
 /// policy is saved only once the user confirmed it in a native dialog (see
-/// `crate::presence`).
+/// `crate::presence`). `keep_size_cap` says that the user did not edit the
+/// history size cap ([`stored_size_cap`]).
 #[tauri::command]
-pub async fn settings_save(st: State<'_, DesktopState>, window: Window, settings: AppSettings) -> R<()> {
+pub async fn settings_save(st: State<'_, DesktopState>, window: Window, settings: AppSettings, keep_size_cap: bool) -> R<()> {
+    let settings = if keep_size_cap { stored_size_cap(&st, settings)? } else { settings };
     crate::presence::save_settings(&st, &NativePresence(window), settings).await
+}
+
+/// `settings` with the stored history size cap: a JavaScript number does not
+/// hold every cap exactly, so an unedited one does not come back as it was.
+pub(crate) fn stored_size_cap(st: &DesktopState, mut settings: AppSettings) -> R<AppSettings> {
+    settings.history.max_total_bytes = st.app()?.settings().map_err(e)?.history.max_total_bytes;
+    Ok(settings)
 }
 
 /// The last storage cleanup of the open profile (`None` before the first):
