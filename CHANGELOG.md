@@ -6,11 +6,30 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-29
+
+Minor release: Anvil `1.5.0` adds the `ferrum-edge-1.5.0` gateway
+compatibility catalog and pins to Ferrum Edge `v1.5.0`
+(`bb0ac8d7ef7b4730503da236ac2ec4ede0a83366`) and `contracts-edge-1.5.0`
+(`80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1`); the catalogs for Edge `v1.4.0`, `v1.2.0`, `v1.1.0` and
+`v1.0.1` stay embedded and supported. Imports keep more form text as the source
+has it, and credentials in raw form bodies are recognized by their field names.
+The files uploaded to the GitHub release have signed build provenance. Read the
+[upgrade guide](docs/upgrade-guide.md#150) if you send raw form bodies with
+credentials.
+
 ### Added
 
-- **Build provenance:** The files that the release workflow uploads have a signed
-  build provenance attestation, from the first release after `1.4.0`. Verify a
-  download with `gh attestation verify` (see [SECURITY.md](SECURITY.md)).
+- **Ferrum Edge `v1.5.0` compatibility:** The `ferrum-edge-1.5.0` catalog
+  (643 outcomes, source-audited against Edge `v1.5.0`; see
+  [docs/audit/gateway-1.5.0-delta.md](docs/audit/gateway-1.5.0-delta.md)) is
+  the default for new gateway profiles. Edge has no new error token or response
+  text since `v1.4.0`. The catalog records that the `request_deduplication`
+  plugin now keeps some stored responses that a cleanup or an eviction could drop
+  before, so a retry can get the replay instead of a `409`.
+- **Build provenance:** The files uploaded to the GitHub release have a signed
+  build provenance attestation, from this release on. Verify a download with
+  `gh attestation verify` (see [SECURITY.md](SECURITY.md)).
 
 ### Changed
 
@@ -24,6 +43,11 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
+- **In-app updates on Windows retry until the app is replaced:** The installer
+  could still stop with "Error opening file for writing" and wait for the user:
+  `1.4.0` checked first whether the file was free, but Windows could refuse the
+  write right after that. The installer now repeats the write itself for up to
+  15 seconds.
 - **Form text in imports:** HAR, Postman and Insomnia import keeps URL-encoded
   form text as the source has it where Anvil's form fields would encode it
   differently, or where it holds a variable. Text with a credential name still

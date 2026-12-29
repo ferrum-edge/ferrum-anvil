@@ -2,13 +2,13 @@
   "$schema": "https://github.com/ferrum-edge/ferrum-contracts/schemas/vocabulary-gateway-errors/v1.schema.json",
   "vocabulary": "gateway-errors",
   "version": 1,
-  "edge_release": "v1.4.0",
+  "edge_release": "v1.5.0",
   "description": "Ferrum Edge's closed error vocabularies: the granular ErrorClass (access-log error_class, ferrum_requests_total{error_class}, stream disconnect metrics) and the nine coarse client-facing X-Gateway-Error tokens. The header token is a stable contract and must not change spelling.",
   "provenance": [
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.4.0",
-      "commit": "51db83be5d135b3d0351914a5555d52622a98865",
+      "ref": "v1.5.0",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "src/retry.rs",
       "symbols": [
         "ErrorClass",
@@ -34,8 +34,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.4.0",
-      "commit": "51db83be5d135b3d0351914a5555d52622a98865",
+      "ref": "v1.5.0",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "docs/error_classification.md",
       "sections": [
         "Canonical taxonomy (ErrorClass)",
@@ -52,8 +52,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.4.0",
-      "commit": "51db83be5d135b3d0351914a5555d52622a98865",
+      "ref": "v1.5.0",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "docs/size_limits.md",
       "sections": [
         "gRPC and gRPC-Web framing of pre-routing refusals",
@@ -63,8 +63,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.4.0",
-      "commit": "51db83be5d135b3d0351914a5555d52622a98865",
+      "ref": "v1.5.0",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "src/proxy/mod.rs",
       "symbols": [
         "http_backend_failure_status_and_body",
@@ -380,7 +380,7 @@
   "main_branch_delta": {
     "repo": "ferrum-edge/ferrum-edge",
     "ref": "main",
-    "commit": "51db83be5d135b3d0351914a5555d52622a98865",
-    "summary": "No contract-visible changes beyond v1.4.0 (51db83be5d135b3d0351914a5555d52622a98865) at Edge main 51db83be5d135b3d0351914a5555d52622a98865."
+    "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
+    "summary": "No contract-visible changes beyond v1.5.0 (bb0ac8d7ef7b4730503da236ac2ec4ede0a83366) at Edge main bb0ac8d7ef7b4730503da236ac2ec4ede0a83366."
   }
 }

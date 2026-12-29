@@ -411,7 +411,7 @@ Section Install
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Copy main executable
-  File "${MAINBINARYSRCPATH}"
+  !insertmacro ANVIL_COPY_MAIN_BINARY
 
   ; Copy resources
   {{#each resources_dirs}}

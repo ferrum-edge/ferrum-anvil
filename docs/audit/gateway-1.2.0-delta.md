@@ -9,8 +9,8 @@ Baseline: Ferrum Edge `v1.1.0` (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`) and 
 ## Summary
 
 `ferrum-edge-1.2.0` is the default gateway compatibility catalog in Ferrum
-Anvil `1.2.0`; since Anvil `1.4.0` the default is
-[`ferrum-edge-1.4.0`](gateway-1.4.0-delta.md), and this one stays supported. `ferrum-edge-1.1.0` and `ferrum-edge-1.0.1` stay embedded and
+Anvil `1.2.0`; since Anvil `1.4.0` the default is a later catalog, and this one
+stays supported. `ferrum-edge-1.1.0` and `ferrum-edge-1.0.1` stay embedded and
 supported; profiles that name one keep it. Relative to `v1.1.0`, Ferrum Edge
 `v1.2.0` (550 commits, `v1.1.1` included) changes these
 client-visible signals:
@@ -190,7 +190,7 @@ profile's own catalog:
   `contracts-edge-1.2.0` (`119cafd9bb306fb0bad461cd97b5189134538935`). The
   catalog's `qualification` block (`live_1_2_0_evidence: false`) has not yet
   been moved to record the hosted runs below.
-- **Hosted Lab:** Since `anvil-v1.4.0` the default pin is `v1.4.0`, so pull
+- **Hosted Lab:** Since `anvil-v1.4.0` the default pin is a later release, so pull
   requests and the scheduled Lab no longer exercise `v1.2.0`; it stays a
   supported pin (`lab/gateway/releases/v1.2.0.lock`) and runs only when the Lab
   workflow is dispatched with `release: v1.2.0` or locally with
