@@ -200,7 +200,8 @@ async fn the_configured_audience_is_sent_to_the_authorization_endpoint() {
 }
 
 /// The sign-in URL is shown in the browser and in the events, whether the
-/// browser opens or not, so a secret audience is refused before it is built.
+/// browser opens or not, so a secret audience is refused before it is built,
+/// whichever of the two fields gives it.
 #[tokio::test]
 async fn a_secret_audience_is_refused_before_the_browser() {
     init();
@@ -210,8 +211,11 @@ async fn a_secret_audience_is_refused_before_the_browser() {
     let entry = |name: &str, value: &str, secret| VarEntry { name: name.into(), value: value.into(), secret, literal: false };
     let vars = vec![entry("api", "https://api.example/{{tenant}}", false), entry("tenant", "s3cr3t-tenant", true)];
     ctx.var_layers.push(VarLayer { label: "workspace".into(), vars });
+    let mut in_url = ctx.clone();
     set_audience(&mut ctx, "{{api}}");
-    for opens in [true, false] {
+    let AuthConfig::OAuth2 { config } = &mut in_url.spec.auth else { panic!("an OAuth 2 profile") };
+    config.authorization_url.push_str("?audience={{api}}");
+    for (ctx, opens) in [(&ctx, true), (&ctx, false), (&in_url, true), (&in_url, false)] {
         let events = Events::new();
         let opened = Arc::new(Mutex::new(0));
         let count = opened.clone();
@@ -219,13 +223,26 @@ async fn a_secret_audience_is_refused_before_the_browser() {
             *count.lock().unwrap() += 1;
             if opens { Ok(()) } else { Err("no browser".to_string()) }
         };
-        let r = authorize_api(&Engine::new(), &ctx, &opener, &events.observer(), &FlowOptions::default(), &CancellationToken::new()).await;
+        let r = authorize_api(&Engine::new(), ctx, &opener, &events.observer(), &FlowOptions::default(), &CancellationToken::new()).await;
         let Err(FlowError::Configuration(message)) = r else { panic!("the sign-in is refused: {r:?}") };
         assert!(message.contains("audience"), "{message}");
         assert_eq!(*opened.lock().unwrap(), 0, "no browser was asked for");
         assert!(!format!("{message} {:?}", events.all()).contains("s3cr3t-tenant"));
     }
     // The cached token can still be read and forgotten.
+    assert!(api_oauth::token_status(&Engine::new(), &ctx).unwrap().is_none());
+}
+
+/// The references of a profile count toward one limit (16,384), so its
+/// audience is expanded once.
+#[tokio::test]
+async fn the_audience_is_expanded_once() {
+    init();
+    let idp = IdpFixture::start(IdpOptions::default()).await.unwrap();
+    let mut ctx = oauth_ctx(&idp);
+    let empty = VarEntry { name: "e".into(), value: String::new(), secret: false, literal: false };
+    ctx.var_layers.push(VarLayer { label: "workspace".into(), vars: vec![empty] });
+    set_audience(&mut ctx, &format!("https://api.example/{}", "{{e}}".repeat(10_000)));
     assert!(api_oauth::token_status(&Engine::new(), &ctx).unwrap().is_none());
 }
 

@@ -99,9 +99,10 @@ Cancellation and invalidation:
    `redirect_uri`, `state` (24 random bytes), `code_challenge` (S256 of a
    48-byte random verifier), `code_challenge_method=S256`, `scope`, and
    `audience` when the profile sets one and the authorization URL's own query
-   does not. An audience that uses a secret variable is refused, because the
-   URL is shown in the browser. A client-credentials profile sends its audience
-   in the token request instead; a code exchange or a refresh sends none.
+   does not. An audience or an authorization URL that uses a secret variable is
+   refused, because the browser shows the URL. A client-credentials profile
+   sends its audience in the token request instead; a code exchange or a refresh
+   sends none.
 5. Calls the caller's `BrowserOpener` to launch the **system browser** (never
    an embedded webview). If the opener fails, the attempt keeps waiting and the
    `browser_open_failed` event carries the URL so the user can open it by hand.

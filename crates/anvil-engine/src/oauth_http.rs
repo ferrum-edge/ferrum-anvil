@@ -131,8 +131,14 @@ impl TokenHttp for EngineTokenHttp<'_> {
     }
 }
 
-/// Resolve an OAuth 2 profile's templates and secret references.
-pub(crate) fn resolve_oauth(config: &OAuth2Config, ctx: &ExecutionContext, r: &Resolver) -> Result<OAuthResolved, TransportFailure> {
+/// Resolve an OAuth 2 profile's templates and secret references. Also returns
+/// whether a secret variable is part of the authorization URL or the audience,
+/// which a browser sign-in shows.
+pub(crate) fn resolve_oauth(
+    config: &OAuth2Config,
+    ctx: &ExecutionContext,
+    r: &Resolver,
+) -> Result<(OAuthResolved, bool), TransportFailure> {
     let fail = |m: String| TransportFailure::new(Phase::Prepare, FailureKind::AuthPreparationFailed, m).with_field("auth");
     // Expansion errors may quote variable names obtained from vault values.
     // Sanitize at their source, before history, flow observers or IPC see them.
@@ -142,26 +148,34 @@ pub(crate) fn resolve_oauth(config: &OAuth2Config, ctx: &ExecutionContext, r: &R
             failure
         })
     };
+    let mut secret_shown = false;
+    let mut resolve_shown = |value: &str, field: &str| {
+        let before = r.secret_substitutions();
+        let resolved = resolve(value, field);
+        secret_shown |= r.secret_substitutions() > before;
+        resolved
+    };
     let token_url = resolve_token_endpoint(config, ctx, r)?;
     let (raw_secret, _) = resolve_sensitive(&config.client_secret, ctx.secrets.as_ref())
         .map_err(|_| fail("could not resolve auth.client_secret; check the vault and active variables".into()))?;
     // Only interactive grants visit the authorization endpoint.
     let authorization_url = match config.grant {
         OAuthGrant::ClientCredentials => String::new(),
-        OAuthGrant::AuthorizationCodePkce | OAuthGrant::RefreshToken => resolve(&config.authorization_url, "auth.authorization_url")?,
+        OAuthGrant::AuthorizationCodePkce | OAuthGrant::RefreshToken => resolve_shown(&config.authorization_url, "auth.authorization_url")?,
     };
-    Ok(OAuthResolved {
+    let resolved = OAuthResolved {
         grant: config.grant,
         token_url,
         authorization_url,
         client_id: resolve(&config.client_id, "auth.client_id")?,
         client_secret: Zeroizing::new(resolve(&raw_secret, "auth.client_secret")?),
         scope: resolve(&config.scope, "auth.scope")?,
-        audience: resolve(&config.audience, "auth.audience")?,
+        audience: resolve_shown(&config.audience, "auth.audience")?,
         basic_client_auth: config.client_auth == OAuthClientAuth::BasicHeader,
         token_cache_id: config.token_cache_id,
         refresh_skew_secs: config.refresh_skew_secs as i64,
-    })
+    };
+    Ok((resolved, secret_shown))
 }
 
 fn resolve_token_endpoint(config: &OAuth2Config, ctx: &ExecutionContext, r: &Resolver) -> Result<String, TransportFailure> {
@@ -378,23 +392,23 @@ pub struct InteractiveOAuth {
     pub scope: String,
     key: TokenKey,
     resolved: OAuthResolved,
-    /// A secret variable is part of the audience.
-    secret_audience: bool,
+    /// A secret variable is part of the authorization URL or the audience.
+    secret_shown: bool,
     settings: EffectiveSettings,
 }
 
 impl InteractiveOAuth {
     /// The authorization endpoint a browser sign-in opens, with the profile's
-    /// audience in its query. An audience that holds a secret variable is
-    /// refused: the URL is shown in the browser and in the sign-in's events.
+    /// audience in its query. A secret variable in either is refused: the URL
+    /// is shown in the browser and in the sign-in's events.
     pub fn sign_in_endpoint(&self) -> Result<String, TransportFailure> {
-        if self.secret_audience {
+        if self.secret_shown {
             return Err(TransportFailure::new(
                 Phase::Prepare,
                 FailureKind::AuthPreparationFailed,
-                "the audience of the OAuth profile uses a secret variable, and a browser sign-in would show it in the browser's address; use a plain value",
+                "the authorization URL or the audience of the OAuth profile uses a secret variable, and a browser sign-in would show it in the browser's address; use plain values",
             )
-            .with_field("auth.audience"));
+            .with_field("auth"));
         }
         Ok(anvil_auth::oauth::endpoint_with_audience(&self.authorization_endpoint, &self.resolved.audience))
     }
@@ -434,12 +448,7 @@ pub fn interactive_oauth(ctx: &ExecutionContext) -> Result<InteractiveOAuth, Tra
         return Err(fail("this OAuth profile uses the client-credentials grant, which needs no browser sign-in"));
     }
     // Resolved once: the endpoint the browser visits is the one in the key.
-    let resolved = resolve_oauth(config, ctx, &r)?;
-    // Resolved again only to see whether it takes a secret variable.
-    let before = r.secret_substitutions();
-    r.resolve(&config.audience, "auth.audience")
-        .map_err(|_| fail("could not resolve auth.audience; check the vault and active variables"))?;
-    let secret_audience = r.secret_substitutions() > before;
+    let (resolved, secret_shown) = resolve_oauth(config, ctx, &r)?;
     if resolved.authorization_url.trim().is_empty() {
         return Err(fail("the OAuth profile has no authorization URL; set it to the issuer's authorization endpoint")
             .with_field("auth.authorization_url"));
@@ -457,7 +466,7 @@ pub fn interactive_oauth(ctx: &ExecutionContext) -> Result<InteractiveOAuth, Tra
         scope: resolved.scope.clone(),
         key: cache_key(ctx, &resolved),
         resolved,
-        secret_audience,
+        secret_shown,
         settings,
     })
 }
