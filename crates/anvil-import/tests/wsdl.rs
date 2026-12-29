@@ -510,6 +510,54 @@ fn simple_content(name: &str, derivation: &str, base: &str, inner: &str) -> Stri
     )
 }
 
+/// A type written inside a `simpleContent` restriction narrows its base: it
+/// says how the white space of the listed values counts.
+#[test]
+fn an_inline_type_decides_how_listed_values_are_compared() {
+    let inline = |base: &str, facets: &str| {
+        format!(r#"<xsd:simpleType><xsd:restriction base="xsd:{base}">{facets}</xsd:restriction></xsd:simpleType>"#)
+    };
+    for (inline, listed, first, reported) in [
+        (
+            inline("string", r#"<xsd:whiteSpace value="collapse"/>"#),
+            r#"<xsd:enumeration value=" a "/><xsd:enumeration value="red"/><xsd:length value="3"/>"#,
+            " a ",
+            true,
+        ),
+        (
+            inline("token", ""),
+            r#"<xsd:enumeration value="  red  "/><xsd:enumeration value="blue"/><xsd:maxLength value="3"/>"#,
+            "  red  ",
+            false,
+        ),
+    ] {
+        let types = [
+            simple_content("Base", "extension", "xsd:string", ""),
+            simple_content("Direct", "restriction", "tns:Base", &format!("{inline}{listed}")),
+            simple_content("Inner", "restriction", "tns:Base", &inline),
+            simple_content("Deeper", "restriction", "tns:Inner", listed),
+        ]
+        .concat();
+        for ty in ["tns:Direct", "tns:Deeper"] {
+            let (r, env) = typed_members(&types, &[("listed", ty)]);
+            assert_eq!(member(&env, "listed"), first, "{ty}");
+            let want: &[&str] = if reported { &["schema_keyword_not_enforced"] } else { &[] };
+            assert_eq!(codes(&r), want, "{ty}");
+        }
+    }
+
+    // The listed values are charged once, not again for the comparison.
+    let many: String = (0..100).map(|i| format!(r#"<xsd:enumeration value="word{i}"/>"#)).collect();
+    let schema = format!(
+        r#"<xsd:simpleType name="Many"><xsd:restriction>{}{many}<xsd:maxLength value="5"/></xsd:restriction></xsd:simpleType><xsd:element name="Req" type="tns:Many"/>"#,
+        inline("token", "")
+    );
+    let doc = WSDL_TEMPLATE.replace("{schema}", &schema).replace("{parts}", r#"<part name="body" element="tns:Req"/>"#);
+    let r = import(doc.as_bytes(), &ImportOptions { max_sample_nodes: 150, ..opts() }).unwrap();
+    assert_eq!(member(&soap(&r, "S/P/Op").1, "Req"), "word0");
+    assert!(codes(&r).is_empty(), "{:?}", codes(&r));
+}
+
 /// A type with text and attributes derived from another such type has the
 /// text and the attributes of its base, narrowed by its own facets.
 #[test]

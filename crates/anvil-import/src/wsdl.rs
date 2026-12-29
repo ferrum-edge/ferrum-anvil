@@ -1791,7 +1791,7 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         }
         let mut value = Some(first);
         if f.unread || f.has_range() || f.has_length() {
-            let t = self.builtin_base(restriction, f.white_space).unwrap_or_default();
+            let t = self.builtin_base(restriction, inner, f.white_space).unwrap_or_default();
             value = values.find(|v| f.admits_text(&t, v));
         }
         if value.is_none() {
@@ -1800,24 +1800,34 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         Some(self.doc_text_if_fits(restriction, value.unwrap_or(first)).unwrap_or_default())
     }
 
-    /// The built-in type `restriction` derives from through other types.
-    /// `None` also for a string type with a `whiteSpace` facet, declared by
-    /// one of them or, with `white_space`, by the caller's: its length is not
-    /// the one written.
-    fn builtin_base(&mut self, mut restriction: Node<'a, 'i>, mut white_space: bool) -> Option<String> {
+    /// The built-in type `restriction`, whose children are `inner`, derives
+    /// from through other types. A type written inside a restriction narrows
+    /// its `base`, so it is followed instead. `None` also for a string type
+    /// with a `whiteSpace` facet, declared by one of them or, with
+    /// `white_space`, by the caller's: its length is not the one written.
+    fn builtin_base(&mut self, mut restriction: Node<'a, 'i>, inner: &[Node<'a, 'i>], mut white_space: bool) -> Option<String> {
+        let mut inline = inner.iter().copied().find(|k| is(k, XSD_NS, "simpleType"));
         for _ in 0..MAX_DEPTH {
-            let mut from = match restriction.attribute("base").map(|b| qname(restriction, b)) {
-                Some(q) if q.0 == XSD_NS => {
-                    return (!white_space || !matches!(q.1.as_str(), "string" | "normalizedString")).then_some(q.1);
+            let mut from = match inline {
+                Some(t) => t,
+                None => {
+                    let q = qname(restriction, restriction.attribute("base")?);
+                    if q.0 == XSD_NS {
+                        return (!white_space || !matches!(q.1.as_str(), "string" | "normalizedString")).then_some(q.1);
+                    }
+                    self.set.types.get(&q)?
                 }
-                Some(q) => self.set.types.get(&q)?,
-                None => self.kids(restriction).into_iter().find(|k| k.tag_name().name() == "simpleType")?,
             };
             if from.tag_name().name() == "complexType" {
                 from = self.kids(from).into_iter().find(|k| k.tag_name().name() == "simpleContent")?;
             }
             restriction = self.kids(from).into_iter().find(|k| matches!(k.tag_name().name(), "restriction" | "extension"))?;
-            white_space |= self.kids(restriction).iter().any(|k| is(k, XSD_NS, "whiteSpace"));
+            let inner = self.kids(restriction);
+            if self.exhausted {
+                return None;
+            }
+            white_space |= inner.iter().any(|k| is(k, XSD_NS, "whiteSpace"));
+            inline = inner.into_iter().find(|k| is(k, XSD_NS, "simpleType"));
         }
         None
     }
