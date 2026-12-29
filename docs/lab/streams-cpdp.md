@@ -252,12 +252,13 @@ What these runs showed:
     `X-Gateway-Error`, so Anvil reports RPC failures of unknown origin.
   - Not exercised: gRPC-Web through the native HTTP/3 backend path (the backend is h2c),
     gRPC-Web `+json`, request trailer frames, and `Accept`-negotiated mode switching.
-- **WebSocket permessage-deflate through Ferrum** can only be "offered, not negotiated": both
-  releases strip the offer and never answer one, over every frontend (source above, and
-  WS-DEFLATE-001/002/003 show it live, with the backend as independent witness). A compressed
-  session through the gateway therefore cannot be exercised; compressed sessions, context
-  takeover, window bits, fragmentation, bombs and refused answers are covered against the
-  fixture's RFC 7692 peer and Python `websockets` ([protocols.md §4](../protocols.md)). The
+- **WebSocket permessage-deflate through Ferrum** is "offered, not negotiated" in this lab: the
+  proxies keep the gateway's default (`websocket_permessage_deflate: strip`), which strips the
+  offer over every frontend (WS-DEFLATE-001/002/003 show it live, with the backend as
+  independent witness). Since v0.9.9 a proxy can opt in with `passthrough` or `terminate`; a
+  compressed session through the gateway is not covered by the lab yet. Compressed sessions,
+  context takeover, window bits, fragmentation, bombs and refused answers are covered against
+  the fixture's RFC 7692 peer and Python `websockets` ([protocols.md §4](../protocols.md)). The
   streams backend (19401) runs that peer when a request carries `pmd` query options.
 - **gRPC client deadline wording.** A local gRPC deadline is typed as `total_timeout` with
   `deadline_ms`. The generic `response.body_total_timeout` wording then speaks of the
