@@ -53,8 +53,12 @@ pub async fn authorize_api(
     if let Err(message) = oauth_http::require_token_endpoint_route(&t.token_url, ctx, &settings, false) {
         return Err(failed(observer, FlowError::Configuration(message)));
     }
+    let endpoint = match t.sign_in_endpoint() {
+        Ok(endpoint) => endpoint,
+        Err(f) => return Err(failed(observer, FlowError::Configuration(f.message))),
+    };
     let generation = oauth_http::sign_in_generation(engine, &t);
-    let request = AuthorizationRequest { authorization_endpoint: &t.authorization_endpoint, client_id: &t.client_id, scope: &t.scope };
+    let request = AuthorizationRequest { authorization_endpoint: &endpoint, client_id: &t.client_id, scope: &t.scope };
     let grant = authorize_in_browser(&request, opener, observer, opts, cancel).await?;
     observer.event(FlowEvent::ExchangingCode);
     let redeemed = tokio::select! {

@@ -11,6 +11,7 @@ use anvil_domain::request::RequestSpec;
 use anvil_domain::secret::SensitiveValue;
 use anvil_domain::settings::SettingsOverrides;
 use anvil_domain::tls::{TlsMinVersion, TlsProfile};
+use anvil_engine::vars::{VarEntry, VarLayer};
 use anvil_engine::{Engine, ExecutionContext, ExecutionOutput};
 use anvil_fixtures::idp::{AuthorizeBehavior, BrowserVisit, IdpFixture, IdpOptions, raw_get, simulate_browser};
 use anvil_identity::api_oauth::{self, authorize_api};
@@ -167,13 +168,18 @@ async fn auth_011_pkce_round_trip_then_real_api_request_with_the_token() {
     assert_eq!(idp.api_requests(), (1, 1));
 }
 
+/// `ctx` with `audience` in its OAuth profile.
+fn set_audience(ctx: &mut ExecutionContext, audience: &str) {
+    let AuthConfig::OAuth2 { config } = &mut ctx.spec.auth else { panic!("an OAuth 2 profile") };
+    config.audience = audience.into();
+}
+
 #[tokio::test]
 async fn the_configured_audience_is_sent_to_the_authorization_endpoint() {
     init();
     let idp = IdpFixture::start(IdpOptions::default()).await.unwrap();
     let mut ctx = oauth_ctx(&idp);
-    let AuthConfig::OAuth2 { config } = &mut ctx.spec.auth else { panic!("an OAuth 2 profile") };
-    config.audience = "https://api.example/v1".into();
+    set_audience(&mut ctx, "https://api.example/v1");
     let events = Events::new();
     authorize_api(
         &Engine::new(),
@@ -190,7 +196,37 @@ async fn the_configured_audience_is_sent_to_the_authorization_endpoint() {
         _ => None,
     });
     let opened = opened.expect("the browser was opened");
-    assert!(opened.contains("&audience=https%3A%2F%2Fapi.example%2Fv1"), "{opened}");
+    assert!(opened.contains("audience=https%3A%2F%2Fapi.example%2Fv1&response_type=code"), "{opened}");
+}
+
+/// The sign-in URL is shown in the browser and in the events, whether the
+/// browser opens or not, so a secret audience is refused before it is built.
+#[tokio::test]
+async fn a_secret_audience_is_refused_before_the_browser() {
+    init();
+    let idp = IdpFixture::start(IdpOptions::default()).await.unwrap();
+    let mut ctx = oauth_ctx(&idp);
+    // The secret is reached through a plain variable.
+    let entry = |name: &str, value: &str, secret| VarEntry { name: name.into(), value: value.into(), secret, literal: false };
+    let vars = vec![entry("api", "https://api.example/{{tenant}}", false), entry("tenant", "s3cr3t-tenant", true)];
+    ctx.var_layers.push(VarLayer { label: "workspace".into(), vars });
+    set_audience(&mut ctx, "{{api}}");
+    for opens in [true, false] {
+        let events = Events::new();
+        let opened = Arc::new(Mutex::new(0));
+        let count = opened.clone();
+        let opener = move |_: &str| {
+            *count.lock().unwrap() += 1;
+            if opens { Ok(()) } else { Err("no browser".to_string()) }
+        };
+        let r = authorize_api(&Engine::new(), &ctx, &opener, &events.observer(), &FlowOptions::default(), &CancellationToken::new()).await;
+        let Err(FlowError::Configuration(message)) = r else { panic!("the sign-in is refused: {r:?}") };
+        assert!(message.contains("audience"), "{message}");
+        assert_eq!(*opened.lock().unwrap(), 0, "no browser was asked for");
+        assert!(!format!("{message} {:?}", events.all()).contains("s3cr3t-tenant"));
+    }
+    // The cached token can still be read and forgotten.
+    assert!(api_oauth::token_status(&Engine::new(), &ctx).unwrap().is_none());
 }
 
 #[tokio::test]

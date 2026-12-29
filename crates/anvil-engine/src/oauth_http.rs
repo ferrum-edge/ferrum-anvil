@@ -378,10 +378,27 @@ pub struct InteractiveOAuth {
     pub scope: String,
     key: TokenKey,
     resolved: OAuthResolved,
+    /// A secret variable is part of the audience.
+    secret_audience: bool,
     settings: EffectiveSettings,
 }
 
 impl InteractiveOAuth {
+    /// The authorization endpoint a browser sign-in opens, with the profile's
+    /// audience in its query. An audience that holds a secret variable is
+    /// refused: the URL is shown in the browser and in the sign-in's events.
+    pub fn sign_in_endpoint(&self) -> Result<String, TransportFailure> {
+        if self.secret_audience {
+            return Err(TransportFailure::new(
+                Phase::Prepare,
+                FailureKind::AuthPreparationFailed,
+                "the audience of the OAuth profile uses a secret variable, and a browser sign-in would show it in the browser's address; use a plain value",
+            )
+            .with_field("auth.audience"));
+        }
+        Ok(anvil_auth::oauth::endpoint_with_audience(&self.authorization_endpoint, &self.resolved.audience))
+    }
+
     /// The engine token-cache key (contains no secret).
     pub fn cache_key(&self) -> &TokenKey {
         &self.key
@@ -418,6 +435,11 @@ pub fn interactive_oauth(ctx: &ExecutionContext) -> Result<InteractiveOAuth, Tra
     }
     // Resolved once: the endpoint the browser visits is the one in the key.
     let resolved = resolve_oauth(config, ctx, &r)?;
+    // Resolved again only to see whether it takes a secret variable.
+    let before = r.secret_substitutions();
+    r.resolve(&config.audience, "auth.audience")
+        .map_err(|_| fail("could not resolve auth.audience; check the vault and active variables"))?;
+    let secret_audience = r.secret_substitutions() > before;
     if resolved.authorization_url.trim().is_empty() {
         return Err(fail("the OAuth profile has no authorization URL; set it to the issuer's authorization endpoint")
             .with_field("auth.authorization_url"));
@@ -435,6 +457,7 @@ pub fn interactive_oauth(ctx: &ExecutionContext) -> Result<InteractiveOAuth, Tra
         scope: resolved.scope.clone(),
         key: cache_key(ctx, &resolved),
         resolved,
+        secret_audience,
         settings,
     })
 }
