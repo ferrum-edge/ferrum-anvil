@@ -6,11 +6,30 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+## [1.5.0] - @@ANVIL_DATE@@
+
+Minor release: Anvil `1.5.0` adds the `ferrum-edge-1.5.0` gateway
+compatibility catalog and pins to Ferrum Edge `v1.5.0`
+(`@@EDGE_COMMIT@@`) and `contracts-edge-1.5.0`
+(`@@CONTRACTS_COMMIT@@`); the catalogs for Edge `v1.4.0`, `v1.2.0`, `v1.1.0` and
+`v1.0.1` stay embedded and supported. Imports keep more form text as the source
+has it, and credentials in raw form bodies are recognized by their field names.
+Release files have signed build provenance. Read the
+[upgrade guide](docs/upgrade-guide.md#150) if you send raw form bodies with
+credentials.
+
 ### Added
 
+- **Ferrum Edge `v1.5.0` compatibility:** The `ferrum-edge-1.5.0` catalog
+  (643 outcomes, source-audited against Edge `v1.5.0`; see
+  [docs/audit/gateway-1.5.0-delta.md](docs/audit/gateway-1.5.0-delta.md)) is
+  the default for new gateway profiles. Edge has no new error token or response
+  text since `v1.4.0`. The catalog records that the `request_deduplication`
+  plugin now keeps some stored responses that a cleanup or an eviction could drop
+  before, so a retry can get the replay instead of a `409`.
 - **Build provenance:** The files that the release workflow uploads have a signed
-  build provenance attestation, from the first release after `1.4.0`. Verify a
-  download with `gh attestation verify` (see [SECURITY.md](SECURITY.md)).
+  build provenance attestation, from this release on. Verify a download with
+  `gh attestation verify` (see [SECURITY.md](SECURITY.md)).
 
 ### Changed
 
