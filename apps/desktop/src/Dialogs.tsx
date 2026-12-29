@@ -1436,15 +1436,30 @@ export function ImportDialog(props: {
 // ---------------------------------------------------------------- settings
 
 const MIB = 1024 * 1024;
+/** The history age is an unsigned 32-bit number of days. */
+const MAX_HISTORY_DAYS = 2 ** 32 - 1;
+/** 2^53 bytes, up to which a number holds every byte count exactly. */
+const MAX_HISTORY_MB = 2 ** 33;
 
-/** The whole number `text` spells (up to nine digits), or null. */
-const wholeNumber = (text: string): number | null => (/^\d{1,9}$/.test(text.trim()) ? Number(text) : null);
+/** The whole number from 0 to `max` that `text` spells, or null. */
+const wholeNumber = (text: string, max: number): number | null => (/^\d+$/.test(text.trim()) && Number(text) <= max ? Number(text) : null);
 
 export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSettings) => void }) {
   const [s, setS] = useState<AppSettings | null>(null);
   // The history limits as typed: an emptied field is not 0, which would
   // delete all history on the next send.
   const [limits, setLimits] = useState({ days: "", mb: "" });
+  const { confirm, prompt, open: asking } = useConfirm();
+  const saveButton = useRef<HTMLButtonElement>(null);
+  // Focus goes back to Save after a declined prompt, once this dialog is no
+  // longer inert (an inert element cannot take the focus).
+  const [declined, setDeclined] = useState(0);
+  useEffect(() => {
+    if (declined && !asking) {
+      saveButton.current?.focus();
+      setDeclined(0);
+    }
+  }, [declined, asking]);
   const [info, setInfo] = useState<SystemInfo | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1453,8 +1468,12 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
   useEffect(() => {
     api.settings().then(
       (loaded) => {
-        setLimits({ days: String(loaded.history.max_age_days), mb: String(Math.round(loaded.history.max_total_bytes / MIB)) });
-        setS(loaded);
+        // A larger cap, which a restored backup can hold, is no limit in
+        // practice, and would not survive being sent back as a number.
+        const max_total_bytes = Math.min(loaded.history.max_total_bytes, MAX_HISTORY_MB * MIB);
+        // Rounded up: a cap below 1 MB is not shown as 0.
+        setLimits({ days: String(loaded.history.max_age_days), mb: String(Math.ceil(max_total_bytes / MIB)) });
+        setS({ ...loaded, history: { ...loaded.history, max_total_bytes } });
       },
       (e) => setLoadErr(String((e as Error).message)),
     );
@@ -1478,29 +1497,40 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
       </Modal>
     );
   if (!s) return null;
-  const limitsValid = wholeNumber(limits.days) !== null && wholeNumber(limits.mb) !== null;
-  return (
+  const limitsValid = wholeNumber(limits.days, MAX_HISTORY_DAYS) !== null && wholeNumber(limits.mb, MAX_HISTORY_MB) !== null;
+  const keepsNoHistory = s.history.max_age_days === 0 || s.history.max_total_bytes === 0;
+  const save = async () => {
+    if (
+      keepsNoHistory &&
+      !(await confirm("A history limit is 0. The next recorded send deletes all recorded history of every workspace, and later sends keep none. This cannot be undone.", {
+        title: "Keep no history",
+        kind: "warning",
+        okLabel: "Save and keep no history",
+      }))
+    ) {
+      setDeclined((n) => n + 1);
+      return;
+    }
+    try {
+      await api.saveSettings(s);
+      props.onSaved(s);
+      close();
+    } catch (e) {
+      setErr(String((e as Error).message));
+    }
+  };
+  // While a prompt shows, this dialog is inert (focus and clicks stay in the
+  // prompt), and Escape answers the prompt, not this dialog too.
+  const dialog = (
     <Modal
       title="Settings"
-      onClose={close}
+      onClose={() => !asking && close()}
       footer={
         <>
           <button className="btn" onClick={close}>
             Cancel
           </button>
-          <button
-            className="btn primary"
-            disabled={!limitsValid}
-            onClick={async () => {
-              try {
-                await api.saveSettings(s);
-                props.onSaved(s);
-                close();
-              } catch (e) {
-                setErr(String((e as Error).message));
-              }
-            }}
-          >
+          <button className="btn primary" ref={saveButton} disabled={!limitsValid} onClick={save}>
             Save
           </button>
         </>
@@ -1546,7 +1576,7 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
               value={limits.days}
               onChange={(e) => {
                 setLimits({ ...limits, days: e.target.value });
-                const days = wholeNumber(e.target.value);
+                const days = wholeNumber(e.target.value, MAX_HISTORY_DAYS);
                 if (days !== null) setS({ ...s, history: { ...s.history, max_age_days: days } });
               }}
             />
@@ -1558,7 +1588,7 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
               value={limits.mb}
               onChange={(e) => {
                 setLimits({ ...limits, mb: e.target.value });
-                const mb = wholeNumber(e.target.value);
+                const mb = wholeNumber(e.target.value, MAX_HISTORY_MB);
                 if (mb !== null) setS({ ...s, history: { ...s.history, max_total_bytes: mb * MIB } });
               }}
             />
@@ -1580,12 +1610,16 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
             Clear all history
           </button>
         </div>
-        {limitsValid ? (
-          <p className="hint">Records past either limit are deleted after each send. 0 is not unlimited: it keeps no history.</p>
-        ) : (
+        {!limitsValid ? (
           <div className="bad-box" role="alert">
-            Enter whole numbers for the history retention and size cap.
+            Enter whole numbers for the history retention (0 to {MAX_HISTORY_DAYS}) and size cap (0 to {MAX_HISTORY_MB}).
           </div>
+        ) : keepsNoHistory ? (
+          <div className="warn-box" role="alert">
+            A limit is 0: the next recorded send deletes all recorded history of every workspace, and later sends keep none. 0 does not mean unlimited.
+          </div>
+        ) : (
+          <p className="hint">Records past either limit are deleted after each recorded send, in every workspace.</p>
         )}
       </section>
       <StorageSection />
@@ -1626,6 +1660,12 @@ export function SettingsDialog(props: { onClose: () => void; onSaved: (s: AppSet
       {notice && <div className="ok-box">{notice}</div>}
       {err && <div className="bad-box">{err}</div>}
     </Modal>
+  );
+  return (
+    <>
+      <div inert={asking}>{dialog}</div>
+      {prompt}
+    </>
   );
 }
 
