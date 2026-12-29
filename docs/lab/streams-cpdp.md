@@ -229,9 +229,13 @@ What these runs showed:
 - **gRPC and Ferrum markers.**
   - The gateway-authored gRPC rejects seen here (`14 Backend unavailable`,
     `4 Backend deadline exceeded`) carry no `X-Gateway-Error` on H1/H2. Anvil reports them
-    only as RPC failures of unknown origin.
-  - Keying a Ferrum catalog match on `grpc-status` plus the exact `grpc-message`
-    ([gateway-source-audit.md §11](../audit/gateway-source-audit.md), item 5) is not implemented.
+    as RPC failures of unknown origin (`app.grpc_status`). The catalogs record no exact
+    message for these two, so on a trusted profile Anvil adds only the outcomes that answer
+    with that `grpc-status`, as candidates (`ferrum.grpc_status_outcomes`, confidence and
+    owner unknown).
+  - An outcome whose catalog entry records its `grpc-message` (an open circuit breaker, for
+    example) is matched by `grpc-status` and the exact message
+    ([diagnostics.md](../diagnostics.md#grpc-and-grpc-web)).
   - The gRPC variant of the stale fence (200 / 14 without a marker on H1/H2) is not
     exercised.
 - **gRPC over HTTP/3 and gRPC-Web** (the PROTO-016-h3 … GRPCWEB-refused rows, 11 scenarios).
@@ -249,7 +253,8 @@ What these runs showed:
     (ferrum-edge/ferrum-edge#5758).
   - The gRPC-Web routes have no marker to attribute: gateway-authored terminal statuses
     (`14 Backend unavailable`) arrive in the trailer frame with `x-grpc-web: 1` and no
-    `X-Gateway-Error`, so Anvil reports RPC failures of unknown origin.
+    `X-Gateway-Error`, so Anvil reports RPC failures of unknown origin, with the same
+    candidates as for native gRPC (above).
   - Not exercised: gRPC-Web through the native HTTP/3 backend path (the backend is h2c),
     gRPC-Web `+json`, request trailer frames, and `Accept`-negotiated mode switching.
 - **WebSocket permessage-deflate through Ferrum** is "offered, not negotiated" in this lab: the

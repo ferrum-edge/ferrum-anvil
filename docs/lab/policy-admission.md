@@ -211,8 +211,11 @@ difference is `GW-010-BOT.allow-edge` (§2).
   `{"error":"Backend connection limit exceeded"}` with `backend_error`, and the operator class is
   `dispatch_policy_rejected`. The idle pooled connection keeps the slot after a request finishes,
   so reuse succeeds and only a *second concurrent* socket is refused.
-- **Via differs, and Anvil ignores it.** A WAF header-phase reject has no `Via`; the body-phase reject
-  and backend responses do. Anvil does not use `Via`, which is spoofable.
+- **Via differs between rejects.** A WAF header-phase reject has no `Via`; the body-phase reject
+  and backend responses do. `Via` is spoofable, so Anvil never attributes a response to the gateway
+  because of it. It uses the gateway's own hop only against an attribution: a body that matches an
+  authentication or authorization reject but carries that hop was relayed
+  (`ferrum.relayed_backend_response`, [auth-tls.md](auth-tls.md#diagnostics-fixes-found-by-these-profiles)).
 
 ## 4. Diagnostics fixes made from these runs
 

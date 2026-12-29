@@ -295,11 +295,16 @@ or the wrong thing.
   the pool-cancellation path is accepted but not forced.
 - The relay rule keys on the default `ferrum-edge` Via pseudonym; a renamed or
   disabled pseudonym falls back to the previous (body-based, likely) behaviour.
-- WS-Security rejections other than `invalid credentials`, `nonce replay
-  detected` and `SAML assertion has already been used` are recorded in the
-  outcome catalogs as one `{"error":"{message}"}` family, so Anvil gives
+- WS-Security 401 rejections whose message varies (a rejected Timestamp,
+  UsernameToken structure, X.509 signature or SAML assertion) are recorded in
+  the outcome catalogs as one `{"error":"{message}"}` family, so Anvil gives
   them only the generic 401 meaning (no gateway attribution, no specific
-  cause). Honest, but less specific than the body text.
+  cause). Honest, but less specific than the body text. The other 401
+  rejections have a fixed body and are matched on a trusted profile
+  ([diagnostics.md](../diagnostics.md#outcomes-that-share-a-status-and-body)):
+  `invalid credentials`, `nonce replay detected`, `SAML assertion has already
+  been used`, a missing security header, replay protection that is
+  unavailable or at capacity, and no accepted token presented.
 - AUTH-030 depends on `openssl` (the per-run keys) and AUTH-031 also on
   `xmllint` (the lab-issued assertions); nothing signed is committed. Ferrum
   Edge v0.9.21 verifies RSA signatures only, so AUTH-030 signs with RSA;
