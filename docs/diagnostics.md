@@ -235,11 +235,13 @@ exists. A verification bypass on the endpoint's TLS profile produces
 - Silence (`udp.no_response`) adds that the relay sends no acknowledgement
   and that ICMP errors reach the endpoint's socket, not Anvil.
 - The endpoint sends no reason when it ends a tunnel. Ferrum Edge ends its
-  relay with `END_STREAM` after an ICMP error on its socket, at its idle
-  limit, or on a revoked admission, so `hbone.udp_tunnel_ended` keeps those
-  as alternatives and says it does not prove the destination is down. An end
-  mid-session never produces an `exchange.*` finding: the stream belongs to
-  the endpoint.
+  relay with `END_STREAM` when a tunnel peer closes it or at its idle limit,
+  and with `RST_STREAM(CONNECT_ERROR)` after a socket error (an ICMP error
+  included), a tunnel error, a write stall or a revoked admission (up to
+  v0.9.8 with `END_STREAM` in these cases too). So `hbone.udp_tunnel_ended`
+  keeps the possible causes as alternatives and says it does not prove the
+  destination is down. An end mid-session never produces an `exchange.*`
+  finding: the stream belongs to the endpoint.
 - With DTLS inside the tunnel, the channel counts DTLS records (the finding
   says so). An end during the DTLS handshake is what failed it, so there is
   no `client.dtls.*` or `exchange.*` finding about the DTLS peer, and a DTLS

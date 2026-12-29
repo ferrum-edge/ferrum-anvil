@@ -127,13 +127,15 @@ The relay-synthesis refusal reason is only logged at debug level, so the lab sta
   HTTP/2 `CONNECT` (no `:protocol`), `[u16 length][payload]` records both ways and a zero-length datagram
   all pass through Ferrum Edge 0.9.7 and 0.9.5 unchanged (MESH-018); the transaction line names
   `udp://<authority>` and the payload bytes each way.
-- **Ferrum ends a UDP relay with `END_STREAM`, whatever ended it.** `relay_hbone_udp` either shuts its
-  write half down or drops the upgraded stream, and hyper turns a dropped upgrade into `END_STREAM`.
-  When the relay's connected UDP socket gets an ICMP port-unreachable (the workload closed, MESH-026, or
-  nothing listens, MESH-027), the relay ends and the client sees a clean `END_STREAM` right after its
-  datagram. Anvil reports that as the endpoint ending the tunnel (`closed_by = peer`,
-  `hbone.udp_tunnel_ended`) and keeps the ICMP as an alternative: the ICMP reaches the gateway, never
-  Anvil, so `udp.icmp_port_unreachable` cannot appear through a tunnel (ferrum-edge/ferrum-edge#5765).
+- **Ferrum resets a UDP relay that failed.** A relay that a tunnel peer closes, or that reaches its idle
+  limit, ends with `END_STREAM`. A socket or tunnel error, a write stall or a revoked admission resets the
+  stream with `RST_STREAM(CONNECT_ERROR)`. When the relay's connected UDP socket gets an ICMP
+  port-unreachable (the workload closed, MESH-026, or nothing listens, MESH-027), the client therefore
+  sees the reset right after its datagram. Anvil reports that as the endpoint ending the tunnel
+  (`closed_by = abnormal`, `h2_stream_reset`, `hbone.udp_tunnel_ended` as an error) and keeps the ICMP as
+  an alternative: the ICMP reaches the gateway, never Anvil, so `udp.icmp_port_unreachable` cannot appear
+  through a tunnel (ferrum-edge/ferrum-edge#5765). Releases up to v0.9.8 ended every relay with
+  `END_STREAM` (`closed_by = peer`, a warning).
 - **The UDP destination 403 is reachable, unlike the byte-stream one.** A declared Ambient name passes
   relay synthesis without being resolved; the datagram relay then resolves it and drops loopback answers
   (Ambient), answering `403 {"error":"HBONE UDP relay destination not allowed"}` (MESH-024). The byte
@@ -189,8 +191,9 @@ Dated run counts (2026-09, v0.9.5 and v0.9.7) are kept in the
 - **Lost alerts.** The lost-alert shapes appeared in every set and were explained by the lost-alert
   findings: MESH-006 (run 1) and MESH-013 (runs 2 and 3) in the first set; MESH-012 (v0.9.7 runs 2 and 3)
   and MESH-006, MESH-013 (v0.9.5) in the UDP set. The other runs of the same scenarios read the alert.
-- **Tunnel end.** In every run and pass, MESH-026 and MESH-027 saw the endpoint's `END_STREAM`
-  (`closed_by = peer`), never a reset.
+- **Tunnel end.** In every run and pass on v0.9.5 and v0.9.7, MESH-026 and MESH-027 saw the endpoint's
+  `END_STREAM` (`closed_by = peer`), never a reset. The lab now requires the reset that later releases
+  send.
 - **DTLS records.** MESH-031 counted 6 DTLS records sent and 5 received in every run and pass; MESH-032
   2 and 2 (the ClientHello and its cookie retry, then the server's flights until Anvil rejected the
   certificate).
