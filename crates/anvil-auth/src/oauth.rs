@@ -794,6 +794,22 @@ pub fn new_attempt(redirect_uri: &str) -> PkceAttempt {
     PkceAttempt { verifier: Zeroizing::new(verifier), challenge, state: random_b64u(24), redirect_uri: redirect_uri.to_string() }
 }
 
+/// `authorization_endpoint` with `audience` in its query, for
+/// [`authorization_url`]. It asks the issuer for a token for that API: OAuth
+/// 2.0 does not define the parameter, but the issuers that need it read it
+/// here, not in the code exchange. An audience the endpoint's own query has is
+/// kept instead. An endpoint that is not a URL is returned as it is:
+/// [`authorization_url`] refuses it.
+pub fn endpoint_with_audience(authorization_endpoint: &str, audience: &str) -> String {
+    match url::Url::parse(authorization_endpoint) {
+        Ok(mut u) if !audience.is_empty() && !u.query_pairs().any(|(k, _)| k == "audience") => {
+            u.query_pairs_mut().append_pair("audience", audience);
+            u.into()
+        }
+        _ => authorization_endpoint.to_string(),
+    }
+}
+
 pub fn authorization_url(authorization_endpoint: &str, client_id: &str, scope: &str, attempt: &PkceAttempt) -> Result<String, AuthError> {
     let mut u = url::Url::parse(authorization_endpoint).map_err(|e| AuthError::Invalid(format!("authorization URL: {e}")))?;
     if !matches!(u.scheme(), "https" | "http") {
@@ -1153,5 +1169,20 @@ mod tests {
         assert!(authorization_url("file:///etc/passwd", "c", "", &a).is_err());
         let u = authorization_url("https://issuer.example/authorize?x=1", "c", "openid", &a).unwrap();
         assert!(u.contains("code_challenge_method=S256") && u.contains("x=1"));
+    }
+
+    #[test]
+    fn the_authorization_url_carries_the_audience_once() {
+        let a = new_attempt("http://127.0.0.1:1/cb");
+        let audiences = |endpoint: &str, audience: &str| -> Vec<String> {
+            let url = authorization_url(&endpoint_with_audience(endpoint, audience), "c", "openid", &a).unwrap();
+            let u = url::Url::parse(&url).unwrap();
+            u.query_pairs().filter(|(k, _)| k == "audience").map(|(_, v)| v.into_owned()).collect()
+        };
+        assert_eq!(audiences("https://issuer.example/authorize", "https://api.example/?v=1&x"), ["https://api.example/?v=1&x"]);
+        assert!(audiences("https://issuer.example/authorize", "").is_empty());
+        // The endpoint's own parameter is kept, not repeated.
+        assert_eq!(audiences("https://issuer.example/authorize?audience=first", "second"), ["first"]);
+        assert_eq!(endpoint_with_audience("not a URL", "x"), "not a URL");
     }
 }

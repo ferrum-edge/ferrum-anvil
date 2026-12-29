@@ -15,7 +15,7 @@
 
 use super::refs::{Refs, ref_name};
 use crate::report::{ImportReport, Message};
-use crate::util::{SplitMix64, is_credential_name, json_type, ptr};
+use crate::util::{SplitMix64, is_credential_name, is_numeric_credential_name, json_type, ptr};
 use crate::{Dialect, ImportOptions, SampleMode};
 use base64::Engine as _;
 use serde_json::{Map, Number, Value, json};
@@ -31,6 +31,8 @@ pub(crate) const SAMPLE_BYTES_PER_INPUT_BYTE: usize = 4;
 /// `serde_json::Value` occupies.
 const VALUE_BYTES: usize = 32;
 const MAX_ARRAY_ITEMS: usize = 32;
+/// The longest text `minLength` pads a sample to.
+const MAX_STRING_LENGTH: usize = 4096;
 
 /// Keywords whose constraints the generator does not enforce.
 const UNENFORCED: &[(&str, &str)] = &[
@@ -54,6 +56,9 @@ pub(crate) struct SampleGen<'a, 'r> {
     pub include_optional: bool,
     rng: SplitMix64,
     stack: Vec<String>,
+    /// The discriminator property of the next object made: it gets its tag
+    /// after the object is made.
+    tag_property: Option<String>,
     nodes: usize,
     max_nodes: usize,
     max_ref_depth: usize,
@@ -87,6 +92,7 @@ impl<'a, 'r> SampleGen<'a, 'r> {
             include_optional: opts.include_optional,
             rng: SplitMix64::new(seed),
             stack: vec![],
+            tag_property: None,
             nodes: 0,
             max_nodes: opts.max_sample_nodes,
             max_ref_depth: opts.max_ref_depth,
@@ -319,9 +325,9 @@ impl<'a, 'r> SampleGen<'a, 'r> {
             Some("object") => self.gen_object(obj, at, depth),
             Some("array") => self.gen_array(obj, at, depth, name),
             Some("string") => Some(self.gen_string(obj, at, name)),
-            Some("integer") => Some(self.gen_integer(obj, at)),
-            Some("number") => Some(self.gen_number(obj, at)),
-            Some("boolean") => Some(Value::Bool(self.mode == SampleMode::Sample && self.rng.bool())),
+            Some("integer") => Some(self.gen_integer(obj, at, name)),
+            Some("number") => Some(self.gen_number(obj, at, name)),
+            Some("boolean") => Some(Value::Bool(self.gen_boolean(at, name))),
             Some("file") => {
                 self.report.warn("binary_placeholder", at, "file content cannot be generated; left empty");
                 Some(Value::String(String::new()))
@@ -522,16 +528,8 @@ impl<'a, 'r> SampleGen<'a, 'r> {
         }
         let alt = &alts[idx];
         let mut base = self.copy_map_except(&kptr, obj, key)?;
-        let discriminator = base.remove("discriminator");
-        let structural = base.keys().any(|k| matches!(k.as_str(), "properties" | "required" | "type" | "allOf" | "items"));
-        let mut v = if structural {
-            let alt = self.copy(&kptr, alt)?;
-            let schema = json!({ "allOf": [Value::Object(base), alt] });
-            self.gen_value(&schema, &ptr_i(&kptr, idx), depth + 1, name)?
-        } else {
-            self.gen_value(alt, &ptr_i(&kptr, idx), depth + 1, name)?
-        };
-        if let (Some(d), Value::Object(m)) = (discriminator, &mut v)
+        let mut tag = None;
+        if let Some(d) = base.remove("discriminator")
             && let Some(prop) = d.get("propertyName").and_then(Value::as_str)
         {
             let r = Refs::ref_of(alt).map(str::to_string);
@@ -543,11 +541,28 @@ impl<'a, 'r> SampleGen<'a, 'r> {
             let mapped = d.get("mapping").and_then(Value::as_object).and_then(|mp| {
                 mp.iter().find(|(_, target)| r.as_deref().is_some_and(|r| target.as_str() == Some(r))).map(|(k, _)| k.clone())
             });
-            if let Some(tag) = mapped.or_else(|| r.as_deref().and_then(ref_name)) {
-                m.insert(prop.to_string(), Value::String(tag));
+            tag = mapped.or_else(|| r.as_deref().and_then(ref_name)).map(|t| (prop.to_string(), t));
+        }
+        if let Some((prop, _)) = &tag {
+            self.tag_property = Some(prop.clone());
+        }
+        let structural = base.keys().any(|k| matches!(k.as_str(), "properties" | "required" | "type" | "allOf" | "items"));
+        let v = if structural {
+            self.copy(&kptr, alt).and_then(|alt| {
+                let schema = json!({ "allOf": [Value::Object(base), alt] });
+                self.gen_value(&schema, &ptr_i(&kptr, idx), depth + 1, name)
+            })
+        } else {
+            self.gen_value(alt, &ptr_i(&kptr, idx), depth + 1, name)
+        };
+        if let Some((prop, tag)) = tag {
+            self.tag_property = None;
+            if let Some(Value::Object(mut m)) = v {
+                m.insert(prop, Value::String(tag));
+                return Some(Value::Object(m));
             }
         }
-        Some(v)
+        v
     }
 
     /// Merge `allOf` branches (following `$ref`s) into one schema object.
@@ -795,6 +810,7 @@ impl<'a, 'r> SampleGen<'a, 'r> {
     }
 
     fn gen_object(&mut self, obj: &Map<String, Value>, at: &str, depth: usize) -> Option<Value> {
+        let tag_property = self.tag_property.take();
         let empty = Map::new();
         let props = obj.get("properties").and_then(Value::as_object).unwrap_or(&empty);
         let listed = obj.get("required").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
@@ -824,7 +840,10 @@ impl<'a, 'r> SampleGen<'a, 'r> {
             if self.flag(ps, &pp, "readOnly") {
                 continue;
             }
-            match self.gen_value(ps, &pp, depth + 1, Some(k)) {
+            // The tag replaces this value, so it is not left blank for its
+            // name; what its schema asks for is reported all the same.
+            let name = (tag_property.as_ref() != Some(k)).then_some(k.as_str());
+            match self.gen_value(ps, &pp, depth + 1, name) {
                 Some(v) => {
                     out.insert(k.clone(), v);
                 }
@@ -856,7 +875,7 @@ impl<'a, 'r> SampleGen<'a, 'r> {
             }
             if ap == Some(&Value::Bool(false)) {
                 self.report.warn("contradictory_schema", &rptr, "a required member is not allowed by additionalProperties: false");
-            } else {
+            } else if tag_property.as_deref() != Some(*r) {
                 self.report.warn("required_member_undeclared", &rptr, "a required member has no schema; null used");
             }
             out.insert((*r).to_string(), Value::Null);
@@ -900,6 +919,8 @@ impl<'a, 'r> SampleGen<'a, 'r> {
     }
 
     fn gen_array(&mut self, obj: &Map<String, Value>, at: &str, depth: usize, name: Option<&str>) -> Option<Value> {
+        // The tag belongs to the chosen schema's own object, not to an item.
+        self.tag_property = None;
         let min = obj.get("minItems").and_then(Value::as_u64).unwrap_or(0) as usize;
         let max = obj.get("maxItems").and_then(Value::as_u64).map(|m| m as usize);
         if let Some(m) = max
@@ -1030,7 +1051,14 @@ impl<'a, 'r> SampleGen<'a, 'r> {
         if let Some(m) = min
             && len < m
         {
-            let pad = m.min(4096) - len.min(m.min(4096));
+            if m > MAX_STRING_LENGTH {
+                self.report.warn(
+                    "sample_size_limit",
+                    at,
+                    Message::new("minLength exceeds the sample cap; ").num(MAX_STRING_LENGTH).text(" characters generated"),
+                );
+            }
+            let pad = m.min(MAX_STRING_LENGTH) - len.min(m.min(MAX_STRING_LENGTH));
             // The padding is generated output: charged before it is made.
             if self.take_bytes(at, pad) {
                 s.push_str(&"x".repeat(pad));
@@ -1044,8 +1072,32 @@ impl<'a, 'r> SampleGen<'a, 'r> {
         Value::String(s)
     }
 
-    fn gen_integer(&mut self, obj: &Map<String, Value>, at: &str) -> Value {
+    fn gen_boolean(&mut self, at: &str, name: Option<&str>) -> bool {
         if self.mode == SampleMode::Blank {
+            return false;
+        }
+        if name.is_some_and(is_credential_name) {
+            self.report.warn("credential_left_blank", at, "credential-like value is never generated; left false for you to supply");
+            return false;
+        }
+        self.rng.bool()
+    }
+
+    /// Whether a number is `0` instead of a generated one: in blank mode, and
+    /// for a name like `pin`, which is reported. A number has no empty value.
+    fn number_left_zero(&mut self, at: &str, name: Option<&str>) -> bool {
+        if self.mode == SampleMode::Blank {
+            return true;
+        }
+        let credential = name.is_some_and(is_numeric_credential_name);
+        if credential {
+            self.report.warn("credential_left_blank", at, "credential-like number is never generated; left 0 for you to supply");
+        }
+        credential
+    }
+
+    fn gen_integer(&mut self, obj: &Map<String, Value>, at: &str, name: Option<&str>) -> Value {
+        if self.number_left_zero(at, name) {
             return Value::Number(0.into());
         }
         let (fmin, fmax) = match obj.get("format").and_then(Value::as_str) {
@@ -1096,8 +1148,8 @@ impl<'a, 'r> SampleGen<'a, 'r> {
         Value::Number((v.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64).into())
     }
 
-    fn gen_number(&mut self, obj: &Map<String, Value>, at: &str) -> Value {
-        if self.mode == SampleMode::Blank {
+    fn gen_number(&mut self, obj: &Map<String, Value>, at: &str, name: Option<&str>) -> Value {
+        if self.number_left_zero(at, name) {
             return Value::Number(0.into());
         }
         let (lo_f, lo_ex) = bound(obj, "minimum", "exclusiveMinimum");
@@ -1523,6 +1575,57 @@ mod tests {
         let (v, rep) = gen_with(&root, &json!({"type": "string", "format": "password"}), SampleMode::Sample, false);
         assert_eq!(v.unwrap(), json!(""));
         assert!(rep.has_code("credential_left_blank"));
+    }
+
+    #[test]
+    fn a_min_length_past_the_cap_is_reported() {
+        let root = json!({});
+        for (min, reported) in [(4096, false), (4097, true)] {
+            let (v, rep) = gen_with(&root, &json!({"type": "string", "minLength": min}), SampleMode::Sample, false);
+            assert_eq!(v.unwrap().as_str().unwrap().len(), 4096);
+            assert_eq!(rep.has_code("sample_size_limit"), reported, "{min}");
+        }
+    }
+
+    #[test]
+    fn credential_like_numbers_are_left_zero() {
+        let root = json!({});
+        let schema = json!({"type": "object", "required": ["pin", "otp", "max_tokens"], "properties": {
+            "pin": {"type": "integer", "minimum": 1000},
+            "otp": {"type": "number", "minimum": 1000},
+            "max_tokens": {"type": "integer", "minimum": 1000}
+        }});
+        let (v, rep) = gen_with(&root, &schema, SampleMode::Sample, false);
+        let v = v.unwrap();
+        assert_eq!((&v["pin"], &v["otp"]), (&json!(0), &json!(0)));
+        // A count, not a credential.
+        assert!(v["max_tokens"].as_i64().unwrap() >= 1000, "{v}");
+        let left: Vec<_> = rep.warnings.iter().filter(|w| w.code == "credential_left_blank").map(|w| w.pointer.as_str()).collect();
+        assert_eq!(left, ["/s/properties/pin", "/s/properties/otp"]);
+    }
+
+    #[test]
+    fn credential_like_booleans_are_left_false() {
+        let root = json!({});
+        let names: Vec<String> = (0..32).map(|i| format!("password{i}")).collect();
+        let members: Map<String, Value> = names.iter().map(|n| (n.clone(), json!({"type": "boolean"}))).collect();
+        let (v, rep) = gen_with(&root, &json!({"type": "object", "required": names, "properties": members}), SampleMode::Sample, false);
+        let v = v.unwrap();
+        assert!(names.iter().all(|n| v[n.as_str()] == json!(false)), "{v}");
+        assert!(rep.has_code("credential_left_blank"));
+    }
+
+    /// The tag names the chosen schema: without it the sample is not valid.
+    #[test]
+    fn a_discriminator_with_a_credential_name_keeps_its_tag() {
+        let root = json!({"components": {"schemas": {
+            "Bearer": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "not": {"const": "Bearer"}}}}
+        }}});
+        let schema = json!({"oneOf": [{"$ref": "#/components/schemas/Bearer"}], "discriminator": {"propertyName": "token"}});
+        let (v, rep) = gen_with(&root, &schema, SampleMode::Sample, false);
+        assert_eq!(v.unwrap(), json!({"token": "Bearer"}));
+        assert!(!rep.has_code("credential_left_blank"), "the tag is not blank");
+        assert!(rep.has_code("schema_keyword_not_enforced"), "the tag may break the rest of its schema");
     }
 
     #[test]

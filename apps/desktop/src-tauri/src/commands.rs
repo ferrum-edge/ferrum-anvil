@@ -560,10 +560,11 @@ pub fn settings_get(st: State<'_, DesktopState>) -> R<AppSettings> {
 /// API standards change only through their own commands (`cmd_standards`),
 /// so a settings dialog opened earlier never undoes them. A weaker lock
 /// policy is saved only once the user confirmed it in a native dialog (see
-/// `crate::presence`).
+/// `crate::presence`). `keep_size_cap` says that the user did not edit the
+/// history size cap: the stored one stays.
 #[tauri::command]
-pub async fn settings_save(st: State<'_, DesktopState>, window: Window, settings: AppSettings) -> R<()> {
-    crate::presence::save_settings(&st, &NativePresence(window), settings).await
+pub async fn settings_save(st: State<'_, DesktopState>, window: Window, settings: AppSettings, keep_size_cap: bool) -> R<()> {
+    crate::presence::save_settings(&st, &NativePresence(window), settings, keep_size_cap).await
 }
 
 /// The last storage cleanup of the open profile (`None` before the first):

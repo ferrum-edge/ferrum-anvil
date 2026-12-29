@@ -269,6 +269,32 @@ impl<'o> Builder<'o> {
         self.report.counts.skipped_operations += 1;
     }
 
+    /// Use up the key an operation would get from [`Self::add_request`], for
+    /// one that is not imported: the `#n` suffixes of the operations after it,
+    /// by which a reimport finds them, do not depend on whether it is.
+    pub fn skip_key(&mut self, operation_key: &str, pointer: &str) {
+        let operation_key = ImportReport::distinct_redaction(&self.credential_key, "operation key", operation_key);
+        self.charge_text(pointer, operation_key.len());
+        self.unique_key(&operation_key);
+    }
+
+    /// `operation_key`, with a `#n` suffix when it is taken already.
+    fn unique_key(&mut self, operation_key: &str) -> String {
+        let mut key = operation_key.to_string();
+        if self.op_keys.contains(&key) {
+            let n = self.key_suffix.entry(key.clone()).or_insert(2);
+            key = loop {
+                let candidate = format!("{operation_key}#{n}");
+                *n += 1;
+                if !self.op_keys.contains(&candidate) {
+                    break candidate;
+                }
+            };
+        }
+        self.op_keys.insert(key.clone());
+        key
+    }
+
     /// Add a request. `operation_key` is made unique (duplicates get a
     /// `#n` suffix and a warning, found from a counter per key); `source` and
     /// `generated_hash` are set from the final spec. The key, name, URL and
@@ -290,23 +316,14 @@ impl<'o> Builder<'o> {
         let operation_key = &ImportReport::distinct_redaction(&self.credential_key, "operation key", operation_key);
         let text = operation_key.len().saturating_add(name.len()).saturating_add(spec.url.len()).saturating_add(pointer.len());
         self.charge_text(pointer, text);
-        let mut key = operation_key.to_string();
-        if self.op_keys.contains(&key) {
-            let n = self.key_suffix.entry(key.clone()).or_insert(2);
-            key = loop {
-                let candidate = format!("{operation_key}#{n}");
-                *n += 1;
-                if !self.op_keys.contains(&candidate) {
-                    break candidate;
-                }
-            };
+        let key = self.unique_key(operation_key);
+        if key != *operation_key {
             self.report.warn(
                 "duplicate_operation_key",
                 pointer,
                 "the operation key is not unique; this operation is linked under the key with a `#n` suffix for reimport",
             );
         }
-        self.op_keys.insert(key.clone());
         spec.source = None;
         let hash = spec_hash(&spec);
         spec.source = Some(ImportSource { import_id: self.import_id, operation_key: key.clone(), generated_hash: hash });

@@ -92,7 +92,8 @@ which scopes were searched. Extraction misses also appear in the step's
 
 When the context has a seed, each step gets a seed derived from it, the
 iteration and the step, so `{{$randomInt}}` / `{{$randomFrom}}` are
-reproducible per step and still differ between iterations.
+reproducible per step and still differ between iterations. See
+[Dynamic variables](requests.md#dynamic-variables) for all of them.
 
 ## Datasets
 
@@ -428,7 +429,8 @@ anvil scenario show <workspace> <scenario>
 anvil scenario trust <workspace> <scenario>
 ```
 
-`anvil run` exit codes follow the CLI convention:
+`anvil run` exit codes follow the CLI convention (see
+[Exit codes](cli.md#exit-codes) for `anvil send` and the other commands):
 
 | Code | When |
 |---|---|

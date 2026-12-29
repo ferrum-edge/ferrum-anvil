@@ -598,7 +598,7 @@ and [storage-and-recovery.md](storage-and-recovery.md#export-and-import).
   userinfo holds a credential, or whose query or fragment holds a literal
   value under a credential name (`?api_key=…`, or literal text after a
   template whose value may supply a `?`, `#`, `&` or `=`), is extracted whole, and when
-  history is included, such a URL in a history record (a structured URL
+  a caller of `anvil-app` includes history (the app and the CLI never do), such a URL in a history record (a structured URL
   field, a URL-valued header such as a relative `Location`, a `Link`
   target or `anchor`, or a `Refresh` URL, or a diagnostic finding's URL
   evidence, judged whole, or a URL in its text) is withheld (`‹redacted›`) in either mode. A sensitive

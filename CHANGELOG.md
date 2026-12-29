@@ -11,6 +11,51 @@ and the [security and support policy](SECURITY.md#supported-versions).
 - **Hosted Lab results for Ferrum Edge `v1.5.0`:** The `ferrum-edge-1.5.0`
   catalog records its hosted Lab qualification against the published Edge
   binaries. No outcome changed.
+- **`$randomInt` arguments:** `{{$randomInt …}}` with arguments that are not two
+  whole numbers now fails the send (`local.unresolved_variable`). Before, a
+  mistyped bound silently became 0 or 1000. A JMeter export refuses it as well.
+- **Finding texts:** Findings about size limits and DNS no longer recommend
+  settings that neither the app nor the CLI has.
+
+### Fixed
+
+- **WSDL samples and facets:** Sample values follow the facets of every type a
+  type derives from, the narrower one winning. Exclusive bounds, `totalDigits`,
+  `fractionDigits` and the lengths of `hexBinary`, `base64Binary` and `anyURI`
+  values are applied. Of a type that lists its values, the first one found to
+  satisfy them is chosen; the lengths of listed binary values and the bounds of
+  listed `float` and `double` values are not checked, only reported. A type
+  with text and attributes that derives from another such type gets its text and
+  attributes. A facet that the sample may not satisfy is reported
+  (`schema_keyword_not_enforced`), and so is padding cut at 4,096 characters
+  (`sample_size_limit`), in OpenAPI imports too. A reimport can show these
+  samples as changed once.
+- **WSDL solicit-response operations** (output first) are reported as
+  `wsdl_notification_operation` instead of being imported as requests.
+- **Overloaded WSDL operations** are matched by the binding's input and output
+  names. One that these do not select is reported (`unresolved_operation`) and
+  skipped; before, the first operation of that name was used. More than 64
+  operations of one name are not compared, but reported (`overload_limit`).
+- **Credential-like values in samples:** An OpenAPI number with a credential's
+  name (`pin`, `otp`) is `0` and such a boolean is `false`. A WSDL credential
+  element with attributes, or with a type that lists its values, is left empty.
+- **OAuth audience in browser sign-ins:** The audience of an authorization-code
+  profile is sent to the authorization endpoint, unless the authorization URL
+  has an audience of its own. Before, it was ignored. A browser sign-in that
+  would send an audience with a secret variable is refused, because the browser
+  would show it.
+- **History limits in Settings:** An emptied or invalid history limit can no
+  longer be saved as 0, which deleted all history on the next send. For a 0,
+  Settings says that the recorded history of every workspace will be deleted,
+  and asks before it saves. A limit of 0 days now also deletes records dated in
+  the future. Saving another setting no longer changes a size cap above 2^53
+  bytes.
+- **`anvil workload probe --audience`** refuses a blank value. Before, it
+  skipped the JWT-SVID check without saying so.
+- **Documentation:** New pages list the request settings with their defaults and
+  the dynamic variables ([docs/requests.md](docs/requests.md)), and the CLI's
+  common options, exit codes and MCP options ([docs/cli.md](docs/cli.md)). The
+  docs no longer say that app or CLI bundles can carry history.
 
 ## [1.5.0] - 2026-12-29
 

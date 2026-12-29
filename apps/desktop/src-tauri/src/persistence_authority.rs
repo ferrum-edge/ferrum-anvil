@@ -1809,6 +1809,7 @@ pub(crate) async fn save_app_settings_defaults(
     seen: u64,
     settings: AppSettings,
     stored_lock: LockPolicy,
+    keep_size_cap: bool,
 ) -> R<()> {
     let app = fenced(st, seen)?;
     let persistence = st.persistence.clone();
@@ -1820,7 +1821,7 @@ pub(crate) async fn save_app_settings_defaults(
         if let Some(plan) = plan_app_defaults_save(&app_check, &settings_check.defaults)? {
             return Ok(Step::NeedsConfirm(plan));
         }
-        if !app_check.save_settings_if_lock_is(&settings_check, &lock_check).map_err(e)? {
+        if !app_check.save_edited_settings(&settings_check, &lock_check, keep_size_cap).map_err(e)? {
             return Err("the lock settings changed meanwhile; review them and save again".into());
         }
         Ok(Step::Done(()))
@@ -1846,7 +1847,7 @@ pub(crate) async fn save_app_settings_defaults(
         {
             return Err(CHANGED_MEANWHILE.into());
         }
-        if !app.save_settings_if_lock_is(&settings, &stored_lock).map_err(e)? {
+        if !app.save_edited_settings(&settings, &stored_lock, keep_size_cap).map_err(e)? {
             return Err("the lock settings changed meanwhile; review them and save again".into());
         }
         Ok(())
@@ -3500,12 +3501,12 @@ mod tests {
         let mut next = f.app.settings().unwrap();
         next.defaults.dns_overrides.push(DnsOverride { host: "shop.example".into(), addresses: vec!["127.0.0.1".into()] });
         let no = Answer::no();
-        assert_eq!(crate::presence::save_settings(&f.st, &no, next.clone()).await, Err(NOT_CONFIRMED.to_string()));
+        assert_eq!(crate::presence::save_settings(&f.st, &no, next.clone(), false).await, Err(NOT_CONFIRMED.to_string()));
         assert_eq!(no.times(), 1);
         assert!(f.app.settings().unwrap().defaults.dns_overrides.is_empty());
 
         let yes = Answer::yes();
-        crate::presence::save_settings(&f.st, &yes, next).await.unwrap();
+        crate::presence::save_settings(&f.st, &yes, next, false).await.unwrap();
         assert_eq!(yes.times(), 1);
         assert_eq!(f.app.settings().unwrap().defaults.dns_overrides.len(), 1);
     }

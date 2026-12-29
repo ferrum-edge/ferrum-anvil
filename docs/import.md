@@ -34,9 +34,16 @@ content-addressed attachment keyed by `ImportedSource::sha256`, and saves.
 - Literal credentials in HAR, cURL, Postman and Insomnia input
   (Authorization/Cookie/API-key-like headers, credential-like query
   parameters, form fields and JSON members, auth helper secrets, secret
-  variables, cached OAuth tokens) are replaced by `{{placeholder}}` variables
+  variables) are replaced by `{{placeholder}}` variables
   and listed in `report.redactions`, unless `ImportOptions::include_credentials`
-  is set (kept values are then marked sensitive).
+  (`anvil import-spec --include-credentials`) is set (kept values are then
+  marked sensitive, except inside a body text or a URL, which have no such
+  mark). Cached OAuth tokens are always dropped. In the URL of an OAuth
+  endpoint only userinfo is recognized, and removed without a placeholder (see
+  below); its query is kept as written and not checked.
+- XML, SOAP and other text bodies are not scanned: they are imported as they
+  are. Without `include_credentials` one that is not blank is reported
+  (`body_not_scanned`). The stored original bytes are never redacted.
 - An `Authorization` or `Proxy-Authorization` header whose value starts with
   an auth scheme word (`Bearer`, `Basic`, `Token`, `Digest`, `ApiKey`, `DPoP`,
   `HMAC`, `Negotiate`, `JWT`) and a space keeps the word as written: only the
@@ -79,8 +86,9 @@ content-addressed attachment keyed by `ImportedSource::sha256`, and saves.
     mixes a template with a possible credential in its authority; re-enter
     it"). By default the URL is not imported: the request's URL becomes a
     fresh reference no variable defines, bound to the URL's text
-    (`{{url_<16 hex digits>}}`, see below), and the original text is
-    stored nowhere. With `include_credentials` it is kept exactly as
+    (`{{url_<16 hex digits>}}`, see below), and no imported object holds
+    the original text (the stored source file does). With
+    `include_credentials` it is kept exactly as
     written and the same warning says it may hold a credential; a sanitized
     export extracts it whole. Either way the request's name, folder and
     operation key never come from its text (`<url redacted>`), and an
@@ -189,9 +197,10 @@ content-addressed attachment keyed by `ImportedSource::sha256`, and saves.
   scanned does not survive.
 - An Insomnia GraphQL body that is JSON without a `query` string is imported as
   a raw JSON body with the same policy applied (`graphql_envelope_without_query`).
-- Detection is name-based and best effort; bodies that cannot be scanned (XML,
-  SOAP, arbitrary text, unparsable JSON, JSON beyond the embedded-document
-  budget) produce a `body_not_scanned` warning.
+- Detection is name-based and best effort. Without `include_credentials`, bodies
+  that are not blank and cannot be scanned (XML, SOAP, arbitrary text,
+  unparsable JSON, JSON beyond the embedded-document budget) produce a
+  `body_not_scanned` warning.
 
 ### Query values
 
@@ -235,8 +244,10 @@ The engine percent-encodes a stored query parameter once when it sends it
 | `max_ref_depth` (direct `$ref`s and those followed while merging `allOf`) | 32 | not expanded, `ref_depth_limit` warning |
 | `max_ref_expansions` (whole import) | 250,000 | not expanded, `ref_budget_exhausted` warning |
 | `$ref` length | 2,048 bytes | not followed, `ref_too_long` warning |
+| WSDL portType operations of one name that a binding operation is compared with | 64 | not imported, `overload_limit` warning |
 | `max_sample_nodes` (per payload or envelope; also charged per `allOf` branch, and for WSDL per schema node looked at) | 20,000 | rest omitted, `sample_size_limit` warning |
 | Bytes generated or copied into OpenAPI samples | 4 × `max_bytes` per import | rest omitted, `sample_size_limit` warning |
+| Length a generated string is padded to for `minLength` (WSDL `length` too) | 4,096 (characters, or octets of a binary value) | 4,096 generated, `sample_size_limit` warning |
 | Generated WSDL envelope bytes | 8 MiB per envelope, 4 × `max_bytes` per import | rest omitted, `sample_size_limit` warning |
 | Text copied from the source into the imported objects (names, keys, URLs, descriptions, SOAP actions, server variables, operation and security-scheme JSON) | 4 × `max_bytes` per import | later operations skipped, `text_size_limit` warning |
 | XML text, counted before parsing (relies on DTDs being refused) | 1,024 `xmlns` declarations per document; 256 attributes per element; 2^24 attribute pairs per document (n·(n−1)/2 per element); 1 KiB per attribute name; 256 bytes per namespace prefix; 2 KiB per namespace URI; 256 namespace declarations in scope of any element (a prefix declared again counts again); 2^26 for the squares of the declarations in scope, summed over the elements that declare one | `LimitExceeded` |
@@ -963,11 +974,20 @@ cannot be produced, and required names with no schema, become `null` with a
 warning; each such `null` counts as a generated value, and once a budget is
 spent the remaining members are left out. Optional members that are not
 generated are skipped before their schema is resolved. `format: password`,
-`binary` and credential-like member names are never generated.
+`binary` and credential-like member names are never generated: a string is
+left empty, a number `0` and a boolean `false`. A number named only as a token
+(`max_tokens`) is a count and is generated. What the schema itself states is
+used under such a name too: an example, `default`, `const` or `enum` value, and
+the tag of a discriminator property. A string with a generated `format` is not
+padded or cut: one outside the length limits is reported
+(`contradictory_schema`).
 Contradictions (min > max, lengths, empty ranges, `const` outside `enum`,
 example type mismatches) are reported; the sample is never claimed valid.
 
-**Blank mode** (`SampleMode::Blank`): `""`, `0`, `false`, `[]`, objects with
+**Blank mode** (`SampleMode::Blank`): `""`, `0`, `false`, `[]` or up to
+`minItems` blank items (at most 32; none without an item schema, and equal ones
+once under `uniqueItems`; too few are reported as `min_items_unsatisfied`),
+objects with
 required members (all members with `include_optional`), path parameters as
 `{{name}}` placeholders, empty query/header/cookie values; examples, defaults
 and enums are not used.
@@ -984,7 +1004,7 @@ reported; `mutualTLS` is reported (select a TLS profile instead); other HTTP
 schemes are reported.
 
 **Reported, not imported:** webhooks (requests the API sends), callbacks
-(inactive settings), links, responses, `not`, `if`/`then`/`else`,
+(inactive settings), `not`, `if`/`then`/`else`,
 `dependent*`, `patternProperties`, `unevaluated*`, `propertyNames`,
 `contains` (not enforced), `$dynamicRef`/`$recursiveRef`, `$anchor`/`$id`
 plain-name references, custom `jsonSchemaDialect`/`$schema`, `allowReserved`
@@ -994,6 +1014,11 @@ per-part multipart `headers`. 3.2-only constructs found in 3.0/3.1 documents
 (`query`, `additionalOperations`, `querystring`, the `cookie` style, tag
 `parent`/`summary`/`kind`, server `name`, `$self`) are reported as
 `openapi32_construct` and not honored.
+
+**Not imported and not reported:** response definitions and links. A response's
+media type can become the request's `Accept`, and an external `$ref` or
+`externalValue` in either is still listed in `report.external_refs`. An external
+`operationRef` of a link is not.
 
 ## WSDL 1.1
 
@@ -1013,26 +1038,42 @@ anonymous types, `minOccurs`/`maxOccurs`, `fixed`, `default`,
 (`use`, `fixed`, `default`, `attributeFormDefault`), `complexContent`
 extension (base content first) and restriction, `simpleContent`,
 `simpleType` restriction with `enumeration`, numeric and length facets,
-`list`, `union` (first member, warned), built-in types. Optional elements
+`list`, `union` (first member, warned), built-in types. Inclusive and
+exclusive bounds, `totalDigits` and `fractionDigits` apply to numbers, and
+`length`, `minLength` and `maxLength` to strings, `hexBinary` and
+`base64Binary` (in octets) and `anyURI`; of a type and the types it derives
+from, the narrower facet applies. Of an `enumeration`, the first value that
+satisfies them is used. Values of up to 256 bytes (numbers: 64) are checked, of
+integer and decimal types, `anyURI` and string types; those of `string` and
+`normalizedString` only without a `whiteSpace` facet. When none is found to
+satisfy them, the first value is used and reported. Facets that the sample may
+not satisfy are reported (`schema_keyword_not_enforced`), such as a bound on a
+date, a `float` bound that the rounded sample misses or a bound with too many
+digits. So is a range no value lies in (`contradictory_schema`). Optional elements
 appear with `<!--Optional:-->` when `include_optional` is set; repeated
-elements are annotated. Recursive types, and `group`/`attributeGroup`
-references back to a group being expanded, stop at the first repetition
-(`recursive_schema`). An attribute is written once per element. An envelope
-that reaches its node or byte budget keeps what was generated so far, still
-well-formed (`sample_size_limit`); once the import's envelope budget is
-spent, later envelopes are left empty. Credential-like elements
-(`password`, …) are left empty. Each binding (its protocol, portType, style
-and transport), binding operation and portType operation is indexed once;
-a port only looks its binding up, findings about a binding are reported by
-the first port that imports it, and a port's folder is created when its
-first operation is admitted. The message parts and `soap:header`s an
+elements are annotated and written at most three times. Recursive types, and
+`group`/`attributeGroup` references back to a group being expanded, stop at
+the first repetition (`recursive_schema`). An attribute is written once per
+element. An envelope that reaches its node or byte budget keeps what was
+generated so far, still well-formed (`sample_size_limit`); once the import's
+envelope budget is spent, later envelopes are left empty. Credential-like
+elements and attributes (`password`, …) are left empty, also when their type
+lists its values; only a `fixed` or `default` value is used. Each
+binding (its protocol, portType, style and transport), binding operation and
+portType operation is indexed once; a port only looks its binding up, findings
+about a binding are reported by the first port that imports it, and a port's
+folder is created when its first operation is admitted. The message parts and `soap:header`s an
 operation writes are charged to its envelope's budget.
 
 Reported: HTTP GET/POST bindings and other non-SOAP bindings, non-HTTP SOAP
 transports, `use="encoded"` (generated as literal), SOAP-encoding types and
 arrays, `xsd:any` (a comment marks the spot), abstract elements/substitution
 groups, `mixed` content, patterns, unresolved types/elements/groups, schemas
-imported without an inline copy, notification/solicit-response operations.
+imported without an inline copy, notification/solicit-response operations. Of
+several portType operations with one name, a binding operation means the one its
+input and output select by their names; without exactly one it is reported
+(`unresolved_operation`) and skipped. More than 64 with one name are not
+compared; their binding operations are reported (`overload_limit`) and skipped.
 WSDL 2.0 is recognized and refused.
 
 ## Postman (collection v2.0/v2.1, environment, globals)
@@ -1049,7 +1090,8 @@ globals exports. `protocolProfileBehavior.followRedirects`/`maxRedirects`/
 `disableCookies` map to settings; set on the collection or a folder, they
 apply to every request under it, key by key, the nearest level winning (each
 request carries the result). Native dynamic variables (`$guid`,
-`$randomUUID`, `$timestamp`, `$isoTimestamp`, `$randomInt`) are kept;
+`$randomUUID`, `$timestamp`, `$isoTimestamp`, `$randomInt`) are kept (see
+[Dynamic variables](requests.md#dynamic-variables));
 the faker family (`$randomAlphaNumeric`, …) is reported per location.
 
 Reported: pre-request/test scripts (listed by metadata, never imported), auth types digest,
@@ -1166,8 +1208,9 @@ connection headers (`Host`, `Content-Length`, …) are dropped (reported
 once); cookies come from the `Cookie` header or the `cookies` array; URL
 userinfo becomes Basic auth. Bodies: JSON (credential members scrubbed
 recursively), form-urlencoded (from `text` or `params`), multipart `params`
-(file parts as placeholders), other text verbatim with a `body_not_scanned`
-warning, base64 bodies reported. A `postData.mimeType` the body kind cannot
+(file parts as placeholders), other text verbatim (with a `body_not_scanned`
+warning unless it is blank or `include_credentials` is set), base64 bodies
+reported. A `postData.mimeType` the body kind cannot
 express (a vendor `+json` type, `text/xml`, parameters) is kept as an
 explicit `Content-Type` header unless one was recorded. Recorded responses,
 timings and pages are not imported.
@@ -1181,6 +1224,14 @@ MCP session (a cursor belongs to the session that issued it; each page is
 recorded in history like any send), and saves one request per listed tool in
 the same folder
 (`anvil_import::mcp::mcp_tool_requests` builds them; nothing it saves is run).
+
+From the CLI, `anvil add` with an MCP option saves the MCP request to start
+from (see [MCP requests](cli.md#mcp-requests)):
+
+```bash
+anvil add Demo Tools --url "$MCP_URL" --mcp-list-tools
+anvil mcp-discover Tools --workspace Demo
+```
 
 * Each request is a copy of the MCP request (URL, headers, auth, settings,
   session options) whose operation calls the tool (`tools/call`), named after
@@ -1233,8 +1284,11 @@ See [load.md § JMeter adapter](load.md#jmeter-adapter-load-012).
 ## Known limitations
 
 * Sample payloads are produced by a constraint-aware generator, not
-  validated afterwards by a full JSON Schema validator; every constraint the
-  generator cannot guarantee is reported instead.
+  validated afterwards by a full JSON Schema validator. The report names
+  constraints that the generator does not enforce, but a sample without a
+  finding can still be invalid: a value that an OpenAPI schema states (an
+  example, `default`, `const` or `enum` value) is not compared with the schema's
+  limits or pattern, and a WSDL `fixed` or `default` value is not checked.
 * `pattern` is never satisfied deliberately; `not`, conditionals and other
   applicators listed above are not evaluated.
 * Insomnia `{{var}}` references in path-parameter values are copied verbatim,

@@ -253,8 +253,10 @@ enforced at release.
 
 ## Response size limits
 
-Three settings (`limits.*`, on any settings layer) bound how much of a
-response body is read and held:
+Three limits (`limits.*`) bound how much of a response body is read and held.
+Neither the app nor the CLI has a control for them, so they stay at their
+defaults unless an imported bundle or a restored backup carries other values
+(see [requests.md](requests.md#values-without-a-control)):
 
 | Limit | Default | What it bounds |
 |---|---|---|

@@ -11,6 +11,7 @@ use anvil_domain::request::RequestSpec;
 use anvil_domain::secret::SensitiveValue;
 use anvil_domain::settings::SettingsOverrides;
 use anvil_domain::tls::{TlsMinVersion, TlsProfile};
+use anvil_engine::vars::{VarEntry, VarLayer};
 use anvil_engine::{Engine, ExecutionContext, ExecutionOutput};
 use anvil_fixtures::idp::{AuthorizeBehavior, BrowserVisit, IdpFixture, IdpOptions, raw_get, simulate_browser};
 use anvil_identity::api_oauth::{self, authorize_api};
@@ -165,6 +166,95 @@ async fn auth_011_pkce_round_trip_then_real_api_request_with_the_token() {
     let o = send(&engine, &ctx).await;
     assert_eq!(failure_kind(&o), Some(FailureKind::OAuthInteractionRequired));
     assert_eq!(idp.api_requests(), (1, 1));
+}
+
+/// Give the OAuth profile of `ctx` the audience `audience`.
+fn set_audience(ctx: &mut ExecutionContext, audience: &str) {
+    let AuthConfig::OAuth2 { config } = &mut ctx.spec.auth else { panic!("an OAuth 2 profile") };
+    config.audience = audience.into();
+    ctx.auth_layers = vec![("request".into(), ctx.spec.auth.clone())];
+}
+
+/// A sign-in that goes wrong ends here, not after the default 5 minutes.
+fn short_wait() -> FlowOptions {
+    FlowOptions { timeout: Duration::from_secs(20), ..Default::default() }
+}
+
+/// The authorization URL the browser was given.
+fn opened_url(events: &Events) -> String {
+    let opened = events.all().into_iter().find_map(|e| match e {
+        FlowEvent::BrowserOpened { authorization_url } => Some(authorization_url),
+        _ => None,
+    });
+    opened.expect("the browser was opened")
+}
+
+#[tokio::test]
+async fn the_configured_audience_is_sent_to_the_authorization_endpoint() {
+    init();
+    let idp = IdpFixture::start(IdpOptions::default()).await.unwrap();
+    let mut ctx = oauth_ctx(&idp);
+    set_audience(&mut ctx, "https://api.example/v1");
+    let events = Events::new();
+    authorize_api(&Engine::new(), &ctx, &Browser::new(None).opener(), &events.observer(), &short_wait(), &CancellationToken::new())
+        .await
+        .expect("sign-in completes");
+    let opened = opened_url(&events);
+    assert!(opened.contains("audience=https%3A%2F%2Fapi.example%2Fv1&response_type=code"), "{opened}");
+}
+
+/// The sign-in URL is shown in the browser and in the events, whether the
+/// browser opens or not, so a secret audience is refused before it is built.
+#[tokio::test]
+async fn a_secret_audience_is_refused_before_the_browser() {
+    init();
+    let idp = IdpFixture::start(IdpOptions::default()).await.unwrap();
+    let mut ctx = oauth_ctx(&idp);
+    // The secret is reached through a plain variable.
+    let entry = |name: &str, value: &str, secret| VarEntry { name: name.into(), value: value.into(), secret, literal: false };
+    let vars = vec![entry("api", "https://api.example/{{tenant}}", false), entry("tenant", "s3cr3t-tenant", true)];
+    ctx.var_layers.push(VarLayer { label: "workspace".into(), vars });
+    set_audience(&mut ctx, "{{api}}");
+    for opens in [true, false] {
+        let events = Events::new();
+        let opened = Arc::new(Mutex::new(0));
+        let count = opened.clone();
+        let opener = move |_: &str| {
+            *count.lock().unwrap() += 1;
+            if opens { Ok(()) } else { Err("no browser".to_string()) }
+        };
+        let r = authorize_api(&Engine::new(), &ctx, &opener, &events.observer(), &short_wait(), &CancellationToken::new()).await;
+        let Err(FlowError::Configuration(message)) = r else { panic!("the sign-in is refused: {r:?}") };
+        assert!(message.contains("audience"), "{message}");
+        assert_eq!(*opened.lock().unwrap(), 0, "no browser was asked for");
+        assert!(!format!("{message} {:?}", events.all()).contains("s3cr3t-tenant"));
+    }
+    // The cached token can still be read and forgotten.
+    assert!(api_oauth::token_status(&Engine::new(), &ctx).unwrap().is_none());
+
+    // An audience in the authorization URL is used instead: nothing to refuse.
+    let AuthConfig::OAuth2 { config } = &mut ctx.spec.auth else { panic!("an OAuth 2 profile") };
+    config.authorization_url.push_str("?audience=own");
+    set_audience(&mut ctx, "{{api}}");
+    let events = Events::new();
+    authorize_api(&Engine::new(), &ctx, &Browser::new(None).opener(), &events.observer(), &short_wait(), &CancellationToken::new())
+        .await
+        .expect("sign-in completes");
+    let opened = opened_url(&events);
+    assert!(opened.contains("audience=own&") && !opened.contains("s3cr3t-tenant"), "{opened}");
+}
+
+/// The references of a profile count toward one limit (16,384), so its
+/// audience is expanded once.
+#[tokio::test]
+async fn the_audience_is_expanded_once() {
+    init();
+    let idp = IdpFixture::start(IdpOptions::default()).await.unwrap();
+    let mut ctx = oauth_ctx(&idp);
+    let empty = VarEntry { name: "e".into(), value: String::new(), secret: false, literal: false };
+    ctx.var_layers.push(VarLayer { label: "workspace".into(), vars: vec![empty] });
+    set_audience(&mut ctx, &format!("https://api.example/{}", "{{e}}".repeat(10_000)));
+    assert!(api_oauth::token_status(&Engine::new(), &ctx).unwrap().is_none());
 }
 
 #[tokio::test]

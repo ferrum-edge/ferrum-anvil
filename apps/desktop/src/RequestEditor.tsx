@@ -1557,7 +1557,7 @@ export function SettingsOverridesEditor({
   const removedGateway = profilesLoaded ? unlistedGateway : null;
   return (
     <div className="form wide">
-      <p className="hint">Blank or “inherit” uses the folder, workspace or app default. The Effective request tab shows the resolved value and which layer it came from.</p>
+      <p className="hint">Blank or “inherit” uses the folder, workspace or app default; the redirect settings are inherited together. The Effective request tab lists which layer set each setting; one it does not list has its default.</p>
       <fieldset>
         <legend>Connection</legend>
         <div className="fields">

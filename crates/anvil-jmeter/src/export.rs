@@ -37,7 +37,7 @@ use anvil_domain::secret::{SecretRef, SensitiveValue, TemplateKind, TemplateSynt
 use anvil_domain::settings::{HttpVersionPolicy, IpPreference, ResolverMode};
 use anvil_domain::tls::TlsMinVersion;
 use anvil_engine::ExecutionContext;
-use anvil_engine::vars::{DEFERRED_SECRET_VALUE, Resolver, VarEntry, VarLayer};
+use anvil_engine::vars::{DEFERRED_SECRET_VALUE, Resolver, VarEntry, VarLayer, random_int_range};
 use anvil_load::LoadJob;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -234,7 +234,8 @@ enum Mark {
     Vu,
     /// A dynamic helper JMeter cannot reproduce; refused where it is used.
     /// `anvil_refuses` is true when Anvil itself refuses every send (unknown
-    /// helper, empty `$randomInt` range, or empty `$randomFrom` choices);
+    /// helper, unreadable or empty `$randomInt` range, or empty `$randomFrom`
+    /// choices);
     /// `header_unsafe` is true when a choice cannot be a valid HTTP header
     /// value.
     Unsupported { message: String, anvil_refuses: bool, header_unsafe: bool },
@@ -431,9 +432,12 @@ fn helper_expr(helper: &str) -> Result<String, (String, bool, bool)> {
         "timestamp" => "${__time(/1000,)}".into(),
         "timestampMs" => "${__time(,)}".into(),
         "randomInt" => {
-            let (lo, hi) = match args.as_slice() {
-                [a, b] => (a.parse::<i64>().unwrap_or(0), b.parse::<i64>().unwrap_or(1000)),
-                _ => (0, 1000),
+            let Some((lo, hi)) = random_int_range(&args) else {
+                return Err((
+                    "a {{$randomInt}} dynamic helper has arguments that are not two whole numbers, so Anvil refuses every send".into(),
+                    true,
+                    false,
+                ));
             };
             if hi < lo {
                 return Err(("a {{$randomInt}} dynamic helper has an empty range, so Anvil refuses every send".into(), true, false));

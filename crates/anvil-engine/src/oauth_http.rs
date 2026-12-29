@@ -131,8 +131,14 @@ impl TokenHttp for EngineTokenHttp<'_> {
     }
 }
 
-/// Resolve an OAuth 2 profile's templates and secret references.
-pub(crate) fn resolve_oauth(config: &OAuth2Config, ctx: &ExecutionContext, r: &Resolver) -> Result<OAuthResolved, TransportFailure> {
+/// Resolve an OAuth 2 profile's templates and secret references. Also returns
+/// whether a secret variable is part of the audience, which a browser sign-in
+/// would show.
+pub(crate) fn resolve_oauth(
+    config: &OAuth2Config,
+    ctx: &ExecutionContext,
+    r: &Resolver,
+) -> Result<(OAuthResolved, bool), TransportFailure> {
     let fail = |m: String| TransportFailure::new(Phase::Prepare, FailureKind::AuthPreparationFailed, m).with_field("auth");
     // Expansion errors may quote variable names obtained from vault values.
     // Sanitize at their source, before history, flow observers or IPC see them.
@@ -150,18 +156,25 @@ pub(crate) fn resolve_oauth(config: &OAuth2Config, ctx: &ExecutionContext, r: &R
         OAuthGrant::ClientCredentials => String::new(),
         OAuthGrant::AuthorizationCodePkce | OAuthGrant::RefreshToken => resolve(&config.authorization_url, "auth.authorization_url")?,
     };
-    Ok(OAuthResolved {
+    let client_id = resolve(&config.client_id, "auth.client_id")?;
+    let client_secret = Zeroizing::new(resolve(&raw_secret, "auth.client_secret")?);
+    let scope = resolve(&config.scope, "auth.scope")?;
+    let before = r.secret_substitutions();
+    let audience = resolve(&config.audience, "auth.audience")?;
+    let secret_audience = r.secret_substitutions() > before;
+    let resolved = OAuthResolved {
         grant: config.grant,
         token_url,
         authorization_url,
-        client_id: resolve(&config.client_id, "auth.client_id")?,
-        client_secret: Zeroizing::new(resolve(&raw_secret, "auth.client_secret")?),
-        scope: resolve(&config.scope, "auth.scope")?,
-        audience: resolve(&config.audience, "auth.audience")?,
+        client_id,
+        client_secret,
+        scope,
+        audience,
         basic_client_auth: config.client_auth == OAuthClientAuth::BasicHeader,
         token_cache_id: config.token_cache_id,
         refresh_skew_secs: config.refresh_skew_secs as i64,
-    })
+    };
+    Ok((resolved, secret_audience))
 }
 
 fn resolve_token_endpoint(config: &OAuth2Config, ctx: &ExecutionContext, r: &Resolver) -> Result<String, TransportFailure> {
@@ -378,10 +391,29 @@ pub struct InteractiveOAuth {
     pub scope: String,
     key: TokenKey,
     resolved: OAuthResolved,
+    /// A secret variable is part of the audience.
+    secret_audience: bool,
     settings: EffectiveSettings,
 }
 
 impl InteractiveOAuth {
+    /// The authorization endpoint a browser sign-in opens, with the profile's
+    /// audience in its query. An audience that holds a secret variable is
+    /// refused there: the URL is shown in the browser and in the sign-in's
+    /// events. An endpoint with an audience of its own does not take it.
+    pub fn sign_in_endpoint(&self) -> Result<String, TransportFailure> {
+        let endpoint = anvil_auth::oauth::endpoint_with_audience(&self.authorization_endpoint, &self.resolved.audience);
+        if self.secret_audience && endpoint != self.authorization_endpoint {
+            return Err(TransportFailure::new(
+                Phase::Prepare,
+                FailureKind::AuthPreparationFailed,
+                "the audience of the OAuth profile uses a secret variable, and a browser sign-in would show it in the browser's address; use a plain value",
+            )
+            .with_field("auth.audience"));
+        }
+        Ok(endpoint)
+    }
+
     /// The engine token-cache key (contains no secret).
     pub fn cache_key(&self) -> &TokenKey {
         &self.key
@@ -417,7 +449,7 @@ pub fn interactive_oauth(ctx: &ExecutionContext) -> Result<InteractiveOAuth, Tra
         return Err(fail("this OAuth profile uses the client-credentials grant, which needs no browser sign-in"));
     }
     // Resolved once: the endpoint the browser visits is the one in the key.
-    let resolved = resolve_oauth(config, ctx, &r)?;
+    let (resolved, secret_audience) = resolve_oauth(config, ctx, &r)?;
     if resolved.authorization_url.trim().is_empty() {
         return Err(fail("the OAuth profile has no authorization URL; set it to the issuer's authorization endpoint")
             .with_field("auth.authorization_url"));
@@ -435,6 +467,7 @@ pub fn interactive_oauth(ctx: &ExecutionContext) -> Result<InteractiveOAuth, Tra
         scope: resolved.scope.clone(),
         key: cache_key(ctx, &resolved),
         resolved,
+        secret_audience,
         settings,
     })
 }

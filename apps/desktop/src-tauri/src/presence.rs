@@ -415,7 +415,8 @@ pub(crate) const MOVED_MEANWHILE: &str = "the tree changed while you were asked;
 /// policy, or alters default connection settings for any saved request
 /// carrying vault-backed authority, is saved only once the user confirmed it
 /// natively, and only over the state it was asked against.
-pub(crate) async fn save_settings(st: &DesktopState, presence: &impl Presence, settings: AppSettings) -> R<()> {
+/// `keep_size_cap` keeps the stored history size cap.
+pub(crate) async fn save_settings(st: &DesktopState, presence: &impl Presence, settings: AppSettings, keep_size_cap: bool) -> R<()> {
     let seen = st.epoch();
     let app = st.app()?;
     let stored = app.settings().map_err(e)?;
@@ -436,12 +437,12 @@ pub(crate) async fn save_settings(st: &DesktopState, presence: &impl Presence, s
         fenced(st, seen)?
     };
     if stored.defaults == settings.defaults {
-        if !app.save_settings_if_lock_is(&settings, &stored.lock).map_err(e)? {
+        if !app.save_edited_settings(&settings, &stored.lock, keep_size_cap).map_err(e)? {
             return Err("the lock settings changed meanwhile; review them and save again".into());
         }
         return Ok(());
     }
-    crate::persistence_authority::save_app_settings_defaults(st, presence, seen, settings, stored.lock).await
+    crate::persistence_authority::save_app_settings_defaults(st, presence, seen, settings, stored.lock, keep_size_cap).await
 }
 
 /// Offer the lock policy a backup restore withheld from `report` (see
@@ -695,7 +696,7 @@ mod tests {
         assert_eq!(change_passphrase(&st, &yes, NEW_PASSPHRASE.into(), KdfParams::testing()).await, Err("LOCKED".to_string()));
         assert_eq!(convert_to_passphrase(&st, &yes, NEW_PASSPHRASE.into(), KdfParams::testing()).await.map(|_| ()), Err("LOCKED".into()));
         assert_eq!(allow_device_identity(&st, &yes, ws).await, Err("LOCKED".to_string()));
-        assert_eq!(save_settings(&st, &yes, AppSettings::default()).await, Err("LOCKED".to_string()));
+        assert_eq!(save_settings(&st, &yes, AppSettings::default(), false).await, Err("LOCKED".to_string()));
         assert_eq!(yes.times(), 0);
     }
 
@@ -947,10 +948,10 @@ mod tests {
         weaker.lock.idle_minutes = 0;
         weaker.lock.lock_on_os_lock = false;
         let no = Answer::no();
-        assert_eq!(save_settings(&st, &no, weaker.clone()).await, Err(NOT_CONFIRMED.to_string()));
+        assert_eq!(save_settings(&st, &no, weaker.clone(), false).await, Err(NOT_CONFIRMED.to_string()));
         assert_eq!(app.settings().unwrap().lock, LockPolicy::default());
         let yes = Answer::yes();
-        save_settings(&st, &yes, weaker.clone()).await.unwrap();
+        save_settings(&st, &yes, weaker.clone(), false).await.unwrap();
         assert_eq!(app.settings().unwrap().lock, weaker.lock);
         assert_eq!(yes.times(), 1);
     }
@@ -963,10 +964,32 @@ mod tests {
         stronger.lock.idle_minutes = 5;
         stronger.check_for_updates = !stronger.check_for_updates;
         let unasked = Answer::no();
-        save_settings(&st, &unasked, stronger.clone()).await.unwrap();
+        save_settings(&st, &unasked, stronger.clone(), false).await.unwrap();
         assert_eq!(unasked.times(), 0);
         let saved = app.settings().unwrap();
         assert_eq!((saved.lock, saved.check_for_updates), (stronger.lock, stronger.check_for_updates));
+    }
+
+    #[tokio::test]
+    async fn an_unedited_history_size_cap_stays_as_it_is_when_the_save_is_made() {
+        let (_root, st, _dir) = opened();
+        let app = st.app().unwrap();
+        let mut sent = app.settings().unwrap();
+        sent.lock.idle_minutes = 0;
+        sent.history.max_age_days = 7;
+        sent.history.max_total_bytes = 1;
+        // Changed while the lock policy was asked about, to a cap that no
+        // JavaScript number holds.
+        let meanwhile = || {
+            let mut other = app.settings().unwrap();
+            other.history.max_total_bytes = u64::MAX;
+            app.save_settings_keeping_standards(&other).unwrap();
+        };
+        save_settings(&st, &Answer::with(true, meanwhile), sent.clone(), true).await.unwrap();
+        let saved = app.settings().unwrap().history;
+        assert_eq!((saved.max_total_bytes, saved.max_age_days), (u64::MAX, 7));
+        save_settings(&st, &Answer::no(), sent, false).await.unwrap();
+        assert_eq!(app.settings().unwrap().history.max_total_bytes, 1);
     }
 
     #[tokio::test]
@@ -981,7 +1004,7 @@ mod tests {
             app.save_settings_keeping_standards(&other).unwrap();
         };
         let yes = Answer::with(true, meanwhile);
-        assert!(save_settings(&st, &yes, weaker).await.unwrap_err().contains("changed meanwhile"));
+        assert!(save_settings(&st, &yes, weaker, false).await.unwrap_err().contains("changed meanwhile"));
         assert_eq!(app.settings().unwrap().lock.idle_minutes, 1);
     }
 

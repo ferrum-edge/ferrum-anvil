@@ -53,16 +53,16 @@ require a PROXY protocol header"; a 400, TLS alert or close right after
 Anvil sent one gains "the listener may not expect a PROXY protocol header"
 (see [protocols.md §3.10](protocols.md)).
 
-The catalog has 187 finding codes. The status bar shows the catalog version,
+The catalog has 191 finding codes. The status bar shows the catalog version,
 and every record names the findings catalog and Ferrum catalog it used.
 
 | Family | Codes | Examples |
 |---|---|---|
-| `local.*` | 19 | unresolved variable, lint blocked, vault locked, invalid client identity, SPIFFE Workload API unreachable / no identity issued / failed; nothing was sent |
+| `local.*` | 21 | unresolved variable, lint blocked, vault locked, invalid client identity, an address or a redirect target that the destination policy refuses, SPIFFE Workload API unreachable / no identity issued / failed; the attempt was not sent (except `local.response_limit_reached`) |
 | `client.*` | 39 | DNS, connect, TLS (untrusted issuer, name mismatch, expired, client cert required/rejected, ALPN, SPIFFE ID mismatch, untrusted trust domain, invalid SVID, SNI override), QUIC/H3, DTLS |
 | `proxy.*` | 4 | forward-proxy CONNECT failures and authentication |
 | `hbone.*` | 12 | mesh HBONE tunnel leg: endpoint unreachable, mTLS split by leg, CONNECT refused/unavailable, HTTP/2 tunnel errors; UDP datagram tunnels: ended by the endpoint, truncated record, datagram over the record limit |
-| `exchange.*` | 11 | write failures, header timeout, HTTP/2 GOAWAY/RST/REFUSED_STREAM, closed before response |
+| `exchange.*` | 13 | write failures, header timeout, HTTP/2 GOAWAY/RST/REFUSED_STREAM, closed or reset before the server could process the request, closed or reset before response |
 | `response.*` | 4 | incomplete body, idle/total body timeouts, stream reset mid-body |
 | `request.*` | 5 | canceled; processing uncertain; an earlier attempt may have processed; `425 Too Early` with the retry outcome |
 | `early_data.*` | 4 | TLS 1.3 / QUIC 0-RTT: accepted (with the replay note), rejected and re-sent by the transport, no session ticket, tickets without early data |
@@ -235,11 +235,13 @@ exists. A verification bypass on the endpoint's TLS profile produces
 - Silence (`udp.no_response`) adds that the relay sends no acknowledgement
   and that ICMP errors reach the endpoint's socket, not Anvil.
 - The endpoint sends no reason when it ends a tunnel. Ferrum Edge ends its
-  relay with `END_STREAM` after an ICMP error on its socket, at its idle
-  limit, or on a revoked admission, so `hbone.udp_tunnel_ended` keeps those
-  as alternatives and says it does not prove the destination is down. An end
-  mid-session never produces an `exchange.*` finding: the stream belongs to
-  the endpoint.
+  relay with `END_STREAM` when a tunnel peer closes it or at its idle limit,
+  and with `RST_STREAM(CONNECT_ERROR)` after a socket error (an ICMP error
+  included), a tunnel error, a write stall or a revoked admission (up to
+  v0.9.8 with `END_STREAM` in these cases too). So `hbone.udp_tunnel_ended`
+  keeps the possible causes as alternatives and says it does not prove the
+  destination is down. An end mid-session never produces an `exchange.*`
+  finding: the stream belongs to the endpoint.
 - With DTLS inside the tunnel, the channel counts DTLS records (the finding
   says so). An end during the DTLS handshake is what failed it, so there is
   no `client.dtls.*` or `exchange.*` finding about the DTLS peer, and a DTLS
@@ -517,11 +519,16 @@ shape, so:
   the status (the transcript's whole-session received count, not only its
   retained entries, decides); the RPC failure itself is still confirmed. After
   a message the service answered, and the status stays the API owner's.
-- On a trusted profile, such a status is compared with the catalog outcomes
-  that answer that way (HTTP 200, the token if any, and the `grpc-status`; there
-  is no body to compare): `ferrum.grpc_status_outcomes` (warning, confidence
-  and owner `unknown`) lists them and says the gateway may not have produced
-  the status. It is never a `ferrum.outcome` match, and it lists only matched
+- On a trusted profile, an outcome whose catalog entry has a `grpc_message`
+  matches exactly, as a body does (`ferrum.outcome` if it is the only
+  candidate), when the HTTP status, the token if any, the `grpc-status`, that
+  message and the response shape (whether response messages came before the
+  status, and for some outcomes a gRPC-Web trailer frame) all fit.
+- Without an exact match, a status that no response message came before is
+  compared with the catalog outcomes that answer that way (HTTP 200, the token
+  if any, and the `grpc-status`): `ferrum.grpc_status_outcomes` (warning,
+  confidence and owner `unknown`) lists them and says the gateway may not have
+  produced the status. It is never a `ferrum.outcome` match and lists only matched
   outcomes, not the catalog's look-alike siblings (one may answer HTTP 400
   JSON instead). `plugin.grpc_web.invalid_request` answers `grpc-status 3`
   (the plugin's HTTP 400 mapped to INVALID_ARGUMENT); the generic gRPC-Web

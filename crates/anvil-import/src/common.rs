@@ -1310,7 +1310,8 @@ pub const QUARANTINED_URL_NAME: &str = "<url redacted>";
 /// be told. Nothing in it is parsed or cut, so the request's host cannot
 /// change. Unless `include_credentials`, the URL is not imported at all: the
 /// request gets a reference bound to the URL's text (`url_<16 hex digits>`,
-/// [`literal_name`]), and the original text is stored nowhere. With
+/// [`literal_name`]), and no imported object holds the original text (the
+/// source file, which the app stores with the import, does). With
 /// `include_credentials`, the URL is kept exactly as written. Either way the request is reported
 /// (`url_quarantined`).
 pub fn quarantine_url(b: &mut Builder, url: &str, pointer: &str) -> String {
