@@ -70,6 +70,7 @@ impl MockProvider {
             authorization_endpoint: &self.cfg.authorization_endpoint,
             client_id: &self.cfg.client_id,
             scope: &self.cfg.scope,
+            audience: "",
         };
         // Failures of the browser part are reported by `authorize_in_browser`.
         let grant = authorize_in_browser(&req, opener, observer, opts, cancel).await?;

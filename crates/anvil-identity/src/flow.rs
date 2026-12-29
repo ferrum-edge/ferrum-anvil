@@ -16,6 +16,8 @@ pub struct AuthorizationRequest<'a> {
     pub authorization_endpoint: &'a str,
     pub client_id: &'a str,
     pub scope: &'a str,
+    /// The API the token is for; empty when the issuer is not told.
+    pub audience: &'a str,
 }
 
 /// A validated callback: the code plus the PKCE verifier and exact redirect
@@ -57,7 +59,7 @@ async fn run(
     }
     let listener = Loopback::bind(&opts.callback_path).await?;
     let attempt = new_attempt(listener.redirect_uri());
-    let url = authorization_url(req.authorization_endpoint, req.client_id, req.scope, &attempt)
+    let url = authorization_url(req.authorization_endpoint, req.client_id, req.scope, req.audience, &attempt)
         .map_err(|e| FlowError::Configuration(e.to_string()))?;
     observer.event(FlowEvent::ListenerReady { redirect_uri: attempt.redirect_uri.clone() });
     match opener.open(&url) {

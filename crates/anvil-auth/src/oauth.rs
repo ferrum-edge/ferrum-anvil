@@ -794,11 +794,22 @@ pub fn new_attempt(redirect_uri: &str) -> PkceAttempt {
     PkceAttempt { verifier: Zeroizing::new(verifier), challenge, state: random_b64u(24), redirect_uri: redirect_uri.to_string() }
 }
 
-pub fn authorization_url(authorization_endpoint: &str, client_id: &str, scope: &str, attempt: &PkceAttempt) -> Result<String, AuthError> {
+/// The URL the browser opens for `attempt`. An `audience` asks the issuer for
+/// a token for that API: OAuth 2.0 does not define the parameter, but the
+/// issuers that need it read it here, not in the code exchange. One already in
+/// the endpoint's own query is kept as it is.
+pub fn authorization_url(
+    authorization_endpoint: &str,
+    client_id: &str,
+    scope: &str,
+    audience: &str,
+    attempt: &PkceAttempt,
+) -> Result<String, AuthError> {
     let mut u = url::Url::parse(authorization_endpoint).map_err(|e| AuthError::Invalid(format!("authorization URL: {e}")))?;
     if !matches!(u.scheme(), "https" | "http") {
         return Err(AuthError::Invalid("authorization URL must use https (or http for a local test issuer)".into()));
     }
+    let has_audience = u.query_pairs().any(|(k, _)| k == "audience");
     {
         let mut q = u.query_pairs_mut();
         q.append_pair("response_type", "code");
@@ -809,6 +820,9 @@ pub fn authorization_url(authorization_endpoint: &str, client_id: &str, scope: &
         q.append_pair("code_challenge_method", "S256");
         if !scope.is_empty() {
             q.append_pair("scope", scope);
+        }
+        if !audience.is_empty() && !has_audience {
+            q.append_pair("audience", audience);
         }
     }
     Ok(u.to_string())
@@ -1149,9 +1163,22 @@ mod tests {
     #[test]
     fn authorization_url_rejects_non_http_schemes() {
         let a = new_attempt("http://127.0.0.1:1/cb");
-        assert!(authorization_url("javascript:alert(1)", "c", "", &a).is_err());
-        assert!(authorization_url("file:///etc/passwd", "c", "", &a).is_err());
-        let u = authorization_url("https://issuer.example/authorize?x=1", "c", "openid", &a).unwrap();
+        assert!(authorization_url("javascript:alert(1)", "c", "", "", &a).is_err());
+        assert!(authorization_url("file:///etc/passwd", "c", "", "", &a).is_err());
+        let u = authorization_url("https://issuer.example/authorize?x=1", "c", "openid", "", &a).unwrap();
         assert!(u.contains("code_challenge_method=S256") && u.contains("x=1"));
+    }
+
+    #[test]
+    fn authorization_url_carries_the_audience_once() {
+        let a = new_attempt("http://127.0.0.1:1/cb");
+        let audiences = |endpoint: &str, audience: &str| -> Vec<String> {
+            let u = url::Url::parse(&authorization_url(endpoint, "c", "openid", audience, &a).unwrap()).unwrap();
+            u.query_pairs().filter(|(k, _)| k == "audience").map(|(_, v)| v.into_owned()).collect()
+        };
+        assert_eq!(audiences("https://issuer.example/authorize", "https://api.example/?v=1&x"), ["https://api.example/?v=1&x"]);
+        assert!(audiences("https://issuer.example/authorize", "").is_empty());
+        // The endpoint's own parameter is kept, not repeated.
+        assert_eq!(audiences("https://issuer.example/authorize?audience=first", "second"), ["first"]);
     }
 }

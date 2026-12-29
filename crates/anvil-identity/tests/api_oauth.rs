@@ -168,6 +168,32 @@ async fn auth_011_pkce_round_trip_then_real_api_request_with_the_token() {
 }
 
 #[tokio::test]
+async fn the_configured_audience_is_sent_to_the_authorization_endpoint() {
+    init();
+    let idp = IdpFixture::start(IdpOptions::default()).await.unwrap();
+    let mut ctx = oauth_ctx(&idp);
+    let AuthConfig::OAuth2 { config } = &mut ctx.spec.auth else { panic!("an OAuth 2 profile") };
+    config.audience = "https://api.example/v1".into();
+    let events = Events::new();
+    authorize_api(
+        &Engine::new(),
+        &ctx,
+        &Browser::new(None).opener(),
+        &events.observer(),
+        &FlowOptions::default(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("sign-in completes");
+    let opened = events.all().into_iter().find_map(|e| match e {
+        FlowEvent::BrowserOpened { authorization_url } => Some(authorization_url),
+        _ => None,
+    });
+    let opened = opened.expect("the browser was opened");
+    assert!(opened.contains("&audience=https%3A%2F%2Fapi.example%2Fv1"), "{opened}");
+}
+
+#[tokio::test]
 async fn auth_012_forged_state_is_ignored_without_token_exchange() {
     init();
     let idp = IdpFixture::start(IdpOptions::default()).await.unwrap();
