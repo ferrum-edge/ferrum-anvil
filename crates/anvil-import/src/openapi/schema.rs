@@ -56,6 +56,8 @@ pub(crate) struct SampleGen<'a, 'r> {
     pub include_optional: bool,
     rng: SplitMix64,
     stack: Vec<String>,
+    /// The discriminator property and its tag, for the next object made.
+    tag: Option<(String, String)>,
     nodes: usize,
     max_nodes: usize,
     max_ref_depth: usize,
@@ -89,6 +91,7 @@ impl<'a, 'r> SampleGen<'a, 'r> {
             include_optional: opts.include_optional,
             rng: SplitMix64::new(seed),
             stack: vec![],
+            tag: None,
             nodes: 0,
             max_nodes: opts.max_sample_nodes,
             max_ref_depth: opts.max_ref_depth,
@@ -524,16 +527,8 @@ impl<'a, 'r> SampleGen<'a, 'r> {
         }
         let alt = &alts[idx];
         let mut base = self.copy_map_except(&kptr, obj, key)?;
-        let discriminator = base.remove("discriminator");
-        let structural = base.keys().any(|k| matches!(k.as_str(), "properties" | "required" | "type" | "allOf" | "items"));
-        let mut v = if structural {
-            let alt = self.copy(&kptr, alt)?;
-            let schema = json!({ "allOf": [Value::Object(base), alt] });
-            self.gen_value(&schema, &ptr_i(&kptr, idx), depth + 1, name)?
-        } else {
-            self.gen_value(alt, &ptr_i(&kptr, idx), depth + 1, name)?
-        };
-        if let (Some(d), Value::Object(m)) = (discriminator, &mut v)
+        let mut tag = None;
+        if let Some(d) = base.remove("discriminator")
             && let Some(prop) = d.get("propertyName").and_then(Value::as_str)
         {
             let r = Refs::ref_of(alt).map(str::to_string);
@@ -545,11 +540,31 @@ impl<'a, 'r> SampleGen<'a, 'r> {
             let mapped = d.get("mapping").and_then(Value::as_object).and_then(|mp| {
                 mp.iter().find(|(_, target)| r.as_deref().is_some_and(|r| target.as_str() == Some(r))).map(|(k, _)| k.clone())
             });
-            if let Some(tag) = mapped.or_else(|| r.as_deref().and_then(ref_name)) {
-                m.insert(prop.to_string(), Value::String(tag));
+            tag = mapped.or_else(|| r.as_deref().and_then(ref_name)).map(|t| (prop.to_string(), t));
+        }
+        // Known before the object is made, so no other value is made (and
+        // reported) for the property first.
+        if tag.is_some() {
+            self.tag.clone_from(&tag);
+        }
+        let structural = base.keys().any(|k| matches!(k.as_str(), "properties" | "required" | "type" | "allOf" | "items"));
+        let v = if structural {
+            self.copy(&kptr, alt).and_then(|alt| {
+                let schema = json!({ "allOf": [Value::Object(base), alt] });
+                self.gen_value(&schema, &ptr_i(&kptr, idx), depth + 1, name)
+            })
+        } else {
+            self.gen_value(alt, &ptr_i(&kptr, idx), depth + 1, name)
+        };
+        if let Some((prop, tag)) = tag {
+            self.tag = None;
+            // Also into an object taken from an example, or without the property.
+            if let Some(Value::Object(mut m)) = v {
+                m.insert(prop, Value::String(tag));
+                return Some(Value::Object(m));
             }
         }
-        Some(v)
+        v
     }
 
     /// Merge `allOf` branches (following `$ref`s) into one schema object.
@@ -797,6 +812,7 @@ impl<'a, 'r> SampleGen<'a, 'r> {
     }
 
     fn gen_object(&mut self, obj: &Map<String, Value>, at: &str, depth: usize) -> Option<Value> {
+        let tag = self.tag.take();
         let empty = Map::new();
         let props = obj.get("properties").and_then(Value::as_object).unwrap_or(&empty);
         let listed = obj.get("required").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
@@ -826,7 +842,11 @@ impl<'a, 'r> SampleGen<'a, 'r> {
             if self.flag(ps, &pp, "readOnly") {
                 continue;
             }
-            match self.gen_value(ps, &pp, depth + 1, Some(k)) {
+            let v = match tag.as_ref().filter(|(prop, _)| prop == k) {
+                Some((_, t)) if self.charge(&pp) => Some(Value::String(t.clone())),
+                _ => self.gen_value(ps, &pp, depth + 1, Some(k)),
+            };
+            match v {
                 Some(v) => {
                     out.insert(k.clone(), v);
                 }
@@ -858,7 +878,7 @@ impl<'a, 'r> SampleGen<'a, 'r> {
             }
             if ap == Some(&Value::Bool(false)) {
                 self.report.warn("contradictory_schema", &rptr, "a required member is not allowed by additionalProperties: false");
-            } else {
+            } else if tag.as_ref().is_none_or(|(prop, _)| prop != r) {
                 self.report.warn("required_member_undeclared", &rptr, "a required member has no schema; null used");
             }
             out.insert((*r).to_string(), Value::Null);
@@ -902,6 +922,8 @@ impl<'a, 'r> SampleGen<'a, 'r> {
     }
 
     fn gen_array(&mut self, obj: &Map<String, Value>, at: &str, depth: usize, name: Option<&str>) -> Option<Value> {
+        // A tag belongs to the chosen schema's own object, not to an item.
+        self.tag = None;
         let min = obj.get("minItems").and_then(Value::as_u64).unwrap_or(0) as usize;
         let max = obj.get("maxItems").and_then(Value::as_u64).map(|m| m as usize);
         if let Some(m) = max
@@ -1603,8 +1625,9 @@ mod tests {
             "Bearer": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string"}}}
         }}});
         let schema = json!({"oneOf": [{"$ref": "#/components/schemas/Bearer"}], "discriminator": {"propertyName": "token"}});
-        let (v, _) = gen_with(&root, &schema, SampleMode::Sample, false);
+        let (v, rep) = gen_with(&root, &schema, SampleMode::Sample, false);
         assert_eq!(v.unwrap(), json!({"token": "Bearer"}));
+        assert!(!rep.has_code("credential_left_blank"), "the tag is not blank");
     }
 
     #[test]
