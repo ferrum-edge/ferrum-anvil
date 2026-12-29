@@ -198,7 +198,9 @@ fn loopback_addresses(host: &str, ips: Vec<IpAddr>) -> Result<Vec<IpAddr>, Trans
         return Err(TransportFailure::new(
             Phase::Dns,
             FailureKind::DnsNoRecords,
-            format!("system resolver returned records for {host}, but none were loopback; use a DNS override for non-loopback targets"),
+            format!(
+                "system resolver returned records for {host}, but none were loopback; use another host name, or the address itself, for a non-loopback target"
+            ),
         ));
     }
     Ok(loopback)
@@ -348,7 +350,7 @@ mod tests {
         let error = system_answer("api.localhost", 8080, vec!["192.0.2.10".parse().unwrap()]).unwrap_err();
 
         assert!(error.message.contains("records for api.localhost, but none were loopback"));
-        assert!(error.message.contains("use a DNS override"));
+        assert!(error.message.contains("use another host name, or the address itself"));
     }
 
     #[test]

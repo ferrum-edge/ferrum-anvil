@@ -273,6 +273,14 @@ impl App {
     /// never saves over another one. `Ok(false)`, and nothing saved, if it
     /// changed meanwhile.
     pub fn save_settings_if_lock_is(&self, settings: &AppSettings, lock: &LockPolicy) -> Result<bool> {
+        self.save_edited_settings(settings, lock, false)
+    }
+
+    /// [`App::save_settings_if_lock_is`]. With `keep_size_cap` the history
+    /// size cap stays as it is stored when the save is made: the settings
+    /// dialog did not edit it, and a JavaScript number does not hold every
+    /// cap exactly.
+    pub fn save_edited_settings(&self, settings: &AppSettings, lock: &LockPolicy, keep_size_cap: bool) -> Result<bool> {
         self.store.atomically(|tx| {
             let stored = match crate::decode_app_settings(tx.get::<serde_json::Value>(kind::APP_SETTINGS, &settings_id())?) {
                 Ok(settings) => settings,
@@ -283,6 +291,9 @@ impl App {
             }
             let mut next = settings.clone();
             next.api_standards = ApiStandardsSettings { include_recommended: stored.api_standards.include_recommended };
+            if keep_size_cap {
+                next.history.max_total_bytes = stored.history.max_total_bytes;
+            }
             tx.put(kind::APP_SETTINGS, &settings_id(), None, None, 0.0, &next)?;
             Ok(Ok(true))
         })?

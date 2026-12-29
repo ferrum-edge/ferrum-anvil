@@ -115,9 +115,13 @@ anvil reimport-spec Demo --file openapi.yaml --dry-run      # what a changed spe
 anvil lint-spec openapi.yaml --ruleset api-standards.yaml
 anvil spec-drift openapi.yaml --har traffic.har --revised openapi.revised.yaml
 anvil run Demo --folder Smoke --junit report.xml
+anvil jwt "$TOKEN"                                          # decode a JWT locally; never verifies it
 anvil export --workspace Demo --mode share --out demo.anvil
 # Add --include-standards to include the profile's API standards (off by default).
 ```
+
+[docs/cli.md](docs/cli.md) has the common options, the exit codes and the MCP
+options.
 
 <details>
 <summary><b>For contributors: tests and the failure lab</b></summary>
@@ -147,9 +151,11 @@ cargo run -p anvil-lab -- up core                 # keep a lab up for manual tes
 | Topic | Where |
 |---|---|
 | Protocols | [docs/protocols.md](docs/protocols.md) |
+| Request settings and dynamic variables | [docs/requests.md](docs/requests.md) |
 | Failure diagnostics | [docs/diagnostics.md](docs/diagnostics.md) |
 | Load testing | [docs/load.md](docs/load.md) |
 | Collection runner | [docs/runner.md](docs/runner.md) |
+| CLI reference | [docs/cli.md](docs/cli.md) |
 | Imports | [docs/import.md](docs/import.md) |
 | API standards and contract drift | [docs/contract.md](docs/contract.md) |
 | Identities and sign-in | [docs/identity.md](docs/identity.md) |

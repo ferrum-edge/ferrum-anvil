@@ -233,6 +233,498 @@ fn numeric_facets_bound_the_sample() {
     assert!(env.contains(">200<"), "{env}");
 }
 
+/// A `Req` element with one member per `(name, type)`, after `types`.
+fn typed_members(types: &str, members: &[(&str, &str)]) -> (anvil_import::ImportResult, String) {
+    let members: String = members.iter().map(|(name, ty)| format!(r#"<xsd:element name="{name}" type="{ty}"/>"#)).collect();
+    op_envelope(&format!(
+        r#"{types}<xsd:element name="Req"><xsd:complexType><xsd:sequence>{members}</xsd:sequence></xsd:complexType></xsd:element>"#
+    ))
+}
+
+fn restriction(name: &str, base: &str, facets: &str) -> String {
+    format!(r#"<xsd:simpleType name="{name}"><xsd:restriction base="{base}">{facets}</xsd:restriction></xsd:simpleType>"#)
+}
+
+fn member(env: &str, local: &str) -> String {
+    let doc = parse(env);
+    let node = doc.descendants().find(|n| n.has_tag_name(("urn:g", local))).unwrap_or_else(|| panic!("no {local} in {env}"));
+    node.text().unwrap_or_default().to_string()
+}
+
+/// A derived type narrows its base: the narrower facet applies, whichever of
+/// the two declares it.
+#[test]
+fn facets_of_a_derived_type_narrow_those_of_its_base() {
+    let types = [
+        restriction("String50", "xsd:string", r#"<xsd:maxLength value="50"/>"#),
+        restriction("Code", "tns:String50", r#"<xsd:maxLength value="3"/>"#),
+        restriction("Positive", "xsd:int", r#"<xsd:minInclusive value="1"/><xsd:maxInclusive value="100000"/>"#),
+        restriction("Percent", "tns:Positive", r#"<xsd:minInclusive value="90"/><xsd:maxInclusive value="100"/>"#),
+        restriction("Ratio", "xsd:decimal", r#"<xsd:minInclusive value="0"/><xsd:maxInclusive value="1"/>"#),
+        restriction("OpenRatio", "tns:Ratio", r#"<xsd:minExclusive value="0"/><xsd:maxExclusive value="0.01"/>"#),
+    ]
+    .concat();
+    let (r, env) = typed_members(&types, &[("code", "tns:Code"), ("percent", "tns:Percent"), ("ratio", "tns:OpenRatio")]);
+    assert_eq!(member(&env, "code").len(), 3, "{env}");
+    assert!((90..=100).contains(&member(&env, "percent").parse::<i64>().unwrap()), "{env}");
+    let ratio: f64 = member(&env, "ratio").parse().unwrap();
+    assert!(ratio > 0.0 && ratio < 0.01, "{env}");
+    assert!(!has(&r, "contradictory_schema"), "{:?}", codes(&r));
+    assert!(!has(&r, "schema_keyword_not_enforced"), "{:?}", codes(&r));
+}
+
+/// Exclusive bounds leave the bound itself out, and the digit facets limit
+/// how a number is written.
+#[test]
+fn exclusive_bounds_and_digit_facets_bound_the_sample() {
+    let types = [
+        restriction("Two", "xsd:int", r#"<xsd:minExclusive value="1"/><xsd:maxExclusive value="3"/>"#),
+        restriction(
+            "Half",
+            "xsd:decimal",
+            r#"<xsd:minExclusive value="0.4"/><xsd:maxExclusive value="0.6"/><xsd:fractionDigits value="1"/>"#,
+        ),
+        restriction("Whole", "xsd:decimal", r#"<xsd:fractionDigits value="0"/>"#),
+        restriction("Digit", "xsd:int", r#"<xsd:totalDigits value="1"/>"#),
+        restriction("Digits", "xsd:decimal", r#"<xsd:totalDigits value="2"/>"#),
+    ]
+    .concat();
+    let members = [("two", "tns:Two"), ("half", "tns:Half"), ("whole", "tns:Whole"), ("digit", "tns:Digit"), ("digits", "tns:Digits")];
+    let (r, env) = typed_members(&types, &members);
+    assert_eq!(member(&env, "two"), "2");
+    assert_eq!(member(&env, "half"), "0.5");
+    assert!(member(&env, "whole").parse::<i64>().is_ok(), "{env}");
+    assert_eq!(member(&env, "digit").len(), 1, "{env}");
+    assert!(member(&env, "digits").bytes().filter(u8::is_ascii_digit).count() <= 2, "{env}");
+    assert!(!has(&r, "contradictory_schema"), "{:?}", codes(&r));
+
+    // Nothing lies strictly between 1 and 2.
+    let none = restriction("None", "xsd:int", r#"<xsd:minExclusive value="1"/><xsd:maxExclusive value="2"/>"#);
+    let (r, _) = typed_members(&none, &[("none", "tns:None")]);
+    assert!(has(&r, "contradictory_schema"), "{:?}", codes(&r));
+}
+
+/// The length of a binary value counts octets, that of a URI characters.
+#[test]
+fn length_facets_apply_to_binary_values_and_uris() {
+    let types = [
+        restriction("Hash", "xsd:hexBinary", r#"<xsd:length value="20"/>"#),
+        restriction("Key", "xsd:base64Binary", r#"<xsd:length value="3"/>"#),
+        restriction("ShortUri", "xsd:anyURI", r#"<xsd:maxLength value="10"/>"#),
+        restriction("LongUri", "xsd:anyURI", r#"<xsd:minLength value="60"/>"#),
+    ]
+    .concat();
+    let members = [("hash", "tns:Hash"), ("blob", "tns:Key"), ("short", "tns:ShortUri"), ("long", "tns:LongUri")];
+    let (r, env) = typed_members(&types, &members);
+    assert_eq!(member(&env, "hash").len(), 40, "{env}");
+    // Three octets are four base64 characters, without padding.
+    let blob = member(&env, "blob");
+    assert!(blob.len() == 4 && !blob.contains('='), "{env}");
+    assert_eq!(member(&env, "short").len(), 10, "{env}");
+    assert_eq!(member(&env, "long").len(), 60, "{env}");
+    assert!(!has(&r, "schema_keyword_not_enforced"), "{:?}", codes(&r));
+}
+
+/// A facet the sample does not follow is reported, never dropped.
+#[test]
+fn facets_that_are_not_applied_are_reported() {
+    let bounded = restriction("Recent", "xsd:date", r#"<xsd:minInclusive value="2040-01-01"/>"#);
+    let (r, _) = typed_members(&bounded, &[("since", "tns:Recent")]);
+    assert!(has(&r, "schema_keyword_not_enforced"), "{:?}", codes(&r));
+
+    let plain = restriction("Day", "xsd:date", "");
+    let (r, _) = typed_members(&plain, &[("since", "tns:Day")]);
+    assert!(!has(&r, "schema_keyword_not_enforced"), "{:?}", codes(&r));
+
+    // Padding stops at the cap.
+    let long = restriction("Long", "xsd:string", r#"<xsd:minLength value="5000"/>"#);
+    let (r, env) = typed_members(&long, &[("text", "tns:Long")]);
+    assert_eq!(member(&env, "text").len(), 4096);
+    assert!(has(&r, "sample_size_limit"), "{:?}", codes(&r));
+}
+
+/// The digit limits apply to a range before the sample is chosen in it.
+#[test]
+fn digit_facets_narrow_a_range_with_one_bound() {
+    for (bound, base) in
+        [("maxInclusive", "decimal"), ("maxInclusive", "integer"), ("minInclusive", "decimal"), ("minInclusive", "integer")]
+    {
+        let value = if bound == "maxInclusive" { "5000" } else { "-5000" };
+        let types = [
+            restriction("Wide", &format!("xsd:{base}"), &format!(r#"<xsd:{bound} value="{value}"/>"#)),
+            restriction("Short", "tns:Wide", r#"<xsd:totalDigits value="2"/>"#),
+        ]
+        .concat();
+        let (r, env) = typed_members(&types, &[("n", "tns:Short")]);
+        let n = member(&env, "n");
+        assert!(n.parse::<f64>().unwrap().abs() <= 99.0, "{n}");
+        // The zero before a point is not a digit of the number.
+        let digits = n.trim_start_matches('-').trim_start_matches("0.").bytes().filter(u8::is_ascii_digit).count();
+        assert!(digits <= 2, "{n}");
+        assert!(codes(&r).is_empty(), "{bound} {base}: {:?}", codes(&r));
+    }
+}
+
+/// The lowest number that is calculated with is still a value.
+#[test]
+fn the_lowest_supported_number_is_a_sample() {
+    let lowest = i128::MIN.to_string();
+    for base in ["integer", "decimal"] {
+        let facet = format!(r#"<xsd:maxInclusive value="{lowest}"/>"#);
+        let (r, env) = typed_members(&restriction("N", &format!("xsd:{base}"), &facet), &[("n", "tns:N")]);
+        assert_eq!(member(&env, "n"), lowest);
+        assert!(codes(&r).is_empty(), "{base}: {:?}", codes(&r));
+    }
+}
+
+/// A type's facets are read for every element that has the type, so a long
+/// value is not read, not even to trim it.
+#[test]
+fn a_long_facet_value_is_not_read() {
+    for (padding, reported) in [(8, false), (64, true)] {
+        let facet = format!(r#"<xsd:minLength value="{}40"/>"#, " ".repeat(padding));
+        let (r, env) = typed_members(&restriction("Padded", "xsd:string", &facet), &[("padded", "tns:Padded")]);
+        assert_eq!(has(&r, "schema_keyword_not_enforced"), reported, "{:?}", codes(&r));
+        assert_eq!(member(&env, "padded").len() < 40, reported);
+    }
+}
+
+/// Only a range without any value is contradictory. One that has values the
+/// generator cannot calculate is reported as not applied.
+#[test]
+fn a_range_past_the_supported_precision_is_not_contradictory() {
+    let max = i128::MAX;
+    let tiny = format!("0.{}1", "0".repeat(37));
+    let whole = r#"<xsd:fractionDigits value="0"/>"#;
+    for (base, facets, code) in [
+        ("integer", format!(r#"<xsd:minExclusive value="{max}"/>"#), "schema_keyword_not_enforced"),
+        ("decimal", format!(r#"<xsd:minExclusive value="{max}"/>"#), "schema_keyword_not_enforced"),
+        ("decimal", format!(r#"<xsd:minExclusive value="0"/><xsd:maxExclusive value="{tiny}"/>"#), "schema_keyword_not_enforced"),
+        ("decimal", format!(r#"<xsd:minExclusive value="0.2"/><xsd:maxExclusive value="0.8"/>{whole}"#), "contradictory_schema"),
+        ("decimal", r#"<xsd:minExclusive value="1"/><xsd:maxExclusive value="1"/>"#.to_string(), "contradictory_schema"),
+    ] {
+        let (r, env) = typed_members(&restriction("N", &format!("xsd:{base}"), &facets), &[("n", "tns:N")]);
+        assert_eq!(codes(&r), [code], "{base} {facets}");
+        assert!(!member(&env, "n").is_empty(), "{env}");
+    }
+}
+
+/// A `float` or `double` sample is compared with its bounds as such a value.
+#[test]
+fn a_float_that_rounds_to_an_excluded_bound_is_reported() {
+    // The next `float` is 131072 higher, the next `double` far less than one.
+    let above = r#"<xsd:minExclusive value="1099511627776"/>"#;
+    for (base, facets, reported) in [
+        ("float", above, true),
+        ("double", above, false),
+        ("float", r#"<xsd:minInclusive value="0"/><xsd:maxInclusive value="1"/>"#, false),
+    ] {
+        let (r, env) = typed_members(&restriction("N", &format!("xsd:{base}"), facets), &[("n", "tns:N")]);
+        assert!(member(&env, "n").parse::<f64>().is_ok(), "{env}");
+        let want: &[&str] = if reported { &["schema_keyword_not_enforced"] } else { &[] };
+        assert_eq!(codes(&r), want, "{base} {facets}");
+    }
+}
+
+/// Of the listed values, the first that satisfies the other facets is used,
+/// whether the same type or a derived one declares them.
+#[test]
+fn an_enumeration_value_satisfies_the_other_facets() {
+    let colors = r#"<xsd:enumeration value="magenta"/><xsd:enumeration value="red"/>"#;
+    let short = r#"<xsd:maxLength value="3"/>"#;
+    let types = [
+        restriction("Color", "xsd:string", colors),
+        restriction("DerivedColor", "tns:Color", short),
+        restriction("ShortColor", "xsd:token", &format!("{colors}{short}")),
+        restriction("Size", "xsd:int", r#"<xsd:enumeration value="5"/><xsd:enumeration value=" 50 "/><xsd:minInclusive value="10"/>"#),
+        // The base is written inside the type.
+        format!(
+            r#"<xsd:simpleType name="Inline"><xsd:restriction><xsd:simpleType><xsd:restriction base="xsd:string"/></xsd:simpleType>{colors}</xsd:restriction></xsd:simpleType>"#
+        ),
+        restriction("ShortInline", "tns:Inline", short),
+        // A no-break space is not white space in XML: it counts.
+        restriction("Letter", "xsd:token", r#"<xsd:enumeration value="A&#160;"/><xsd:enumeration value="B"/><xsd:maxLength value="1"/>"#),
+    ]
+    .concat();
+    let members = [
+        ("any", "tns:Color"),
+        ("derived", "tns:DerivedColor"),
+        ("short", "tns:ShortColor"),
+        ("size", "tns:Size"),
+        ("inline", "tns:ShortInline"),
+        ("letter", "tns:Letter"),
+    ];
+    let (r, env) = typed_members(&types, &members);
+    assert_eq!(member(&env, "any"), "magenta");
+    assert_eq!(member(&env, "derived"), "red");
+    assert_eq!(member(&env, "short"), "red");
+    assert_eq!(member(&env, "size"), " 50 ");
+    assert_eq!(member(&env, "inline"), "red");
+    assert_eq!(member(&env, "letter"), "B");
+    assert!(codes(&r).is_empty(), "{:?}", codes(&r));
+
+    // Not compared: the first value is used and reported.
+    for (base, facets, first, code) in [
+        (
+            "date",
+            r#"<xsd:enumeration value="2020-01-01"/><xsd:enumeration value="2041-01-01"/><xsd:minInclusive value="2040-01-01"/>"#,
+            "2020-01-01",
+            "schema_keyword_not_enforced",
+        ),
+        ("hexBinary", r#"<xsd:enumeration value="AB"/><xsd:length value="2"/>"#, "AB", "schema_keyword_not_enforced"),
+        (
+            "string",
+            r#"<xsd:whiteSpace value="collapse"/><xsd:enumeration value=" a "/><xsd:enumeration value="red"/><xsd:length value="3"/>"#,
+            " a ",
+            "schema_keyword_not_enforced",
+        ),
+        (
+            "float",
+            r#"<xsd:enumeration value="1"/><xsd:enumeration value="5"/><xsd:minInclusive value="2"/>"#,
+            "1",
+            "schema_keyword_not_enforced",
+        ),
+        ("string", r#"<xsd:enumeration value="a"/><xsd:enumeration value="1"/><xsd:pattern value="[0-9]"/>"#, "a", "pattern_not_enforced"),
+    ] {
+        let (r, env) = typed_members(&restriction("Listed", &format!("xsd:{base}"), facets), &[("listed", "tns:Listed")]);
+        assert_eq!(member(&env, "listed"), first);
+        assert_eq!(codes(&r), [code], "{base}");
+    }
+
+    // The `whiteSpace` facet of a base type counts too, but not for a number.
+    let types = [
+        restriction("Text", "xsd:string", r#"<xsd:whiteSpace value="collapse"/>"#),
+        restriction("Word", "tns:Text", &format!("{colors}{short}")),
+        restriction("Whole", "xsd:int", r#"<xsd:whiteSpace value="collapse"/>"#),
+        restriction("Even", "tns:Whole", r#"<xsd:enumeration value="2"/><xsd:enumeration value="4"/><xsd:minInclusive value="3"/>"#),
+    ]
+    .concat();
+    let (r, env) = typed_members(&types, &[("word", "tns:Word"), ("even", "tns:Even")]);
+    assert_eq!((member(&env, "word").as_str(), member(&env, "even").as_str()), ("magenta", "4"));
+    assert_eq!(codes(&r), ["schema_keyword_not_enforced"]);
+}
+
+fn simple_content(name: &str, derivation: &str, base: &str, inner: &str) -> String {
+    format!(
+        r#"<xsd:complexType name="{name}"><xsd:simpleContent><xsd:{derivation} base="{base}">{inner}</xsd:{derivation}></xsd:simpleContent></xsd:complexType>"#
+    )
+}
+
+/// A type written inside a `simpleContent` restriction narrows its base: it
+/// says how the white space of the listed values counts.
+#[test]
+fn an_inline_type_decides_how_listed_values_are_compared() {
+    let inline = |base: &str, facets: &str| {
+        format!(r#"<xsd:simpleType><xsd:restriction base="xsd:{base}">{facets}</xsd:restriction></xsd:simpleType>"#)
+    };
+    for (inline, listed, first, reported) in [
+        (
+            inline("string", r#"<xsd:whiteSpace value="collapse"/>"#),
+            r#"<xsd:enumeration value=" a "/><xsd:enumeration value="red"/><xsd:length value="3"/>"#,
+            " a ",
+            true,
+        ),
+        (
+            inline("token", ""),
+            r#"<xsd:enumeration value="  red  "/><xsd:enumeration value="blue"/><xsd:maxLength value="3"/>"#,
+            "  red  ",
+            false,
+        ),
+    ] {
+        let types = [
+            simple_content("Base", "extension", "xsd:string", ""),
+            simple_content("Direct", "restriction", "tns:Base", &format!("{inline}{listed}")),
+            simple_content("Inner", "restriction", "tns:Base", &inline),
+            simple_content("Deeper", "restriction", "tns:Inner", listed),
+        ]
+        .concat();
+        for ty in ["tns:Direct", "tns:Deeper"] {
+            let (r, env) = typed_members(&types, &[("listed", ty)]);
+            assert_eq!(member(&env, "listed"), first, "{ty}");
+            let want: &[&str] = if reported { &["schema_keyword_not_enforced"] } else { &[] };
+            assert_eq!(codes(&r), want, "{ty}");
+        }
+    }
+
+    // The listed values are charged once, not again for the comparison.
+    let many: String = (0..100).map(|i| format!(r#"<xsd:enumeration value="word{i}"/>"#)).collect();
+    let schema = format!(
+        r#"<xsd:simpleType name="Many"><xsd:restriction>{}{many}<xsd:maxLength value="5"/></xsd:restriction></xsd:simpleType><xsd:element name="Req" type="tns:Many"/>"#,
+        inline("token", "")
+    );
+    let doc = WSDL_TEMPLATE.replace("{schema}", &schema).replace("{parts}", r#"<part name="body" element="tns:Req"/>"#);
+    let r = import(doc.as_bytes(), &ImportOptions { max_sample_nodes: 150, ..opts() }).unwrap();
+    assert_eq!(member(&soap(&r, "S/P/Op").1, "Req"), "word0");
+    assert!(codes(&r).is_empty(), "{:?}", codes(&r));
+}
+
+/// A type with text and attributes derived from another such type has the
+/// text and the attributes of its base, narrowed by its own facets.
+#[test]
+fn simple_content_derived_from_a_complex_type_has_a_value() {
+    let zone = r#"<xsd:attribute name="zone" type="xsd:string" use="required"/>"#;
+    let note = r#"<xsd:attribute name="note" type="xsd:string"/>"#;
+    let types = [
+        simple_content("Day", "extension", "xsd:date", zone),
+        simple_content("LateDay", "restriction", "tns:Day", r#"<xsd:minInclusive value="2040-01-01"/>"#),
+        simple_content("Amount", "extension", "xsd:int", &format!("{zone}{note}")),
+        simple_content(
+            "SmallAmount",
+            "restriction",
+            "tns:Amount",
+            r#"<xsd:minInclusive value="4"/><xsd:maxInclusive value="5"/><xsd:attribute name="note" use="prohibited"/>"#,
+        ),
+        simple_content("Labeled", "extension", "tns:SmallAmount", r#"<xsd:attribute name="label" type="xsd:string" use="required"/>"#),
+        simple_content("Choice", "restriction", "tns:Labeled", r#"<xsd:enumeration value="4"/>"#),
+    ]
+    .concat();
+    let (r, env) = typed_members(&types, &[("small", "tns:Labeled"), ("choice", "tns:Choice")]);
+    assert!(["4", "5"].contains(&member(&env, "small").as_str()), "{env}");
+    assert_eq!(member(&env, "choice"), "4");
+    assert_eq!((env.matches(" zone=\"").count(), env.matches(" label=\"").count()), (2, 2), "{env}");
+    assert!(codes(&r).is_empty(), "{:?}", codes(&r));
+
+    // A bound on a date is not applied, and the date is still written.
+    let (r, env) = typed_members(&types, &[("since", "tns:LateDay")]);
+    assert_eq!(member(&env, "since").len(), 10, "{env}");
+    assert!(env.contains(" zone=\""), "{env}");
+    assert_eq!(codes(&r), ["schema_keyword_not_enforced"]);
+
+    // A restriction leaves out the attributes it prohibits.
+    let schema = format!(r#"{types}<xsd:element name="Req" type="tns:SmallAmount"/>"#);
+    let doc = WSDL_TEMPLATE.replace("{schema}", &schema).replace("{parts}", r#"<part name="body" element="tns:Req"/>"#);
+    let r = import(doc.as_bytes(), &ImportOptions { include_optional: true, ..opts() }).unwrap();
+    let (_, env, _) = soap(&r, "S/P/Op");
+    assert!(env.contains(" zone=\"") && !env.contains(" note=\""), "{env}");
+
+    // A base without a value of its own is reported.
+    let types = [r#"<xsd:complexType name="Empty"/>"#.to_string(), simple_content("Odd", "extension", "tns:Empty", "")].concat();
+    let (r, _) = typed_members(&types, &[("odd", "tns:Odd")]);
+    assert!(has(&r, "xsd_construct"), "{:?}", codes(&r));
+}
+
+/// An element with text and attributes is left empty like a plain one when
+/// its name is a credential's.
+#[test]
+fn a_credential_with_attributes_is_left_blank() {
+    let types = r#"<xsd:complexType name="PasswordString"><xsd:simpleContent><xsd:extension base="xsd:string"><xsd:attribute name="Type" type="xsd:string"/></xsd:extension></xsd:simpleContent></xsd:complexType>"#;
+    let (r, env) = typed_members(types, &[("Password", "tns:PasswordString"), ("Comment", "tns:PasswordString")]);
+    assert_eq!(member(&env, "Password"), "", "{env}");
+    assert!(has(&r, "credential_left_blank"), "{:?}", codes(&r));
+    assert!(member(&env, "Comment").starts_with("Comment-"), "{env}");
+
+    // Also when its type lists the values it allows.
+    let listed = restriction("Listed", "xsd:string", r#"<xsd:enumeration value="changeme"/>"#);
+    let types = [listed, simple_content("WithType", "extension", "tns:Listed", "")].concat();
+    let members = [("Password", "tns:WithType"), ("Secret", "tns:Listed"), ("Comment", "tns:WithType")];
+    let (r, env) = typed_members(&types, &members);
+    assert_eq!((member(&env, "Password"), member(&env, "Secret")), (String::new(), String::new()), "{env}");
+    assert_eq!(member(&env, "Comment"), "changeme");
+    assert!(has(&r, "credential_left_blank"), "{:?}", codes(&r));
+}
+
+/// The server starts an operation whose output comes first, so there is no
+/// request to import.
+#[test]
+fn solicit_response_operations_are_reported_not_imported() {
+    let operation = |messages: &str| {
+        let doc = WSDL_TEMPLATE
+            .replace("{schema}", r#"<xsd:element name="Req" type="xsd:string"/>"#)
+            .replace("{parts}", r#"<part name="body" element="tns:Req"/>"#)
+            .replace(
+                r#"<operation name="Op"><input message="tns:In"/></operation>"#,
+                &format!(r#"<operation name="Op">{messages}</operation>"#),
+            );
+        assert!(doc.contains(messages), "{doc}");
+        import(doc.as_bytes(), &opts()).unwrap()
+    };
+    let r = operation(r#"<output message="tns:In"/><input message="tns:In"/>"#);
+    assert!(r.requests.is_empty(), "{:?}", keys(&r));
+    assert!(has(&r, "wsdl_notification_operation"), "{:?}", codes(&r));
+
+    let r = operation(r#"<input message="tns:In"/><output message="tns:In"/>"#);
+    assert_eq!(keys(&r), ["S/P/Op"]);
+    assert!(!has(&r, "wsdl_notification_operation"), "{:?}", codes(&r));
+}
+
+/// Of several operations with one name, the binding's input and output names
+/// say which one it means.
+#[test]
+fn overloaded_operations_are_matched_by_their_message_names() {
+    let import_ports = |port_type: &[&str], binding: &str, more_ports: &str| {
+        let bound = r#"<operation name="Op"><soap:operation soapAction="urn:g#Op"/><input><soap:body use="literal"/></input></operation>"#;
+        let doc = WSDL_TEMPLATE
+            .replace("{schema}", r#"<xsd:element name="Req" type="xsd:string"/>"#)
+            .replace("{parts}", r#"<part name="body" element="tns:Req"/>"#)
+            .replace(r#"<operation name="Op"><input message="tns:In"/></operation>"#, &port_type.concat())
+            .replace(bound, binding)
+            .replace("</service>", &format!("{more_ports}</service>"));
+        assert!(doc.contains(binding) && doc.contains(port_type[0]), "{doc}");
+        import(doc.as_bytes(), &opts()).unwrap()
+    };
+    let import_ops = |port_type: &[&str], binding: &str| import_ports(port_type, binding, "");
+    let bound = |action: &str, input: &str, output: &str| {
+        let body = r#"<soap:body use="literal"/>"#;
+        format!(
+            r#"<operation name="Op"><soap:operation soapAction="{action}"/><input{input}>{body}</input><output{output}>{body}</output></operation>"#
+        )
+    };
+    let ask = r#"<operation name="Op"><input name="Ask" message="tns:In"/><output name="Answer" message="tns:In"/></operation>"#;
+    let push = r#"<operation name="Op"><output name="Push" message="tns:In"/><input name="Ack" message="tns:In"/></operation>"#;
+    let [ask_bound, push_bound] =
+        [bound("urn:ask", r#" name="Ask""#, r#" name="Answer""#), bound("urn:push", r#" name="Ack""#, r#" name="Push""#)];
+    let both = [ask_bound.as_str(), &push_bound].concat();
+    let reversed = [push_bound.as_str(), &ask_bound].concat();
+    for port_type in [[ask, push], [push, ask]] {
+        let r = import_ops(&port_type, &both);
+        assert_eq!(keys(&r), ["S/P/Op"]);
+        assert_eq!(soap(&r, "S/P/Op").2.as_deref(), Some("urn:ask"));
+        assert_eq!(codes(&r), ["wsdl_notification_operation"]);
+
+        // The skipped operation keeps its key, so a reimport finds the other
+        // one under the key it had when both were imported.
+        let r = import_ops(&port_type, &reversed);
+        assert_eq!(keys(&r), ["S/P/Op#2"]);
+        assert_eq!(soap(&r, "S/P/Op#2").2.as_deref(), Some("urn:ask"));
+
+        // Without the names either could be meant.
+        let r = import_ops(&port_type, &bound("urn:any", "", ""));
+        assert!(r.requests.is_empty(), "{:?}", keys(&r));
+        assert_eq!(codes(&r), ["unresolved_operation"]);
+
+        // A second port of the binding gets the same result.
+        let second = r#"<port name="P2" binding="tns:B"><soap:address location="https://example.com/second"/></port>"#;
+        let r = import_ports(&port_type, &reversed, second);
+        assert_eq!(keys(&r), ["S/P/Op#2", "S/P2/Op#2"]);
+        for key in ["S/P/Op#2", "S/P2/Op#2"] {
+            assert_eq!(soap(&r, key).2.as_deref(), Some("urn:ask"));
+        }
+        assert_eq!(codes(&r), codes(&import_ops(&port_type, &reversed)));
+        let r = import_ports(&port_type, &bound("urn:any", "", ""), second);
+        assert!(r.requests.is_empty(), "{:?}", keys(&r));
+        assert_eq!(codes(&r), ["unresolved_operation"]);
+        assert_eq!(r.report.counts.skipped_operations, 2);
+    }
+
+    // A message without a name has a default one.
+    let unnamed = r#"<operation name="Op"><input message="tns:In"/><output message="tns:In"/></operation>"#;
+    let r = import_ops(&[push, unnamed], &bound("urn:ask", r#" name="OpRequest""#, ""));
+    assert_eq!(keys(&r), ["S/P/Op"]);
+    assert!(codes(&r).is_empty(), "{:?}", codes(&r));
+
+    // More than 64 of one name are not compared, and that is what is reported.
+    let many: Vec<String> = (0..65).map(|i| format!(r#"<operation name="Op"><input name="I{i}" message="tns:In"/></operation>"#)).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let one =
+        r#"<operation name="Op"><soap:operation soapAction="urn:g#Op"/><input name="I0"><soap:body use="literal"/></input></operation>"#;
+    let r = import_ops(&many[..64], one);
+    assert_eq!(keys(&r), ["S/P/Op"]);
+    assert!(codes(&r).is_empty(), "{:?}", codes(&r));
+    let r = import_ops(&many, one);
+    assert!(r.requests.is_empty(), "{:?}", keys(&r));
+    assert_eq!(codes(&r), ["overload_limit"]);
+}
+
 /// `Ids` and `Items` reference themselves where `{refs}` is.
 const RECURSIVE_GROUPS: &str = r#"
 <xsd:attributeGroup name="Ids">

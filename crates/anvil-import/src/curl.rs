@@ -593,7 +593,7 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
                     &at,
                     Message::new("`")
                         .text(word)
-                        .text("` and its value are not imported; configure a proxy/TLS profile or DNS override instead"),
+                        .text("` and its value are not imported; a proxy or TLS profile can set a proxy, a CA or a client certificate instead"),
                 );
             }
             // Output/progress/verbosity flags do not change the request.

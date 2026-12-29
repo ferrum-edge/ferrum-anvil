@@ -9,8 +9,8 @@
 //! Only a lookup record that binds to the response may raise a Ferrum finding
 //! above `likely` (both legs here are direct loopback connections); refused,
 //! unknown, expired and spoofed references keep the public evidence's
-//! confidence. Earlier releases have no references: these scenarios are
-//! skipped there.
+//! confidence. Every supported release has the references, so no scenario
+//! here is skipped.
 
 use crate::core::{self, Env};
 use crate::harness::{Def, Outcome};

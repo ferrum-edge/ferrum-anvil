@@ -132,7 +132,7 @@ fn resolve_auth(
             }
         }
         AuthConfig::OAuth2 { config } => {
-            let resolved = crate::oauth_http::resolve_oauth(config, ctx, r)?;
+            let (resolved, _) = crate::oauth_http::resolve_oauth(config, ctx, r)?;
             let key = crate::oauth_http::cache_key(ctx, &resolved);
             let cached = engine.tokens.get(&key);
             *oauth_key = Some((key, resolved));

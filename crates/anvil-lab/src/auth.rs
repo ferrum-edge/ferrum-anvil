@@ -1903,7 +1903,7 @@ pub fn all() -> Vec<Def> {
         Def { id: "AUTH-020", title: "HMAC replayed signed request", run: auth020 },
         Def { id: "AUTH-021", title: "HMAC raw path and order-sensitive query", run: auth021 },
         Def { id: "AUTH-022", title: "HMAC with both Digest and Content-Digest", run: auth022 },
-        Def { id: "AUTH-023", title: "HMAC legacy v1 profile stays disabled without opt-in", run: auth023 },
+        Def { id: "AUTH-023", title: "Removed HMAC v1 profile is refused when read", run: auth023 },
         Def { id: "AUTH-024", title: "DPoP-bound access token and proof binding", run: auth024 },
         Def { id: "AUTH-025", title: "DPoP proof replay", run: auth025 },
         Def { id: "AUTH-027", title: "LDAP directory rejects the credentials", run: auth027 },

@@ -67,8 +67,8 @@ remapped (a unit test in `crates/anvil-lab/src/workload.rs` checks the configura
 
 | Instance | Config | Role | Listeners | Admin |
 |---|---|---|---|---|
-| `workload-mesh` | `lab/gateway/workload-mesh.{conf,json}` | mesh sidecar (STRICT), internal CA, Workload API attesting Anvil's uid, JWT-SVIDs 5 s | inbound mTLS `17406` → echo `17501`; outbound 17401, HBONE 17408, egress 17409, DNS 17453 (off) | 17490 |
-| `workload-foreign` | same files | the same, attestation rule for another uid | 17426/17421/17428/17429/17455 | 17492 |
+| `workload-mesh` | `lab/gateway/workload-mesh.{conf,json}` | mesh sidecar (STRICT), internal CA, Workload API attesting Anvil's uid, JWT-SVIDs 5 s | inbound mTLS `17406` → echo `17501`; outbound 17401 (HBONE 17408, egress 17409 and DNS 17453 are configured but not opened) | 17490 |
+| `workload-foreign` | same files | the same, attestation rule for another uid | inbound mTLS 17426; outbound 17421 (17428, 17429 and 17455 are configured but not opened) | 17492 |
 | `workload-proxy` | `lab/gateway/workload-proxy.{conf,yaml}` | file mode; `/wl/jwt` → echo `17502` behind `jwks_auth` with the **JWKS the workload-mesh Workload API returned** (`FetchJWTBundles`, fetched by Anvil's own client after workload-mesh is up and rendered inline) and audience `spiffe://anvil.lab/api/orders` | HTTP `17480` | 17491 |
 | fixtures | `anvil_fixtures::http` | mesh workload echo 17501, API echo 17502, lookalike 17503 | | |
 

@@ -176,10 +176,11 @@ move such a workspace:
 1. Open it in the Anvil that exported it.
 2. Export again in parts, in one of these ways:
    - one workspace per bundle;
-   - without history;
    - with large files linked instead of attached, or removed.
 
-Full ANVILBAK backups are not bundles and are outside this policy.
+A bundle from the app or the CLI has no history that could be left out: only a
+full backup carries it. Full ANVILBAK backups are not bundles and are outside
+this policy.
 
 ## Hosted qualification
 

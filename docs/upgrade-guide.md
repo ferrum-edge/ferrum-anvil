@@ -341,7 +341,7 @@ vault-backed credentials or secrets are sent (for example a new destination,
 routing or proxy, or TLS policy such as turning off certificate verification),
 even if the destination URL and the credential stay the same. The check
 compares a vault-backed request's effective settings, so changing one of them
-(a response size limit, for example) can prompt as well. Ordinary edits, such
+(a timeout, for example) can prompt as well. Ordinary edits, such
 as renaming a request or editing a header other than `Host`, are saved without
 a prompt when Anvil can verify that the binding is unchanged; when it cannot
 resolve the request's destination, it asks. Declining the prompt, or the profile locking while it is open, leaves

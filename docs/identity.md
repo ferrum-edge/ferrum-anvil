@@ -97,7 +97,13 @@ Cancellation and invalidation:
    `http://127.0.0.1:<port>/callback`.
 4. Builds the authorization URL: `response_type=code`, `client_id`,
    `redirect_uri`, `state` (24 random bytes), `code_challenge` (S256 of a
-   48-byte random verifier), `code_challenge_method=S256`, `scope`.
+   48-byte random verifier), `code_challenge_method=S256`, `scope`, and
+   `audience` when the profile sets one and the authorization URL's own query
+   does not. The browser shows this URL, so a profile audience that would be
+   added and uses a secret variable is refused. The authorization URL, the
+   client id and the scope are not checked: use no secret variable in them. A client-credentials profile
+   sends its audience in the token request instead; a code exchange or a refresh
+   sends none.
 5. Calls the caller's `BrowserOpener` to launch the **system browser** (never
    an embedded webview). If the opener fails, the attempt keeps waiting and the
    `browser_open_failed` event carries the URL so the user can open it by hand.

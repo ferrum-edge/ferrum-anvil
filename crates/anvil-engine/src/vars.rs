@@ -81,6 +81,17 @@ pub fn mask_dynamic(input: &str, stand_in: &str) -> String {
     output
 }
 
+/// The inclusive range `{{$randomInt}}` picks from: 0 to 1000 without
+/// arguments, else the lowest and highest whole number given. `None` for any
+/// other arguments: a mistyped bound must not widen the range unnoticed.
+pub fn random_int_range(args: &[&str]) -> Option<(i64, i64)> {
+    match args {
+        [] => Some((0, 1000)),
+        [lo, hi] => Some((lo.parse().ok()?, hi.parse().ok()?)),
+        _ => None,
+    }
+}
+
 pub struct Resolver {
     layers: Vec<VarLayer>,
     secrets: Option<Arc<dyn SecretResolver>>,
@@ -365,9 +376,13 @@ impl Resolver {
             "isoTimestamp" => now.to_rfc3339_opts(anvil_domain::SecondsFormat::Millis, true),
             "counter" => (self.counter.fetch_add(1, Ordering::Relaxed) + 1).to_string(),
             "randomInt" => {
-                let (lo, hi) = match args.as_slice() {
-                    [a, b] => (a.parse::<i64>().unwrap_or(0), b.parse::<i64>().unwrap_or(1000)),
-                    _ => (0, 1000),
+                let Some((lo, hi)) = random_int_range(&args) else {
+                    return Err(TransportFailure::new(
+                        Phase::Prepare,
+                        FailureKind::UnresolvedVariable,
+                        format!("$randomInt takes no arguments, or the lowest and the highest whole number, in {field}"),
+                    )
+                    .with_field(field));
                 };
                 if hi < lo {
                     return Err(TransportFailure::new(
@@ -502,5 +517,16 @@ mod tests {
         let b = Resolver::new(vec![], Some(42));
         assert_eq!(a.resolve("{{$randomInt 1 1000000}}", "x").unwrap(), b.resolve("{{$randomInt 1 1000000}}", "x").unwrap());
         assert_eq!(a.resolve("{{$counter}}-{{$counter}}", "x").unwrap(), "1-2");
+    }
+
+    #[test]
+    fn random_int_refuses_arguments_it_cannot_read() {
+        let r = Resolver::new(vec![], Some(42));
+        assert!((0..=1000).contains(&r.resolve("{{$randomInt}}", "x").unwrap().parse::<i64>().unwrap()));
+        assert_eq!(r.resolve("{{$randomInt -3 -3}}", "x").unwrap(), "-3");
+        for args in ["1 ten", "one 10", "5", "1 2 3", "1.5 2", "2 1"] {
+            let e = r.resolve(&format!("{{{{$randomInt {args}}}}}"), "url").unwrap_err();
+            assert_eq!((e.kind, e.field.as_deref()), (FailureKind::UnresolvedVariable, Some("url")), "{args}");
+        }
     }
 }

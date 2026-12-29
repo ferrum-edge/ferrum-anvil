@@ -32,7 +32,8 @@ dataset row and only values extracted by chain steps under the same root;
 values it extracts reach only those steps (`ExecutionContext::scope`, carried
 to the worker). Each send gets a seed derived from the plan seed, the
 iteration and the step, so `{{$randomInt}}` / `{{$randomFrom}}` are
-reproducible per iteration.
+reproducible per iteration (see
+[Dynamic variables](requests.md#dynamic-variables)).
 
 ### Slots, connections and tokens
 
@@ -750,7 +751,7 @@ name) shows `${` as `$ {`. JMeter never evaluates such text.
 | weighted mix | Random Variable (1 to the total weight, per iteration, seeded with the plan seed) and one If Controller per request |
 | dataset | CSV Data Set Config (`<name>.dataset.csv` next to the plan, every cell quoted, shared by all threads, recycled) |
 | `{{anvil.iteration}}` / `{{anvil.vu}}` | a Counter shared by all threads, from 0 / `${__intSum(${__threadNum},offset)}` |
-| `{{$uuid}}`, `{{$timestamp}}`, `{{$timestampMs}}`, `{{$randomInt a b}}` | `${__UUID()}`, `${__time(/1000,)}`, `${__time(,)}`, `${__Random(a,b,)}` |
+| `{{$uuid}}`, `{{$timestamp}}`, `{{$timestampMs}}`, `{{$randomInt a b}}` | `${__UUID()}`, `${__time(/1000,)}`, `${__time(,)}`, `${__Random(a,b,)}` (exceptions: `dynamic_helper` below) |
 | status assertions (equals, not equals, in) | Response Assertion on the response code |
 | header assertions (exists, not exists, equals, contains) | Response Assertion on the response headers (a pattern; header names case-insensitive) |
 | body assertions (contains, not contains, equals, not equals; ASCII) | Response Assertion on the response text (substring or equality) |
@@ -770,18 +771,24 @@ name) shows `${` as `$ {`. JMeter never evaluates such text.
 | `http_version` | HTTP/2, h2c or HTTP/3, and the automatic policy over `https` (it negotiates HTTP/2). JMeter's HttpClient 4 speaks HTTP/1.1 only. |
 | `unsupported_protocol` | WebSocket, gRPC, SSE, TCP, UDP/DTLS and MCP units. JMeter's core samplers have no equivalent. |
 | `load_refusal` | Any plan a native run refuses (LOAD-013 refusals such as early data). |
-| `proxy`, `dns`, `retries`, `proxy_protocol` | A proxy profile, DNS overrides or a custom resolver or IP preference, automatic retries, a PROXY protocol header. |
-| `body` | GraphQL and SOAP bodies: Anvil judges their outcome from the response body, JMeter judges by status. Multipart and binary bodies, whose attachments stay in encrypted storage. A body on GET, HEAD, OPTIONS or TRACE. |
+| `invalid_plan` | Only from the `anvil-jmeter` library: a plan that fails the load plan's own validation (such as no requests, every weight zero, or an empty or overlong schedule), or a request of the plan that is missing. The CLI and the desktop app check both before the export and report an ordinary error instead of a refusal. |
+| `does_not_prepare` | A request that the export cannot prepare: a variable that does not resolve, an invalid URL or header, a method that comes from a per-iteration value or a secret, or a body above the request-body limit that holds no per-iteration values or secrets. |
+| `proxy`, `dns`, `retries`, `proxy_protocol` | A proxy profile, DNS overrides or a custom resolver (which only a bundle or a backup can bring) or an IP preference, automatic retries, a PROXY protocol header. |
+| `method` | A method that JMeter's HTTP sampler does not send. It sends GET, POST, HEAD, PUT, OPTIONS, TRACE, DELETE, PATCH, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK, REPORT, MKCALENDAR and SEARCH. |
+| `url` | A URL whose host contains a per-iteration value or a secret. |
+| `body` | GraphQL and SOAP bodies: Anvil judges their outcome from the response body, JMeter judges by status. Multipart and binary bodies: the export writes no attachments. A body with a method other than POST, PUT, PATCH or DELETE. A body that per-iteration values or secrets can take above the request-body limit. |
 | `auth` | JWT, OAuth 2, HMAC, DPoP, WS-Security, JWT-SVID and multi-auth (Anvil generates them per send, which JMeter core cannot do); invalid Basic auth user names (containing `:`, non-ASCII characters, or unverifiable runtime substitutions); invalid Cookie API key names/values; or Bearer / header API key values that are not valid ASCII HTTP header values or substitute runtime values whose ASCII validity cannot be established at export. |
 | `header` | A header whose name comes from a per-iteration value or secret, or whose value holds a line break, control character, non-ASCII character (JMeter's HttpClient 4 alters non-ASCII header bytes on the wire), or a runtime substitution (such as a response extraction) whose ASCII validity cannot be verified at export. (A configured header with a literal CR/LF value may fail native request preparation first as `does_not_prepare`.) |
 | `assertion`, `extraction` | Kinds without an equivalent that judges the same way: patterns (Rust vs Perl 5 regular expressions), XPath, JSON Schema, gRPC, message counts, diagnostics, MCP and JSON-RPC. Comparisons outside the table above. Body assertions with an empty expected value (JMeter's Response Assertion short-circuits empty responses before comparing patterns). A non-simple JSONPath. |
-| `dynamic_helper` | `{{$isoTimestamp}}` (JMeter formats in local time), `{{$counter}}`, `{{$randomFrom}}`, where a request uses them. |
+| `dynamic_helper` | `{{$isoTimestamp}}` (JMeter formats in local time), `{{$counter}}`, `{{$randomFrom}}`, and a `{{$randomInt}}` whose arguments are not two whole numbers, whose range is empty or whose upper bound is 9223372036854775807 (JMeter's `__Random` overflows), where a request uses them. |
 | `workload` | A closed workload whose virtual users decrease (JMeter's core thread groups stop all their threads together) or whose schedule produces zero active virtual users, or an open workload whose stages round down to 0 arrivals in JMeter. |
+| `mix_weight_range` | A weighted mix whose weights add up to more than 2147483647, the largest value of JMeter's Random Variable. A native run accepts such a plan; scale the weights down to export it. |
 | `abort_rule` | An abort rule: JMeter has no equivalent, and dropping it would remove the target's protection. |
 | `destination_policy` | An unspecified, multicast, or reserved IP literal that Anvil's destination network-zone policy refuses. |
 | `redirect_destination_policy` | A request that follows redirects. Anvil enforces its per-hop destination network-zone policy on every redirect hop (blocking redirects into private, loopback, or other unapproved network zones), whereas JMeter follows redirects to any host without network-zone enforcement. Turn off following redirects for the request. |
 | `redirect_tls` | Additional diagnostic on a cleartext redirect-following request (every redirect-following request is already refused by `redirect_destination_policy`), emitted unless the request uses the HTTP/1.1-only version and a TLS profile with verification off and no client identity, TLS 1.3 minimum, server-name override, or SPIFFE identity: a redirect can lead to an `https` URL where Anvil enforces those TLS/HTTP settings, whereas JMeter accepts any certificate over HTTP/1.1. Turn off following redirects for the request. The hosted round trip shows the redirect refused, and both engines recording the 302 alike with following off. |
 | `redirect_method` | A request with a method other than GET or HEAD that follows redirects. JMeter re-sends a redirected request as GET without its body; Anvil keeps a 307's or 308's method and body. |
+| `redirect_basic_auth`, `redirect_query_auth`, `redirect_host_header`, `redirect_mcp_session`, `redirect_content_type`, `redirects` | Additional diagnostics on a request that follows redirects (already refused by `redirect_destination_policy`). The first five name what JMeter handles differently from Anvil on a redirect hop: Basic auth, a query API key, or an explicit `Host`, an `Mcp-Session-Id` or a `Content-Type` header (explicit or inferred from the body). `redirects`: the plan's requests follow different numbers of redirects, and JMeter's limit is one global property. Turn off following redirects for the request. |
 | `content_length_header`, `transfer_encoding_header` | An explicit `Content-Length` or `Transfer-Encoding` header that JMeter's HttpClient 4 sampler discards, rejects, or rewrites. |
 | `host_header` | An explicit `Host` header whose wire form JMeter's HttpClient 4 sampler would rewrite (appending a non-default sampler port to a portless `Host`, stripping an explicit default port, normalizing non-canonical port text, or resolving a dynamic template). |
 | `url_credential` | A credential-named query value written into the URL itself with literal text (`?access_token=…`), or a dynamic raw URL query name paired with a literal value (`?{{param}}=…`). The test plan would hold it; move it to the request's query parameters or an API key auth, where it becomes a property. A secret variable there becomes a property. |
@@ -795,7 +802,10 @@ name) shows `${` as `$ {`. JMeter never evaluates such text.
 | `cookies` | Requests that differ in cookie handling, a manual `Cookie` header while cookies are on, or an open workload with cookies enabled (Anvil reuses each slot's cookie jar across arrivals even in fresh mode, whereas JMeter starts a new cookie jar per arrival). |
 | `dataset`, `dataset_secret`, `scope` | A dataset row without a value for a column, a cell with a line break, sensitive columns without the secret path, or steps of an unopened import root. |
 | `secret_mixed` | A credential field that mixes literal text with a per-iteration value, or a secret variable whose template depends on a per-iteration value or dynamic helper. |
+| `secret_unavailable` | A secret value that `--secrets-file` has to write cannot be resolved (check the vault and the active variables). Without it: text at Anvil's 8 MiB variable-expansion limit that uses a vault variable, whose length the export cannot check without reading the secret. |
 | `lint` | A JSON or XML body that takes per-iteration values or secrets under a blocking lint policy: Anvil lints every iteration's body and does not send an invalid one, JMeter cannot. Set the lint policy to warn or off. Also a body that fails lint under a blocking policy (Anvil never sends it). |
+| `reserved_text` | A request, its auth or its variables contain the text `ANVILJMX` in any letter case, or expand to it before secrets, dataset cells and extracted values are filled in. The export reserves it for its own markers. |
+| `xml_character` | A character that an XML 1.0 test plan cannot carry, such as most control characters. |
 
 **Listed** in the export report (`--report FILE`, and printed): dataset row
 order, ramp timing (JMeter starts a ramp's first thread at its start), the

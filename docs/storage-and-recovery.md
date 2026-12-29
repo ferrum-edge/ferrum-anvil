@@ -160,7 +160,10 @@ reports are not kept. Backend commands return `LOCKED` until unlock.
 Locking does not clear the system clipboard: a response body or support
 bundle copied before the lock stays there.
 
-The idle timeout counts the app's activity reports, but only within four
+By default the profile locks after 15 minutes without activity and after the
+computer slept; both are in Settings, where 0 minutes means never. Sleep is
+noticed within about five seconds of waking up, and only when it lasted more
+than 30 seconds. The idle timeout counts the app's activity reports, but only within four
 hours (or the idle timeout, if longer) of the last native sign of the user:
 an unlock, an answer in one of the backend's confirmation dialogs, or the
 window gaining focus. A long session in one window that never loses focus
@@ -245,7 +248,10 @@ profiles, spec-import records or load reports, and its bundle kind is
 - Each workspace's load plans, except one that names a request, dataset or
   environment deleted since (an import would refuse it; the export lists it
   among its excluded items).
-- When history is included, the workspace's newest 1,000 history records
+- No history: a bundle from the app or the CLI never carries it, and neither
+  has an option for it. Only a [full backup](#full-backups) does. A program
+  that calls `anvil-app` itself can include it: then the bundle has the
+  workspace's newest 1,000 history records
   without their response bodies; when it has more, the export lists the older
   ones among its excluded items. In either mode, every URL in a record that
   the rule below would extract from a URL field is replaced by
@@ -1233,7 +1239,10 @@ historical data is an intentional owner choice.
 ## History retention
 
 Configurable in Settings: enable or disable history, keep or drop response
-bodies, maximum age (days) and total size. Pruning (after every recorded
+bodies, maximum age (30 days by default) and total size (512 MiB by default).
+The limits apply to all workspaces together. Neither has an "unlimited" value:
+with 0 for either, the next recorded send deletes all recorded history,
+its own record included, so Settings asks before it saves a 0. Pruning (after every recorded
 send) keeps the newest records within the budget and releases the response
 bodies of the records it removes; when no record is too old and all fit, it
 reads only their oldest time and total size, and removes and releases
