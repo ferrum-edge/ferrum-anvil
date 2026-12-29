@@ -14,7 +14,7 @@ compatibility catalog and pins to Ferrum Edge `v1.5.0`
 (`80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1`); the catalogs for Edge `v1.4.0`, `v1.2.0`, `v1.1.0` and
 `v1.0.1` stay embedded and supported. Imports keep more form text as the source
 has it, and credentials in raw form bodies are recognized by their field names.
-Release files have signed build provenance. Read the
+The files that the release workflow uploads have signed build provenance. Read the
 [upgrade guide](docs/upgrade-guide.md#150) if you send raw form bodies with
 credentials.
 

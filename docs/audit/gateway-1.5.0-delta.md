@@ -12,9 +12,10 @@ Baseline: Ferrum Edge `v1.4.0` (`51db83be5d135b3d0351914a5555d52622a98865`) and 
 Anvil `1.5.0`. `ferrum-edge-1.4.0`, `ferrum-edge-1.2.0`, `ferrum-edge-1.1.0` and
 `ferrum-edge-1.0.1` stay embedded and supported; profiles that name one keep it.
 Relative to `v1.4.0`, Ferrum Edge `v1.5.0` adds and changes no token, error
-class, header or response body that a client of the proxy sees. One plugin
-decides some repeated requests differently: `request_deduplication` keeps stored
-responses that a cleanup or an eviction could drop before.
+class, header or response body format that a client of the proxy sees. One plugin
+answers some repeated requests differently: `request_deduplication` keeps stored
+responses that a cleanup or an eviction could drop before, so such a request can
+get the stored response instead of a `409` (see the changed conditions below).
 
 `v1.5.0` has the first database migration of the 1.x line, an index on
 `config_changes`. Anvil does not read that database. Whoever runs the gateway

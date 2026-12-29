@@ -5,8 +5,9 @@
 `1.5.0` reads every `1.4.0` profile, bundle and backup as it is. These
 behaviors change:
 
-- **Gateway compatibility:** New Ferrum gateway profiles, and the profile
-  `anvil send --trust-ferrum` creates, use `ferrum-edge-1.5.0`. Existing
+- **Gateway compatibility:** New Ferrum gateway profiles use
+  `ferrum-edge-1.5.0`. So does the profile that `anvil send --trust-ferrum`
+  uses for one send, or saves with `--save-trust`. Existing
   profiles keep the compatibility id they name, and the earlier catalogs stay
   embedded. Switch a profile to `ferrum-edge-1.5.0` once its gateway runs Edge
   `v1.5.0`. Whoever upgrades the gateway should read Ferrum Edge's own upgrade
@@ -14,14 +15,17 @@ behaviors change:
   refuses to start on it afterwards.
 - **Raw form bodies with credentials:** A raw body with a URL-encoded form type
   is judged by its decoded field names. When a field is named as a credential,
-  a 307 or 308 redirect to another origin does not resend the body, and a JMeter
-  export refuses it (`body_credential`). For the export, use form fields or a
+  a 307 or 308 redirect to another origin does not resend the body, unless the
+  redirect setting `forward_credentials_cross_origin` is on. A JMeter export
+  refuses the body (`body_credential`). For the export, use form fields or a
   secret variable instead.
 - **HAR, Postman and Insomnia imports:** URL-encoded form text that form fields
   would encode differently, or that holds a variable, is imported as text.
   Reimporting an earlier import can show this as a change. Text with a
   credential name still becomes fields, and the report says when that can change
-  what is sent (`form_text_reencoded`).
+  what is sent (`form_text_reencoded`). Text with a part that has no `=` is not
+  checked for credentials: it stays text, and the report says so
+  (`body_not_scanned`). Read such a body before you share the import.
 - **cURL form passwords with escaped closing braces:** A value with a `%7D%7D`
   that belongs to no reference gets a new placeholder in a new import. Fill it in
   once more.
