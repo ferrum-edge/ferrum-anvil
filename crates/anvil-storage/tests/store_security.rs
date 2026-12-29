@@ -226,7 +226,7 @@ fn a_history_limit_of_zero_deletes_every_record() {
         let day = 86_400_000;
         let now = anvil_domain::Timestamp::now().unix_millis();
         // The last two are not in the past when the limit is applied.
-        for at in [now - day, now, now + day, now + 400 * day] {
+        for at in [now - day, now, now + day, i64::MAX] {
             store.add_history(&Id::new(), None, None, at, &serde_json::json!({}), None).unwrap();
         }
         assert_eq!(store.prune_history(days, bytes).unwrap(), 4, "{days} days, {bytes} bytes");

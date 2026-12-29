@@ -1846,11 +1846,8 @@ impl Store {
         // connection has since written past.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // 0 days keeps no record, not even one of this millisecond or one that
-        // a clock running ahead dated in the future.
-        let cutoff = match max_age_days {
-            0 => i64::MAX,
-            days => anvil_domain::Timestamp::now().unix_millis() - i64::from(days) * 86_400_000,
-        };
+        // a clock running ahead dated in the future: no cutoff to compare with.
+        let cutoff = (max_age_days > 0).then(|| anvil_domain::Timestamp::now().unix_millis() - i64::from(max_age_days) * 86_400_000);
         // The usual case (a recorded send under budget): no record is too
         // old and all fit, so none is removed and no body is released. Every
         // other delete of a record releases its body itself (`clear_history`,
@@ -1858,11 +1855,14 @@ impl Store {
         // releases any body left over (`StoreTx::sweep_history_bodies`).
         let (oldest, total): (Option<i64>, i64) =
             tx.query_row("SELECT MIN(started_at), COALESCE(SUM(MAX(size, 0)), 0) FROM history", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        if oldest.is_none_or(|o| o >= cutoff) && total.max(0) as u64 <= max_total_bytes {
+        if oldest.is_none_or(|o| cutoff.is_some_and(|c| o >= c)) && total.max(0) as u64 <= max_total_bytes {
             tx.commit()?;
             return Ok(0);
         }
-        let mut removed = tx.execute("DELETE FROM history WHERE started_at < ?1", params![cutoff])?;
+        let mut removed = match cutoff {
+            Some(cutoff) => tx.execute("DELETE FROM history WHERE started_at < ?1", params![cutoff])?,
+            None => tx.execute("DELETE FROM history", [])?,
+        };
         // Keep the newest entries whose cumulative size fits the budget.
         let rows: Vec<(String, i64)> = {
             let mut st = tx.prepare("SELECT id, size FROM history ORDER BY started_at DESC")?;
