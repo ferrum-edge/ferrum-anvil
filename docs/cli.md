@@ -38,9 +38,13 @@ the OS credential store instead.
 | `workload probe` | every call returned OK and every JWT-SVID check passed | | the endpoint cannot be used, or a call or check failed |
 | `lint-spec`, `spec-drift` | no finding reaches `--fail-on` | | a finding reaches `--fail-on` |
 
-Every command exits with `3` on a local error, such as a usage error, a locked
-profile or a request that does not exist. The other commands exit with `0` or
-`3`. When an assertion failed and the request failed as well, `2` wins.
+Every command exits with `3` when it cannot do its work, for example after a
+usage error, with a locked profile or for a request that does not exist. A
+request that is found but cannot be prepared (it has an unresolved variable,
+say) was not sent: that is `1`. `lint-spec` and `spec-drift` also exit with `3`,
+whatever they found, when they could not check everything and
+`--allow-incomplete` is not given. The other commands exit with `0` or `3`. When
+an assertion failed and the request failed as well, `2` wins.
 
 ## Saving and sending requests
 
@@ -66,7 +70,8 @@ saved, and they do not change it.
 | `--send-anyway` | sends a body that fails the syntax check |
 | `--no-history` | does not record the send in history |
 | `--json` | prints the whole execution record as JSON |
-| `--trust-ferrum HOST`, `--save-trust` | trusts the host as a Ferrum gateway for this send, and saves that |
+| `--trust-ferrum HOST` | trusts the host as a Ferrum gateway, for this send only |
+| `--save-trust` | with `--trust-ferrum`: saves that trust in the workspace after the send, if the request was sent to that host, the send was not canceled and no saved gateway covers the host |
 
 [requests.md](requests.md) lists the default timeouts and the other settings of
 a request.
@@ -74,15 +79,15 @@ a request.
 ### MCP requests
 
 These options of `add`, and of `send` with `--url`, make the request an MCP
-request to that URL. Its method is then `POST`. `send` refuses them with a saved
-request.
+request to that URL. Its method is then `POST`. `send` refuses the first three
+with a saved request.
 
 | Option | Meaning |
 |---|---|
 | `--mcp-list-tools` | lists the endpoint's tools (`tools/list`) |
 | `--mcp-call TOOL` | calls a tool (`tools/call`); not together with `--mcp-list-tools` |
 | `--mcp-args JSON` | the arguments of that call, a JSON object (default `{}`); variables are allowed |
-| `--mcp-version VERSION` | the protocol version to offer; only with one of the first two |
+| `--mcp-version VERSION` | the protocol version to offer; ignored without one of the first two |
 
 ```bash
 anvil send --url "$MCP_URL" --mcp-list-tools
@@ -106,7 +111,7 @@ anvil import-spec (<workspace> | --new-workspace) --file FILE [options]
 | Option | Meaning |
 |---|---|
 | `--bodies sample` | fills bodies from examples, defaults and generated values (the default) |
-| `--bodies blank` | fills bodies with empty strings, zeros, `false` and empty arrays |
+| `--bodies blank` | fills bodies with empty strings, zeros and `false`; an array has only the items its schema requires |
 | `--group-by tags` | one folder per first tag (the default) |
 | `--group-by paths` | one folder per first path segment |
 | `--include-optional` | enables optional parameters, and fills optional body members and XML elements |
@@ -114,9 +119,12 @@ anvil import-spec (<workspace> | --new-workspace) --file FILE [options]
 | `--server N` | picks a server of an OpenAPI source (or a scheme of a Swagger one), counted from 0 (the default); in a new workspace its environment is the active one |
 | `--dry-run` | prints the preview report and stops |
 
-Without `--include-credentials`, each literal credential becomes a
-`{{placeholder}}` variable that you fill in. With it, the values are stored in
-the workspace and marked sensitive. See
+Without `--include-credentials`, the literal credentials that the import
+recognizes in these four formats become `{{placeholder}}` variables that you
+fill in. An XML, SOAP or other text body is imported as it is, and reported. With
+the option, the values are stored in the workspace and marked sensitive, except
+inside a body text, which has no such mark. In both cases the profile also keeps
+the source file as it was. See
 [Credential redaction](import.md#credential-redaction).
 
 ## Decoding a JWT

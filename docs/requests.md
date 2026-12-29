@@ -25,7 +25,7 @@ default.
 | Response headers timeout | 30 s | from the request sent to the response headers |
 | Body idle timeout | 30 s | the longest gap between two parts of the response body |
 | Total timeout | 120 s | one whole attempt; each followed redirect and each retry is a new attempt |
-| Redirects | followed, at most 10 | credentials are not forwarded to another origin |
+| Redirects | followed, at most 10 | to another origin, auth and credential headers are withheld, and a body known to hold a credential is not resent; one written into a JSON or XML body is not recognized, see [threat-model.md](threat-model.md#requests-and-redirects) |
 | Automatic retries | off | only after a failure without a response, and only when the request never left or its method is idempotent |
 | TLS profile | none | system trust, with certificate verification |
 | Proxy | none | a direct connection |
@@ -36,8 +36,10 @@ passed, not "no deadline". The total timeout covers a whole MCP session, and it
 does not end an interactive session that is open (WebSocket, SSE, gRPC, TCP or
 UDP).
 
-An OAuth 2 access token is refreshed 30 seconds before it expires. The
-**Refresh before expiry (s)** field of the auth settings changes that.
+An OAuth 2 access token is no longer used when it expires within 30 seconds. The
+next send refreshes it or requests a new one; a profile with a browser sign-in
+and no refresh token needs a new sign-in. The **Refresh before expiry (s)** field
+of the auth settings changes the 30 seconds.
 
 From the CLI, `anvil add` sets the redirect policy of the request it creates,
 and `anvil send` overrides the HTTP version, connection reuse and early data
@@ -67,7 +69,7 @@ Anvil computes a name that starts with `$` when it prepares a request:
 | `{{$timestamp}}` | the current time, in seconds since 1970 |
 | `{{$timestampMs}}` | the current time, in milliseconds since 1970 |
 | `{{$isoTimestamp}}` | the current time as RFC 3339 in UTC, with milliseconds |
-| `{{$counter}}` | 1, 2, 3, … within one send; the next send starts at 1 again |
+| `{{$counter}}` | 1, 2, 3, … within one send; the next send, and each message of an MCP session, starts at 1 again |
 | `{{$randomInt}}` | a whole number from 0 to 1000, both included |
 | `{{$randomInt 1 6}}` | a whole number from the first argument to the second, both included |
 | `{{$randomFrom red\|green\|blue}}` | one of the choices; empty choices are ignored, and at most the first 1,000 are used |
@@ -78,8 +80,9 @@ cannot contain another variable. In a choice, several spaces in a row become
 one.
 
 Another name, `$randomInt` with arguments that are not two whole numbers or
-with an empty range, and `$randomFrom` without a choice fail the send before
-anything leaves (`local.unresolved_variable`).
+with an empty range, and `$randomFrom` without a choice fail the send
+(`local.unresolved_variable`), and the request is not sent. In the arguments of
+an MCP tool call this happens after the session's first messages were sent.
 
 A load run draws `$randomInt` and `$randomFrom` from the plan's seed, so a
 second run gives the same values for the same iteration. UUIDs and times are
