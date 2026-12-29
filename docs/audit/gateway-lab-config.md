@@ -9,7 +9,7 @@ Configs: `lab/gateway/` (8 profiles, listed in section 4). Structural lint:
 
 Later status: the same configs validated and ran unchanged against v0.9.7 (at the time, the lint's
 field sets were identical in both releases and `anvil-lab --release v0.9.5` ran v0.9.5; all pre-1.0
-locks are now retired and only `v1.0.1` is shipped). v0.9.8 was the
+locks are now retired; [`../lab/README.md`](../lab/README.md) lists the supported releases). v0.9.8 was the
 default pin from 2026-09-27; its `src/config/types.rs` is byte-identical to v0.9.7's and no plugin
 key the lab uses changed. v0.9.9 was the default pin from 2026-10-01; it only adds `Proxy` fields
 and plugin keys the lab does not use (`lab/gateway/lint-profiles.rb`). v0.9.10 was the default pin
@@ -34,9 +34,10 @@ after v0.9.15 are not used by the profiles yet (v0.9.5 to v0.9.15 were retired, 
 be added once checked at v0.9.20). The previous v0.9.21 default is audited in
 [`gateway-0.9.21-delta.md`](gateway-0.9.21-delta.md): it refuses two inputs the profiles carried
 (scope-less native PeerAuthentication and `mcp_gateway` `discovery.hide_denied_items`), both fixed
-with the adoption, and the lint no longer accepts `pool_max_requests_per_connection`. The current
+with the adoption, and the lint no longer accepts `pool_max_requests_per_connection`. The later
 v1.0.1 default is audited in [`gateway-1.0.1-delta.md`](gateway-1.0.1-delta.md), retiring all
-pre-1.0 locks and catalogs. v0.9.20's refusal of a bare
+pre-1.0 locks and catalogs; the current default and its audit are named in
+[`../lab/README.md`](../lab/README.md). v0.9.20's refusal of a bare
 CONNECT to a sidecar HTTP port (v0.9.17) made MESH-008 relay to a workload-only `tcp` port 17808.
 The historical observations and original profile assertions below remain unchanged. The lab
 runs as described in [`../lab/README.md`](../lab/README.md).
@@ -299,22 +300,23 @@ Rule: **profile N uses gateway ports 18N00–18N99 and fixture ports 19N00–19N
 | # | Profile (files) | Gateway listeners | Fixture ports |
 |---|---|---|---|
 | 0 | core (`core.conf`, `core.yaml`) | HTTP 18080; admin 18090 | 19000 control; 19001 echo; 19002 (unbound: refused); 19003 backlog-full never-accept; 19009 upload stall; 19010 header stall; 19011 body stall; 19012 RST mid-body; 19013 short Content-Length; 19014 oversize; 19020 close / garbage; 19021 500-toggle; 19022 app 403; 19023 app 500/504; 19024 degraded target; 19053 DNS NXDOMAIN (UDP+TCP) |
-| 1 | auth (`auth.*`) | HTTP 18180; admin 18190 | 19100 control; 19101 echo (reflects request headers); 19102 JWKS (`/.well-known/jwks.json`) |
-| 2 | policy (`policy.*`) | HTTP 18280; admin 18290 | 19200 control; 19201 echo; 19202 OPA mock; 19203 OPA stall; 19204 AI provider mock; 19205 slow (3 s); 19206 JSON `{}`; 19207 (unbound); 19208 forged-header echo; 19209 (unbound: OPA refused) |
-| 3 | tls (`tls.*`) | HTTP 18380; **HTTPS 18343 (mTLS required)**; admin 18390; DTLS 18301/udp; TCP+TLS 18302 | 19300 control; 19301 TLS trusted; 19302 TLS untrusted; 19303 TLS wrong name; 19304 TLS 1.3 requires client cert; 19305 TLS 1.2 requires client cert; 19306 TLS stall; 19307 plain HTTP; 19308 TLS server (plaintext client); 19309 echo; 19310 UDP echo; 19311 TCP echo |
-| 4 | streams (`streams.*`) | HTTP 18480 (h1 + h2c); HTTPS 18443/tcp + HTTP/3 18443/udp; admin 18490; streams 18401–18406 | 19400 control; 19401 WebSocket echo; 19402 gRPC (h2c); 19403 echo; 19404 TCP half-close echo; 19405 UDP echo; 19406 UDP silent; 19407 UDP lossy; 19409 (unbound: gRPC down) |
-| 5 | admission (`admission.*`) | HTTP 18580; admin 18590 | 19500 control; 19501 sized responder; 19502 staller |
+| 1 | auth (`auth.*`) | HTTP 18180; admin 18190 | 19100 control; 19101 echo (reflects request headers); 19102 JWKS (`/.well-known/jwks.json`); 19103 second JWKS (switched off mid-run); 19104 (unbound: introspection refused); 19106 LDAP; 19107 (unbound: LDAP refused) |
+| 2 | policy (`policy.*`) | HTTP 18280; admin 18290 | 19200 control; 19201 echo; 19202 OPA mock; 19203 OPA stall; 19204 AI provider mock; 19205 slow (3 s); 19206 JSON `{}`; 19207 (unbound); 19208 forged-header echo; 19209 (unbound: OPA refused); 19210 circuit-breaker target |
+| 3 | tls (`tls.*`) | HTTP 18380; **HTTPS 18343 (mTLS required)**; admin 18390; DTLS 18301/udp; TCP+TLS 18302. TLS 1.2 instance: HTTPS 18344, admin 18391 | 19300 control; 19301 TLS trusted; 19302 TLS untrusted; 19303 TLS wrong name; 19304 TLS 1.3 requires client cert; 19305 TLS 1.2 requires client cert; 19306 TLS stall; 19307 plain HTTP; 19308 TLS server (plaintext client); 19309 echo; 19310 UDP echo; 19311 TCP echo; 19312 TLS expired; 19313 JWKS |
+| 4 | streams (`streams.*`) | HTTP 18480 (h1 + h2c); HTTPS 18443/tcp + HTTP/3 18443/udp; admin 18490; streams 18401–18409 | 19400 control; 19401 WebSocket echo; 19402 gRPC (h2c); 19403 echo; 19404 TCP half-close echo; 19405 UDP echo; 19406 UDP silent; 19407 UDP lossy; 19408 TCP echo; 19409 (unbound: gRPC down); 19410 (unbound: TCP refused); 19411 TCP+TLS echo; 19412 slow gRPC (4 s); 19413 SSE; 19414 TCP+TLS untrusted; 19416 SSE abort; 19417 HTTPS (h2); 19420 TCP-only relay to 18443 (19420/udp unbound) |
+| 5 | admission (`admission.*`, `admission-mesh.*`) | HTTP 18580; admin 18590. Mesh instance: egress 18589, admin 18592 (18581, 18586 and 18588 are configured, but the egress topology does not open them) | 19500 control; 19501 sized responder; 19502 staller; 19503 HTTP/1.1-only backend of the mesh egress |
 | 6 | drain (`drain.*`) | HTTP 18680; admin 18690 | 19600 control; 19601 echo; 19602 6 s staller |
-| 7 | cpdp (`cpdp-*.conf`, `cpdp-seed-proxy.json`) | CP: admin 18790, gRPC 18795. DP: HTTP 18780, admin 18791. Orphan DP: HTTP 18770, admin 18771 (its CP URL 18799 is unbound) | 19700 control; 19701 echo |
-| 9 | proxyproto (`proxyproto{,-auth,-v6}.*`, see `docs/lab/proxyproto.md`) | Main: HTTP 18980, HTTPS 18981, admin 18990, streams 18901–18904. Auth: HTTP 18982, HTTPS 18983, admin 18991, streams 18911–18912. Untrusted-peer: HTTP 18984, admin 18992, streams `[::1]`:18921, 18923 | 19901–19904, 19913–19914, 19921/19923 (must stay silent) |
+| 7 | cpdp (`cpdp-*.conf`, `cpdp-seed-proxy.json`) | CP: admin 18790, gRPC 18795. DP: HTTP 18780, admin 18791. Orphan DP: HTTP 18770, admin 18771 (its CP URL 18799 is unbound) | 19700 control; 19701 echo; 19795 relay from the DP to the CP's gRPC 18795 |
+| 8 | h3x (`h3x{,-off,-noext}.conf`, `h3x.yaml`, see `docs/lab/h3x.md`) | Main: HTTP 18880, HTTPS + HTTP/3 18843, admin 18890. CONNECT-UDP off: HTTP 18881, HTTPS + HTTP/3 18844, admin 18891. No extended CONNECT: HTTP 18882, HTTPS + HTTP/3 18845, admin 18892 | 19803 echo; 19805 UDP echo; 19806 UDP silent; 19807 UDP echo (not admitted by the route); 19808 DTLS echo; 19809 DTLS untrusted; 19810 DTLS echo (not admitted by the route); 19813 SSE; 19816 SSE abort; 19817 SSE flaky; 19820 TCP-only relay to 18843 (19820/udp unbound) |
+| 9 | proxyproto (`proxyproto{,-auth,-v6}.*`, see `docs/lab/proxyproto.md`) | Main: HTTP 18980, HTTPS 18981, admin 18990, streams 18901–18904. Auth: HTTP 18982, HTTPS 18983, admin 18991, streams 18911–18912. Untrusted-peer: HTTP 18984, admin 18992, streams `[::1]`:18921, 18923 | 19901–19904, 19913–19914, 19921/19923 (must stay silent); 19930 HTTP echo |
 | — | mcp (`mcp.conf`, `mcp.yaml`, see `docs/lab/mcp.md`); outside the 18N/19N rule: gateway 171xx, fixtures 171xx | HTTP 17180, admin 17190 | 17101 MCP server behind `mcp_gateway` (JSON answers); 17102 the same server answering with event streams (addressed directly); 17103 HTTP echo server behind the OpenAPI bridge route `/echo` |
 | — | early (`early{,-off}.conf`, `early.yaml`, see `docs/lab/early.md`); outside the 18N/19N rule: gateway 172xx, fixtures 173xx | Early data for GET: HTTP 17280, HTTPS + HTTP/3 17243, admin 17290. Early data off: HTTP 17281, HTTPS + HTTP/3 17244, admin 17291 | 17301 HTTP/1.1 echo (records `Early-Data`); 17302 UDP pending-window relay to 17243 |
 
 All profiles can run at the same time. Profiles 5 and 6 each change process-wide behavior, so they are separate instances. Profile 6 is destroyed by its own test.
 
-The `mesh` profile (Ferrum Edge in mesh mode, `lab/gateway/mesh-*.{conf,json}`, `docs/lab/mesh.md`) sits outside this numbering: its gateway listeners use 17600–17799 (every mesh listener remapped, no default `150xx` port) and its workload fixture 17801.
+The `mesh` profile (Ferrum Edge in mesh mode, `lab/gateway/mesh-*.{conf,json}`, `docs/lab/mesh.md`) sits outside this numbering: its gateway listeners use 17600–17799 (every mesh listener remapped, no default `150xx` port) and its workload fixtures 17801 (HTTP echo), 17802–17804/udp, 17806–17807/udp (DTLS) and 17808 (TCP relay target); 17805/udp and 17899 must stay unbound.
 
-The `workload` profile (the SPIFFE Workload API, `lab/gateway/workload-{mesh,proxy}.*`, `docs/lab/workload.md`) also sits outside it: gateway listeners 17400–17499 (workload-mesh inbound 17406, outbound 17401, HBONE 17408, egress 17409, DNS 17453, admin 17490; workload-foreign 17426/17421/17428/17429/17455, admin 17492; workload-proxy HTTP 17480, admin 17491) and fixtures 17501 (mesh workload echo), 17502 (API echo), 17503 (lookalike). Its Workload API sockets live under `lab/.run/workload/wapi` when that path meets the gateway's socket contract, otherwise in a private `/private/tmp` (macOS) or `/tmp` directory.
+The `workload` profile (the SPIFFE Workload API, `lab/gateway/workload-{mesh,proxy}.*`, `docs/lab/workload.md`) also sits outside it: gateway listeners 17400–17499 (workload-mesh inbound 17406, outbound 17401, admin 17490; workload-foreign inbound 17426, outbound 17421, admin 17492; workload-proxy HTTP 17480, admin 17491; HBONE 17408/17428, egress 17409/17429 and DNS 17453/17455 are configured but not opened) and fixtures 17501 (mesh workload echo), 17502 (API echo), 17503 (lookalike). Its Workload API sockets live under `lab/.run/workload/wapi` when that path meets the gateway's socket contract, otherwise in a private `/private/tmp` (macOS) or `/tmp` directory.
 
 **Lab PKI** (generated per run, never committed, never added to any system trust store)
 - ECDSA P-256 keys in unencrypted PKCS#8. DTLS requires ECDSA (`docs/configuration.md:1027`).
@@ -481,7 +483,7 @@ Evidence levels:
 
 **UP-017 · ephemeral-port exhaustion**
 - **Not feasible live.**
-- The class is only assigned for EADDRNOTAVAIL during connect (`src/retry.rs:500-513,1505-1513`). The release build has no lab hook; features are crypto, secrets, acme, pkcs11 and fuzzing only (`Cargo.toml:356-436`; `src/lib.rs:82-88`). Reaching it would mean exhausting the host's ephemeral port range.
+- It needs a backend dial that fails with EADDRNOTAVAIL (`src/retry.rs:500-513,1505-1513`). The release build has no lab hook; features are crypto, secrets, acme, pkcs11 and fuzzing only (`Cargo.toml:356-436`; `src/lib.rs:82-88`). Reaching it would mean exhausting the host's ephemeral port range.
 - Keep this as an Anvil-side typed unit/hook test, labeled hook-based (build plan §15.4).
 
 **UP-018 · backend connection ceiling**

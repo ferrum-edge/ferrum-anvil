@@ -229,9 +229,13 @@ What these runs showed:
 - **gRPC and Ferrum markers.**
   - The gateway-authored gRPC rejects seen here (`14 Backend unavailable`,
     `4 Backend deadline exceeded`) carry no `X-Gateway-Error` on H1/H2. Anvil reports them
-    only as RPC failures of unknown origin.
-  - Keying a Ferrum catalog match on `grpc-status` plus the exact `grpc-message`
-    ([gateway-source-audit.md §11](../audit/gateway-source-audit.md), item 5) is not implemented.
+    as RPC failures of unknown origin (`app.grpc_status`). The catalog entries of these two
+    have no `grpc_message` field to match on, so on a trusted profile Anvil adds only the
+    outcomes that answer with that `grpc-status`, as candidates
+    (`ferrum.grpc_status_outcomes`, confidence and owner unknown;
+    [diagnostics.md](../diagnostics.md#grpc-and-grpc-web)).
+  - An outcome whose entry has that field, such as an open circuit breaker, can match exactly,
+    under the conditions given there.
   - The gRPC variant of the stale fence (200 / 14 without a marker on H1/H2) is not
     exercised.
 - **gRPC over HTTP/3 and gRPC-Web** (the PROTO-016-h3 … GRPCWEB-refused rows, 11 scenarios).
@@ -249,15 +253,17 @@ What these runs showed:
     (ferrum-edge/ferrum-edge#5758).
   - The gRPC-Web routes have no marker to attribute: gateway-authored terminal statuses
     (`14 Backend unavailable`) arrive in the trailer frame with `x-grpc-web: 1` and no
-    `X-Gateway-Error`, so Anvil reports RPC failures of unknown origin.
+    `X-Gateway-Error`, so Anvil reports RPC failures of unknown origin, with the same
+    candidates as for native gRPC (above).
   - Not exercised: gRPC-Web through the native HTTP/3 backend path (the backend is h2c),
     gRPC-Web `+json`, request trailer frames, and `Accept`-negotiated mode switching.
-- **WebSocket permessage-deflate through Ferrum** can only be "offered, not negotiated": both
-  releases strip the offer and never answer one, over every frontend (source above, and
-  WS-DEFLATE-001/002/003 show it live, with the backend as independent witness). A compressed
-  session through the gateway therefore cannot be exercised; compressed sessions, context
-  takeover, window bits, fragmentation, bombs and refused answers are covered against the
-  fixture's RFC 7692 peer and Python `websockets` ([protocols.md §4](../protocols.md)). The
+- **WebSocket permessage-deflate through Ferrum** is "offered, not negotiated" in this lab: the
+  proxies keep the gateway's default (`websocket_permessage_deflate: strip`), which strips the
+  offer over every frontend (WS-DEFLATE-001/002/003 show it live, with the backend as
+  independent witness). Since v0.9.9 a proxy can opt in with `passthrough` or `terminate`; a
+  compressed session through the gateway is not covered by the lab yet. Compressed sessions,
+  context takeover, window bits, fragmentation, bombs and refused answers are covered against
+  the fixture's RFC 7692 peer and Python `websockets` ([protocols.md §4](../protocols.md)). The
   streams backend (19401) runs that peer when a request carries `pmd` query options.
 - **gRPC client deadline wording.** A local gRPC deadline is typed as `total_timeout` with
   `deadline_ms`. The generic `response.body_total_timeout` wording then speaks of the

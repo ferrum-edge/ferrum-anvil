@@ -19,7 +19,7 @@ audit ([gateway-0.9.8-delta.md](../audit/gateway-0.9.8-delta.md); unchanged in
 | Profile | Gateway listeners | Fixture ports | Config | Scenarios |
 |---|---|---|---|---|
 | `policy` | HTTP 127.0.0.1:18280, admin :18290 | 19201–19210 (19207 and 19209 stay unbound on purpose) | `lab/gateway/policy.{conf,yaml}` | `crates/anvil-lab/src/policy.rs` |
-| `admission` | HTTP 127.0.0.1:18580, admin :18590; **mesh instance**: egress mTLS 127.0.0.1:18589, admin :18592 (plus loopback 18581/18586/18588) | 19501–19503 | `lab/gateway/admission.{conf,yaml}`, `lab/gateway/admission-mesh.{conf,json}` | `crates/anvil-lab/src/admission.rs`, `fixtures_admission_mesh.rs` |
+| `admission` | HTTP 127.0.0.1:18580, admin :18590; **mesh instance**: egress mTLS 127.0.0.1:18589, admin :18592 | 19501–19503 | `lab/gateway/admission.{conf,yaml}`, `lab/gateway/admission-mesh.{conf,json}` | `crates/anvil-lab/src/admission.rs`, `fixtures_admission_mesh.rs` |
 | `drain` | HTTP 127.0.0.1:18680, admin :18690 | 19601–19602 | `lab/gateway/drain.{conf,yaml}` | `crates/anvil-lab/src/drain.rs` |
 
 Fixtures and shared helpers are in `crates/anvil-lab/src/fixtures_policy.rs`. The OPA and AI-provider
@@ -133,7 +133,7 @@ byte-identical where noted.
 | GW-002 | GW-002 | **Overload refusal** with `FERRUM_MAX_REQUESTS=1`. While one request holds the slot, the operator `/overload` level is `critical` and the log shows `Overload CRITICAL: rejecting new requests`. The probe gets 503 `{"error":"Service overloaded"}` with `overload` and never reaches a backend. An **unrouted** path also gets 503 `overload`, not 404, which shows the refusal precedes routing. Anvil reports `ferrum.token.overload` (≤ likely, gateway admission, CPU caveat) and the catalog match, with no application blame and no CPU claim. The fence lifts at the next monitor tick (about 50–100 ms after the slot frees; ground truth: `level` back to `normal`). **Lookalike:** the application's byte-identical 503 gets `backend_error` and no overload claim. Recovery: 200. |
 | UP-018 | UP-018 | **Backend connection ceiling, HTTP/1.1 lane**, on the mesh egress gateway. A 3 s request holds the destination's only permitted connection; a probe 500 ms later needs a second socket. The gateway dispatches this bodyless GET on its direct HTTP/1.1 pool (from 0.9.11), whose ceiling is its own 503 (from 0.9.19, #6777): the lab requires exactly 503 `{"error":"Backend connection limit exceeded"}`, `connection_failure`, operator `backend_connection_limit`, and the single `ferrum.outcome` = `upstream.connection_limit.pooled` (≤ likely), no `ferrum.outcome_ambiguous` and no `backend_error` token; the token stays ≤ likely, gateway to upstream, and no DNS, TLS or refused-connection claim reaches likely. Independent ground truth requires the backend to serve the occupant, never see the probe and accept at most one new socket. No backend-passthrough, application/client-leg blame, crash, unhealthy/down or overload claim. **Lookalikes:** the application's own 503 is never a ceiling. An identical status/body from the application stays ≤ likely: its `backend_error` token gives it the reqwest lane's full signal (`upstream.connection_limit.reqwest`, identical-bytes caveat) through v1.1.0. From v1.2.0 both lanes are one outcome, `upstream.connection_limit.pooled`, which carries `connection_failure`, or `backend_error` when an earlier attempt had reached a backend; the lookalike matches that one. Both must reach the backend. Recovery must return 200 and reach the backend after the occupant finishes. Untrusted outputs get no token/outcome attribution. Retired releases had other signals, recorded in their audits: 503 `backend_error` on the reqwest lane through 0.9.10, and the shared 502 `connection_failure` "Backend unavailable" on direct H1 in 0.9.11, 0.9.14 and 0.9.15 ([0.9.11](../audit/gateway-0.9.11-delta.md), [0.9.14](../audit/gateway-0.9.14-delta.md), [0.9.15](../audit/gateway-0.9.15-delta.md#qualification-status)); the 0.9.20 lane is source-audited and hosted-qualified ([0.9.20](../audit/gateway-0.9.20-delta.md#qualification-status)). |
 | GW-005 | GW-005 | **Skipped.** It needs a real CP plus DP pair; file mode never installs the DP freshness fence. It is owned by the `cpdp` profile (ports 187xx/197xx). |
-| UP-018-H2 | UP-018 | **Skipped: the pooled lanes (direct H2, gRPC, H3) could not be driven into the ceiling here.** The direct-H2 pool multiplexes, so it never re-dials. With the backend advertising `SETTINGS_MAX_CONCURRENT_STREAMS=1`, the second request queued about 2.5 s behind the first on the one connection (200, one backend connection). With a backend that sends GOAWAY on each connection, the pool reused the draining connection and got 502 `connection_failure` with operator `error_class=connection_pool_error`: a pool cancellation, not the ceiling. The ceiling's own public signal is covered by the contract tests below: from 0.9.19 it is 503 `connection_failure` `{"error":"Backend connection limit exceeded"}` (`own_setup_signals_name_one_outcome_from_0_9_19`); through 0.9.15 it was the shared 502 `connection_failure` "Backend unavailable" (`up_018_pooled_lane_ceiling_stays_in_the_ambiguous_family`). |
+| UP-018-H2 | UP-018 | **Skipped: the pooled lanes (direct H2, gRPC, H3) could not be driven into the ceiling here.** The direct-H2 pool multiplexes, so it never re-dials. With the backend advertising `SETTINGS_MAX_CONCURRENT_STREAMS=1`, the second request queued about 2.5 s behind the first on the one connection (200, one backend connection). With a backend that sends GOAWAY on each connection, the pool reused the draining connection and got 502 `connection_failure` with operator `error_class=connection_pool_error`: a pool cancellation, not the ceiling. The ceiling's own HTTP signal is covered by a contract test below: from 0.9.19 it is 503 `connection_failure` `{"error":"Backend connection limit exceeded"}` (`own_setup_signals_name_one_outcome_from_0_9_19`). Native gRPC answers HTTP 200 with `grpc-status: 14` instead, which that test does not cover. |
 
 ### `drain` (2 scenarios per pass)
 
@@ -150,17 +150,15 @@ hook-based tests.
 
 | Test | Matrix | Why not live |
 |---|---|---|
-| `up_017_port_exhaustion_signal_is_coarse_and_hook_free`, `up_017_untrusted_destination_gets_no_gateway_family` | UP-017 | 0.9.5 assigns `port_exhaustion` only to EADDRNOTAVAIL at connect and ships no dial hook. Exhausting the host's real ephemeral ports is unsafe. |
+| `up_017_port_exhaustion_signal_is_coarse_and_hook_free`, `up_017_untrusted_destination_gets_no_gateway_family` | UP-017 | It needs a backend dial that fails with EADDRNOTAVAIL, and 0.9.5 ships no dial hook. Exhausting the host's real ephemeral ports is unsafe. |
 | `up_019_trust_withdrawn_signal_makes_no_certificate_claim` | UP-019 | Trust withdrawal is emitted only on mesh HBONE / sidecar-mTLS transports, and no such trust-publication lab exists. |
-| `up_018_pooled_lane_ceiling_stays_in_the_ambiguous_family`, `up_018_reqwest_lane_ceiling_is_a_gateway_limit_not_a_backend_failure` | UP-018 | Direct H2/gRPC/H3 remain outside the live ceiling reproduction (see UP-018-H2); the pooled-lane family test covers the catalogs through 0.9.15. The reqwest signal is asserted live on historical releases and retained as a contract on all nine catalogs. |
-| `up_018_direct_h1_ceiling_uses_the_0_9_11_ambiguous_setup_signal` | UP-018 | Exact direct-H1 public signal against the 0.9.11, 0.9.14 and 0.9.15 catalogs, confidence/scope ceilings, untrusted and application-lookalike controls. Live UP-018 asserts this lane on 0.9.11, 0.9.14 and 0.9.15 (hosted qualification recorded). |
-| `own_setup_signals_name_one_outcome_from_0_9_19` | UP-018, UP-007 | From 0.9.19 the ceiling's 503 and the connect timeout's 504 (both `connection_failure`) each name one catalog outcome at most likely (`upstream.connection_limit.pooled`, `upstream.connect.timeout`), never the ambiguous family or a backend/application failure. Live UP-018 asserts the 503 on 0.9.20 ([hosted qualification](../audit/gateway-0.9.20-delta.md#qualification-status) recorded). |
+| `up_018_reqwest_lane_ceiling_is_a_gateway_limit_not_a_backend_failure` | UP-018 | The reqwest lane's 503 `backend_error` was asserted live on retired releases (through 0.9.10) and is retained as a contract on every embedded catalog. |
+| `own_setup_signals_name_one_outcome_from_0_9_19` | UP-018, UP-007 | Direct H2/gRPC/H3 remain outside the live ceiling reproduction (see UP-018-H2). From 0.9.19 the ceiling's 503 and the connect timeout's 504 (both `connection_failure`; HTTP only, native gRPC answers HTTP 200 with `grpc-status` 14 or 4) each name one catalog outcome at most likely (`upstream.connection_limit.pooled`, `upstream.connect.timeout`), never the ambiguous family or a backend/application failure. Live UP-018 asserts the 503 on 0.9.20 ([hosted qualification](../audit/gateway-0.9.20-delta.md#qualification-status) recorded). |
 
 The shared 502 `connection_failure` "Backend unavailable" signal stays in the ambiguous
 connection-failure family (from 0.9.19 the pooled ceiling has its own 503 and leaves it):
 
-- Port exhaustion, trust withdrawal and the pooled ceiling appear only as unknown-confidence catalog
-  candidates.
+- Port exhaustion and trust withdrawal appear only as unknown-confidence catalog candidates.
 - No finding at likely or above states port exhaustion, host resources, a certificate problem, TLS or
   DNS.
 - The caller's own certificate is never blamed.
@@ -211,8 +209,12 @@ difference is `GW-010-BOT.allow-edge` (§2).
   `{"error":"Backend connection limit exceeded"}` with `backend_error`, and the operator class is
   `dispatch_policy_rejected`. The idle pooled connection keeps the slot after a request finishes,
   so reuse succeeds and only a *second concurrent* socket is refused.
-- **Via differs, and Anvil ignores it.** A WAF header-phase reject has no `Via`; the body-phase reject
-  and backend responses do. Anvil does not use `Via`, which is spoofable.
+- **Via differs between rejects.** A WAF header-phase reject has no `Via`; the body-phase reject
+  and backend responses do. `Via` is spoofable, so Anvil never attributes a response to the gateway
+  because of it. It uses the gateway's own hop only against an attribution: on a trusted profile, when
+  every exact catalog match is a 4xx authentication or authorization reject from before dispatch, that
+  hop means the backend likely sent the response (`ferrum.relayed_backend_response`,
+  [auth-tls.md](auth-tls.md#diagnostics-fixes-found-by-these-profiles)).
 
 ## 4. Diagnostics fixes made from these runs
 
@@ -246,7 +248,7 @@ suggests disabling the WAF, TLS or a policy.
   engine or provider.
 - **Not covered here.** ACL denial (GW-011) belongs to the `auth` profile, and stale DP config
   (GW-005) to `cpdp`.
-- **UP-017, UP-019 and pooled-lane UP-018** have public-signal contract tests only (see above).
+- **UP-017, UP-019 and pooled-lane UP-018 over HTTP** have public-signal contract tests only (see above).
   `docs/verification/matrix-status.json` records UP-017 and UP-019 as blocked.
 - **Mesh instance scope.** The admission mesh instance is a single egress gateway with plaintext
   external destinations. It exercises no HBONE, sidecar-mTLS or multi-workload mesh behaviour.

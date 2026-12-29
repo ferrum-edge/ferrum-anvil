@@ -135,5 +135,5 @@ the token as a vault secret. Both legs are direct loopback connections, so a bou
 | TRUST-010 | The same lookup after the reference's retention | Resolved at first; afterwards the gateway answers 404, and re-diagnosing the recorded response reports `ferrum.detail.unavailable` with the public evidence kept |
 | TRUST-011 | The backend sets its own `X-Ferrum-Diagnostic-Ref` on a 500 | The client never sees the forged value and no finding cites it |
 
-In the untrusted pass no lookup happens and no `ferrum.detail.*` finding appears. Earlier releases
-skip all five with the reason.
+In the untrusted pass no lookup happens and no `ferrum.detail.*` finding appears. Every
+supported release has the references, so none of the five is skipped.

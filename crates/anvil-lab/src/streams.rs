@@ -1483,9 +1483,9 @@ async fn deflate_direct_control(env: &Env, c: &mut Checks) -> ExecutionOutput {
 }
 
 /// WS-DEFLATE-001: Anvil offers permessage-deflate through the gateway
-/// (HTTP/1.1 Upgrade). Ferrum Edge strips the offer before its backend
-/// handshake and never answers one (0.9.5/0.9.7 `src/proxy/mod.rs`
-/// `is_websocket_backend_strip_header`, `WEBSOCKET_TRANSPORT_MANAGED_RESPONSE_HEADERS`).
+/// (HTTP/1.1 Upgrade). The proxy keeps the default
+/// `websocket_permessage_deflate: strip`, so Ferrum Edge strips the offer
+/// before its backend handshake and never answers one.
 fn ws_deflate_h1(env: &Env) -> Fut<'_> {
     Box::pin(async move {
         let mut c = Checks::new();

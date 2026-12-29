@@ -169,7 +169,7 @@ records redact `WWW-Authenticate`.
 | AUTH-020 | AUTH-020 | Captured signed request replayed → 200 then 401 `Signed request has already been used` | Anvil's own signer never reuses a nonce (three back-to-back sends accepted) |
 | AUTH-021 | AUTH-021 | `a;b=c/x:y@z` path (`a,b=c/x:y@z` from v0.9.9) and `b=2&a=1&a=0&empty=&z=%41` query | Accepted; the backend received the raw query byte for byte; a reordered query fails verification. From v0.9.9 the `;` path is refused first: 400 `Request path contains a path parameter`, backend untouched (GHSA-fcqw-793q-wg5x; the hmac route does not set `allow_path_parameters`, which older releases reject) |
 | AUTH-022 | AUTH-022 | Both `Digest` and `Content-Digest` → 401 `Ambiguous …` | Anvil refuses locally to sign a request that already carries a digest header (nothing sent) |
-| AUTH-023 | AUTH-023 | Legacy `ferrum-hmac-v1` without the unsafe opt-in | Refused locally; nothing reaches the gateway |
+| AUTH-023 | AUTH-023 | A saved auth configuration with the removed `ferrum_v1_legacy` profile | Refused when the configuration is read; nothing reaches the gateway |
 | AUTH-024 | AUTH-024 | DPoP-bound ES256 token + per-send proof | Accepted; binding facts (jkt/htu/jti) recorded without the key; missing proof → `DPoP proof required`, proof for another URL and proof from an unbound key are rejected |
 | AUTH-025 | AUTH-025 | Captured proof replayed → 401 `DPoP replay` | No `DPoP-Nonce` challenge (0.9.5 or 0.9.7) and no automatic retry loop; fresh proofs per send accepted |
 | AUTH-009.iss-array | AUTH-009 | HS256 token with `iss: [issuer, other]` on `jwt_auth` (no issuer configured) and an ES256 token with the same array on `jwks_auth` (issuer configured) | 401 `Invalid JWT token` / 401 `Invalid or unrecognized JWT` (from 0.9.7; 0.9.5 accepted both), matched against the running release's catalog at most likely; no confirmed issuer claim |
@@ -295,11 +295,16 @@ or the wrong thing.
   the pool-cancellation path is accepted but not forced.
 - The relay rule keys on the default `ferrum-edge` Via pseudonym; a renamed or
   disabled pseudonym falls back to the previous (body-based, likely) behaviour.
-- WS-Security rejections other than `invalid credentials`, `nonce replay
-  detected` and `SAML assertion has already been used` are recorded in the
-  outcome catalogs as one `{"error":"{message}"}` family, so Anvil gives
+- WS-Security 401 rejections whose message varies (a rejected Timestamp,
+  UsernameToken structure, X.509 signature or SAML assertion) are recorded in
+  the outcome catalogs as one `{"error":"{message}"}` family, so Anvil gives
   them only the generic 401 meaning (no gateway attribution, no specific
-  cause). Honest, but less specific than the body text.
+  cause). Honest, but less specific than the body text. The other 401
+  rejections have a fixed body and are matched on a trusted profile
+  ([diagnostics.md](../diagnostics.md#outcomes-that-share-a-status-and-body)):
+  `invalid credentials`, `nonce replay detected`, `SAML assertion has already
+  been used`, a missing security header, replay protection that is
+  unavailable or at capacity, and no accepted token presented.
 - AUTH-030 depends on `openssl` (the per-run keys) and AUTH-031 also on
   `xmllint` (the lab-issued assertions); nothing signed is committed. Ferrum
   Edge v0.9.21 verifies RSA signatures only, so AUTH-030 signs with RSA;
@@ -325,5 +330,5 @@ it, and the scenarios accept exactly that alternative shape.
 After every batch `pgrep -fl ferrum-edge` showed no gateway left from the lab.
 Per-scenario coverage is in
 [matrix-coverage.md](../verification/matrix-coverage.md), generated from the
-newest recorded hosted Lab results (v0.9.20); current hosted qualification is linked
-from the [README](README.md).
+newest recorded hosted Lab results; its header names their release. Current hosted
+qualification is linked from the [README](README.md).
