@@ -33,6 +33,13 @@ async fn probe_reports_what_the_workload_api_issues_without_secrets() {
     assert!(v["jwt_svid"]["checks"].as_array().unwrap().iter().all(|c| c["result"] == "passed"), "{text}");
     assert!(!text.contains("PRIVATE KEY") && !text.contains("eyJ"), "no key or token is printed");
 
+    // A blank audience is refused, not probed without its check.
+    for blank in ["", "  "] {
+        let out = anvil(&["workload", "probe", "--audience", blank], Some(&f.uri())).await;
+        assert_eq!(out.status.code(), Some(3));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--audience is blank"));
+    }
+
     // Refused: exit status 2, the status and this process's uid in the text.
     f.set_mode(Mode::Deny);
     let out = anvil(&["workload", "probe", "--endpoint", &f.uri()], None).await;

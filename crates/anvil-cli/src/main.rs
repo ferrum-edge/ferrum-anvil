@@ -1170,6 +1170,10 @@ async fn run(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Cmd::Workload { cmd: WorkloadCmd::Probe { endpoint, audience, timeout_ms, json } } => {
+            // An unset variable in a script must not pass for a checked JWT-SVID.
+            if audience.as_ref().is_some_and(|a| a.trim().is_empty()) {
+                bail!("--audience is blank: name an audience, or leave the option out");
+            }
             let p = anvil_engine::workload::probe(endpoint, audience.as_deref(), std::time::Duration::from_millis(*timeout_ms)).await;
             if *json {
                 println!("{}", json_safe(&serde_json::to_string_pretty(&p)?));
