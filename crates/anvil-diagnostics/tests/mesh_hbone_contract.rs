@@ -509,7 +509,7 @@ fn session_failure(kind: FailureKind, h2: Option<u32>) -> TransportFailure {
 fn the_endpoint_ending_a_udp_tunnel_is_its_close_and_never_the_destinations() {
     use anvil_domain::diagnostics::Severity;
     use anvil_domain::outcome::ClosedBy;
-    // END_STREAM (Ferrum Edge's relay ends this way: MESH-026/027): a warning, confirmed over a verified endpoint.
+    // END_STREAM (how Ferrum Edge's relay ends at its idle limit): a warning, confirmed over a verified endpoint.
     let d = udp(200, channel(2, 1, ClosedBy::Peer), None, 2, 1, outer_tls(TlsVerification::Verified, true));
     let f = find(&d, "hbone.udp_tunnel_ended");
     assert_eq!((f.confidence, f.severity, f.scope), (Confidence::Confirmed, Severity::Warning, SourceScope::ForwardProxy));

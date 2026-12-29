@@ -63,9 +63,9 @@ pub const STALLED_REFUSAL_HEAD: &str = r#"{"error":"HBONE relay destination not 
 /// How the fixture ends an admitted datagram tunnel (per authority).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UdpTunnelFault {
-    /// After relaying `n` replies, end the stream with `END_STREAM` (what a
-    /// hyper-based relay such as Ferrum Edge's sends whenever its relay
-    /// ends: hyper turns a dropped upgraded stream into `END_STREAM`).
+    /// After relaying `n` replies, end the stream with `END_STREAM` (how
+    /// Ferrum Edge's relay ends at its idle limit; up to v0.9.8 also after
+    /// a socket error, which resets the stream in later releases).
     EndAfter(usize),
     /// `ms` after the tunnel opened, end the stream with `END_STREAM`
     /// (whatever was relayed by then): for sessions whose reply count is not
