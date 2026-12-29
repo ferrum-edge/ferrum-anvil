@@ -330,5 +330,5 @@ it, and the scenarios accept exactly that alternative shape.
 After every batch `pgrep -fl ferrum-edge` showed no gateway left from the lab.
 Per-scenario coverage is in
 [matrix-coverage.md](../verification/matrix-coverage.md), generated from the
-newest recorded hosted Lab results (v0.9.20); current hosted qualification is linked
-from the [README](README.md).
+newest recorded hosted Lab results; its header names their release. Current hosted
+qualification is linked from the [README](README.md).

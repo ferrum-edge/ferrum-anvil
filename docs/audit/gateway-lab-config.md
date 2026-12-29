@@ -9,7 +9,7 @@ Configs: `lab/gateway/` (8 profiles, listed in section 4). Structural lint:
 
 Later status: the same configs validated and ran unchanged against v0.9.7 (at the time, the lint's
 field sets were identical in both releases and `anvil-lab --release v0.9.5` ran v0.9.5; all pre-1.0
-locks are now retired and only `v1.0.1` is shipped). v0.9.8 was the
+locks are now retired; [`../lab/README.md`](../lab/README.md) lists the supported releases). v0.9.8 was the
 default pin from 2026-09-27; its `src/config/types.rs` is byte-identical to v0.9.7's and no plugin
 key the lab uses changed. v0.9.9 was the default pin from 2026-10-01; it only adds `Proxy` fields
 and plugin keys the lab does not use (`lab/gateway/lint-profiles.rb`). v0.9.10 was the default pin
@@ -34,9 +34,10 @@ after v0.9.15 are not used by the profiles yet (v0.9.5 to v0.9.15 were retired, 
 be added once checked at v0.9.20). The previous v0.9.21 default is audited in
 [`gateway-0.9.21-delta.md`](gateway-0.9.21-delta.md): it refuses two inputs the profiles carried
 (scope-less native PeerAuthentication and `mcp_gateway` `discovery.hide_denied_items`), both fixed
-with the adoption, and the lint no longer accepts `pool_max_requests_per_connection`. The current
+with the adoption, and the lint no longer accepts `pool_max_requests_per_connection`. The later
 v1.0.1 default is audited in [`gateway-1.0.1-delta.md`](gateway-1.0.1-delta.md), retiring all
-pre-1.0 locks and catalogs. v0.9.20's refusal of a bare
+pre-1.0 locks and catalogs; the current default and its audit are named in
+[`../lab/README.md`](../lab/README.md). v0.9.20's refusal of a bare
 CONNECT to a sidecar HTTP port (v0.9.17) made MESH-008 relay to a workload-only `tcp` port 17808.
 The historical observations and original profile assertions below remain unchanged. The lab
 runs as described in [`../lab/README.md`](../lab/README.md).
