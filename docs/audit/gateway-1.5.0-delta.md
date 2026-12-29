@@ -87,16 +87,32 @@ catalog.
   `v1.0.1.lock` are kept as the supported pins.
 - Lab profiles changed only in comments. The one lab route with
   `request_deduplication` checks refusals that come before a stored response is
-  looked up, so no scenario expectation needs a change.
+  looked up, so no scenario expectation needs a change, and the
+  [Lab runs](#qualification-status) passed with them unchanged.
 
 ## Qualification status
 
-- **Catalog state:** `source_audited_pending_hosted_lab`
-  (`live_1_5_0_evidence: false`). Source-audited against immutable Edge
+- **Catalog state:** `reviewed_candidate_qualified`
+  (`live_1_5_0_evidence: true`). Source-audited against immutable Edge
   `v1.5.0` (`bb0ac8d7ef7b4730503da236ac2ec4ede0a83366`) and
-  `contracts-edge-1.5.0` (`80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1`).
-- **Hosted Lab:** No run against a `v1.5.0` binary is recorded yet. The Lab
-  runs against this pin on PRs that touch the engine, diagnostics or lab (all
-  profiles on Linux, `core` on macOS) and on the schedule (Tuesday and Friday,
-  all profiles on both systems). The release commit needs a successful
-  dispatched run before the tag (see [Releasing](../release.md#cutting-a-release)).
+  `contracts-edge-1.5.0` (`80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1`), and
+  qualified by the hosted runs below. The catalog embedded in `anvil-v1.5.0`
+  still says `source_audited_pending_hosted_lab`: these runs were recorded
+  after that release. Nothing else in it differs.
+- **Hosted Lab:** The runs fetched the published `v1.5.0` binaries, checked
+  them against `RELEASE.lock` and ran the profiles below with
+  `--untrusted-pass`: each scenario that could run there ran with and without a
+  trusted Ferrum profile. The others are recorded as skipped and did not run.
+
+  | Run | Commit | macOS 15 | Ubuntu 26.04 |
+  |---|---|---|---|
+  | [52518608850](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/52518608850), dispatched, 2026-12-29 | `e68dc79f`, the release commit | all 14 profiles: 594 passed, 0 failed, 19 skipped | all 14 profiles: 592 passed, 0 failed, 20 skipped |
+  | [52523221119](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/52523221119), scheduled, 2026-12-29 | `e68dc79f`, the release commit | all 14 profiles: 594 passed, 0 failed, 19 skipped | all 14 profiles: 592 passed, 0 failed, 20 skipped |
+  | [52513021142](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/52513021142), release pull request, 2026-12-29 | head `69bf0c21` | `core` only: 46 passed, 0 failed, 0 skipped | all 14 profiles: 592 passed, 0 failed, 20 skipped |
+
+  The counts of the release commit are those of the `v1.4.0` runs. The skipped
+  scenarios (none in `core`) give their reason in the results. Ubuntu's extra skip is AUTH-031,
+  whose lab SAML identity provider needs `xmllint`, which that runner lacks.
+- **What the runs do not show:** No scenario was added for the
+  [conditions that changed](#changed-conditions-and-signals) since `v1.4.0`,
+  so those rest on the source audit.

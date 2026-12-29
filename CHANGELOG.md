@@ -8,6 +8,9 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Changed
 
+- **Hosted Lab results for Ferrum Edge `v1.5.0`:** The `ferrum-edge-1.5.0`
+  catalog records its hosted Lab qualification against the published Edge
+  binaries. No outcome changed.
 - **`$randomInt` arguments:** `{{$randomInt …}}` with arguments that are not two
   whole numbers now fails the send (`local.unresolved_variable`). Before, a
   mistyped bound silently became 0 or 1000. A JMeter export refuses it as well.
