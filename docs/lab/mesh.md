@@ -45,9 +45,9 @@ ever bound (a unit test in `crates/anvil-lab/src/mesh.rs` checks the configurati
 
 | Instance | Config | Topology / PeerAuthentication | Listener Anvil drives | Other listeners | Admin |
 |---|---|---|---|---|---|
-| `mesh-sidecar` | `lab/gateway/mesh-sidecar.{conf,json}` | Sidecar, STRICT | inbound mTLS `17606` (15006-equivalent) | outbound 17601, HBONE 17608, egress 17609, DNS 17653 (disabled) | 17690 |
-| `mesh-sidecar-permissive` | same files | Sidecar, PERMISSIVE | inbound mTLS `17626` | 17621, 17628, 17629, 17655 | 17692 |
-| `mesh-ambient` | `lab/gateway/mesh-ambient.{conf,json}` | Ambient, STRICT | HBONE `17618` (15008-equivalent) | inbound 17616, outbound 17611, egress 17619, DNS 17654 | 17691 |
+| `mesh-sidecar` | `lab/gateway/mesh-sidecar.{conf,json}` | Sidecar, STRICT | inbound mTLS `17606` (15006-equivalent) | outbound 17601 (HBONE 17608, egress 17609 and DNS 17653 are configured but not opened) | 17690 |
+| `mesh-sidecar-permissive` | same files | Sidecar, PERMISSIVE | inbound mTLS `17626` | outbound 17621 (17628, 17629 and 17655 are configured but not opened) | 17692 |
+| `mesh-ambient` | `lab/gateway/mesh-ambient.{conf,json}` | Ambient, STRICT | HBONE `17618` (15008-equivalent) | outbound 17611 (inbound 17616, egress 17619 and DNS 17654 are configured but not opened) | 17691 |
 | workload | `anvil_fixtures::http` echo | — | `127.0.0.1:17801` | — | — |
 | workload TCP | `anvil_fixtures::http` echo | workload-only `tcp` port (not a Service port), MESH-008's relay target | `127.0.0.1:17808` | — | — |
 | workload UDP | `anvil_fixtures::streams::udp` | echo / silent / closes after its first reply (bound per scenario) / declared, nothing listening | `127.0.0.1:17802` / `17803` / `17804` / `17805` | — | — |
