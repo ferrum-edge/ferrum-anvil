@@ -247,7 +247,10 @@ profiles, spec-import records or load reports, and its bundle kind is
 - Each workspace's load plans, except one that names a request, dataset or
   environment deleted since (an import would refuse it; the export lists it
   among its excluded items).
-- When history is included, the workspace's newest 1,000 history records
+- No history: a bundle from the app or the CLI never carries it, and neither
+  has an option for it. Only a [full backup](#full-backups) does. A program
+  that calls `anvil-app` itself can include it: then the bundle has the
+  workspace's newest 1,000 history records
   without their response bodies; when it has more, the export lists the older
   ones among its excluded items. In either mode, every URL in a record that
   the rule below would extract from a URL field is replaced by
