@@ -71,7 +71,7 @@ saved, and they do not change it.
 | `--no-history` | does not record the send in history |
 | `--json` | prints the whole execution record as JSON |
 | `--trust-ferrum HOST` | trusts the host as a Ferrum gateway, for this send only |
-| `--save-trust` | with `--trust-ferrum`: saves that trust in the workspace after the send, if the request was sent to that host, the send was not canceled and no saved gateway covers the host |
+| `--save-trust` | with `--trust-ferrum`: saves that trust in the workspace after the send, if the send was not canceled, its record shows that the request went (or may have gone) to that host, and no saved gateway covers the host on every port |
 
 [requests.md](requests.md) lists the default timeouts and the other settings of
 a request.
@@ -111,7 +111,7 @@ anvil import-spec (<workspace> | --new-workspace) --file FILE [options]
 | Option | Meaning |
 |---|---|
 | `--bodies sample` | fills bodies from examples, defaults and generated values (the default) |
-| `--bodies blank` | fills bodies with empty strings, zeros and `false`; an array has only the items its schema requires |
+| `--bodies blank` | fills bodies with empty strings, zeros and `false`; an array is empty unless its schema requires items (see [import.md](import.md#openapi-and-swagger)) |
 | `--group-by tags` | one folder per first tag (the default) |
 | `--group-by paths` | one folder per first path segment |
 | `--include-optional` | enables optional parameters, and fills optional body members and XML elements |
@@ -121,10 +121,11 @@ anvil import-spec (<workspace> | --new-workspace) --file FILE [options]
 
 Without `--include-credentials`, the literal credentials that the import
 recognizes in these four formats become `{{placeholder}}` variables that you
-fill in. An XML, SOAP or other text body is imported as it is, and reported. With
-the option, the values are stored in the workspace and marked sensitive, except
-inside a body text, which has no such mark. In both cases the profile also keeps
-the source file as it was. See
+fill in; those in the URL of an OAuth endpoint are removed. An XML, SOAP or
+other text body is imported as it is, and reported. With the option, the values
+are stored in the workspace and marked sensitive, except inside a body text or a
+URL, which have no such mark. In both cases the profile also keeps the source
+file as it was. See
 [Credential redaction](import.md#credential-redaction).
 
 ## Decoding a JWT
@@ -140,5 +141,6 @@ anvil workload probe [--endpoint unix:///path/to/socket] [--audience AUDIENCE] [
 
 It prints what the endpoint issues to this process, never keys or tokens.
 Without `--endpoint` it uses `SPIFFE_ENDPOINT_SOCKET`; on Windows an endpoint is
-`npipe:name`. `--audience` also requests a JWT-SVID and checks it locally.
+`npipe:name`. `--audience` also requests a JWT-SVID and checks it locally; a
+blank one is refused.
 `--timeout-ms` is the deadline of each call. It needs no profile.

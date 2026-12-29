@@ -36,10 +36,11 @@ passed, not "no deadline". The total timeout covers a whole MCP session, and it
 does not end an interactive session that is open (WebSocket, SSE, gRPC, TCP or
 UDP).
 
-An OAuth 2 access token is no longer used when it expires within 30 seconds. The
-next send refreshes it or requests a new one; a profile with a browser sign-in
-and no refresh token needs a new sign-in. The **Refresh before expiry (s)** field
-of the auth settings changes the 30 seconds.
+A stored OAuth 2 access token is not reused when it expires within 30 seconds.
+The next send refreshes it or requests a new one, and uses that whatever its
+lifetime; a profile with a browser sign-in and no refresh token needs a new
+sign-in. The **Refresh before expiry (s)** field of the auth settings changes the
+30 seconds.
 
 From the CLI, `anvil add` sets the redirect policy of the request it creates,
 and `anvil send` overrides the HTTP version, connection reuse and early data
