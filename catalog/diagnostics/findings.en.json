@@ -340,7 +340,7 @@
       ],
       "remediation": [
         {
-          "text": "Check resolver reachability from this machine. To test without DNS, put the server's IP address in the URL and set the host name in the Host header and as the TLS profile's SNI / verification name override.",
+          "text": "Check resolver reachability from this machine. To test without DNS, put the server's IP address in the URL. For HTTP, also set the Host header to the original host, with its port if that is not the default one. For TLS, set the host name as the TLS profile's SNI / verification name override.",
           "owner": "network_administrator"
         }
       ],
