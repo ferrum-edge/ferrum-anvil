@@ -229,13 +229,14 @@ What these runs showed:
 - **gRPC and Ferrum markers.**
   - The gateway-authored gRPC rejects seen here (`14 Backend unavailable`,
     `4 Backend deadline exceeded`) carry no `X-Gateway-Error` on H1/H2. Anvil reports them
-    as RPC failures of unknown origin (`app.grpc_status`). The catalogs record no exact
-    message for these two, so on a trusted profile Anvil adds only the outcomes that answer
-    with that `grpc-status`, as candidates (`ferrum.grpc_status_outcomes`, confidence and
-    owner unknown).
-  - An outcome whose catalog entry records its `grpc-message` (an open circuit breaker, for
-    example) is matched by `grpc-status` and the exact message
-    ([diagnostics.md](../diagnostics.md#grpc-and-grpc-web)).
+    as RPC failures of unknown origin (`app.grpc_status`). The catalog entries of these two
+    have no `grpc_message` field to match on, so on a trusted profile Anvil adds only the
+    outcomes that answer with that `grpc-status`, as candidates
+    (`ferrum.grpc_status_outcomes`, confidence and owner unknown;
+    [diagnostics.md](../diagnostics.md#grpc-and-grpc-web)).
+  - An outcome whose entry has that field is matched by its marker (or none), `grpc-status`
+    and exact message. An open circuit breaker, for example, needs
+    `X-Gateway-Error: circuit_breaker_open`.
   - The gRPC variant of the stale fence (200 / 14 without a marker on H1/H2) is not
     exercised.
 - **gRPC over HTTP/3 and gRPC-Web** (the PROTO-016-h3 … GRPCWEB-refused rows, 11 scenarios).
