@@ -7,7 +7,8 @@ behaviors change:
 
 - **Gateway compatibility:** New Ferrum gateway profiles use
   `ferrum-edge-1.5.0`. So does the profile that `anvil send --trust-ferrum`
-  uses for one send, or saves with `--save-trust`. Existing
+  uses for one send, or saves with `--save-trust`, when no saved profile covers
+  the host; otherwise the saved one is used. Existing
   profiles keep the compatibility id they name, and the earlier catalogs stay
   embedded. Switch a profile to `ferrum-edge-1.5.0` once its gateway runs Edge
   `v1.5.0`. Whoever upgrades the gateway should read Ferrum Edge's own upgrade

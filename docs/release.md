@@ -552,10 +552,10 @@ How each route signs:
   in-app updater (`/UPDATE`) wait twice, up to 15 seconds each time: before the
   template's running-app check until no process has the installed executable
   open, and then until the new executable could be written, by repeating the
-  write itself. The template tries both once: if a service or a scanner still
-  has the file open, the installer stops with "Failed to kill Ferrum Anvil"; if
-  Windows still refuses the write, it stops with "Error opening file for
-  writing". Both wait for the user. Interactive and silent installs are
+  write itself. After that the installer goes on as Tauri's own template does:
+  if a service or a scanner still has the file open, it stops with "Failed to
+  kill Ferrum Anvil"; if Windows still refuses the write, it stops with "Error
+  opening file for writing". Both wait for the user. Interactive and silent installs are
   unchanged. `updater-e2e.yml` tests the second wait with a file that it holds
   open (`scripts/tests/nsis-locked-executable.nsi`).
 
