@@ -323,7 +323,7 @@ impl<'a, 'r> SampleGen<'a, 'r> {
             Some("string") => Some(self.gen_string(obj, at, name)),
             Some("integer") => Some(self.gen_integer(obj, at, name)),
             Some("number") => Some(self.gen_number(obj, at, name)),
-            Some("boolean") => Some(Value::Bool(self.mode == SampleMode::Sample && self.rng.bool())),
+            Some("boolean") => Some(Value::Bool(self.gen_boolean(at, name))),
             Some("file") => {
                 self.report.warn("binary_placeholder", at, "file content cannot be generated; left empty");
                 Some(Value::String(String::new()))
@@ -1053,6 +1053,17 @@ impl<'a, 'r> SampleGen<'a, 'r> {
         Value::String(s)
     }
 
+    fn gen_boolean(&mut self, at: &str, name: Option<&str>) -> bool {
+        if self.mode == SampleMode::Blank {
+            return false;
+        }
+        if name.is_some_and(is_credential_name) {
+            self.report.warn("credential_left_blank", at, "credential-like value is never generated; left false for you to supply");
+            return false;
+        }
+        self.rng.bool()
+    }
+
     /// Whether a number is `0` instead of a generated one: in blank mode, and
     /// for a name like `pin`, which is reported. A number has no empty value.
     fn number_left_zero(&mut self, at: &str, name: Option<&str>) -> bool {
@@ -1572,6 +1583,28 @@ mod tests {
         assert!(v["max_tokens"].as_i64().unwrap() >= 1000, "{v}");
         let left: Vec<_> = rep.warnings.iter().filter(|w| w.code == "credential_left_blank").map(|w| w.pointer.as_str()).collect();
         assert_eq!(left, ["/s/properties/pin", "/s/properties/otp"]);
+    }
+
+    #[test]
+    fn credential_like_booleans_are_left_false() {
+        let root = json!({});
+        let names: Vec<String> = (0..32).map(|i| format!("password{i}")).collect();
+        let members: Map<String, Value> = names.iter().map(|n| (n.clone(), json!({"type": "boolean"}))).collect();
+        let (v, rep) = gen_with(&root, &json!({"type": "object", "required": names, "properties": members}), SampleMode::Sample, false);
+        let v = v.unwrap();
+        assert!(names.iter().all(|n| v[n.as_str()] == json!(false)), "{v}");
+        assert!(rep.has_code("credential_left_blank"));
+    }
+
+    /// The tag names the chosen schema: without it the sample is not valid.
+    #[test]
+    fn a_discriminator_with_a_credential_name_keeps_its_tag() {
+        let root = json!({"components": {"schemas": {
+            "Bearer": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string"}}}
+        }}});
+        let schema = json!({"oneOf": [{"$ref": "#/components/schemas/Bearer"}], "discriminator": {"propertyName": "token"}});
+        let (v, _) = gen_with(&root, &schema, SampleMode::Sample, false);
+        assert_eq!(v.unwrap(), json!({"token": "Bearer"}));
     }
 
     #[test]
