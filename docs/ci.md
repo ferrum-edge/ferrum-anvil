@@ -281,8 +281,8 @@ artifact per OS and release.
 | actions/upload-artifact | v7.0.2 `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
 | actions/download-artifact | v8.0.2 `9000827ccba6bdab643e8b6fd33ac0654aef8333` |
 | Swatinem/rust-cache | v2.9.3 `d1527c8f67ef9af357290475d4af4b0fab8f12e0` |
-| taiki-e/install-action | v2.90.13 `b581dad4aab2de49d9f6c9a8dfadeeef765c8960` |
-| azure/login | v3.1.0 `a641126d1b8aa4d1fa005f4f92df94a3a4c4c906` (release workflow, Artifact Signing OIDC route only) |
+| taiki-e/install-action | v2.91.8 `f3a5dec8ce3745cc672898b7480dc5425573cb87` |
+| azure/login | v3.1.1 `dd104cccd42cbd608de2c6d3d0c5822097a29b4e` (release workflow, Artifact Signing OIDC route only) |
 | actions/attest-build-provenance | v4.2.2 `4d101475d8b20a2381f78447822ac1eab6504dd8` (release workflow, tagged releases only) |
 | Microsoft.ArtifactSigning.Client | 1.0.151, nuget.org SHA-512 pinned in `release.yml` (Artifact Signing routes only) |
 | actions/setup-java | v6.3.0 `d1374f8ac74474200d16ef8ecee22c7ae7a51880` (JMeter round trip only) |
