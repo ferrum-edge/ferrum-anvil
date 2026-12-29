@@ -282,6 +282,34 @@ fn desktop_profile_dialog_offers_the_embedded_catalogs() {
     assert_eq!(offered.first().map(String::as_str), Some(ferrum::DEFAULT_COMPATIBILITY_ID));
 }
 
+/// The finding-code total and the family table in docs/diagnostics.md match the
+/// catalog, and every family has a row.
+#[test]
+fn documented_finding_code_counts_match_the_catalog() {
+    let doc = std::fs::read_to_string(repo_root().join("docs/diagnostics.md")).unwrap();
+    let catalog = render::catalog();
+    let total = catalog.findings.len();
+    assert!(doc.contains(&format!("The catalog has {total} finding codes.")), "docs/diagnostics.md must state {total} finding codes");
+
+    let mut actual: BTreeMap<&str, usize> = BTreeMap::new();
+    for code in catalog.findings.keys() {
+        *actual.entry(code.split('.').next().unwrap()).or_default() += 1;
+    }
+    let table = doc.split_once("| Family | Codes | Examples |").expect("the family table").1;
+    let mut problems = Vec::new();
+    for row in table.lines().skip(1).skip_while(|l| l.starts_with("|---")).take_while(|l| l.starts_with('|')) {
+        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+        let stated: usize = cells[2].parse().unwrap_or_else(|_| panic!("no code count in {row:?}"));
+        let families: Vec<&str> = cells[1].split(", ").map(|f| f.trim_matches('`').trim_end_matches(".*")).collect();
+        let counted: usize = families.iter().map(|f| actual.remove(f).unwrap_or(0)).sum();
+        if stated != counted {
+            problems.push(format!("{}: the table says {stated}, the catalog has {counted}", cells[1]));
+        }
+    }
+    problems.extend(actual.iter().map(|(f, n)| format!("{f}.*: no row for its {n} codes")));
+    assert!(problems.is_empty(), "docs/diagnostics.md family table:\n  {}", problems.join("\n  "));
+}
+
 #[test]
 fn self_worded_codes_are_the_known_adapter_observations() {
     // Call sites that word their own finding bypass the catalog; keep that set

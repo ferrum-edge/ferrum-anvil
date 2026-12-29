@@ -53,16 +53,16 @@ require a PROXY protocol header"; a 400, TLS alert or close right after
 Anvil sent one gains "the listener may not expect a PROXY protocol header"
 (see [protocols.md §3.10](protocols.md)).
 
-The catalog has 187 finding codes. The status bar shows the catalog version,
+The catalog has 191 finding codes. The status bar shows the catalog version,
 and every record names the findings catalog and Ferrum catalog it used.
 
 | Family | Codes | Examples |
 |---|---|---|
-| `local.*` | 19 | unresolved variable, lint blocked, vault locked, invalid client identity, SPIFFE Workload API unreachable / no identity issued / failed; nothing was sent |
+| `local.*` | 21 | unresolved variable, lint blocked, vault locked, invalid client identity, an address or a redirect target that the destination policy refuses, SPIFFE Workload API unreachable / no identity issued / failed; nothing was sent |
 | `client.*` | 39 | DNS, connect, TLS (untrusted issuer, name mismatch, expired, client cert required/rejected, ALPN, SPIFFE ID mismatch, untrusted trust domain, invalid SVID, SNI override), QUIC/H3, DTLS |
 | `proxy.*` | 4 | forward-proxy CONNECT failures and authentication |
 | `hbone.*` | 12 | mesh HBONE tunnel leg: endpoint unreachable, mTLS split by leg, CONNECT refused/unavailable, HTTP/2 tunnel errors; UDP datagram tunnels: ended by the endpoint, truncated record, datagram over the record limit |
-| `exchange.*` | 11 | write failures, header timeout, HTTP/2 GOAWAY/RST/REFUSED_STREAM, closed before response |
+| `exchange.*` | 13 | write failures, header timeout, HTTP/2 GOAWAY/RST/REFUSED_STREAM, closed or reset before the server received the request, closed or reset before response |
 | `response.*` | 4 | incomplete body, idle/total body timeouts, stream reset mid-body |
 | `request.*` | 5 | canceled; processing uncertain; an earlier attempt may have processed; `425 Too Early` with the retry outcome |
 | `early_data.*` | 4 | TLS 1.3 / QUIC 0-RTT: accepted (with the replay note), rejected and re-sent by the transport, no session ticket, tickets without early data |
