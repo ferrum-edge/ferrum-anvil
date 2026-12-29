@@ -188,10 +188,7 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
     let bindings = by_name("binding");
     // Indexes built once, so no port or operation walks a list again.
     let binding_index = index_bindings(root, &port_types);
-    let port_type_op_lists = child_lists(root, "portType", "operation");
-    let port_type_op_children: HashMap<NodeId, PortTypeOp> =
-        port_type_op_lists.values().flatten().map(|op| (op.id(), PortTypeOp::of(*op))).collect();
-    let port_type_ops = by_name_attr(&port_type_op_lists);
+    let port_type_ops = index_port_types(root);
     let message_part_lists = child_lists(root, "message", "part");
     let message_parts = by_name_attr(&message_part_lists);
 
@@ -201,7 +198,6 @@ pub(crate) fn import(text: &str, b: &mut Builder) -> Result<(), ImportError> {
         messages: &messages,
         bindings: &binding_index,
         port_type_ops: &port_type_ops,
-        port_type_op_children: &port_type_op_children,
         message_part_lists: &message_part_lists,
         message_parts: &message_parts,
         schemas: &schemas,
@@ -333,6 +329,8 @@ struct BindingOp<'a, 'i> {
     soap_op: Option<Node<'a, 'i>>,
     /// `wsdl:input`.
     input: Option<Node<'a, 'i>>,
+    /// `wsdl:output`.
+    output: Option<Node<'a, 'i>>,
     /// The input's `soap:body`.
     body: Option<Node<'a, 'i>>,
     /// The input's `soap:header`s, in document order.
@@ -386,7 +384,7 @@ fn index_binding<'a, 'i>(binding: Node<'a, 'i>, port_types: &HashMap<String, Nod
 }
 
 fn index_binding_op<'a, 'i>(op: Node<'a, 'i>, bind_ns: Option<&str>) -> BindingOp<'a, 'i> {
-    let mut o = BindingOp { node: op, soap_op: None, input: None, body: None, headers: vec![], parts_filter: None };
+    let mut o = BindingOp { node: op, soap_op: None, input: None, output: None, body: None, headers: vec![], parts_filter: None };
     let Some(ns) = bind_ns else { return o };
     for c in op.children() {
         if o.soap_op.is_none() && is(&c, ns, "operation") {
@@ -394,6 +392,9 @@ fn index_binding_op<'a, 'i>(op: Node<'a, 'i>, bind_ns: Option<&str>) -> BindingO
         }
         if o.input.is_none() && is(&c, WSDL_NS, "input") {
             o.input = Some(c);
+        }
+        if o.output.is_none() && is(&c, WSDL_NS, "output") {
+            o.output = Some(c);
         }
     }
     for c in o.input.into_iter().flat_map(|i| i.children()) {
@@ -407,40 +408,102 @@ fn index_binding_op<'a, 'i>(op: Node<'a, 'i>, bind_ns: Option<&str>) -> BindingO
     o
 }
 
-/// A portType operation's `input` and `documentation`, found once.
+/// A portType operation's children an import looks up, found once.
 struct PortTypeOp<'a, 'i> {
-    /// The message that starts the operation. `None` when the server starts
-    /// it: a notification has no `input`, and a solicit-response has its
-    /// `output` first (WSDL 1.1 §2.4).
     input: Option<Node<'a, 'i>>,
+    output: Option<Node<'a, 'i>>,
+    /// The `output` comes before any `input`: the server starts the operation
+    /// (a notification or a solicit-response, WSDL 1.1 §2.4).
+    output_first: bool,
     doc: Option<Node<'a, 'i>>,
 }
 
 impl<'a, 'i> PortTypeOp<'a, 'i> {
     fn of(op: Node<'a, 'i>) -> Self {
-        let mut o = PortTypeOp { input: None, doc: None };
-        let mut output_first = false;
+        let mut o = PortTypeOp { input: None, output: None, output_first: false, doc: None };
         for c in op.children() {
-            if o.input.is_none() && is(&c, WSDL_NS, "output") {
-                output_first = true;
-            } else if o.input.is_none() && !output_first && is(&c, WSDL_NS, "input") {
+            if o.input.is_none() && is(&c, WSDL_NS, "input") {
                 o.input = Some(c);
+            } else if o.output.is_none() && is(&c, WSDL_NS, "output") {
+                o.output_first = o.input.is_none();
+                o.output = Some(c);
             } else if o.doc.is_none() && is(&c, WSDL_NS, "documentation") {
                 o.doc = Some(c);
             }
         }
         o
     }
+
+    /// The message that starts the operation, unless the server starts it.
+    fn request(&self) -> Option<Node<'a, 'i>> {
+        self.input.filter(|_| !self.output_first)
+    }
+
+    /// Whether the messages `bop` names are those of this operation, which is
+    /// called `name`. A message without a name has a default one (WSDL 1.1
+    /// §2.4.5).
+    fn has_messages_named_by(&self, name: &str, bop: &BindingOp) -> bool {
+        let both = self.input.is_some() && self.output.is_some();
+        let same = |bound: Option<Node>, own: Option<Node>, suffix: &str| {
+            let Some(wanted) = bound.and_then(|n| n.attribute("name")) else { return true };
+            own.is_some_and(|n| match n.attribute("name") {
+                Some(own) => own == wanted,
+                None => wanted.strip_prefix(name) == Some(if both { suffix } else { "" }),
+            })
+        };
+        let (input, output) = if self.output_first { ("Response", "Solicit") } else { ("Request", "Response") };
+        same(bop.input, self.input, input) && same(bop.output, self.output, output)
+    }
+
+    /// Whether this operation and `bop` both have an input, and an output.
+    fn has_directions_of(&self, bop: &BindingOp) -> bool {
+        self.input.is_some() == bop.input.is_some() && self.output.is_some() == bop.output.is_some()
+    }
+}
+
+/// Each port type of `root` → its operations by name, in document order.
+fn index_port_types<'a, 'i>(root: Node<'a, 'i>) -> HashMap<NodeId, HashMap<String, Vec<PortTypeOp<'a, 'i>>>> {
+    child_lists(root, "portType", "operation")
+        .into_iter()
+        .map(|(id, ops)| {
+            let mut by_name: HashMap<String, Vec<PortTypeOp>> = HashMap::new();
+            for op in ops {
+                if let Some(n) = op.attribute("name") {
+                    by_name.entry(n.to_string()).or_default().push(PortTypeOp::of(op));
+                }
+            }
+            (id, by_name)
+        })
+        .collect()
+}
+
+/// The most operations of one name compared to find the one a binding means.
+const MAX_OVERLOADS: usize = 64;
+
+/// The operation of `overloads`, all called `name`, that `bop` binds: the only
+/// one, else the one whose messages have the names `bop` gives (WSDL 1.1
+/// §2.5), else the only such one with the same directions. `None` when that
+/// does not leave exactly one.
+fn bound_operation<'r, 'a, 'i>(overloads: &'r [PortTypeOp<'a, 'i>], name: &str, bop: &BindingOp) -> Option<&'r PortTypeOp<'a, 'i>> {
+    if let [only] = overloads {
+        return Some(only);
+    }
+    if overloads.len() > MAX_OVERLOADS {
+        return None;
+    }
+    let mut left: Vec<&'r PortTypeOp<'a, 'i>> = overloads.iter().filter(|o| o.has_messages_named_by(name, bop)).collect();
+    if left.len() > 1 {
+        left.retain(|o| o.has_directions_of(bop));
+    }
+    if left.len() == 1 { left.pop() } else { None }
 }
 
 struct WsdlCtx<'r, 'a, 'i> {
     messages: &'r HashMap<String, Node<'a, 'i>>,
     /// Binding → its protocol and operations.
     bindings: &'r HashMap<NodeId, BindingInfo<'a, 'i>>,
-    /// Port type → its operations by name.
-    port_type_ops: &'r HashMap<NodeId, HashMap<String, Node<'a, 'i>>>,
-    /// Port type operation → its input and documentation.
-    port_type_op_children: &'r HashMap<NodeId, PortTypeOp<'a, 'i>>,
+    /// Port type → its operations by name (several when it is overloaded).
+    port_type_ops: &'r HashMap<NodeId, HashMap<String, Vec<PortTypeOp<'a, 'i>>>>,
     /// Message → its parts, in document order.
     message_part_lists: &'r HashMap<NodeId, Vec<Node<'a, 'i>>>,
     /// Message → its parts by name.
@@ -507,16 +570,24 @@ fn import_binding(b: &mut Builder, ctx: &WsdlCtx, binding: Node, parent: Option<
             (b.folder(parent, &format!("port:{key_prefix}"), &format!("{label} ({vlabel})")), key_prefix)
         });
         let oname = bop.node.attribute("name").unwrap_or("");
-        let pt_op = info.port_type.and_then(|pt| ctx.port_type_ops.get(&pt.id())).and_then(|m| m.get(oname)).copied();
-        let Some(pt_op) = pt_op else {
+        let overloads = info.port_type.and_then(|pt| ctx.port_type_ops.get(&pt.id())).and_then(|m| m.get(oname));
+        let Some(overloads) = overloads else {
             if info.port_type.is_some() {
                 b.report.warn("unresolved_operation", &opath, "the operation is not declared in the portType");
             }
             b.skipped();
             continue;
         };
-        let pt = ctx.port_type_op_children.get(&pt_op.id());
-        let Some(input) = pt.and_then(|p| p.input) else {
+        let Some(pt) = bound_operation(overloads, oname, bop) else {
+            b.report.warn(
+                "unresolved_operation",
+                &opath,
+                "the portType has several operations of this name, and the one meant was not found by the input and output names; not imported",
+            );
+            b.skipped();
+            continue;
+        };
+        let Some(input) = pt.request() else {
             b.report.unsupported(
                 "wsdl_notification_operation",
                 &opath,
@@ -599,7 +670,7 @@ fn import_binding(b: &mut Builder, ctx: &WsdlCtx, binding: Node, parent: Option<
         };
         let mut spec = RequestSpec::http("POST", &format!("{{{{{url_var}}}}}"));
         spec.body = Body::Soap { version, envelope, action };
-        let doc = pt.and_then(|p| p.doc).and_then(|d| d.text()).map_or("", str::trim);
+        let doc = pt.doc.and_then(|d| d.text()).map_or("", str::trim);
         let description = b.text(&opath, doc);
         let req = b.add_request(Some(*folder), oname, &key, spec, &opath);
         req.description = description;
@@ -837,6 +908,11 @@ impl Decimal {
         self.units as f64 / 10f64.powi(self.places as i32)
     }
 
+    /// The nearest value of the type `t` ([`float_value`]).
+    fn to_float(self, t: &str) -> f64 {
+        float_value(t, &Decimal::text(self.units, self.places))
+    }
+
     /// The text of `units` × 10^-`places`, without trailing zeros.
     fn text(units: i128, places: u32) -> String {
         let (sign, n, one) = (if units < 0 { "-" } else { "" }, units.unsigned_abs(), 10u128.pow(places));
@@ -923,20 +999,20 @@ impl<'a, 'i> Facets<'a, 'i> {
     }
 
     /// The first and the last multiple of 10^-`places` within the bounds, in
-    /// that unit. `None` when a bound does not fit in it.
+    /// that unit. `None` when one of them cannot be calculated.
     fn range(&self, places: u32) -> Option<(Option<i128>, Option<i128>)> {
         let lo = match self.min {
             None => None,
             Some(b) => {
                 let (units, exact) = b.value.floor_to(places)?;
-                Some(if exact && !b.exclusive { units } else { units.saturating_add(1) })
+                Some(if exact && !b.exclusive { units } else { units.checked_add(1)? })
             }
         };
         let hi = match self.max {
             None => None,
             Some(b) => {
                 let (units, exact) = b.value.floor_to(places)?;
-                Some(if exact && b.exclusive { units.saturating_sub(1) } else { units })
+                Some(if exact && b.exclusive { units.checked_sub(1)? } else { units })
             }
         };
         Some((lo, hi))
@@ -950,6 +1026,56 @@ impl<'a, 'i> Facets<'a, 'i> {
             && v.units.unsigned_abs() <= self.max_units().unsigned_abs()
             && self.allows_places(v.places)
     }
+
+    /// Whether `sample`, the text of a number, lies within the bounds as a
+    /// value of the type `t`: `float` and `double` round both.
+    fn admits_as(&self, t: &str, sample: &str) -> bool {
+        let v = float_value(t, sample);
+        self.min.is_none_or(|b| if b.exclusive { v > b.value.to_float(t) } else { v >= b.value.to_float(t) })
+            && self.max.is_none_or(|b| if b.exclusive { v < b.value.to_float(t) } else { v <= b.value.to_float(t) })
+    }
+
+    /// Whether the bounds exclude each other, compared as values of `t`.
+    fn is_empty_range(&self, t: &str) -> bool {
+        let Some((lo, hi)) = self.min.zip(self.max) else { return false };
+        let order = if t == "decimal" {
+            Some(lo.value.key().cmp(&hi.value.key()))
+        } else {
+            lo.value.to_float(t).partial_cmp(&hi.value.to_float(t))
+        };
+        order.is_some_and(|o| o.is_gt() || (o.is_eq() && (lo.exclusive || hi.exclusive)))
+    }
+
+    /// Whether the numbers of up to [`MAX_PLACES`] places are all that the
+    /// digit facets allow, and [`Facets::range`] gives each of them.
+    fn is_searchable(&self) -> bool {
+        !self.allows_places(MAX_PLACES + 1) && (0..=MAX_PLACES).all(|p| !self.allows_places(p) || self.range(p).is_some())
+    }
+
+    /// Whether `value` satisfies these facets in the built-in type `t`.
+    /// `false` also when that is not checked: for a date, say.
+    fn admits_text(&self, t: &str, value: &str) -> bool {
+        if self.unread || value.len() > MAX_SAMPLE_LENGTH {
+            return false;
+        }
+        let length = match t {
+            "string" | "normalizedString" => Some(value.chars().count()),
+            // White space around the words does not count.
+            "token" | "Name" | "NCName" | "NMTOKEN" | "ID" | "IDREF" | "ENTITY" | "language" | "anyURI" => {
+                Some(value.split_whitespace().map(|w| w.chars().count() + 1).sum::<usize>().saturating_sub(1))
+            }
+            _ => None,
+        };
+        let exact = t == "decimal" || int_type(t).is_some();
+        (!self.has_length() || length.is_some_and(|l| self.admits_length(l)))
+            && (!self.has_range() || (exact && Decimal::parse(value).is_some_and(|v| self.admits(v))))
+    }
+}
+
+/// The value the text of a number has as an `xs:float` or, for any other
+/// type, an `xs:double`.
+fn float_value(t: &str, text: &str) -> f64 {
+    if t == "float" { text.parse::<f32>().map_or(f64::NAN, f64::from) } else { text.parse().unwrap_or(f64::NAN) }
 }
 
 /// Envelope generator. One budget (`max_sample_nodes`) covers the schema
@@ -1337,34 +1463,79 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
                         }
                     }
                 }
-                "simpleContent" => {
-                    for d in self.kids(k) {
-                        match d.tag_name().name() {
-                            "extension" | "restriction" => {
-                                // Facets and attributes: charged before `facets` looks at them.
-                                let inner = self.kids(d);
-                                let facets = facets(d);
-                                if let Some(base) = d.attribute("base") {
-                                    let q = qname(d, base);
-                                    let v = self.simple_by_name(&q, d, name, facets, depth);
-                                    c.text = Some(esc(&v, false));
-                                }
-                                for a in inner {
-                                    match a.tag_name().name() {
-                                        "attribute" => self.attribute(a, c),
-                                        "attributeGroup" => self.attribute_group(a, c, depth),
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            "annotation" => {}
-                            _ => self.unsupported("xsd_construct", d, "this XSD construct in simpleContent is not supported"),
-                        }
-                    }
-                }
+                "simpleContent" => self.simple_content(k, name, Facets::default(), depth, c),
                 _ => self.unsupported("xsd_construct", k, "this XSD construct in a complexType is not supported"),
             }
         }
+    }
+
+    /// The text and the attributes a `simpleContent` gives the element
+    /// `name`. `outer` holds the facets of the types derived from it, and `c`
+    /// what those types gave already.
+    fn simple_content(&mut self, sc: Node<'a, 'i>, name: &str, outer: Facets<'a, 'i>, depth: usize, c: &mut Content) {
+        for d in self.kids(sc) {
+            match d.tag_name().name() {
+                "extension" | "restriction" => {
+                    // Facets and attributes: charged before they are looked at.
+                    let inner = self.kids(d);
+                    let f = facets(d).narrowed(outer);
+                    let base = d.attribute("base").map(|b| qname(d, b));
+                    let complex = base
+                        .as_ref()
+                        .filter(|q| q.0 != XSD_NS)
+                        .and_then(|q| self.set.types.get(q))
+                        .filter(|t| t.tag_name().name() == "complexType");
+                    if c.text.is_none() {
+                        let own = inner.iter().copied().find(|e| is(e, XSD_NS, "simpleType"));
+                        let text = match (self.listed_value(d, &inner, name, f), own, &base) {
+                            (Some(v), ..) => Some(v),
+                            (None, Some(st), _) => Some(self.simple_type(st, name, f, depth + 1)),
+                            (None, None, Some(q)) if complex.is_none() => Some(self.simple_by_name(q, d, name, f, depth)),
+                            _ => None,
+                        };
+                        c.text = text.map(|v| esc(&v, false));
+                    }
+                    for a in inner {
+                        match a.tag_name().name() {
+                            "attribute" => self.attribute(a, c),
+                            "attributeGroup" => self.attribute_group(a, c, depth),
+                            _ => {}
+                        }
+                    }
+                    if let Some((q, t)) = base.zip(complex) {
+                        self.simple_content_base(q, t, name, f, depth, c);
+                    }
+                }
+                "annotation" => {}
+                _ => self.unsupported("xsd_construct", d, "this XSD construct in simpleContent is not supported"),
+            }
+        }
+    }
+
+    /// What a `simpleContent` takes from its base: the complex type `t`,
+    /// called `q`.
+    fn simple_content_base(&mut self, q: QName, t: Node<'a, 'i>, name: &str, f: Facets<'a, 'i>, depth: usize, c: &mut Content) {
+        if self.type_stack.contains(&q) {
+            self.warn("recursive_schema", t, "the type is recursive: expansion stops at the first repetition");
+            return;
+        }
+        if depth > MAX_DEPTH {
+            self.too_deep(t);
+            return;
+        }
+        self.type_stack.push(q);
+        match self.kids(t).into_iter().find(|k| k.tag_name().name() == "simpleContent") {
+            Some(sc) => self.simple_content(sc, name, f, depth + 1, c),
+            None if self.exhausted => {}
+            None => {
+                self.unsupported("xsd_construct", t, "a simpleContent derives from this type, which has none; nothing is generated from it")
+            }
+        }
+        self.type_stack.pop();
+    }
+
+    fn too_deep(&mut self, at: Node) {
+        self.warn("schema_depth_limit", at, Message::new("XSD nesting deeper than ").num(MAX_DEPTH).text(" levels was not expanded"));
     }
 
     /// Content of an extension's base type (attributes + particles).
@@ -1399,7 +1570,7 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
 
     fn particle(&mut self, p: Node<'a, 'i>, depth: usize, c: &mut Content) {
         if depth > MAX_DEPTH {
-            self.warn("schema_depth_limit", p, Message::new("XSD nesting deeper than ").num(MAX_DEPTH).text(" levels was not expanded"));
+            self.too_deep(p);
             return;
         }
         if self.exhausted || (p.attribute("minOccurs") == Some("0") && !self.include_optional) {
@@ -1480,7 +1651,9 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
             None => a,
         };
         let usage = a.attribute("use").unwrap_or("optional");
-        if usage == "prohibited" || (usage != "required" && !self.include_optional) {
+        // In a restriction it leaves out the base type's attribute.
+        let removed = usage == "prohibited" && a.parent().is_some_and(|p| is(&p, XSD_NS, "restriction"));
+        if !removed && (usage == "prohibited" || (usage != "required" && !self.include_optional)) {
             return;
         }
         let name = decl.attribute("name").unwrap_or("attr");
@@ -1503,6 +1676,10 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
             None => name.to_string(),
         };
         if c.attr_names.contains(&an) {
+            return;
+        }
+        if removed {
+            c.attr_names.insert(an);
             return;
         }
         let value = if let Some(r) = raw {
@@ -1549,8 +1726,11 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
             return self.builtin(&q.1, name, f, at);
         }
         match self.set.types.get(q) {
-            Some(t) if t.tag_name().name() == "simpleType" && depth < MAX_DEPTH => self.simple_type(t, name, f, depth + 1),
-            Some(_) => String::new(),
+            Some(t) if t.tag_name().name() == "simpleType" => self.simple_type(t, name, f, depth + 1),
+            Some(_) => {
+                self.warn("unresolved_type", at, "a complex type is named where a simple type is needed; left empty");
+                String::new()
+            }
             None => {
                 self.warn("unresolved_type", at, "the simple type is not defined in an inline schema");
                 String::new()
@@ -1566,9 +1746,62 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         }
     }
 
+    /// The value for `name` when `restriction`, whose children are `inner`,
+    /// lists the values it allows: the first one that satisfies `f`, the facets
+    /// of the restriction and of the types derived from it.
+    fn listed_value(&mut self, restriction: Node<'a, 'i>, inner: &[Node<'a, 'i>], name: &str, f: Facets<'a, 'i>) -> Option<String> {
+        let mut values = inner.iter().filter(|e| is(e, XSD_NS, "enumeration")).filter_map(|e| e.attribute("value"));
+        let first = values.clone().next();
+        if first.is_some() && self.mode == SampleMode::Blank {
+            return Some(String::new());
+        }
+        if let Some(p) = inner.iter().find(|e| is(e, XSD_NS, "pattern")) {
+            self.warn("pattern_not_enforced", *p, "the sample is not guaranteed to match the pattern");
+        }
+        let first = first?;
+        if self.left_blank(name, restriction) {
+            return Some(String::new());
+        }
+        let mut value = Some(first);
+        if f.unread || f.has_range() || f.has_length() {
+            let t = self.builtin_base(restriction).unwrap_or_default();
+            value = values.find(|v| f.admits_text(&t, v));
+        }
+        if value.is_none() {
+            self.facets_not_applied(f, restriction);
+        }
+        Some(self.doc_text_if_fits(restriction, value.unwrap_or(first)).unwrap_or_default())
+    }
+
+    /// The built-in type `restriction` derives from through named types.
+    fn builtin_base(&mut self, mut restriction: Node<'a, 'i>) -> Option<String> {
+        for _ in 0..MAX_DEPTH {
+            let q = qname(restriction, restriction.attribute("base")?);
+            if q.0 == XSD_NS {
+                return Some(q.1);
+            }
+            let mut from = self.set.types.get(&q)?;
+            if from.tag_name().name() == "complexType" {
+                from = self.kids(from).into_iter().find(|k| k.tag_name().name() == "simpleContent")?;
+            }
+            restriction = self.kids(from).into_iter().find(|k| matches!(k.tag_name().name(), "restriction" | "extension"))?;
+        }
+        None
+    }
+
+    /// Whether `name` is a credential's: its value is left empty and reported.
+    fn left_blank(&mut self, name: &str, at: Node) -> bool {
+        let credential = is_credential_name(name);
+        if credential {
+            self.warn("credential_left_blank", at, "a credential-like value is never generated; left empty for you to supply");
+        }
+        credential
+    }
+
     /// `outer` holds the facets of the types derived from `st`.
     fn simple_type(&mut self, st: Node<'a, 'i>, name: &str, outer: Facets<'a, 'i>, depth: usize) -> String {
-        if depth > MAX_DEPTH || self.exhausted {
+        if depth > MAX_DEPTH {
+            self.too_deep(st);
             return String::new();
         }
         for k in self.kids(st) {
@@ -1579,21 +1812,10 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
                     if self.exhausted {
                         return String::new();
                     }
-                    let first_enum = facet_nodes.iter().filter(|e| is(e, XSD_NS, "enumeration")).find_map(|e| e.attribute("value"));
-                    if let Some(first) = first_enum {
-                        // A derived type can leave out values of its base.
-                        if outer.unread || outer.has_range() || outer.has_length() {
-                            self.facets_not_applied(outer, k);
-                        }
-                        return match self.mode {
-                            SampleMode::Sample => self.doc_text_if_fits(k, first).unwrap_or_default(),
-                            SampleMode::Blank => String::new(),
-                        };
-                    }
-                    if let Some(p) = facet_nodes.iter().find(|e| is(e, XSD_NS, "pattern")) {
-                        self.warn("pattern_not_enforced", *p, "the sample is not guaranteed to match the pattern");
-                    }
                     let f = facets(k).narrowed(outer);
+                    if let Some(v) = self.listed_value(k, &facet_nodes, name, f) {
+                        return v;
+                    }
                     if let Some(base) = k.attribute("base") {
                         return self.simple_by_name(&qname(k, base), k, name, f, depth);
                     }
@@ -1636,7 +1858,10 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
     fn int_sample(&mut self, bounds: (i128, i128), default: (i128, i128), f: Facets<'a, 'i>, at: Node<'a, 'i>) -> String {
         let most = f.max_units();
         let (min, max) = (bounds.0.max(-most), bounds.1.min(most));
-        let (lo, hi) = f.range(0).unwrap_or_default();
+        let Some((lo, hi)) = f.range(0) else {
+            self.facets_not_applied(f, at);
+            return self.rng.range_i128(default.0, default.1).to_string();
+        };
         // A facet past the type's bounds stays past them and is reported below.
         let (lo, hi) = match (lo.map(|v| v.max(min)), hi.map(|v| v.min(max))) {
             (None, None) => (default.0.max(min), default.1.min(max)),
@@ -1651,10 +1876,31 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         self.rng.range_i128(lo, hi).to_string()
     }
 
+    /// A number of the type `t` (`decimal`, `float` or `double`) within the
+    /// declared facets. Facets no value satisfies are reported, and so are
+    /// those no value was found for.
+    fn number_sample(&mut self, t: &str, f: Facets<'a, 'i>, at: Node<'a, 'i>) -> String {
+        let found = self.decimal_sample(f);
+        if let Some(text) = found.as_ref().filter(|v| t == "decimal" || f.admits_as(t, v)) {
+            return text.clone();
+        }
+        if f.is_empty_range(t) || (t == "decimal" && f.is_searchable()) {
+            self.warn(
+                "contradictory_schema",
+                f.from.unwrap_or(at),
+                "no number satisfies the range and the digit limits; the sample violates them",
+            );
+        } else {
+            self.facets_not_applied(f, at);
+        }
+        let bound = f.min.or(f.max).map(|b| Decimal::text(b.value.units, b.value.places));
+        found.or(bound).unwrap_or_else(|| "0".into())
+    }
+
     /// A decimal within the declared facets, rounded to two places where they
     /// allow it; with one bound, the other side of the range is 1000 from it.
-    /// Facets no value satisfies are reported and the minimum is used.
-    fn decimal_sample(&mut self, f: Facets<'a, 'i>, at: Node<'a, 'i>) -> String {
+    /// `None` when there is none with up to [`MAX_PLACES`] places.
+    fn decimal_sample(&mut self, f: Facets<'a, 'i>) -> Option<String> {
         let (lo, hi) = match (f.min.map(|b| b.value.to_f64()), f.max.map(|b| b.value.to_f64())) {
             (None, None) => (1.0, 1001.0),
             (Some(lo), None) => (lo, lo + 1000.0),
@@ -1666,29 +1912,28 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
             let v = (((lo + self.rng.unit_f64() * (hi - lo)) * 100.0).round() / 100.0).max(lo).min(hi);
             let text = format!("{v}");
             if Decimal::parse(&text).is_some_and(|v| f.admits(v)) {
-                return text;
+                return Some(text);
             }
         }
         // Choose among the values with a fixed number of places instead: fewer
         // than two when the digit facets ask for it, more in a narrow range.
         let most = f.max_units();
         for places in [2, 1, 0].into_iter().chain(3..=MAX_PLACES).filter(|p| f.allows_places(*p)) {
-            let Some(range) = f.range(places) else { continue };
+            let Some((lo, hi)) = f.range(places) else { continue };
             let one = 10i128.pow(places);
             let span = one.saturating_mul(1000);
-            let (lo, hi) = match range {
-                (None, None) => (one, one.saturating_add(span)),
-                (Some(lo), None) => (lo, lo.saturating_add(span)),
-                (None, Some(hi)) => (hi.saturating_sub(span), hi),
+            // The digit limits first: a bound may lie far outside them.
+            let (lo, hi) = match (lo.map(|v| v.max(-most)), hi.map(|v| v.min(most))) {
+                (None, None) => (one, one.saturating_add(span).min(most)),
+                (Some(lo), None) => (lo, lo.saturating_add(span).min(most)),
+                (None, Some(hi)) => (hi.saturating_sub(span).max(-most), hi),
                 (Some(lo), Some(hi)) => (lo, hi),
             };
-            let (lo, hi) = (lo.max(-most), hi.min(most));
             if lo <= hi {
-                return Decimal::text(self.rng.range_i128(lo, hi), places);
+                return Some(Decimal::text(self.rng.range_i128(lo, hi), places));
             }
         }
-        self.warn("contradictory_schema", f.from.unwrap_or(at), "no number lies within the range; minimum used");
-        format!("{lo}")
+        None
     }
 
     /// The length for a sample that is `natural` long without facets.
@@ -1710,8 +1955,7 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         if self.mode == SampleMode::Blank {
             return String::new();
         }
-        if is_credential_name(name) {
-            self.warn("credential_left_blank", at, "a credential-like value is never generated; left empty for you to supply");
+        if self.left_blank(name, at) {
             return String::new();
         }
         let integer = int_type(t);
@@ -1732,7 +1976,7 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
             return self.int_sample(bounds, default, f, at);
         }
         if number {
-            return self.decimal_sample(f, at);
+            return self.number_sample(t, f, at);
         }
         let r = &mut self.rng;
         match t {

@@ -37,7 +37,10 @@ content-addressed attachment keyed by `ImportedSource::sha256`, and saves.
   variables, cached OAuth tokens) are replaced by `{{placeholder}}` variables
   and listed in `report.redactions`, unless `ImportOptions::include_credentials`
   (`anvil import-spec --include-credentials`) is set (kept values are then
-  marked sensitive).
+  marked sensitive, except inside a body text, which has no such mark).
+- XML, SOAP and other text bodies are not scanned: they are imported as they
+  are and reported (`body_not_scanned`). The stored original bytes are never
+  redacted.
 - An `Authorization` or `Proxy-Authorization` header whose value starts with
   an auth scheme word (`Bearer`, `Basic`, `Token`, `Digest`, `ApiKey`, `DPoP`,
   `HMAC`, `Negotiate`, `JWT`) and a space keeps the word as written: only the
@@ -238,7 +241,7 @@ The engine percent-encodes a stored query parameter once when it sends it
 | `$ref` length | 2,048 bytes | not followed, `ref_too_long` warning |
 | `max_sample_nodes` (per payload or envelope; also charged per `allOf` branch, and for WSDL per schema node looked at) | 20,000 | rest omitted, `sample_size_limit` warning |
 | Bytes generated or copied into OpenAPI samples | 4 × `max_bytes` per import | rest omitted, `sample_size_limit` warning |
-| Sample length a `minLength` asks for (WSDL `length` too) | 4,096 (characters, or octets of a binary value) | 4,096 generated, `sample_size_limit` warning |
+| Length a generated string is padded to for `minLength` (WSDL `length` too) | 4,096 (characters, or octets of a binary value) | 4,096 generated, `sample_size_limit` warning |
 | Generated WSDL envelope bytes | 8 MiB per envelope, 4 × `max_bytes` per import | rest omitted, `sample_size_limit` warning |
 | Text copied from the source into the imported objects (names, keys, URLs, descriptions, SOAP actions, server variables, operation and security-scheme JSON) | 4 × `max_bytes` per import | later operations skipped, `text_size_limit` warning |
 | XML text, counted before parsing (relies on DTDs being refused) | 1,024 `xmlns` declarations per document; 256 attributes per element; 2^24 attribute pairs per document (n·(n−1)/2 per element); 1 KiB per attribute name; 256 bytes per namespace prefix; 2 KiB per namespace URI; 256 namespace declarations in scope of any element (a prefix declared again counts again); 2^26 for the squares of the declarations in scope, summed over the elements that declare one | `LimitExceeded` |
@@ -966,12 +969,17 @@ warning; each such `null` counts as a generated value, and once a budget is
 spent the remaining members are left out. Optional members that are not
 generated are skipped before their schema is resolved. `format: password`,
 `binary` and credential-like member names are never generated: a string is
-left empty and a number `0`. A number named only as a token (`max_tokens`) is
-a count and is generated.
+left empty, a number `0` and a boolean `false`. A number named only as a token
+(`max_tokens`) is a count and is generated. What the schema itself states is
+used under such a name too: an example, `default`, `const` or `enum` value, and
+the tag of a discriminator property. A string with a generated `format` is not
+padded or cut: one outside the length limits is reported
+(`contradictory_schema`).
 Contradictions (min > max, lengths, empty ranges, `const` outside `enum`,
 example type mismatches) are reported; the sample is never claimed valid.
 
-**Blank mode** (`SampleMode::Blank`): `""`, `0`, `false`, `[]`, objects with
+**Blank mode** (`SampleMode::Blank`): `""`, `0`, `false`, arrays of `minItems`
+blank items (`[]` without it), objects with
 required members (all members with `include_optional`), path parameters as
 `{{name}}` placeholders, empty query/header/cookie values; examples, defaults
 and enums are not used.
@@ -1000,8 +1008,9 @@ per-part multipart `headers`. 3.2-only constructs found in 3.0/3.1 documents
 `openapi32_construct` and not honored.
 
 **Not imported and not reported:** response definitions and links. A response's
-media type can become the request's `Accept`, and external references in either
-are still listed in `report.external_refs`.
+media type can become the request's `Accept`, and an external `$ref` or
+`externalValue` in either is still listed in `report.external_refs`. An external
+`operationRef` of a link is not.
 
 ## WSDL 1.1
 
@@ -1025,9 +1034,11 @@ extension (base content first) and restriction, `simpleContent`,
 exclusive bounds, `totalDigits` and `fractionDigits` apply to numbers, and
 `length`, `minLength` and `maxLength` to strings, `hexBinary` and
 `base64Binary` (in octets) and `anyURI`; of a type and the types it derives
-from, the narrower facet applies. These facets on any other type (a bound on
-a date, say) are reported (`schema_keyword_not_enforced`), and so is a range
-no value lies in (`contradictory_schema`). Optional elements
+from, the narrower facet applies. Of an `enumeration`, the first value that
+satisfies them is used. Facets that the sample may not satisfy are reported
+(`schema_keyword_not_enforced`), such as a bound on a date, a `float` bound that
+the rounded sample misses or a bound with too many digits. So is a range no
+value lies in (`contradictory_schema`). Optional elements
 appear with `<!--Optional:-->` when `include_optional` is set; repeated
 elements are annotated and written at most three times. Recursive types, and
 `group`/`attributeGroup` references back to a group being expanded, stop at
@@ -1035,7 +1046,8 @@ the first repetition (`recursive_schema`). An attribute is written once per
 element. An envelope that reaches its node or byte budget keeps what was
 generated so far, still well-formed (`sample_size_limit`); once the import's
 envelope budget is spent, later envelopes are left empty. Credential-like
-elements (`password`, …) are left empty, with or without attributes. Each
+elements and attributes (`password`, …) are left empty, also when their type
+lists its values; only a `fixed` or `default` value is used. Each
 binding (its protocol, portType, style and transport), binding operation and
 portType operation is indexed once; a port only looks its binding up, findings
 about a binding are reported by the first port that imports it, and a port's
@@ -1046,7 +1058,10 @@ Reported: HTTP GET/POST bindings and other non-SOAP bindings, non-HTTP SOAP
 transports, `use="encoded"` (generated as literal), SOAP-encoding types and
 arrays, `xsd:any` (a comment marks the spot), abstract elements/substitution
 groups, `mixed` content, patterns, unresolved types/elements/groups, schemas
-imported without an inline copy, notification/solicit-response operations.
+imported without an inline copy, notification/solicit-response operations. Of
+several portType operations with one name, a binding operation means the one its
+input and output select by their names; without exactly one it is reported
+(`unresolved_operation`) and skipped.
 WSDL 2.0 is recognized and refused.
 
 ## Postman (collection v2.0/v2.1, environment, globals)
