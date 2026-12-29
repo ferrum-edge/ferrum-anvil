@@ -1845,7 +1845,12 @@ impl Store {
         // of `history` and the pins, never against a snapshot another
         // connection has since written past.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let cutoff = anvil_domain::Timestamp::now().unix_millis() - (max_age_days as i64) * 86_400_000;
+        // 0 days keeps no record, not even one of this millisecond or one that
+        // a clock running ahead dated in the future.
+        let cutoff = match max_age_days {
+            0 => i64::MAX,
+            days => anvil_domain::Timestamp::now().unix_millis() - i64::from(days) * 86_400_000,
+        };
         // The usual case (a recorded send under budget): no record is too
         // old and all fit, so none is removed and no body is released. Every
         // other delete of a record releases its body itself (`clear_history`,

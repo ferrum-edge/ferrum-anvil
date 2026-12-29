@@ -216,6 +216,24 @@ fn history_retention_prunes_by_size() {
     assert!(left.iter().map(|h| h.size).sum::<i64>() <= 50_000);
 }
 
+/// A limit of 0 keeps nothing, whatever the time of a record.
+#[test]
+fn a_history_limit_of_zero_deletes_every_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let created = vault::create_passphrase_profile(dir.path(), "t", "pw", KdfParams::testing()).unwrap();
+    let store = Store::open(dir.path(), created.dek.clone()).unwrap();
+    for (days, bytes) in [(0, u64::MAX), (30, 0)] {
+        let day = 86_400_000;
+        let now = anvil_domain::Timestamp::now().unix_millis();
+        // The last two are not in the past when the limit is applied.
+        for at in [now - day, now, now + day, now + 400 * day] {
+            store.add_history(&Id::new(), None, None, at, &serde_json::json!({}), None).unwrap();
+        }
+        assert_eq!(store.prune_history(days, bytes).unwrap(), 4, "{days} days, {bytes} bytes");
+        assert!(store.list_history(None, None, 10).unwrap().is_empty());
+    }
+}
+
 #[test]
 fn retention_sweeps_bodies_only_when_it_removes_a_record() {
     let dir = tempfile::tempdir().unwrap();
