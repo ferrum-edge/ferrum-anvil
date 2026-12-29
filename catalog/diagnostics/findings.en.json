@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.22-1",
+  "version": "2026.12.29-1",
   "locale": "en",
   "note": "User-facing wording for diagnostic finding codes. Classification lives in anvil-diagnostics rules; this file never decides confidence. Placeholders use {name}.",
   "findings": {
