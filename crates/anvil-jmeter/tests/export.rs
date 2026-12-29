@@ -363,6 +363,11 @@ fn load_012_dynamic_helpers_map_or_are_refused_where_used() {
     let (id, c) = step(spec);
     let e = refused(Fx::new(iterations(1, 1), vec![(id, c, "echo")], None).export(&ExportOptions::default()));
     assert_eq!(codes(&e), ["dynamic_helper"], "{e}");
+
+    // Anvil refuses a bound it cannot read, so no range is exported for it.
+    let (id, c) = step(RequestSpec::http("GET", "http://127.0.0.1:8080/echo?n={{$randomInt 1 ten}}"));
+    let e = refused(Fx::new(iterations(1, 1), vec![(id, c, "echo")], None).export(&ExportOptions::default()));
+    assert_eq!(codes(&e), ["dynamic_helper"], "{e}");
 }
 
 #[test]
