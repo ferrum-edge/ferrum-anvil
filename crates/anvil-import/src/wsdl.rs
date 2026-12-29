@@ -19,7 +19,7 @@ use anvil_domain::request::{Body, RequestSpec, SoapVersion};
 use anvil_domain::workspace::Variable;
 use base64::Engine as _;
 use roxmltree::{Document, Node, NodeId, ParsingOptions};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
 
 const WSDL_NS: &str = "http://schemas.xmlsoap.org/wsdl/";
@@ -337,6 +337,9 @@ struct BindingOp<'a, 'i> {
     headers: Vec<Node<'a, 'i>>,
     /// The names in the body's `parts` attribute, when it has one.
     parts_filter: Option<HashSet<String>>,
+    /// The result of [`bound_operation`], kept because every port of the
+    /// binding needs it and the names it compares can be long.
+    bound: OnceCell<Option<usize>>,
 }
 
 /// Each binding of `root`, indexed in one pass over its children (and one
@@ -384,7 +387,16 @@ fn index_binding<'a, 'i>(binding: Node<'a, 'i>, port_types: &HashMap<String, Nod
 }
 
 fn index_binding_op<'a, 'i>(op: Node<'a, 'i>, bind_ns: Option<&str>) -> BindingOp<'a, 'i> {
-    let mut o = BindingOp { node: op, soap_op: None, input: None, output: None, body: None, headers: vec![], parts_filter: None };
+    let mut o = BindingOp {
+        node: op,
+        soap_op: None,
+        input: None,
+        output: None,
+        body: None,
+        headers: vec![],
+        parts_filter: None,
+        bound: OnceCell::new(),
+    };
     let Some(ns) = bind_ns else { return o };
     for c in op.children() {
         if o.soap_op.is_none() && is(&c, ns, "operation") {
@@ -481,17 +493,17 @@ fn index_port_types<'a, 'i>(root: Node<'a, 'i>) -> HashMap<NodeId, HashMap<Strin
 /// each of their binding operations is compared with all of them.
 const MAX_OVERLOADS: usize = 64;
 
-/// The operation of `overloads`, all called `name`, that `bop` binds: the only
-/// one, else the one whose messages have the names `bop` gives (WSDL 1.1
-/// §2.5), else the only such one with the same directions. `None` when that
-/// does not leave exactly one.
-fn bound_operation<'r, 'a, 'i>(overloads: &'r [PortTypeOp<'a, 'i>], name: &str, bop: &BindingOp) -> Option<&'r PortTypeOp<'a, 'i>> {
-    if let [only] = overloads {
-        return Some(only);
+/// The index in `overloads`, all called `name`, of the operation `bop` binds:
+/// the only one, else the one whose messages have the names `bop` gives (WSDL
+/// 1.1 §2.5), else the only such one with the same directions. `None` when
+/// that does not leave exactly one.
+fn bound_operation(overloads: &[PortTypeOp], name: &str, bop: &BindingOp) -> Option<usize> {
+    if overloads.len() == 1 {
+        return Some(0);
     }
-    let mut left: Vec<&'r PortTypeOp<'a, 'i>> = overloads.iter().filter(|o| o.has_messages_named_by(name, bop)).collect();
+    let mut left: Vec<usize> = (0..overloads.len()).filter(|&i| overloads[i].has_messages_named_by(name, bop)).collect();
     if left.len() > 1 {
-        left.retain(|o| o.has_directions_of(bop));
+        left.retain(|&i| overloads[i].has_directions_of(bop));
     }
     if left.len() == 1 { left.pop() } else { None }
 }
@@ -589,7 +601,8 @@ fn import_binding(b: &mut Builder, ctx: &WsdlCtx, binding: Node, parent: Option<
             b.skipped();
             continue;
         }
-        let Some(pt) = bound_operation(overloads, oname, bop) else {
+        let bound = *bop.bound.get_or_init(|| bound_operation(overloads, oname, bop));
+        let Some(pt) = bound.map(|i| &overloads[i]) else {
             b.report.warn(
                 "unresolved_operation",
                 &opath,

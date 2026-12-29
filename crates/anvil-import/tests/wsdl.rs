@@ -651,16 +651,18 @@ fn solicit_response_operations_are_reported_not_imported() {
 /// say which one it means.
 #[test]
 fn overloaded_operations_are_matched_by_their_message_names() {
-    let import_ops = |port_type: &[&str], binding: &str| {
+    let import_ports = |port_type: &[&str], binding: &str, more_ports: &str| {
         let bound = r#"<operation name="Op"><soap:operation soapAction="urn:g#Op"/><input><soap:body use="literal"/></input></operation>"#;
         let doc = WSDL_TEMPLATE
             .replace("{schema}", r#"<xsd:element name="Req" type="xsd:string"/>"#)
             .replace("{parts}", r#"<part name="body" element="tns:Req"/>"#)
             .replace(r#"<operation name="Op"><input message="tns:In"/></operation>"#, &port_type.concat())
-            .replace(bound, binding);
+            .replace(bound, binding)
+            .replace("</service>", &format!("{more_ports}</service>"));
         assert!(doc.contains(binding) && doc.contains(port_type[0]), "{doc}");
         import(doc.as_bytes(), &opts()).unwrap()
     };
+    let import_ops = |port_type: &[&str], binding: &str| import_ports(port_type, binding, "");
     let bound = |action: &str, input: &str, output: &str| {
         let body = r#"<soap:body use="literal"/>"#;
         format!(
@@ -689,6 +691,19 @@ fn overloaded_operations_are_matched_by_their_message_names() {
         let r = import_ops(&port_type, &bound("urn:any", "", ""));
         assert!(r.requests.is_empty(), "{:?}", keys(&r));
         assert_eq!(codes(&r), ["unresolved_operation"]);
+
+        // A second port of the binding gets the same result.
+        let second = r#"<port name="P2" binding="tns:B"><soap:address location="https://example.com/second"/></port>"#;
+        let r = import_ports(&port_type, &reversed, second);
+        assert_eq!(keys(&r), ["S/P/Op#2", "S/P2/Op#2"]);
+        for key in ["S/P/Op#2", "S/P2/Op#2"] {
+            assert_eq!(soap(&r, key).2.as_deref(), Some("urn:ask"));
+        }
+        assert_eq!(codes(&r), codes(&import_ops(&port_type, &reversed)));
+        let r = import_ports(&port_type, &bound("urn:any", "", ""), second);
+        assert!(r.requests.is_empty(), "{:?}", keys(&r));
+        assert_eq!(codes(&r), ["unresolved_operation"]);
+        assert_eq!(r.report.counts.skipped_operations, 2);
     }
 
     // A message without a name has a default one.
