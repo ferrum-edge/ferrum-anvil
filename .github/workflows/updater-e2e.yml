@@ -28,6 +28,7 @@ on:
       # The NSIS template and its hooks the Windows lanes install and update through.
       - "apps/desktop/src-tauri/windows/installer.nsi"
       - "apps/desktop/src-tauri/windows/installer-hooks.nsh"
+      - "scripts/tests/nsis-locked-executable.nsi"
       - "apps/desktop/src-tauri/Cargo.toml"
       # Release lanes create a profile with the CLI and unlock through LockScreen.
       - "apps/desktop/src/LockScreen.tsx"
@@ -52,6 +53,7 @@ on:
       # The NSIS template and its hooks the Windows lanes install and update through.
       - "apps/desktop/src-tauri/windows/installer.nsi"
       - "apps/desktop/src-tauri/windows/installer-hooks.nsh"
+      - "scripts/tests/nsis-locked-executable.nsi"
       - "apps/desktop/src-tauri/Cargo.toml"
       # Release lanes create a profile with the CLI and unlock through LockScreen.
       - "apps/desktop/src/LockScreen.tsx"
@@ -273,6 +275,36 @@ jobs:
           [ -x "$app" ] || { echo "::error::$app is not executable"; exit 1; }
           { echo "ANVIL_E2E_UPDATE_INSTALLED=$installed"; echo "ANVIL_E2E_APP=$app"; } >> "$GITHUB_ENV"
           ls -la "$REL003/install"
+
+      - name: An update waits for an executable that is still open (NSIS)
+        if: runner.os == 'Windows' && env.BUNDLES == 'nsis'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # The NSIS that Tauri downloaded for the bundle above.
+          $makensis = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'tauri') -Recurse -File -Filter 'makensis.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $makensis) { throw "no makensis.exe in Tauri's tool directory" }
+          $dir = [IO.Path]::GetFullPath((Join-Path $env:REL003 'locked'))
+          $new = Join-Path $dir 'new/anvil-desktop.exe'
+          $installed = Join-Path $dir 'installed/anvil-desktop.exe'
+          New-Item -ItemType Directory -Force -Path (Split-Path $new), (Split-Path $installed) | Out-Null
+          Set-Content -NoNewline -LiteralPath $new -Value 'new'
+          Set-Content -NoNewline -LiteralPath $installed -Value 'old'
+          $setup = Join-Path $dir 'locked-executable-test.exe'
+          & $makensis /V2 "/DOUTFILE=$setup" "/DMAINBINARYSRCPATH=$new" 'scripts/tests/nsis-locked-executable.nsi'
+          if ($LASTEXITCODE -ne 0) { throw "makensis exited with $LASTEXITCODE" }
+          # Others may read the file but not write it, as while a scanner reads it.
+          $held = [IO.File]::Open($installed, 'Open', 'Read', 'Read')
+          try {
+            $p = Start-Process -FilePath $setup -ArgumentList '/S', "/D=$(Split-Path $installed)" -PassThru
+            if ($p.WaitForExit(4000)) { throw "the installer did not wait for the open file (exit code $($p.ExitCode))" }
+          } finally {
+            $held.Dispose()
+          }
+          if (-not $p.WaitForExit(20000)) { $p.Kill(); throw "the installer did not finish after the file was released" }
+          $content = Get-Content -Raw -LiteralPath $installed
+          if ($p.ExitCode -ne 0 -or $content -ne 'new') { throw "exit code $($p.ExitCode), installed file: $content" }
+          "the installer waited for the open file, then replaced it"
 
       - name: Profile and tauri-driver (release build)
         if: matrix.build == 'release'

@@ -446,7 +446,7 @@ test("version 1 evidence (releases up to 0.1.9, no platform_signing) still rende
   assert.throws(() => checkEvidence(evidence({ version: 3 }), "1.2.0"), /format or version/);
 });
 
-test("the vendored NSIS template is Tauri CLI's own, with only the uninstaller signing exit code checked", () => {
+test("the vendored NSIS template is Tauri CLI's own, apart from the checked uninstaller signing and the main executable's copy step", () => {
   // Upstream: crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi at
   // tag @tauri-apps/cli-v2.13.1. Bumping @tauri-apps/cli fails this test until
   // the template is refreshed from the new tag and the hash below updated.
@@ -457,7 +457,11 @@ test("the vendored NSIS template is Tauri CLI's own, with only the uninstaller s
   const vendored = readFileSync(join(root, "apps", "desktop", "src-tauri", "windows", "installer.nsi"), "utf8");
   const checked = "  !uninstfinalize '${UNINSTALLERSIGNCOMMAND}' = 0\n";
   assert.equal(vendored.split(checked).length, 2, "exactly one checked uninstaller signing hook");
-  const upstream = vendored.replace(checked, "  !uninstfinalize '${UNINSTALLERSIGNCOMMAND}'\n");
+  const copied = "  ; Copy main executable\n  !insertmacro ANVIL_COPY_MAIN_BINARY\n";
+  assert.equal(vendored.split(copied).length, 2, "exactly one copy of the main executable, through the hook macro");
+  const upstream = vendored
+    .replace(checked, "  !uninstfinalize '${UNINSTALLERSIGNCOMMAND}'\n")
+    .replace(copied, '  ; Copy main executable\n  File "${MAINBINARYSRCPATH}"\n');
   assert.equal(createHash("sha256").update(upstream).digest("hex"), "e313b8af98f5359f0008aeff78138e3b29e905537d79a30f4c709eaccecf4c10");
 });
 

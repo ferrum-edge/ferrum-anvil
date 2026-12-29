@@ -541,20 +541,23 @@ How each route signs:
   `!uninstfinalize` hook, whose exit code its stock template ignores. Anvil's
   template, `apps/desktop/src-tauri/windows/installer.nsi` (set as
   `bundle.windows.nsis.template` in `tauri.conf.json`), is Tauri CLI 2.13.1's
-  own with one change, `!uninstfinalize '${UNINSTALLERSIGNCOMMAND}' = 0`, so a
-  failed uninstaller signature stops the build instead of shipping inside a
-  signed installer. A test (`scripts/tests/release-notes.test.mjs`) checks
-  that it is upstream's file apart from that line and fails when
+  own with two changes. `!uninstfinalize '${UNINSTALLERSIGNCOMMAND}' = 0` makes a
+  failed uninstaller signature stop the build instead of shipping inside a
+  signed installer, and a macro of the hooks file writes the main executable
+  (next point). A test (`scripts/tests/release-notes.test.mjs`) checks
+  that it is upstream's file apart from those lines and fails when
   `@tauri-apps/cli` moves, so the template is refreshed with each CLI update.
 - **NSIS in-app updates**: `apps/desktop/src-tauri/windows/installer-hooks.nsh`
-  (`bundle.windows.nsis.installerHooks`) adds one step before the template's
-  running-app check. An installer started by the in-app updater (`/UPDATE`)
-  waits up to 15 seconds until no process has the installed executable open
-  and the file can be opened for writing. The template tries both once: if a
-  service or a scanner still has the file open, the installer stops with
-  "Failed to kill Ferrum Anvil"; if Windows has not released the file of the
-  app that just exited, it stops with "Error opening file for writing". Both
-  wait for the user. Interactive and silent installs are unchanged.
+  (`bundle.windows.nsis.installerHooks`) makes an installer started by the
+  in-app updater (`/UPDATE`) wait twice, up to 15 seconds each time: before the
+  template's running-app check until no process has the installed executable
+  open, and then until the new executable could be written, by repeating the
+  write itself. After that the installer goes on as Tauri's own template does:
+  if a service or a scanner still has the file open, it stops with "Failed to
+  kill Ferrum Anvil"; if Windows still refuses the write, it stops with "Error
+  opening file for writing". Both wait for the user. Interactive and silent installs are
+  unchanged. `updater-e2e.yml` tests the second wait with a file that it holds
+  open (`scripts/tests/nsis-locked-executable.nsi`).
 
 **Failure rules.** A half-configured route (for example `APPLE_API_KEY`
 without `APPLE_API_KEY_P8`, a certificate without notarization credentials,
