@@ -15,7 +15,7 @@
 
 use super::refs::{Refs, ref_name};
 use crate::report::{ImportReport, Message};
-use crate::util::{SplitMix64, is_credential_name, json_type, ptr};
+use crate::util::{SplitMix64, is_credential_name, is_numeric_credential_name, json_type, ptr};
 use crate::{Dialect, ImportOptions, SampleMode};
 use base64::Engine as _;
 use serde_json::{Map, Number, Value, json};
@@ -321,8 +321,8 @@ impl<'a, 'r> SampleGen<'a, 'r> {
             Some("object") => self.gen_object(obj, at, depth),
             Some("array") => self.gen_array(obj, at, depth, name),
             Some("string") => Some(self.gen_string(obj, at, name)),
-            Some("integer") => Some(self.gen_integer(obj, at)),
-            Some("number") => Some(self.gen_number(obj, at)),
+            Some("integer") => Some(self.gen_integer(obj, at, name)),
+            Some("number") => Some(self.gen_number(obj, at, name)),
             Some("boolean") => Some(Value::Bool(self.mode == SampleMode::Sample && self.rng.bool())),
             Some("file") => {
                 self.report.warn("binary_placeholder", at, "file content cannot be generated; left empty");
@@ -1053,8 +1053,21 @@ impl<'a, 'r> SampleGen<'a, 'r> {
         Value::String(s)
     }
 
-    fn gen_integer(&mut self, obj: &Map<String, Value>, at: &str) -> Value {
+    /// Whether a number is `0` instead of a generated one: in blank mode, and
+    /// for a name like `pin`, which is reported. A number has no empty value.
+    fn number_left_zero(&mut self, at: &str, name: Option<&str>) -> bool {
         if self.mode == SampleMode::Blank {
+            return true;
+        }
+        let credential = name.is_some_and(is_numeric_credential_name);
+        if credential {
+            self.report.warn("credential_left_blank", at, "credential-like number is never generated; left 0 for you to supply");
+        }
+        credential
+    }
+
+    fn gen_integer(&mut self, obj: &Map<String, Value>, at: &str, name: Option<&str>) -> Value {
+        if self.number_left_zero(at, name) {
             return Value::Number(0.into());
         }
         let (fmin, fmax) = match obj.get("format").and_then(Value::as_str) {
@@ -1105,8 +1118,8 @@ impl<'a, 'r> SampleGen<'a, 'r> {
         Value::Number((v.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64).into())
     }
 
-    fn gen_number(&mut self, obj: &Map<String, Value>, at: &str) -> Value {
-        if self.mode == SampleMode::Blank {
+    fn gen_number(&mut self, obj: &Map<String, Value>, at: &str, name: Option<&str>) -> Value {
+        if self.number_left_zero(at, name) {
             return Value::Number(0.into());
         }
         let (lo_f, lo_ex) = bound(obj, "minimum", "exclusiveMinimum");
@@ -1542,6 +1555,23 @@ mod tests {
             assert_eq!(v.unwrap().as_str().unwrap().len(), 4096);
             assert_eq!(rep.has_code("sample_size_limit"), reported, "{min}");
         }
+    }
+
+    #[test]
+    fn credential_like_numbers_are_left_zero() {
+        let root = json!({});
+        let schema = json!({"type": "object", "required": ["pin", "otp", "max_tokens"], "properties": {
+            "pin": {"type": "integer", "minimum": 1000},
+            "otp": {"type": "number", "minimum": 1000},
+            "max_tokens": {"type": "integer", "minimum": 1000}
+        }});
+        let (v, rep) = gen_with(&root, &schema, SampleMode::Sample, false);
+        let v = v.unwrap();
+        assert_eq!((&v["pin"], &v["otp"]), (&json!(0), &json!(0)));
+        // A count, not a credential.
+        assert!(v["max_tokens"].as_i64().unwrap() >= 1000, "{v}");
+        let left: Vec<_> = rep.warnings.iter().filter(|w| w.code == "credential_left_blank").map(|w| w.pointer.as_str()).collect();
+        assert_eq!(left, ["/s/properties/pin", "/s/properties/otp"]);
     }
 
     #[test]

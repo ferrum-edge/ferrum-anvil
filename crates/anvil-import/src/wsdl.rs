@@ -1257,7 +1257,7 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
             return self.typed_content(&q, el, name, depth);
         }
         if let Some(ct) = kids.iter().copied().find(|k| k.tag_name().name() == "complexType") {
-            return self.complex(ct, depth + 1);
+            return self.complex(ct, name, depth + 1);
         }
         if let Some(st) = kids.iter().copied().find(|k| k.tag_name().name() == "simpleType") {
             let v = self.simple_type(st, name, Facets::default(), depth + 1);
@@ -1286,7 +1286,7 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         }
         self.type_stack.push(q.clone());
         let c = if t.tag_name().name() == "complexType" {
-            self.complex(t, depth + 1)
+            self.complex(t, name, depth + 1)
         } else {
             let v = self.simple_type(t, name, Facets::default(), depth + 1);
             Content { text: Some(esc(&v, false)), ..Default::default() }
@@ -1295,16 +1295,17 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         c
     }
 
-    fn complex(&mut self, ct: Node<'a, 'i>, depth: usize) -> Content {
+    /// The content of the element `name`, whose type is `ct`.
+    fn complex(&mut self, ct: Node<'a, 'i>, name: &str, depth: usize) -> Content {
         let mut c = Content::default();
         if ct.attribute("mixed") == Some("true") {
             self.warn("xsd_mixed", ct, "mixed content: only the element structure is generated");
         }
-        self.complex_into(ct, depth, &mut c);
+        self.complex_into(ct, name, depth, &mut c);
         c
     }
 
-    fn complex_into(&mut self, ct: Node<'a, 'i>, depth: usize, c: &mut Content) {
+    fn complex_into(&mut self, ct: Node<'a, 'i>, name: &str, depth: usize, c: &mut Content) {
         if depth > MAX_DEPTH || self.exhausted {
             return;
         }
@@ -1319,9 +1320,9 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
                         match d.tag_name().name() {
                             "extension" => {
                                 if let Some(base) = d.attribute("base") {
-                                    self.base_content(&qname(d, base), d, depth, c);
+                                    self.base_content(&qname(d, base), d, name, depth, c);
                                 }
-                                self.complex_into(d, depth + 1, c);
+                                self.complex_into(d, name, depth + 1, c);
                             }
                             "restriction" => {
                                 let base = d.attribute("base").map(|b| qname(d, b));
@@ -1329,7 +1330,7 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
                                     self.unsupported("soap_encoded_array", d, "SOAP-encoded arrays (soapenc:Array) are not supported");
                                     continue;
                                 }
-                                self.complex_into(d, depth + 1, c);
+                                self.complex_into(d, name, depth + 1, c);
                             }
                             "annotation" => {}
                             _ => self.unsupported("xsd_construct", d, "this XSD construct in complexContent is not supported"),
@@ -1345,7 +1346,7 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
                                 let facets = facets(d);
                                 if let Some(base) = d.attribute("base") {
                                     let q = qname(d, base);
-                                    let v = self.simple_by_name(&q, d, "value", facets, depth);
+                                    let v = self.simple_by_name(&q, d, name, facets, depth);
                                     c.text = Some(esc(&v, false));
                                 }
                                 for a in inner {
@@ -1367,13 +1368,13 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
     }
 
     /// Content of an extension's base type (attributes + particles).
-    fn base_content(&mut self, q: &QName, at: Node<'a, 'i>, depth: usize, c: &mut Content) {
+    fn base_content(&mut self, q: &QName, at: Node<'a, 'i>, name: &str, depth: usize, c: &mut Content) {
         if self.exhausted {
             return;
         }
         if q.0 == XSD_NS {
             if q.1 != "anyType" {
-                let v = self.builtin(&q.1, "value", Facets::default(), at);
+                let v = self.builtin(&q.1, name, Facets::default(), at);
                 c.text = Some(esc(&v, false));
             }
             return;
@@ -1388,9 +1389,9 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         }
         self.type_stack.push(q.clone());
         if t.tag_name().name() == "complexType" {
-            self.complex_into(t, depth + 1, c);
+            self.complex_into(t, name, depth + 1, c);
         } else {
-            let v = self.simple_type(t, "value", Facets::default(), depth + 1);
+            let v = self.simple_type(t, name, Facets::default(), depth + 1);
             c.text = Some(esc(&v, false));
         }
         self.type_stack.pop();

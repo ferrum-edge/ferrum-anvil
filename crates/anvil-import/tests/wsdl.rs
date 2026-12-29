@@ -352,6 +352,17 @@ fn facets_that_are_not_applied_are_reported() {
     assert!(has(&r, "sample_size_limit"), "{:?}", codes(&r));
 }
 
+/// An element with text and attributes is left empty like a plain one when
+/// its name is a credential's.
+#[test]
+fn a_credential_with_attributes_is_left_blank() {
+    let types = r#"<xsd:complexType name="PasswordString"><xsd:simpleContent><xsd:extension base="xsd:string"><xsd:attribute name="Type" type="xsd:string"/></xsd:extension></xsd:simpleContent></xsd:complexType>"#;
+    let (r, env) = typed_members(types, &[("Password", "tns:PasswordString"), ("Comment", "tns:PasswordString")]);
+    assert_eq!(member(&env, "Password"), "", "{env}");
+    assert!(has(&r, "credential_left_blank"), "{:?}", codes(&r));
+    assert!(member(&env, "Comment").starts_with("Comment-"), "{env}");
+}
+
 /// The server starts an operation whose output comes first, so there is no
 /// request to import.
 #[test]

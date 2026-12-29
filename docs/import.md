@@ -964,7 +964,9 @@ cannot be produced, and required names with no schema, become `null` with a
 warning; each such `null` counts as a generated value, and once a budget is
 spent the remaining members are left out. Optional members that are not
 generated are skipped before their schema is resolved. `format: password`,
-`binary` and credential-like member names are never generated.
+`binary` and credential-like member names are never generated: a string is
+left empty and a number `0`. A number named only as a token (`max_tokens`) is
+a count and is generated.
 Contradictions (min > max, lengths, empty ranges, `const` outside `enum`,
 example type mismatches) are reported; the sample is never claimed valid.
 
@@ -1032,7 +1034,7 @@ the first repetition (`recursive_schema`). An attribute is written once per
 element. An envelope that reaches its node or byte budget keeps what was
 generated so far, still well-formed (`sample_size_limit`); once the import's
 envelope budget is spent, later envelopes are left empty. Credential-like
-elements (`password`, …) are left empty. Each
+elements (`password`, …) are left empty, with or without attributes. Each
 binding (its protocol, portType, style and transport), binding operation and
 portType operation is indexed once; a port only looks its binding up, findings
 about a binding are reported by the first port that imports it, and a port's
