@@ -6,12 +6,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
-## [1.5.0] - @@ANVIL_DATE@@
+## [1.5.0] - 2026-12-29
 
 Minor release: Anvil `1.5.0` adds the `ferrum-edge-1.5.0` gateway
 compatibility catalog and pins to Ferrum Edge `v1.5.0`
-(`@@EDGE_COMMIT@@`) and `contracts-edge-1.5.0`
-(`@@CONTRACTS_COMMIT@@`); the catalogs for Edge `v1.4.0`, `v1.2.0`, `v1.1.0` and
+(`bb0ac8d7ef7b4730503da236ac2ec4ede0a83366`) and `contracts-edge-1.5.0`
+(`80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1`); the catalogs for Edge `v1.4.0`, `v1.2.0`, `v1.1.0` and
 `v1.0.1` stay embedded and supported. Imports keep more form text as the source
 has it, and credentials in raw form bodies are recognized by their field names.
 Release files have signed build provenance. Read the
