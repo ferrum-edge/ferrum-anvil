@@ -1,12 +1,12 @@
-# Source-audited default for the Anvil failure lab; its hosted Anvil qualification
-# status is recorded in docs/audit/gateway-1.4.0-delta.md.
+# Source-audited supported release for the Anvil failure lab (no longer the default
+# pin: RELEASE.lock is v1.5.0); its hosted Anvil qualification status is recorded in
+# docs/audit/gateway-1.4.0-delta.md.
 # Published Edge v1.4.0, release 497835922 (published 2026-12-25), immutable source below.
 # Asset names and SHA-256 are the GitHub API asset digests of the published
 # release, matching its .sha256 sidecars (verified 2026-12-25).
 # https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.4.0
-# This release-specific copy and RELEASE.lock have identical pins.
-# Supported 1.x releases: v1.0.1 (releases/v1.0.1.lock), v1.1.0 (releases/v1.1.0.lock),
-# v1.2.0 (releases/v1.2.0.lock) and v1.4.0 (the default).
+# Supported 1.x releases: v1.0.1, v1.1.0, v1.2.0, v1.4.0 and v1.5.0 (the default); pre-1.0
+# releases (0.9.x) are retired.
 release v1.4.0
 source_sha 51db83be5d135b3d0351914a5555d52622a98865
 ferrum-edge-macos-aarch64 7a88700a27b514c6fc65485c47be99bc1b4805d117c16ce5debbc7469acf28d5
