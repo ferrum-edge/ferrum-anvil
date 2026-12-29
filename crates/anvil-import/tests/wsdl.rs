@@ -365,6 +365,30 @@ fn digit_facets_narrow_a_range_with_one_bound() {
     }
 }
 
+/// The lowest number that is calculated with is still a value.
+#[test]
+fn the_lowest_supported_number_is_a_sample() {
+    let lowest = i128::MIN.to_string();
+    for base in ["integer", "decimal"] {
+        let facet = format!(r#"<xsd:maxInclusive value="{lowest}"/>"#);
+        let (r, env) = typed_members(&restriction("N", &format!("xsd:{base}"), &facet), &[("n", "tns:N")]);
+        assert_eq!(member(&env, "n"), lowest);
+        assert!(codes(&r).is_empty(), "{base}: {:?}", codes(&r));
+    }
+}
+
+/// A type's facets are read for every element that has the type, so a long
+/// value is not read, not even to trim it.
+#[test]
+fn a_long_facet_value_is_not_read() {
+    for (padding, reported) in [(8, false), (64, true)] {
+        let facet = format!(r#"<xsd:minLength value="{}40"/>"#, " ".repeat(padding));
+        let (r, env) = typed_members(&restriction("Padded", "xsd:string", &facet), &[("padded", "tns:Padded")]);
+        assert_eq!(has(&r, "schema_keyword_not_enforced"), reported, "{:?}", codes(&r));
+        assert_eq!(member(&env, "padded").len() < 40, reported);
+    }
+}
+
 /// Only a range without any value is contradictory. One that has values the
 /// generator cannot calculate is reported as not applied.
 #[test]
@@ -432,12 +456,36 @@ fn an_enumeration_value_satisfies_the_other_facets() {
             "schema_keyword_not_enforced",
         ),
         ("hexBinary", r#"<xsd:enumeration value="AB"/><xsd:length value="2"/>"#, "AB", "schema_keyword_not_enforced"),
+        (
+            "string",
+            r#"<xsd:whiteSpace value="collapse"/><xsd:enumeration value=" a "/><xsd:enumeration value="red"/><xsd:length value="3"/>"#,
+            " a ",
+            "schema_keyword_not_enforced",
+        ),
+        (
+            "float",
+            r#"<xsd:enumeration value="1"/><xsd:enumeration value="5"/><xsd:minInclusive value="2"/>"#,
+            "1",
+            "schema_keyword_not_enforced",
+        ),
         ("string", r#"<xsd:enumeration value="a"/><xsd:enumeration value="1"/><xsd:pattern value="[0-9]"/>"#, "a", "pattern_not_enforced"),
     ] {
         let (r, env) = typed_members(&restriction("Listed", &format!("xsd:{base}"), facets), &[("listed", "tns:Listed")]);
         assert_eq!(member(&env, "listed"), first);
         assert_eq!(codes(&r), [code], "{base}");
     }
+
+    // The `whiteSpace` facet of a base type counts too, but not for a number.
+    let types = [
+        restriction("Text", "xsd:string", r#"<xsd:whiteSpace value="collapse"/>"#),
+        restriction("Word", "tns:Text", &format!("{colors}{short}")),
+        restriction("Whole", "xsd:int", r#"<xsd:whiteSpace value="collapse"/>"#),
+        restriction("Even", "tns:Whole", r#"<xsd:enumeration value="2"/><xsd:enumeration value="4"/><xsd:minInclusive value="3"/>"#),
+    ]
+    .concat();
+    let (r, env) = typed_members(&types, &[("word", "tns:Word"), ("even", "tns:Even")]);
+    assert_eq!((member(&env, "word").as_str(), member(&env, "even").as_str()), ("magenta", "4"));
+    assert_eq!(codes(&r), ["schema_keyword_not_enforced"]);
 }
 
 fn simple_content(name: &str, derivation: &str, base: &str, inner: &str) -> String {
@@ -575,6 +623,18 @@ fn overloaded_operations_are_matched_by_their_message_names() {
     let r = import_ops(&[push, unnamed], &bound("urn:ask", r#" name="OpRequest""#, ""));
     assert_eq!(keys(&r), ["S/P/Op"]);
     assert!(codes(&r).is_empty(), "{:?}", codes(&r));
+
+    // More than 64 of one name are not compared, and that is what is reported.
+    let many: Vec<String> = (0..65).map(|i| format!(r#"<operation name="Op"><input name="I{i}" message="tns:In"/></operation>"#)).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let one =
+        r#"<operation name="Op"><soap:operation soapAction="urn:g#Op"/><input name="I0"><soap:body use="literal"/></input></operation>"#;
+    let r = import_ops(&many[..64], one);
+    assert_eq!(keys(&r), ["S/P/Op"]);
+    assert!(codes(&r).is_empty(), "{:?}", codes(&r));
+    let r = import_ops(&many, one);
+    assert!(r.requests.is_empty(), "{:?}", keys(&r));
+    assert_eq!(codes(&r), ["overload_limit"]);
 }
 
 /// `Ids` and `Items` reference themselves where `{refs}` is.

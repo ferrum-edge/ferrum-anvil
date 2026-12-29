@@ -477,7 +477,8 @@ fn index_port_types<'a, 'i>(root: Node<'a, 'i>) -> HashMap<NodeId, HashMap<Strin
         .collect()
 }
 
-/// The most operations of one name compared to find the one a binding means.
+/// The most operations of one name compared to find the one a binding means:
+/// each of their binding operations is compared with all of them.
 const MAX_OVERLOADS: usize = 64;
 
 /// The operation of `overloads`, all called `name`, that `bop` binds: the only
@@ -487,9 +488,6 @@ const MAX_OVERLOADS: usize = 64;
 fn bound_operation<'r, 'a, 'i>(overloads: &'r [PortTypeOp<'a, 'i>], name: &str, bop: &BindingOp) -> Option<&'r PortTypeOp<'a, 'i>> {
     if let [only] = overloads {
         return Some(only);
-    }
-    if overloads.len() > MAX_OVERLOADS {
-        return None;
     }
     let mut left: Vec<&'r PortTypeOp<'a, 'i>> = overloads.iter().filter(|o| o.has_messages_named_by(name, bop)).collect();
     if left.len() > 1 {
@@ -578,6 +576,17 @@ fn import_binding(b: &mut Builder, ctx: &WsdlCtx, binding: Node, parent: Option<
             b.skipped();
             continue;
         };
+        if overloads.len() > MAX_OVERLOADS {
+            b.report.warn(
+                "overload_limit",
+                &opath,
+                Message::new("the portType has more than ")
+                    .num(MAX_OVERLOADS)
+                    .text(" operations of this name; they were not compared, and this one is not imported"),
+            );
+            b.skipped();
+            continue;
+        }
         let Some(pt) = bound_operation(overloads, oname, bop) else {
             b.report.warn(
                 "unresolved_operation",
@@ -843,8 +852,11 @@ struct Content {
 
 /// Digits after the point an exact [`Decimal`] keeps.
 const MAX_PLACES: u32 = 38;
-/// The longest facet value read as a number.
+/// The longest facet value read, as a number or a count. A shared type's
+/// facets are read again for every element that has the type.
 const MAX_NUMBER_BYTES: usize = 64;
+/// The longest listed value compared with the other facets, for the same reason.
+const MAX_LISTED_BYTES: usize = 256;
 /// The longest text, and the most octets, a `minLength` pads a sample to.
 const MAX_SAMPLE_LENGTH: usize = 4096;
 
@@ -943,6 +955,9 @@ struct Facets<'a, 'i> {
     fraction_digits: Option<usize>,
     /// One of these facets has a value that is not a number: a date, say.
     unread: bool,
+    /// A `whiteSpace` facet is declared: a text can count fewer characters
+    /// than it is written with.
+    white_space: bool,
     /// The outermost restriction, where findings about the facets point.
     from: Option<Node<'a, 'i>>,
 }
@@ -970,6 +985,7 @@ impl<'a, 'i> Facets<'a, 'i> {
             total_digits: either(self.total_digits, derived.total_digits, usize::min),
             fraction_digits: either(self.fraction_digits, derived.fraction_digits, usize::min),
             unread: self.unread || derived.unread,
+            white_space: self.white_space || derived.white_space,
             from: derived.from.or(self.from),
         }
     }
@@ -986,10 +1002,10 @@ impl<'a, 'i> Facets<'a, 'i> {
         self.min_len.is_none_or(|m| len >= m) && self.max_len.is_none_or(|m| len <= m)
     }
 
-    /// The largest number of units `totalDigits` allows, whatever the unit.
-    fn max_units(&self) -> i128 {
+    /// The least and the most units `totalDigits` allows, whatever the unit.
+    fn unit_limits(&self) -> (i128, i128) {
         let pow = self.total_digits.and_then(|d| u32::try_from(d).ok()).and_then(|d| 10i128.checked_pow(d));
-        pow.map_or(i128::MAX, |p| p - 1)
+        pow.map_or((i128::MIN, i128::MAX), |p| (1 - p, p - 1))
     }
 
     /// Whether a value may have `places` digits after the point (`totalDigits` bounds them too).
@@ -1021,9 +1037,10 @@ impl<'a, 'i> Facets<'a, 'i> {
     /// Whether `v` satisfies the bounds and the digit facets.
     fn admits(&self, v: Decimal) -> bool {
         let Some((lo, hi)) = self.range(v.places) else { return false };
+        let (least, most) = self.unit_limits();
         lo.is_none_or(|lo| v.units >= lo)
             && hi.is_none_or(|hi| v.units <= hi)
-            && v.units.unsigned_abs() <= self.max_units().unsigned_abs()
+            && (least..=most).contains(&v.units)
             && self.allows_places(v.places)
     }
 
@@ -1053,9 +1070,10 @@ impl<'a, 'i> Facets<'a, 'i> {
     }
 
     /// Whether `value` satisfies these facets in the built-in type `t`.
-    /// `false` also when that is not checked: for a date, say.
+    /// `false` also when that is not checked: for a date, a binary value or a
+    /// `float`, say.
     fn admits_text(&self, t: &str, value: &str) -> bool {
-        if self.unread || value.len() > MAX_SAMPLE_LENGTH {
+        if self.unread || value.len() > MAX_LISTED_BYTES {
             return false;
         }
         let length = match t {
@@ -1764,7 +1782,7 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         }
         let mut value = Some(first);
         if f.unread || f.has_range() || f.has_length() {
-            let t = self.builtin_base(restriction).unwrap_or_default();
+            let t = self.builtin_base(restriction, f.white_space).unwrap_or_default();
             value = values.find(|v| f.admits_text(&t, v));
         }
         if value.is_none() {
@@ -1774,17 +1792,21 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
     }
 
     /// The built-in type `restriction` derives from through named types.
-    fn builtin_base(&mut self, mut restriction: Node<'a, 'i>) -> Option<String> {
+    /// `None` also for a string type with a `whiteSpace` facet, declared by
+    /// one of them or, with `white_space`, by the caller's: its length is not
+    /// the one written.
+    fn builtin_base(&mut self, mut restriction: Node<'a, 'i>, mut white_space: bool) -> Option<String> {
         for _ in 0..MAX_DEPTH {
             let q = qname(restriction, restriction.attribute("base")?);
             if q.0 == XSD_NS {
-                return Some(q.1);
+                return (!white_space || !matches!(q.1.as_str(), "string" | "normalizedString")).then_some(q.1);
             }
             let mut from = self.set.types.get(&q)?;
             if from.tag_name().name() == "complexType" {
                 from = self.kids(from).into_iter().find(|k| k.tag_name().name() == "simpleContent")?;
             }
             restriction = self.kids(from).into_iter().find(|k| matches!(k.tag_name().name(), "restriction" | "extension"))?;
+            white_space |= self.kids(restriction).iter().any(|k| is(k, XSD_NS, "whiteSpace"));
         }
         None
     }
@@ -1856,8 +1878,8 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
     /// satisfies are reported and the minimum is used, as the OpenAPI
     /// generator does.
     fn int_sample(&mut self, bounds: (i128, i128), default: (i128, i128), f: Facets<'a, 'i>, at: Node<'a, 'i>) -> String {
-        let most = f.max_units();
-        let (min, max) = (bounds.0.max(-most), bounds.1.min(most));
+        let (least, most) = f.unit_limits();
+        let (min, max) = (bounds.0.max(least), bounds.1.min(most));
         let Some((lo, hi)) = f.range(0) else {
             self.facets_not_applied(f, at);
             return self.rng.range_i128(default.0, default.1).to_string();
@@ -1917,16 +1939,16 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         }
         // Choose among the values with a fixed number of places instead: fewer
         // than two when the digit facets ask for it, more in a narrow range.
-        let most = f.max_units();
+        let (least, most) = f.unit_limits();
         for places in [2, 1, 0].into_iter().chain(3..=MAX_PLACES).filter(|p| f.allows_places(*p)) {
             let Some((lo, hi)) = f.range(places) else { continue };
             let one = 10i128.pow(places);
             let span = one.saturating_mul(1000);
             // The digit limits first: a bound may lie far outside them.
-            let (lo, hi) = match (lo.map(|v| v.max(-most)), hi.map(|v| v.min(most))) {
+            let (lo, hi) = match (lo.map(|v| v.max(least)), hi.map(|v| v.min(most))) {
                 (None, None) => (one, one.saturating_add(span).min(most)),
                 (Some(lo), None) => (lo, lo.saturating_add(span).min(most)),
-                (None, Some(hi)) => (hi.saturating_sub(span).max(-most), hi),
+                (None, Some(hi)) => (hi.saturating_sub(span).max(least), hi),
                 (Some(lo), Some(hi)) => (lo, hi),
             };
             if lo <= hi {
@@ -2064,17 +2086,20 @@ fn int_type(t: &str) -> Option<((i128, i128), (i128, i128))> {
 fn facets<'a, 'i>(restriction: Node<'a, 'i>) -> Facets<'a, 'i> {
     let mut all = Facets { from: Some(restriction), ..Default::default() };
     for e in children(restriction, XSD_NS) {
-        let Some(v) = e.attribute("value").map(str::trim) else { continue };
+        let facet = e.tag_name().name();
+        let Some(v) = e.attribute("value") else { continue };
+        // A number that long is not read, and so reported.
+        let v = if v.len() > MAX_NUMBER_BYTES { "" } else { v.trim() };
         let bound = |exclusive| Decimal::parse(v).map(|value| Bound { value, exclusive });
         let count = || v.parse::<usize>().ok();
         let mut f = Facets::default();
-        let read = match e.tag_name().name() {
+        let read = match facet {
             "minInclusive" | "minExclusive" => {
-                f.min = bound(e.tag_name().name() == "minExclusive");
+                f.min = bound(facet == "minExclusive");
                 f.min.is_some()
             }
             "maxInclusive" | "maxExclusive" => {
-                f.max = bound(e.tag_name().name() == "maxExclusive");
+                f.max = bound(facet == "maxExclusive");
                 f.max.is_some()
             }
             "length" => {
@@ -2096,6 +2121,10 @@ fn facets<'a, 'i>(restriction: Node<'a, 'i>) -> Facets<'a, 'i> {
             "fractionDigits" => {
                 f.fraction_digits = count();
                 f.fraction_digits.is_some()
+            }
+            "whiteSpace" => {
+                f.white_space = true;
+                true
             }
             _ => true,
         };
