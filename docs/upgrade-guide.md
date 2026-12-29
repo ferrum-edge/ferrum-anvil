@@ -25,7 +25,8 @@ behaviors change:
   credential name still becomes fields, and the report says when that can change
   what is sent (`form_text_reencoded`). Text with a part that has no `=` is not
   checked for credentials: it stays text, and the report says so
-  (`body_not_scanned`). Read such a body before you share the import.
+  (`body_not_scanned`), unless you import with credentials. Read such a body
+  before you share the import.
 - **cURL form passwords with escaped closing braces:** A value with a `%7D%7D`
   that belongs to no reference gets a new placeholder in a new import. Fill it in
   once more.

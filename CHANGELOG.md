@@ -14,7 +14,7 @@ compatibility catalog and pins to Ferrum Edge `v1.5.0`
 (`80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1`); the catalogs for Edge `v1.4.0`, `v1.2.0`, `v1.1.0` and
 `v1.0.1` stay embedded and supported. Imports keep more form text as the source
 has it, and credentials in raw form bodies are recognized by their field names.
-The files that the release workflow uploads have signed build provenance. Read the
+The files uploaded to the GitHub release have signed build provenance. Read the
 [upgrade guide](docs/upgrade-guide.md#150) if you send raw form bodies with
 credentials.
 
@@ -27,7 +27,7 @@ credentials.
   text since `v1.4.0`. The catalog records that the `request_deduplication`
   plugin now keeps some stored responses that a cleanup or an eviction could drop
   before, so a retry can get the replay instead of a `409`.
-- **Build provenance:** The files that the release workflow uploads have a signed
+- **Build provenance:** The files uploaded to the GitHub release have a signed
   build provenance attestation, from this release on. Verify a download with
   `gh attestation verify` (see [SECURITY.md](SECURITY.md)).
 
