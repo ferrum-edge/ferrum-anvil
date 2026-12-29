@@ -6,7 +6,9 @@ Every setting has a built-in default. A workspace, a folder and a request can
 each override it: the request wins over its folder, an inner folder over an
 outer one, and a folder over the workspace. In the app these are the
 **Settings** tab of the workspace settings, of the folder settings and of the
-request. A blank field or "inherit" leaves the value to the outer layer. Under
+request. A blank field or "inherit" leaves the value to the outer layer. The
+redirect settings are inherited together: in a layer that sets **Redirects**, a
+blank **Max redirects** becomes 10. Under
 **Settings sources**, the request's **Effective request** tab lists every
 setting a layer sets, with that layer. A setting that is not listed has its
 default.
@@ -80,10 +82,11 @@ values. Arguments are separated by spaces and are taken as written, so they
 cannot contain another variable. In a choice, several spaces in a row become
 one.
 
-Another name, `$randomInt` with arguments that are not two whole numbers or
-with an empty range, and `$randomFrom` without a choice fail the send
+Another name, `$randomInt` with arguments that are not two whole numbers (signed,
+64-bit) or with an empty range, and `$randomFrom` without a choice fail the send
 (`local.unresolved_variable`), and the request is not sent. In the arguments of
-an MCP tool call this happens after the session's first messages were sent.
+an MCP tool call this happens after the session's first messages were sent, if
+the request opens a session.
 
 A load run draws `$randomInt` and `$randomFrom` from the plan's seed, so a
 second run gives the same values for the same iteration. UUIDs and times are

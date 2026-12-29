@@ -751,7 +751,7 @@ name) shows `${` as `$ {`. JMeter never evaluates such text.
 | weighted mix | Random Variable (1 to the total weight, per iteration, seeded with the plan seed) and one If Controller per request |
 | dataset | CSV Data Set Config (`<name>.dataset.csv` next to the plan, every cell quoted, shared by all threads, recycled) |
 | `{{anvil.iteration}}` / `{{anvil.vu}}` | a Counter shared by all threads, from 0 / `${__intSum(${__threadNum},offset)}` |
-| `{{$uuid}}`, `{{$timestamp}}`, `{{$timestampMs}}`, `{{$randomInt a b}}` | `${__UUID()}`, `${__time(/1000,)}`, `${__time(,)}`, `${__Random(a,b,)}` |
+| `{{$uuid}}`, `{{$timestamp}}`, `{{$timestampMs}}`, `{{$randomInt a b}}` | `${__UUID()}`, `${__time(/1000,)}`, `${__time(,)}`, `${__Random(a,b,)}` (exceptions: `dynamic_helper` below) |
 | status assertions (equals, not equals, in) | Response Assertion on the response code |
 | header assertions (exists, not exists, equals, contains) | Response Assertion on the response headers (a pattern; header names case-insensitive) |
 | body assertions (contains, not contains, equals, not equals; ASCII) | Response Assertion on the response text (substring or equality) |
@@ -780,7 +780,7 @@ name) shows `${` as `$ {`. JMeter never evaluates such text.
 | `auth` | JWT, OAuth 2, HMAC, DPoP, WS-Security, JWT-SVID and multi-auth (Anvil generates them per send, which JMeter core cannot do); invalid Basic auth user names (containing `:`, non-ASCII characters, or unverifiable runtime substitutions); invalid Cookie API key names/values; or Bearer / header API key values that are not valid ASCII HTTP header values or substitute runtime values whose ASCII validity cannot be established at export. |
 | `header` | A header whose name comes from a per-iteration value or secret, or whose value holds a line break, control character, non-ASCII character (JMeter's HttpClient 4 alters non-ASCII header bytes on the wire), or a runtime substitution (such as a response extraction) whose ASCII validity cannot be verified at export. (A configured header with a literal CR/LF value may fail native request preparation first as `does_not_prepare`.) |
 | `assertion`, `extraction` | Kinds without an equivalent that judges the same way: patterns (Rust vs Perl 5 regular expressions), XPath, JSON Schema, gRPC, message counts, diagnostics, MCP and JSON-RPC. Comparisons outside the table above. Body assertions with an empty expected value (JMeter's Response Assertion short-circuits empty responses before comparing patterns). A non-simple JSONPath. |
-| `dynamic_helper` | `{{$isoTimestamp}}` (JMeter formats in local time), `{{$counter}}`, `{{$randomFrom}}`, where a request uses them. |
+| `dynamic_helper` | `{{$isoTimestamp}}` (JMeter formats in local time), `{{$counter}}`, `{{$randomFrom}}`, and a `{{$randomInt}}` whose arguments are not two whole numbers, whose range is empty or whose upper bound is 9223372036854775807 (JMeter's `__Random` overflows), where a request uses them. |
 | `workload` | A closed workload whose virtual users decrease (JMeter's core thread groups stop all their threads together) or whose schedule produces zero active virtual users, or an open workload whose stages round down to 0 arrivals in JMeter. |
 | `mix_weight_range` | A weighted mix whose weights add up to more than 2147483647, the largest value of JMeter's Random Variable. A native run accepts such a plan; scale the weights down to export it. |
 | `abort_rule` | An abort rule: JMeter has no equivalent, and dropping it would remove the target's protection. |

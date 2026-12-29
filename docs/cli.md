@@ -67,7 +67,7 @@ saved, and they do not change it.
 | `--http-version` | `auto`, `http1`, `http2`, `h2c`, `http3` or `http3-fallback`, instead of the saved setting |
 | `--no-keepalive` | does not reuse a pooled connection |
 | `--early-data`, `--early-data-method METHOD` | allows 0-RTT early data, and adds `PUT`, `DELETE` or `TRACE` to the methods that may use it |
-| `--send-anyway` | sends a body that fails the syntax check |
+| `--send-anyway` | sends a body that fails the syntax check; GraphQL variables that are not valid JSON are left out, and ones that are not a JSON object still stop the send |
 | `--no-history` | does not record the send in history |
 | `--json` | prints the whole execution record as JSON |
 | `--trust-ferrum HOST` | trusts the host as a Ferrum gateway, for this send only |
@@ -121,11 +121,12 @@ anvil import-spec (<workspace> | --new-workspace) --file FILE [options]
 
 Without `--include-credentials`, the literal credentials that the import
 recognizes in these four formats become `{{placeholder}}` variables that you
-fill in; those in the URL of an OAuth endpoint are removed. An XML, SOAP or
-other text body is imported as it is, and reported. With the option, the values
-are stored in the workspace and marked sensitive, except inside a body text or a
-URL, which have no such mark. In both cases the profile also keeps the source
-file as it was. See
+fill in; a user name and password in the URL of an OAuth endpoint are removed.
+An XML, SOAP or other text body is imported as it is, and reported. With the
+option, the values are stored in the workspace and marked sensitive, except
+inside a body text or a URL, which have no such mark. In both cases cached OAuth
+tokens are dropped, the query of an OAuth endpoint's URL is kept and not
+checked, and the profile keeps the source file as it was. See
 [Credential redaction](import.md#credential-redaction).
 
 ## Decoding a JWT

@@ -34,12 +34,13 @@ content-addressed attachment keyed by `ImportedSource::sha256`, and saves.
 - Literal credentials in HAR, cURL, Postman and Insomnia input
   (Authorization/Cookie/API-key-like headers, credential-like query
   parameters, form fields and JSON members, auth helper secrets, secret
-  variables, cached OAuth tokens) are replaced by `{{placeholder}}` variables
+  variables) are replaced by `{{placeholder}}` variables
   and listed in `report.redactions`, unless `ImportOptions::include_credentials`
   (`anvil import-spec --include-credentials`) is set (kept values are then
   marked sensitive, except inside a body text or a URL, which have no such
-  mark). Userinfo in the URL of an OAuth endpoint gets no placeholder: it is
-  removed (see below).
+  mark). Cached OAuth tokens are always dropped. In the URL of an OAuth
+  endpoint only userinfo is recognized, and removed without a placeholder (see
+  below); its query is kept as written and not checked.
 - XML, SOAP and other text bodies are not scanned: they are imported as they
   are. Without `include_credentials` one that is not blank is reported
   (`body_not_scanned`). The stored original bytes are never redacted.
@@ -1042,8 +1043,8 @@ exclusive bounds, `totalDigits` and `fractionDigits` apply to numbers, and
 `length`, `minLength` and `maxLength` to strings, `hexBinary` and
 `base64Binary` (in octets) and `anyURI`; of a type and the types it derives
 from, the narrower facet applies. Of an `enumeration`, the first value that
-satisfies them is used. Values of up to 256 bytes are checked, of integer and
-decimal types, `anyURI` and string types; those of `string` and
+satisfies them is used. Values of up to 256 bytes (numbers: 64) are checked, of
+integer and decimal types, `anyURI` and string types; those of `string` and
 `normalizedString` only without a `whiteSpace` facet. When none is found to
 satisfy them, the first value is used and reported. Facets that the sample may
 not satisfy are reported (`schema_keyword_not_enforced`), such as a bound on a
