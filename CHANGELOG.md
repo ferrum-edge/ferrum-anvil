@@ -43,6 +43,11 @@ credentials.
 
 ### Fixed
 
+- **In-app updates on Windows retry until the app is replaced:** The installer
+  could still stop with "Error opening file for writing" and wait for the user:
+  `1.4.0` checked first whether the file was free, but Windows could refuse the
+  write right after that. The installer now repeats the write itself for up to
+  15 seconds.
 - **Form text in imports:** HAR, Postman and Insomnia import keeps URL-encoded
   form text as the source has it where Anvil's form fields would encode it
   differently, or where it holds a variable. Text with a credential name still

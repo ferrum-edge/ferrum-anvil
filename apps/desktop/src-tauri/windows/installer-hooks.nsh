@@ -2,15 +2,14 @@
 ;
 ; The template checks once whether something has the installed executable open,
 ; tries to end it, and gives up if it cannot. Then it writes the new
-; executable, and stops at an Abort/Retry/Ignore message if it cannot open the
-; file. An in-app update (/UPDATE) gets there while the app that started it has
-; only just exited: a Windows service or a scanner may still be reading the
+; executable, and stops at an Abort/Retry/Ignore message if it cannot. An
+; in-app update (/UPDATE) gets there while the app that started it has only
+; just exited: a Windows service or a scanner may still be reading the
 ; executable, or Windows may not have released it yet although no process is
-; left. So an update first waits, at most 15 seconds, until no process has the
-; executable open and it can be opened for writing, as the template will do.
-; The template's own steps run afterwards either way.
+; left. So an update waits twice, at most 15 seconds each time: here until no
+; process has the executable open, and in ANVIL_COPY_MAIN_BINARY until the new
+; one could be written. The template's own steps run afterwards either way.
 Var ReleaseSession
-Var ReleaseFile
 Var ReleaseInUse
 Var ReleaseTries
 
@@ -33,20 +32,39 @@ Var ReleaseTries
         !insertmacro RestartManager_EndSession $ReleaseSession
       ${EndIf}
       ${If} $ReleaseInUse = 0
-        ; Mode "a" opens an existing file for writing and changes nothing in it.
-        ClearErrors
-        FileOpen $ReleaseFile "$INSTDIR\${MAINBINARYNAME}.exe" a
-        ${If} ${Errors}
-          StrCpy $ReleaseInUse 1
-        ${Else}
-          FileClose $ReleaseFile
-        ${EndIf}
-      ${EndIf}
-      ${If} $ReleaseInUse = 0
         ${ExitDo}
       ${EndIf}
       IntOp $ReleaseTries $ReleaseTries + 1
       Sleep 250
     ${LoopUntil} $ReleaseTries >= 60
+  ${EndIf}
+!macroend
+
+; Writes the main executable; the template calls it in place of its own `File`.
+; An update repeats the write itself while Windows refuses it. Testing the file
+; first is not enough: the test can pass and the write still fail a moment
+; later. With `SetOverwrite try` a refused write changes nothing and sets the
+; error flag instead of asking the user. If it is still refused at the end, and
+; in every other install, the plain `File` asks as the template does.
+!macro ANVIL_COPY_MAIN_BINARY
+  StrCpy $ReleaseInUse 1
+  ${If} $UpdateMode = 1
+    StrCpy $ReleaseTries 0
+    SetOverwrite try
+    ${Do}
+      ClearErrors
+      File "${MAINBINARYSRCPATH}"
+      ${IfNot} ${Errors}
+        StrCpy $ReleaseInUse 0
+        ${ExitDo}
+      ${EndIf}
+      IntOp $ReleaseTries $ReleaseTries + 1
+      Sleep 250
+    ${LoopUntil} $ReleaseTries >= 60
+    SetOverwrite on
+    ClearErrors
+  ${EndIf}
+  ${If} $ReleaseInUse = 1
+    File "${MAINBINARYSRCPATH}"
   ${EndIf}
 !macroend
