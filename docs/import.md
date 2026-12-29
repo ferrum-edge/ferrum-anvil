@@ -237,6 +237,7 @@ The engine percent-encodes a stored query parameter once when it sends it
 | `$ref` length | 2,048 bytes | not followed, `ref_too_long` warning |
 | `max_sample_nodes` (per payload or envelope; also charged per `allOf` branch, and for WSDL per schema node looked at) | 20,000 | rest omitted, `sample_size_limit` warning |
 | Bytes generated or copied into OpenAPI samples | 4 × `max_bytes` per import | rest omitted, `sample_size_limit` warning |
+| Sample length a `minLength` asks for (WSDL `length` too) | 4,096 (characters, or octets of a binary value) | 4,096 generated, `sample_size_limit` warning |
 | Generated WSDL envelope bytes | 8 MiB per envelope, 4 × `max_bytes` per import | rest omitted, `sample_size_limit` warning |
 | Text copied from the source into the imported objects (names, keys, URLs, descriptions, SOAP actions, server variables, operation and security-scheme JSON) | 4 × `max_bytes` per import | later operations skipped, `text_size_limit` warning |
 | XML text, counted before parsing (relies on DTDs being refused) | 1,024 `xmlns` declarations per document; 256 attributes per element; 2^24 attribute pairs per document (n·(n−1)/2 per element); 1 KiB per attribute name; 256 bytes per namespace prefix; 2 KiB per namespace URI; 256 namespace declarations in scope of any element (a prefix declared again counts again); 2^26 for the squares of the declarations in scope, summed over the elements that declare one | `LimitExceeded` |
@@ -984,7 +985,7 @@ reported; `mutualTLS` is reported (select a TLS profile instead); other HTTP
 schemes are reported.
 
 **Reported, not imported:** webhooks (requests the API sends), callbacks
-(inactive settings), links, responses, `not`, `if`/`then`/`else`,
+(inactive settings), `not`, `if`/`then`/`else`,
 `dependent*`, `patternProperties`, `unevaluated*`, `propertyNames`,
 `contains` (not enforced), `$dynamicRef`/`$recursiveRef`, `$anchor`/`$id`
 plain-name references, custom `jsonSchemaDialect`/`$schema`, `allowReserved`
@@ -994,6 +995,10 @@ per-part multipart `headers`. 3.2-only constructs found in 3.0/3.1 documents
 (`query`, `additionalOperations`, `querystring`, the `cookie` style, tag
 `parent`/`summary`/`kind`, server `name`, `$self`) are reported as
 `openapi32_construct` and not honored.
+
+**Not imported and not reported:** response definitions and links. A response's
+media type can become the request's `Accept`, and external references in either
+are still listed in `report.external_refs`.
 
 ## WSDL 1.1
 
@@ -1013,19 +1018,25 @@ anonymous types, `minOccurs`/`maxOccurs`, `fixed`, `default`,
 (`use`, `fixed`, `default`, `attributeFormDefault`), `complexContent`
 extension (base content first) and restriction, `simpleContent`,
 `simpleType` restriction with `enumeration`, numeric and length facets,
-`list`, `union` (first member, warned), built-in types. Optional elements
+`list`, `union` (first member, warned), built-in types. Inclusive and
+exclusive bounds, `totalDigits` and `fractionDigits` apply to numbers, and
+`length`, `minLength` and `maxLength` to strings, `hexBinary` and
+`base64Binary` (in octets) and `anyURI`; of a type and the types it derives
+from, the narrower facet applies. These facets on any other type (a bound on
+a date, say) are reported (`schema_keyword_not_enforced`), and so is a range
+no value lies in (`contradictory_schema`). Optional elements
 appear with `<!--Optional:-->` when `include_optional` is set; repeated
-elements are annotated. Recursive types, and `group`/`attributeGroup`
-references back to a group being expanded, stop at the first repetition
-(`recursive_schema`). An attribute is written once per element. An envelope
-that reaches its node or byte budget keeps what was generated so far, still
-well-formed (`sample_size_limit`); once the import's envelope budget is
-spent, later envelopes are left empty. Credential-like elements
-(`password`, …) are left empty. Each binding (its protocol, portType, style
-and transport), binding operation and portType operation is indexed once;
-a port only looks its binding up, findings about a binding are reported by
-the first port that imports it, and a port's folder is created when its
-first operation is admitted. The message parts and `soap:header`s an
+elements are annotated and written at most three times. Recursive types, and
+`group`/`attributeGroup` references back to a group being expanded, stop at
+the first repetition (`recursive_schema`). An attribute is written once per
+element. An envelope that reaches its node or byte budget keeps what was
+generated so far, still well-formed (`sample_size_limit`); once the import's
+envelope budget is spent, later envelopes are left empty. Credential-like
+elements (`password`, …) are left empty. Each
+binding (its protocol, portType, style and transport), binding operation and
+portType operation is indexed once; a port only looks its binding up, findings
+about a binding are reported by the first port that imports it, and a port's
+folder is created when its first operation is admitted. The message parts and `soap:header`s an
 operation writes are charged to its envelope's budget.
 
 Reported: HTTP GET/POST bindings and other non-SOAP bindings, non-HTTP SOAP

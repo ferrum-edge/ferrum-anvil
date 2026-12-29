@@ -770,12 +770,186 @@ struct Content {
     text: Option<String>,
 }
 
+/// Digits after the point an exact [`Decimal`] keeps.
+const MAX_PLACES: u32 = 38;
+/// The longest facet value read as a number.
+const MAX_NUMBER_BYTES: usize = 64;
+/// The longest text, and the most octets, a `minLength` pads a sample to.
+const MAX_SAMPLE_LENGTH: usize = 4096;
+
+/// An exact number, `units` × 10^-`places`, with as few places as it needs.
+/// Facets are compared exactly: a bound such as 0.1 has no exact `f64`.
+#[derive(Clone, Copy)]
+struct Decimal {
+    units: i128,
+    places: u32,
+}
+
+impl Decimal {
+    /// An XSD decimal, float or double. `None` for anything else (a date,
+    /// `INF`) and for a number with too many digits.
+    fn parse(s: &str) -> Option<Self> {
+        if s.len() > MAX_NUMBER_BYTES {
+            return None;
+        }
+        let (mantissa, exponent) = match s.split_once(['e', 'E']) {
+            Some((m, e)) => (m, e.parse::<i32>().ok()?),
+            None => (s, 0),
+        };
+        let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        if !frac.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut units: i128 = format!("{int}{frac}").parse().ok()?;
+        if units == 0 {
+            return Some(Decimal { units, places: 0 });
+        }
+        let mut places = i32::try_from(frac.len()).ok()?.checked_sub(exponent)?;
+        while places > 0 && units % 10 == 0 {
+            units /= 10;
+            places -= 1;
+        }
+        if places < 0 {
+            units = units.checked_mul(10i128.checked_pow(places.unsigned_abs())?)?;
+            places = 0;
+        }
+        let places = u32::try_from(places).ok().filter(|p| *p <= MAX_PLACES)?;
+        Some(Decimal { units, places })
+    }
+
+    /// Orders like the number: its whole part, then the rest.
+    fn key(self) -> (i128, i128) {
+        let one = 10i128.pow(self.places);
+        (self.units.div_euclid(one), self.units.rem_euclid(one) * 10i128.pow(MAX_PLACES - self.places))
+    }
+
+    /// The number rounded down to a multiple of 10^-`places`, in that unit,
+    /// and whether nothing was cut off. `None` when it does not fit.
+    fn floor_to(self, places: u32) -> Option<(i128, bool)> {
+        if places >= self.places {
+            return Some((self.units.checked_mul(10i128.checked_pow(places - self.places)?)?, true));
+        }
+        let cut = 10i128.pow(self.places - places);
+        Some((self.units.div_euclid(cut), self.units.rem_euclid(cut) == 0))
+    }
+
+    fn to_f64(self) -> f64 {
+        self.units as f64 / 10f64.powi(self.places as i32)
+    }
+
+    /// The text of `units` × 10^-`places`, without trailing zeros.
+    fn text(units: i128, places: u32) -> String {
+        let (sign, n, one) = (if units < 0 { "-" } else { "" }, units.unsigned_abs(), 10u128.pow(places));
+        if n.is_multiple_of(one) {
+            return format!("{sign}{}", n / one);
+        }
+        format!("{sign}{}.{:0width$}", n / one, n % one, width = places as usize).trim_end_matches('0').to_string()
+    }
+}
+
+/// `minInclusive`, `minExclusive` and their `max` counterparts.
+#[derive(Clone, Copy)]
+struct Bound {
+    value: Decimal,
+    /// The value itself is outside the range.
+    exclusive: bool,
+}
+
+/// The facets that apply to a value, from its type and the types it derives
+/// from ([`Facets::narrowed`]).
 #[derive(Default, Clone, Copy)]
-struct Facets {
-    min: Option<f64>,
-    max: Option<f64>,
+struct Facets<'a, 'i> {
+    min: Option<Bound>,
+    max: Option<Bound>,
     min_len: Option<usize>,
     max_len: Option<usize>,
+    total_digits: Option<usize>,
+    fraction_digits: Option<usize>,
+    /// One of these facets has a value that is not a number: a date, say.
+    unread: bool,
+    /// The outermost restriction, where findings about the facets point.
+    from: Option<Node<'a, 'i>>,
+}
+
+/// `pick` of both values, or the only one.
+fn either<T>(a: Option<T>, b: Option<T>, pick: impl FnOnce(T, T) -> T) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(pick(a, b)),
+        (a, b) => a.or(b),
+    }
+}
+
+impl<'a, 'i> Facets<'a, 'i> {
+    /// These facets and those of a type derived from this one. A derived
+    /// type can only narrow its base, so the narrower value of each applies.
+    fn narrowed(self, derived: Facets<'a, 'i>) -> Self {
+        // Of two equal bounds, the exclusive one is narrower.
+        let lower = |a: Bound, b: Bound| if (a.value.key(), a.exclusive) >= (b.value.key(), b.exclusive) { a } else { b };
+        let upper = |a: Bound, b: Bound| if (a.value.key(), !a.exclusive) <= (b.value.key(), !b.exclusive) { a } else { b };
+        Facets {
+            min: either(self.min, derived.min, lower),
+            max: either(self.max, derived.max, upper),
+            min_len: either(self.min_len, derived.min_len, usize::max),
+            max_len: either(self.max_len, derived.max_len, usize::min),
+            total_digits: either(self.total_digits, derived.total_digits, usize::min),
+            fraction_digits: either(self.fraction_digits, derived.fraction_digits, usize::min),
+            unread: self.unread || derived.unread,
+            from: derived.from.or(self.from),
+        }
+    }
+
+    fn has_range(&self) -> bool {
+        self.min.is_some() || self.max.is_some() || self.total_digits.is_some() || self.fraction_digits.is_some()
+    }
+
+    fn has_length(&self) -> bool {
+        self.min_len.is_some() || self.max_len.is_some()
+    }
+
+    fn admits_length(&self, len: usize) -> bool {
+        self.min_len.is_none_or(|m| len >= m) && self.max_len.is_none_or(|m| len <= m)
+    }
+
+    /// The largest number of units `totalDigits` allows, whatever the unit.
+    fn max_units(&self) -> i128 {
+        let pow = self.total_digits.and_then(|d| u32::try_from(d).ok()).and_then(|d| 10i128.checked_pow(d));
+        pow.map_or(i128::MAX, |p| p - 1)
+    }
+
+    /// Whether a value may have `places` digits after the point (`totalDigits` bounds them too).
+    fn allows_places(&self, places: u32) -> bool {
+        let places = places as usize;
+        self.fraction_digits.is_none_or(|d| places <= d) && self.total_digits.is_none_or(|d| places <= d)
+    }
+
+    /// The first and the last multiple of 10^-`places` within the bounds, in
+    /// that unit. `None` when a bound does not fit in it.
+    fn range(&self, places: u32) -> Option<(Option<i128>, Option<i128>)> {
+        let lo = match self.min {
+            None => None,
+            Some(b) => {
+                let (units, exact) = b.value.floor_to(places)?;
+                Some(if exact && !b.exclusive { units } else { units.saturating_add(1) })
+            }
+        };
+        let hi = match self.max {
+            None => None,
+            Some(b) => {
+                let (units, exact) = b.value.floor_to(places)?;
+                Some(if exact && b.exclusive { units.saturating_sub(1) } else { units })
+            }
+        };
+        Some((lo, hi))
+    }
+
+    /// Whether `v` satisfies the bounds and the digit facets.
+    fn admits(&self, v: Decimal) -> bool {
+        let Some((lo, hi)) = self.range(v.places) else { return false };
+        lo.is_none_or(|lo| v.units >= lo)
+            && hi.is_none_or(|hi| v.units <= hi)
+            && v.units.unsigned_abs() <= self.max_units().unsigned_abs()
+            && self.allows_places(v.places)
+    }
 }
 
 /// Envelope generator. One budget (`max_sample_nodes`) covers the schema
@@ -1369,7 +1543,7 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         self.group_stack.pop();
     }
 
-    fn simple_by_name(&mut self, q: &QName, at: Node<'a, 'i>, name: &str, f: Facets, depth: usize) -> String {
+    fn simple_by_name(&mut self, q: &QName, at: Node<'a, 'i>, name: &str, f: Facets<'a, 'i>, depth: usize) -> String {
         if q.0 == XSD_NS {
             return self.builtin(&q.1, name, f, at);
         }
@@ -1383,7 +1557,16 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
         }
     }
 
-    fn simple_type(&mut self, st: Node<'a, 'i>, name: &str, outer: Facets, depth: usize) -> String {
+    /// Report facets the generated value is not made to satisfy.
+    fn facets_not_applied(&mut self, f: Facets<'a, 'i>, at: Node<'a, 'i>) {
+        if self.mode == SampleMode::Sample {
+            let message = "a facet of this type is not applied to the sample; the sample may not satisfy it";
+            self.warn("schema_keyword_not_enforced", f.from.unwrap_or(at), message);
+        }
+    }
+
+    /// `outer` holds the facets of the types derived from `st`.
+    fn simple_type(&mut self, st: Node<'a, 'i>, name: &str, outer: Facets<'a, 'i>, depth: usize) -> String {
         if depth > MAX_DEPTH || self.exhausted {
             return String::new();
         }
@@ -1397,6 +1580,10 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
                     }
                     let first_enum = facet_nodes.iter().filter(|e| is(e, XSD_NS, "enumeration")).find_map(|e| e.attribute("value"));
                     if let Some(first) = first_enum {
+                        // A derived type can leave out values of its base.
+                        if outer.unread || outer.has_range() || outer.has_length() {
+                            self.facets_not_applied(outer, k);
+                        }
                         return match self.mode {
                             SampleMode::Sample => self.doc_text_if_fits(k, first).unwrap_or_default(),
                             SampleMode::Blank => String::new(),
@@ -1405,11 +1592,7 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
                     if let Some(p) = facet_nodes.iter().find(|e| is(e, XSD_NS, "pattern")) {
                         self.warn("pattern_not_enforced", *p, "the sample is not guaranteed to match the pattern");
                     }
-                    let mut f = facets(k);
-                    f.min = f.min.or(outer.min);
-                    f.max = f.max.or(outer.max);
-                    f.min_len = f.min_len.or(outer.min_len);
-                    f.max_len = f.max_len.or(outer.max_len);
+                    let f = facets(k).narrowed(outer);
                     if let Some(base) = k.attribute("base") {
                         return self.simple_by_name(&qname(k, base), k, name, f, depth);
                     }
@@ -1419,6 +1602,10 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
                     return String::new();
                 }
                 "list" | "union" => {
+                    // The length of a list counts its items: one is generated.
+                    if outer.unread || outer.has_range() || !outer.admits_length(1) {
+                        self.facets_not_applied(outer, k);
+                    }
                     let inner = self.kids(k).into_iter().find(|e| is(e, XSD_NS, "simpleType"));
                     let member = if k.tag_name().name() == "list" {
                         k.attribute("itemType")
@@ -1445,44 +1632,80 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
     /// the range is up to 1000 from it. Facets no integer of the type
     /// satisfies are reported and the minimum is used, as the OpenAPI
     /// generator does.
-    fn int_sample(&mut self, (min, max): (i128, i128), default: (i128, i128), f: Facets, at: Node) -> String {
-        // `as` saturates (and maps NaN to 0): a facet past the type's bounds
-        // stays past them and is reported below.
-        let lo = f.min.map(|m| (m.ceil() as i128).max(min));
-        let hi = f.max.map(|m| (m.floor() as i128).min(max));
-        let (lo, hi) = match (lo, hi) {
-            (None, None) => default,
+    fn int_sample(&mut self, bounds: (i128, i128), default: (i128, i128), f: Facets<'a, 'i>, at: Node<'a, 'i>) -> String {
+        let most = f.max_units();
+        let (min, max) = (bounds.0.max(-most), bounds.1.min(most));
+        let (lo, hi) = f.range(0).unwrap_or_default();
+        // A facet past the type's bounds stays past them and is reported below.
+        let (lo, hi) = match (lo.map(|v| v.max(min)), hi.map(|v| v.min(max))) {
+            (None, None) => (default.0.max(min), default.1.min(max)),
             (Some(lo), None) => (lo, lo.saturating_add(1000).min(max)),
             (None, Some(hi)) => (hi.saturating_sub(1000).max(min), hi),
             (Some(lo), Some(hi)) => (lo, hi),
         };
         if lo > hi {
-            self.warn("contradictory_schema", at, "no integer of this type lies within the range; minimum used");
+            self.warn("contradictory_schema", f.from.unwrap_or(at), "no integer of this type lies within the range; minimum used");
             return lo.to_string();
         }
         self.rng.range_i128(lo, hi).to_string()
     }
 
-    /// A decimal within the declared facets, rounded to two places; with one
-    /// facet, the other side of the range is 1000 from it. Facets no value
-    /// satisfies are reported and the minimum is used.
-    fn decimal_sample(&mut self, f: Facets, at: Node) -> String {
-        let (lo, hi) = match (f.min, f.max) {
+    /// A decimal within the declared facets, rounded to two places where they
+    /// allow it; with one bound, the other side of the range is 1000 from it.
+    /// Facets no value satisfies are reported and the minimum is used.
+    fn decimal_sample(&mut self, f: Facets<'a, 'i>, at: Node<'a, 'i>) -> String {
+        let (lo, hi) = match (f.min.map(|b| b.value.to_f64()), f.max.map(|b| b.value.to_f64())) {
             (None, None) => (1.0, 1001.0),
             (Some(lo), None) => (lo, lo + 1000.0),
             (None, Some(hi)) => (hi - 1000.0, hi),
             (Some(lo), Some(hi)) => (lo, hi),
         };
-        if lo > hi {
-            self.warn("contradictory_schema", at, "no number lies within the range; minimum used");
-            return format!("{lo}");
+        if lo <= hi {
+            // Rounding may step just outside a narrow range: keep it inside.
+            let v = (((lo + self.rng.unit_f64() * (hi - lo)) * 100.0).round() / 100.0).max(lo).min(hi);
+            let text = format!("{v}");
+            if Decimal::parse(&text).is_some_and(|v| f.admits(v)) {
+                return text;
+            }
         }
-        // Rounding may step just outside a narrow range: keep it inside.
-        let v = (((lo + self.rng.unit_f64() * (hi - lo)) * 100.0).round() / 100.0).max(lo).min(hi);
-        format!("{v}")
+        // Choose among the values with a fixed number of places instead: fewer
+        // than two when the digit facets ask for it, more in a narrow range.
+        let most = f.max_units();
+        for places in [2, 1, 0].into_iter().chain(3..=MAX_PLACES).filter(|p| f.allows_places(*p)) {
+            let Some(range) = f.range(places) else { continue };
+            let one = 10i128.pow(places);
+            let span = one.saturating_mul(1000);
+            let (lo, hi) = match range {
+                (None, None) => (one, one.saturating_add(span)),
+                (Some(lo), None) => (lo, lo.saturating_add(span)),
+                (None, Some(hi)) => (hi.saturating_sub(span), hi),
+                (Some(lo), Some(hi)) => (lo, hi),
+            };
+            let (lo, hi) = (lo.max(-most), hi.min(most));
+            if lo <= hi {
+                return Decimal::text(self.rng.range_i128(lo, hi), places);
+            }
+        }
+        self.warn("contradictory_schema", f.from.unwrap_or(at), "no number lies within the range; minimum used");
+        format!("{lo}")
     }
 
-    fn builtin(&mut self, t: &str, name: &str, f: Facets, at: Node) -> String {
+    /// The length for a sample that is `natural` long without facets.
+    fn sample_length(&mut self, natural: usize, f: Facets<'a, 'i>, at: Node<'a, 'i>) -> usize {
+        let (min, max) = (f.min_len.unwrap_or(0), f.max_len.unwrap_or(usize::MAX));
+        if min > max {
+            self.warn("contradictory_schema", f.from.unwrap_or(at), "minLength is greater than maxLength");
+        } else if min > MAX_SAMPLE_LENGTH {
+            self.warn(
+                "sample_size_limit",
+                f.from.unwrap_or(at),
+                Message::new("minLength exceeds the sample cap; a length of ").num(MAX_SAMPLE_LENGTH).text(" is generated"),
+            );
+        }
+        natural.max(min.min(MAX_SAMPLE_LENGTH)).min(max)
+    }
+
+    fn builtin(&mut self, t: &str, name: &str, f: Facets<'a, 'i>, at: Node<'a, 'i>) -> String {
         if self.mode == SampleMode::Blank {
             return String::new();
         }
@@ -1490,10 +1713,24 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
             self.warn("credential_left_blank", at, "a credential-like value is never generated; left empty for you to supply");
             return String::new();
         }
-        if let Some((bounds, default)) = int_type(t) {
+        let integer = int_type(t);
+        let number = integer.is_some() || matches!(t, "decimal" | "float" | "double");
+        let lengths_hold = match t {
+            "string" | "normalizedString" | "token" | "Name" | "NCName" | "NMTOKEN" | "ID" | "IDREF" | "ENTITY" => true,
+            "base64Binary" | "hexBinary" | "anyURI" => true,
+            // Two characters, whatever the facets.
+            "language" => f.admits_length(2),
+            // Lists: their length counts items, and one is generated.
+            "NMTOKENS" | "IDREFS" => f.admits_length(1),
+            _ => !f.has_length(),
+        };
+        if f.unread || !lengths_hold || (f.has_range() && !number) {
+            self.facets_not_applied(f, at);
+        }
+        if let Some((bounds, default)) = integer {
             return self.int_sample(bounds, default, f, at);
         }
-        if matches!(t, "decimal" | "float" | "double") {
+        if number {
             return self.decimal_sample(f, at);
         }
         let r = &mut self.rng;
@@ -1516,27 +1753,38 @@ impl<'r, 'a, 'i> XsdGen<'r, 'a, 'i> {
             "gMonth" => format!("--{:02}", r.range_i128(1, 12)),
             "gDay" => format!("---{:02}", r.range_i128(1, 28)),
             "gMonthDay" => format!("--{:02}-{:02}", r.range_i128(1, 12), r.range_i128(1, 28)),
-            "base64Binary" => base64::engine::general_purpose::STANDARD.encode(r.next_u64().to_be_bytes()),
-            "hexBinary" => r.hex(16).to_uppercase(),
-            "anyURI" => format!("https://example.com/resource/{}", r.range_i128(1, 9999)),
+            // The length of a binary value counts its octets.
+            "base64Binary" => {
+                let len = self.sample_length(8, f, at);
+                let mut octets = Vec::with_capacity(len + 8);
+                while octets.len() < len {
+                    octets.extend(self.rng.next_u64().to_be_bytes());
+                }
+                octets.truncate(len);
+                base64::engine::general_purpose::STANDARD.encode(octets)
+            }
+            "hexBinary" => {
+                let len = self.sample_length(8, f, at);
+                self.rng.hex(2 * len).to_uppercase()
+            }
+            "anyURI" => {
+                let uri = format!("https://example.com/resource/{}", r.range_i128(1, 9999));
+                let len = self.sample_length(uri.len(), f, at);
+                // Too long: a relative reference instead, which can be cut anywhere.
+                resized(if len < uri.len() { "resource".to_string() } else { uri }, len)
+            }
             "language" => "en".into(),
             "QName" => "value".into(),
             "anyType" | "anySimpleType" => String::new(),
             "string" | "normalizedString" | "token" | "Name" | "NCName" | "NMTOKEN" | "NMTOKENS" | "ID" | "IDREF" | "IDREFS" | "ENTITY" => {
                 let stem: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
                 let stem = if stem.is_empty() { "value".to_string() } else { stem };
-                let mut s = format!("{stem}-{}", r.hex(4));
-                if let Some(m) = f.min_len
-                    && s.len() < m
-                {
-                    s.push_str(&"x".repeat(m.min(4096) - s.len().min(m.min(4096))));
+                let s = format!("{stem}-{}", r.hex(4));
+                if matches!(t, "NMTOKENS" | "IDREFS") {
+                    return s;
                 }
-                if let Some(m) = f.max_len
-                    && s.len() > m
-                {
-                    s.truncate(m);
-                }
-                s
+                let len = self.sample_length(s.len(), f, at);
+                resized(s, len)
             }
             _ => {
                 self.warn("unknown_xsd_type", at, "this built-in XSD type has no sample generator; left empty");
@@ -1567,19 +1815,56 @@ fn int_type(t: &str) -> Option<((i128, i128), (i128, i128))> {
     })
 }
 
-fn facets(restriction: Node) -> Facets {
-    let num = |local: &str| {
-        restriction.children().find(|e| is(e, XSD_NS, local)).and_then(|e| e.attribute("value")).and_then(|v| v.parse::<f64>().ok())
-    };
-    let len = |local: &str| {
-        restriction.children().find(|e| is(e, XSD_NS, local)).and_then(|e| e.attribute("value")).and_then(|v| v.parse::<usize>().ok())
-    };
-    Facets {
-        min: num("minInclusive").or_else(|| num("minExclusive").map(|v| v + 1.0)),
-        max: num("maxInclusive").or_else(|| num("maxExclusive").map(|v| v - 1.0)),
-        min_len: len("minLength").or_else(|| len("length")),
-        max_len: len("maxLength").or_else(|| len("length")),
+/// The facets a restriction declares itself.
+fn facets<'a, 'i>(restriction: Node<'a, 'i>) -> Facets<'a, 'i> {
+    let mut all = Facets { from: Some(restriction), ..Default::default() };
+    for e in children(restriction, XSD_NS) {
+        let Some(v) = e.attribute("value").map(str::trim) else { continue };
+        let bound = |exclusive| Decimal::parse(v).map(|value| Bound { value, exclusive });
+        let count = || v.parse::<usize>().ok();
+        let mut f = Facets::default();
+        let read = match e.tag_name().name() {
+            "minInclusive" | "minExclusive" => {
+                f.min = bound(e.tag_name().name() == "minExclusive");
+                f.min.is_some()
+            }
+            "maxInclusive" | "maxExclusive" => {
+                f.max = bound(e.tag_name().name() == "maxExclusive");
+                f.max.is_some()
+            }
+            "length" => {
+                (f.min_len, f.max_len) = (count(), count());
+                f.min_len.is_some()
+            }
+            "minLength" => {
+                f.min_len = count();
+                f.min_len.is_some()
+            }
+            "maxLength" => {
+                f.max_len = count();
+                f.max_len.is_some()
+            }
+            "totalDigits" => {
+                f.total_digits = count();
+                f.total_digits.is_some()
+            }
+            "fractionDigits" => {
+                f.fraction_digits = count();
+                f.fraction_digits.is_some()
+            }
+            _ => true,
+        };
+        f.unread = !read;
+        all = all.narrowed(f);
     }
+    all
+}
+
+/// `s` (ASCII) cut or padded to `len`.
+fn resized(mut s: String, len: usize) -> String {
+    s.truncate(len);
+    s.push_str(&"x".repeat(len - s.len()));
+    s
 }
 
 /// Bytes of the tags, indentation and newlines `write_element` adds around

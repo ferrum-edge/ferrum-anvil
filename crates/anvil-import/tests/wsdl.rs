@@ -233,6 +233,125 @@ fn numeric_facets_bound_the_sample() {
     assert!(env.contains(">200<"), "{env}");
 }
 
+/// A `Req` element with one member per `(name, type)`, after `types`.
+fn typed_members(types: &str, members: &[(&str, &str)]) -> (anvil_import::ImportResult, String) {
+    let members: String = members.iter().map(|(name, ty)| format!(r#"<xsd:element name="{name}" type="{ty}"/>"#)).collect();
+    op_envelope(&format!(
+        r#"{types}<xsd:element name="Req"><xsd:complexType><xsd:sequence>{members}</xsd:sequence></xsd:complexType></xsd:element>"#
+    ))
+}
+
+fn restriction(name: &str, base: &str, facets: &str) -> String {
+    format!(r#"<xsd:simpleType name="{name}"><xsd:restriction base="{base}">{facets}</xsd:restriction></xsd:simpleType>"#)
+}
+
+fn member(env: &str, local: &str) -> String {
+    let doc = parse(env);
+    let node = doc.descendants().find(|n| n.has_tag_name(("urn:g", local))).unwrap_or_else(|| panic!("no {local} in {env}"));
+    node.text().unwrap_or_default().to_string()
+}
+
+/// A derived type narrows its base: the narrower facet applies, whichever of
+/// the two declares it.
+#[test]
+fn facets_of_a_derived_type_narrow_those_of_its_base() {
+    let types = [
+        restriction("String50", "xsd:string", r#"<xsd:maxLength value="50"/>"#),
+        restriction("Code", "tns:String50", r#"<xsd:maxLength value="3"/>"#),
+        restriction("Positive", "xsd:int", r#"<xsd:minInclusive value="1"/><xsd:maxInclusive value="100000"/>"#),
+        restriction("Percent", "tns:Positive", r#"<xsd:minInclusive value="90"/><xsd:maxInclusive value="100"/>"#),
+        restriction("Ratio", "xsd:decimal", r#"<xsd:minInclusive value="0"/><xsd:maxInclusive value="1"/>"#),
+        restriction("OpenRatio", "tns:Ratio", r#"<xsd:minExclusive value="0"/><xsd:maxExclusive value="0.01"/>"#),
+    ]
+    .concat();
+    let (r, env) = typed_members(&types, &[("code", "tns:Code"), ("percent", "tns:Percent"), ("ratio", "tns:OpenRatio")]);
+    assert_eq!(member(&env, "code").len(), 3, "{env}");
+    assert!((90..=100).contains(&member(&env, "percent").parse::<i64>().unwrap()), "{env}");
+    let ratio: f64 = member(&env, "ratio").parse().unwrap();
+    assert!(ratio > 0.0 && ratio < 0.01, "{env}");
+    assert!(!has(&r, "contradictory_schema"), "{:?}", codes(&r));
+    assert!(!has(&r, "schema_keyword_not_enforced"), "{:?}", codes(&r));
+}
+
+/// Exclusive bounds leave the bound itself out, and the digit facets limit
+/// how a number is written.
+#[test]
+fn exclusive_bounds_and_digit_facets_bound_the_sample() {
+    let types = [
+        restriction("Two", "xsd:int", r#"<xsd:minExclusive value="1"/><xsd:maxExclusive value="3"/>"#),
+        restriction(
+            "Half",
+            "xsd:decimal",
+            r#"<xsd:minExclusive value="0.4"/><xsd:maxExclusive value="0.6"/><xsd:fractionDigits value="1"/>"#,
+        ),
+        restriction("Whole", "xsd:decimal", r#"<xsd:fractionDigits value="0"/>"#),
+        restriction("Digit", "xsd:int", r#"<xsd:totalDigits value="1"/>"#),
+        restriction("Digits", "xsd:decimal", r#"<xsd:totalDigits value="2"/>"#),
+    ]
+    .concat();
+    let members = [("two", "tns:Two"), ("half", "tns:Half"), ("whole", "tns:Whole"), ("digit", "tns:Digit"), ("digits", "tns:Digits")];
+    let (r, env) = typed_members(&types, &members);
+    assert_eq!(member(&env, "two"), "2");
+    assert_eq!(member(&env, "half"), "0.5");
+    assert!(member(&env, "whole").parse::<i64>().is_ok(), "{env}");
+    assert_eq!(member(&env, "digit").len(), 1, "{env}");
+    assert!(member(&env, "digits").bytes().filter(u8::is_ascii_digit).count() <= 2, "{env}");
+    assert!(!has(&r, "contradictory_schema"), "{:?}", codes(&r));
+
+    // Nothing lies strictly between 1 and 2.
+    let none = restriction("None", "xsd:int", r#"<xsd:minExclusive value="1"/><xsd:maxExclusive value="2"/>"#);
+    let (r, _) = typed_members(&none, &[("none", "tns:None")]);
+    assert!(has(&r, "contradictory_schema"), "{:?}", codes(&r));
+}
+
+/// The length of a binary value counts octets, that of a URI characters.
+#[test]
+fn length_facets_apply_to_binary_values_and_uris() {
+    let types = [
+        restriction("Hash", "xsd:hexBinary", r#"<xsd:length value="20"/>"#),
+        restriction("Key", "xsd:base64Binary", r#"<xsd:length value="3"/>"#),
+        restriction("ShortUri", "xsd:anyURI", r#"<xsd:maxLength value="10"/>"#),
+        restriction("LongUri", "xsd:anyURI", r#"<xsd:minLength value="60"/>"#),
+    ]
+    .concat();
+    let members = [("hash", "tns:Hash"), ("blob", "tns:Key"), ("short", "tns:ShortUri"), ("long", "tns:LongUri")];
+    let (r, env) = typed_members(&types, &members);
+    assert_eq!(member(&env, "hash").len(), 40, "{env}");
+    // Three octets are four base64 characters, without padding.
+    let blob = member(&env, "blob");
+    assert!(blob.len() == 4 && !blob.contains('='), "{env}");
+    assert_eq!(member(&env, "short").len(), 10, "{env}");
+    assert_eq!(member(&env, "long").len(), 60, "{env}");
+    assert!(!has(&r, "schema_keyword_not_enforced"), "{:?}", codes(&r));
+}
+
+/// A facet the sample does not follow is reported, never dropped.
+#[test]
+fn facets_that_are_not_applied_are_reported() {
+    let bounded = restriction("Recent", "xsd:date", r#"<xsd:minInclusive value="2040-01-01"/>"#);
+    let (r, _) = typed_members(&bounded, &[("since", "tns:Recent")]);
+    assert!(has(&r, "schema_keyword_not_enforced"), "{:?}", codes(&r));
+
+    let plain = restriction("Day", "xsd:date", "");
+    let (r, _) = typed_members(&plain, &[("since", "tns:Day")]);
+    assert!(!has(&r, "schema_keyword_not_enforced"), "{:?}", codes(&r));
+
+    // The first value of the base may not be one the derived type allows.
+    let colors = [
+        restriction("Color", "xsd:string", r#"<xsd:enumeration value="magenta"/><xsd:enumeration value="red"/>"#),
+        restriction("ShortColor", "tns:Color", r#"<xsd:maxLength value="3"/>"#),
+    ]
+    .concat();
+    let (r, _) = typed_members(&colors, &[("color", "tns:ShortColor")]);
+    assert!(has(&r, "schema_keyword_not_enforced"), "{:?}", codes(&r));
+
+    // Padding stops at the cap.
+    let long = restriction("Long", "xsd:string", r#"<xsd:minLength value="5000"/>"#);
+    let (r, env) = typed_members(&long, &[("text", "tns:Long")]);
+    assert_eq!(member(&env, "text").len(), 4096);
+    assert!(has(&r, "sample_size_limit"), "{:?}", codes(&r));
+}
+
 /// The server starts an operation whose output comes first, so there is no
 /// request to import.
 #[test]

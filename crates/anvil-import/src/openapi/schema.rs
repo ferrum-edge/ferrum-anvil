@@ -31,6 +31,8 @@ pub(crate) const SAMPLE_BYTES_PER_INPUT_BYTE: usize = 4;
 /// `serde_json::Value` occupies.
 const VALUE_BYTES: usize = 32;
 const MAX_ARRAY_ITEMS: usize = 32;
+/// The longest text `minLength` pads a sample to.
+const MAX_STRING_LENGTH: usize = 4096;
 
 /// Keywords whose constraints the generator does not enforce.
 const UNENFORCED: &[(&str, &str)] = &[
@@ -1030,7 +1032,14 @@ impl<'a, 'r> SampleGen<'a, 'r> {
         if let Some(m) = min
             && len < m
         {
-            let pad = m.min(4096) - len.min(m.min(4096));
+            if m > MAX_STRING_LENGTH {
+                self.report.warn(
+                    "sample_size_limit",
+                    at,
+                    Message::new("minLength exceeds the sample cap; ").num(MAX_STRING_LENGTH).text(" characters generated"),
+                );
+            }
+            let pad = m.min(MAX_STRING_LENGTH) - len.min(m.min(MAX_STRING_LENGTH));
             // The padding is generated output: charged before it is made.
             if self.take_bytes(at, pad) {
                 s.push_str(&"x".repeat(pad));
@@ -1523,6 +1532,16 @@ mod tests {
         let (v, rep) = gen_with(&root, &json!({"type": "string", "format": "password"}), SampleMode::Sample, false);
         assert_eq!(v.unwrap(), json!(""));
         assert!(rep.has_code("credential_left_blank"));
+    }
+
+    #[test]
+    fn a_min_length_past_the_cap_is_reported() {
+        let root = json!({});
+        for (min, reported) in [(4096, false), (4097, true)] {
+            let (v, rep) = gen_with(&root, &json!({"type": "string", "minLength": min}), SampleMode::Sample, false);
+            assert_eq!(v.unwrap().as_str().unwrap().len(), 4096);
+            assert_eq!(rep.has_code("sample_size_limit"), reported, "{min}");
+        }
     }
 
     #[test]
