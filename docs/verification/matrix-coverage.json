@@ -1,6 +1,6 @@
 {
  "source": "docs/handoff/FERRUM_ANVIL_FAILURE_MATRIX.json",
- "gateway_release": "v1.5.0",
+ "gateway_release": "v1.6.0",
  "total": 182,
  "totals": {
   "verified_test": 76,
@@ -260,7 +260,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-001": {
@@ -309,7 +309,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-002": {
@@ -347,7 +347,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-003": {
@@ -356,7 +356,7 @@
       "passes": {
        "trusted": {
         "status": "skipped",
-        "skip_reason": "infeasible on Ferrum Edge 1.5.0: the gateway refuses to start with an expired frontend certificate (the live `ferrum-edge validate` refused it: Validation error: Startup security validation failed: Invalid TLS configuration: `server TLS cert`: certificate record #1 in <redacted scalar> has expired), so no client can observe one from it. Expired-certificate handling is exercised on the upstream leg by UP-004.expired and on the client leg by anvil-transport tests."
+        "skip_reason": "infeasible on Ferrum Edge 1.6.0: the gateway refuses to start with an expired frontend certificate (the live `ferrum-edge validate` refused it: Validation error: Startup security validation failed: Invalid TLS configuration: `server TLS cert`: certificate record #1 in <redacted scalar> has expired), so no client can observe one from it. Expired-certificate handling is exercised on the upstream leg by UP-004.expired and on the client leg by anvil-transport tests."
        }
       }
      }
@@ -381,7 +381,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-004": {
@@ -390,7 +390,7 @@
       "passes": {
        "trusted": {
         "status": "skipped",
-        "skip_reason": "infeasible on Ferrum Edge 1.5.0: the gateway refuses to start with a not-yet-valid frontend certificate (the live `ferrum-edge validate` refused it: Validation error: Startup security validation failed: Invalid TLS configuration: `server TLS cert`: certificate record #1 in <redacted scalar> is not yet valid). Client-side not-yet-valid classification is covered by anvil-transport tests."
+        "skip_reason": "infeasible on Ferrum Edge 1.6.0: the gateway refuses to start with a not-yet-valid frontend certificate (the live `ferrum-edge validate` refused it: Validation error: Startup security validation failed: Invalid TLS configuration: `server TLS cert`: certificate record #1 in <redacted scalar> is not yet valid). Client-side not-yet-valid classification is covered by anvil-transport tests."
        }
       }
      }
@@ -456,7 +456,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-005.tcp": {
@@ -563,7 +563,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-006.lookalike": {
@@ -640,7 +640,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-007": {
@@ -709,7 +709,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-008.tcp": {
@@ -786,7 +786,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-009": {
@@ -824,7 +824,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-010": {
@@ -833,7 +833,7 @@
       "passes": {
        "trusted": {
         "status": "skipped",
-        "skip_reason": "infeasible against the real gateway: the Ferrum Edge 1.5.0 frontend always answers a ClientHello (its handshake timeout only closes clients that stall). A client-leg stall needs a non-gateway fault fixture; UP-007 covers the stall on the gateway-to-backend leg."
+        "skip_reason": "infeasible against the real gateway: the Ferrum Edge 1.6.0 frontend always answers a ClientHello (its handshake timeout only closes clients that stall). A client-leg stall needs a non-gateway fault fixture; UP-007 covers the stall on the gateway-to-backend leg."
        }
       }
      }
@@ -858,7 +858,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-011": {
@@ -867,7 +867,7 @@
       "passes": {
        "trusted": {
         "status": "skipped",
-        "skip_reason": "infeasible against the real gateway: Ferrum Edge 1.5.0 ends every frontend handshake refusal with a TLS alert; a bare reset needs a client-leg fault fixture that would not be the gateway."
+        "skip_reason": "infeasible against the real gateway: Ferrum Edge 1.6.0 ends every frontend handshake refusal with a TLS alert; a bare reset needs a client-leg fault fixture that would not be the gateway."
        }
       }
      }
@@ -892,7 +892,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-012": {
@@ -901,7 +901,7 @@
       "passes": {
        "trusted": {
         "status": "skipped",
-        "skip_reason": "infeasible against the real gateway: every Ferrum Edge 1.5.0 TLS listener (HTTPS and TCP+TLS share one rustls ServerConfig) offers h2, http/1.1 and acme-tls/1 (src/tls/mod.rs), and every Anvil HTTP-family policy offers h2 and/or http/1.1, so there is never an ALPN gap to observe."
+        "skip_reason": "infeasible against the real gateway: every Ferrum Edge 1.6.0 TLS listener (HTTPS and TCP+TLS share one rustls ServerConfig) offers h2, http/1.1 and acme-tls/1 (src/tls/mod.rs), and every Anvil HTTP-family policy offers h2 and/or http/1.1, so there is never an ALPN gap to observe."
        }
       }
      }
@@ -937,7 +937,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-013": {
@@ -991,7 +991,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-014": {
@@ -1040,7 +1040,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-015": {
@@ -1089,7 +1089,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-016": {
@@ -1127,7 +1127,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-017": {
@@ -1161,7 +1161,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:TLS-018": {
@@ -1200,7 +1200,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:UP-001": {
@@ -1253,8 +1253,8 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core",
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104647Z-core",
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "core:UP-002": {
@@ -1317,7 +1317,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:UP-003": {
@@ -1380,8 +1380,8 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams",
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104923Z-streams",
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "streams:UP-004-tcps": {
@@ -1452,7 +1452,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:UP-005": {
@@ -1505,7 +1505,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:UP-006": {
@@ -1568,7 +1568,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:UP-007": {
@@ -1621,7 +1621,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:UP-008.http-to-tls": {
@@ -1678,7 +1678,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:UP-009": {
@@ -1731,8 +1731,8 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core",
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104647Z-core",
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "core:UP-010": {
@@ -1795,7 +1795,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:UP-011": {
@@ -1844,7 +1844,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:UP-012": {
@@ -1893,7 +1893,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:UP-013": {
@@ -1936,7 +1936,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:UP-014": {
@@ -1979,7 +1979,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184758Z-admission"
+     "results/lab/20261230T104800Z-admission"
     ],
     "variants": {
      "admission:UP-015": {
@@ -2022,7 +2022,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:UP-016": {
@@ -2134,7 +2134,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184758Z-admission"
+     "results/lab/20261230T104800Z-admission"
     ],
     "variants": {
      "admission:UP-018": {
@@ -2157,7 +2157,7 @@
       "passes": {
        "trusted": {
         "status": "skipped",
-        "skip_reason": "Not reachable with a single-destination lab on Ferrum Edge 1.5.0: the direct-H2 pool multiplexes, so a maxConnections=1 ceiling is never re-dialled. Observed live on 0.9.5: with SETTINGS_MAX_CONCURRENT_STREAMS=1 the second request queued ~2.5 s behind the first on the one connection (200, one backend connection), and a backend that GOAWAYs each connection made the pool reuse the draining connection (502 connection_failure, operator error_class connection_pool_error = pool cancellation, not the ceiling). The pooled lanes' HTTP signal is covered by a contract test in crates/anvil-diagnostics/tests/upstream_setup_contract.rs: from 0.9.19 (#6777) the ceiling answers its own 503 connection_failure {\"error\":\"Backend connection limit exceeded\"} (own_setup_signals_name_one_outcome_from_0_9_19). Native gRPC answers HTTP 200 with grpc-status 14 instead, which that test does not cover."
+        "skip_reason": "Not reachable with a single-destination lab on Ferrum Edge 1.6.0: the direct-H2 pool multiplexes, so a maxConnections=1 ceiling is never re-dialled. Observed live on 0.9.5: with SETTINGS_MAX_CONCURRENT_STREAMS=1 the second request queued ~2.5 s behind the first on the one connection (200, one backend connection), and a backend that GOAWAYs each connection made the pool reuse the draining connection (502 connection_failure, operator error_class connection_pool_error = pool cancellation, not the ceiling). The pooled lanes' HTTP signal is covered by a contract test in crates/anvil-diagnostics/tests/upstream_setup_contract.rs: from 0.9.19 (#6777) the ceiling answers its own 503 connection_failure {\"error\":\"Backend connection limit exceeded\"} (own_setup_signals_name_one_outcome_from_0_9_19). Native gRPC answers HTTP 200 with grpc-status 14 instead, which that test does not cover."
        }
       }
      }
@@ -2215,7 +2215,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:UP-020": {
@@ -2268,8 +2268,8 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core",
-     "results/lab/20261229T184718Z-policy"
+     "results/lab/20261230T104647Z-core",
+     "results/lab/20261230T104720Z-policy"
     ],
     "variants": {
      "core:GW-001": {
@@ -2326,7 +2326,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184758Z-admission"
+     "results/lab/20261230T104800Z-admission"
     ],
     "variants": {
      "admission:GW-002": {
@@ -2369,7 +2369,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184814Z-drain"
+     "results/lab/20261230T104816Z-drain"
     ],
     "variants": {
      "drain:GW-003": {
@@ -2412,7 +2412,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184718Z-policy"
+     "results/lab/20261230T104720Z-policy"
     ],
     "variants": {
      "policy:GW-004": {
@@ -2465,8 +2465,8 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184758Z-admission",
-     "results/lab/20261229T184958Z-cpdp"
+     "results/lab/20261230T104800Z-admission",
+     "results/lab/20261230T105002Z-cpdp"
     ],
     "variants": {
      "admission:GW-005": {
@@ -2561,7 +2561,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:GW-006": {
@@ -2604,7 +2604,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:GW-007": {
@@ -2647,7 +2647,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:GW-008": {
@@ -2690,7 +2690,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184718Z-policy"
+     "results/lab/20261230T104720Z-policy"
     ],
     "variants": {
      "policy:GW-009": {
@@ -2763,7 +2763,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184718Z-policy"
+     "results/lab/20261230T104720Z-policy"
     ],
     "variants": {
      "policy:GW-010": {
@@ -2848,7 +2848,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:GW-011": {
@@ -2891,7 +2891,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184718Z-policy"
+     "results/lab/20261230T104720Z-policy"
     ],
     "variants": {
      "policy:GW-012": {
@@ -2954,7 +2954,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184718Z-policy"
+     "results/lab/20261230T104720Z-policy"
     ],
     "variants": {
      "policy:GW-013-REFUSED": {
@@ -3025,7 +3025,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184718Z-policy"
+     "results/lab/20261230T104720Z-policy"
     ],
     "variants": {
      "policy:GW-014-GEO": {
@@ -3034,7 +3034,7 @@
       "passes": {
        "trusted": {
         "status": "skipped",
-        "skip_reason": "geo_restriction needs a readable MaxMind country .mmdb: `ferrum-edge validate` rejects a missing db_path ('not accessible before open'), no database is vendored in the repo and the lab may not download one, so neither the country-deny nor the database-unavailable path is reachable with Ferrum Edge 1.5.0 file mode here."
+        "skip_reason": "geo_restriction needs a readable MaxMind country .mmdb: `ferrum-edge validate` rejects a missing db_path ('not accessible before open'), no database is vendored in the repo and the lab may not download one, so neither the country-deny nor the database-unavailable path is reachable with Ferrum Edge 1.6.0 file mode here."
        }
       }
      },
@@ -3084,7 +3084,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184718Z-policy"
+     "results/lab/20261230T104720Z-policy"
     ],
     "variants": {
      "policy:GW-015": {
@@ -3133,7 +3133,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:GW-016": {
@@ -3176,7 +3176,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:GW-017": {
@@ -3225,7 +3225,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:GW-018": {
@@ -3308,7 +3308,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184718Z-policy"
+     "results/lab/20261230T104720Z-policy"
     ],
     "variants": {
      "policy:GW-019-REJECT-UNKNOWN": {
@@ -3437,7 +3437,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184718Z-policy"
+     "results/lab/20261230T104720Z-policy"
     ],
     "variants": {
      "policy:GW-020-GUARD": {
@@ -3528,7 +3528,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-001": {
@@ -3583,7 +3583,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-002": {
@@ -3626,7 +3626,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-003": {
@@ -3669,7 +3669,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-004": {
@@ -3712,7 +3712,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-005": {
@@ -3755,7 +3755,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-006": {
@@ -3798,7 +3798,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-007": {
@@ -3841,7 +3841,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-008": {
@@ -3894,7 +3894,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-009.iss-array": {
@@ -3951,7 +3951,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-010": {
@@ -3989,7 +3989,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-011": {
@@ -4034,7 +4034,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-012": {
@@ -4068,7 +4068,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-013": {
@@ -4108,7 +4108,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-014": {
@@ -4159,7 +4159,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-015": {
@@ -4202,7 +4202,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-016": {
@@ -4286,7 +4286,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-017": {
@@ -4359,7 +4359,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-018": {
@@ -4422,7 +4422,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-019": {
@@ -4471,7 +4471,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-020": {
@@ -4514,7 +4514,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-021": {
@@ -4557,7 +4557,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-022": {
@@ -4600,7 +4600,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-023": {
@@ -4643,7 +4643,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-024": {
@@ -4686,7 +4686,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-025.nonce": {
@@ -4695,7 +4695,7 @@
       "passes": {
        "trusted": {
         "status": "skipped",
-        "skip_reason": "infeasible on Ferrum Edge 1.5.0: jwks_auth implements no DPoP-Nonce / use_dpop_nonce challenge (audit \u00a75.4, re-checked in the 0.9.7 to 0.9.10 source); AUTH-025 covers the replay half live"
+        "skip_reason": "infeasible on Ferrum Edge 1.6.0: jwks_auth implements no DPoP-Nonce / use_dpop_nonce challenge (audit \u00a75.4, re-checked in the 0.9.7 to 0.9.10 source); AUTH-025 covers the replay half live"
        }
       }
      },
@@ -4739,7 +4739,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "tls:AUTH-026": {
@@ -4782,7 +4782,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-027": {
@@ -4825,7 +4825,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-028": {
@@ -4899,7 +4899,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-029.text": {
@@ -4976,7 +4976,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-030": {
@@ -5019,7 +5019,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-031": {
@@ -5062,7 +5062,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184857Z-auth"
+     "results/lab/20261230T104901Z-auth"
     ],
     "variants": {
      "auth:AUTH-032": {
@@ -5111,7 +5111,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-001": {
@@ -5160,7 +5160,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-002": {
@@ -5270,7 +5270,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-005": {
@@ -5324,7 +5324,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-006": {
@@ -5373,7 +5373,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-007": {
@@ -5422,7 +5422,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-008": {
@@ -5481,7 +5481,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-009-client-close": {
@@ -5544,7 +5544,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-010": {
@@ -5611,7 +5611,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-012": {
@@ -5670,7 +5670,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-013-blocked": {
@@ -5768,7 +5768,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-014": {
@@ -5864,7 +5864,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-015": {
@@ -5958,7 +5958,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-016-h3-fallback": {
@@ -6126,8 +6126,8 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T185046Z-h3x",
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T105047Z-h3x",
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "h3x:PROTO-018-h3-blocked": {
@@ -6280,7 +6280,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-019-tls": {
@@ -6362,7 +6362,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-020": {
@@ -6411,7 +6411,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:PROTO-021": {
@@ -6505,8 +6505,8 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams",
-     "results/lab/20261229T184837Z-tls"
+     "results/lab/20261230T104923Z-streams",
+     "results/lab/20261230T104839Z-tls"
     ],
     "variants": {
      "streams:PROTO-022": {
@@ -6802,8 +6802,8 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T185046Z-h3x",
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T105047Z-h3x",
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "h3x:TRUST-007-sse-h3": {
@@ -6889,7 +6889,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:TRUST-009": {
@@ -6943,7 +6943,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:TRUST-010": {
@@ -7007,7 +7007,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184645Z-core"
+     "results/lab/20261230T104647Z-core"
     ],
     "variants": {
      "core:TRUST-011": {
@@ -7877,7 +7877,7 @@
    ],
    "lab": {
     "runs": [
-     "results/lab/20261229T184919Z-streams"
+     "results/lab/20261230T104923Z-streams"
     ],
     "variants": {
      "streams:LOAD-013-grpc": {

@@ -91,10 +91,10 @@ merged. Exact commands are in
 
 `docs/verification/matrix-coverage.md` is generated from test names, lab
 results and reasoned statuses. Its lab evidence is hosted Lab run
-[52588204039](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/52588204039)
-(`workflow_dispatch`, attempt 1, `main` at `8eea2c54`; macos-15, all profiles on the then-default
-v1.5.0 pin, results 2026-12-29). The hosted qualification of the `anvil-v1.5.0` release
-commit is a separate run ([audit](audit/gateway-1.5.0-delta.md#qualification-status)).
+[52732868032](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/52732868032)
+(`workflow_dispatch`, attempt 1, `main` at `d3ee7411`, the `anvil-v1.6.0` release commit;
+macos-15, all profiles on the default v1.6.0 pin, results 2026-12-30), that release's hosted
+qualification ([audit](audit/gateway-1.6.0-delta.md#qualification-status)).
 
 - **180 cases have executed evidence:**
   - 100 live against the real gateway (including TRUST-009/010/011, the G01 lookup cases);
