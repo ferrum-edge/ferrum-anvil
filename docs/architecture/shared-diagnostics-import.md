@@ -17,8 +17,8 @@ backend path parameters are involved.
 
 ## Contract and producer pins
 
-- **Contract.** `contracts-edge-1.5.0`, full commit
-  `80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1`, vendored byte-exact and covered
+- **Contract.** `contracts-edge-1.6.0`, full commit
+  `844e283df52724a5ca98255224d44b702e5bc9ac`, vendored byte-exact and covered
   by `contracts/ferrum-contracts/PIN` (see [ferrum-contracts.md](../ferrum-contracts.md)).
   The diagnostic-report wire schema and shared fixtures remain frozen at v1
   (12 valid and 14 invalid diagnostic-ref fixtures, 8 valid and 4 invalid

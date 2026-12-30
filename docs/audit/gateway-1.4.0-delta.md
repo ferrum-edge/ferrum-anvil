@@ -9,8 +9,8 @@ Baseline: Ferrum Edge `v1.2.0` (`409d89d65fa3df52f014e669d43735337dbd9865`) and 
 ## Summary
 
 `ferrum-edge-1.4.0` is the default gateway compatibility catalog in Ferrum
-Anvil `1.4.0`; since Anvil `1.5.0` the default is
-[`ferrum-edge-1.5.0`](gateway-1.5.0-delta.md), and this one stays supported. `ferrum-edge-1.2.0`, `ferrum-edge-1.1.0` and `ferrum-edge-1.0.1`
+Anvil `1.4.0`; since Anvil `1.5.0` the default is a later catalog, and this one
+stays supported. `ferrum-edge-1.2.0`, `ferrum-edge-1.1.0` and `ferrum-edge-1.0.1`
 stay embedded and supported; profiles that name one keep it. Relative to
 `v1.2.0`, Ferrum Edge `v1.4.0` (342 commits, `v1.2.1` and `v1.3.0` included)
 adds no token, error class or response body of its own. It changes when some
@@ -132,7 +132,7 @@ catalog. Two points were checked:
   qualified by the hosted runs below. The catalog embedded in `anvil-v1.4.0`
   still says `source_audited_pending_hosted_lab`: these runs were recorded
   after that release. Nothing else in it differs.
-- **Hosted Lab:** Since `anvil-v1.5.0` the default pin is `v1.5.0`, so pull
+- **Hosted Lab:** Since `anvil-v1.5.0` the default pin is a later release, so pull
   requests and the scheduled Lab no longer exercise `v1.4.0`; it stays a
   supported pin (`lab/gateway/releases/v1.4.0.lock`) and runs only when the Lab
   workflow is dispatched with `release: v1.4.0` or locally with

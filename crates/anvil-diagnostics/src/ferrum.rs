@@ -20,14 +20,15 @@ use std::sync::OnceLock;
 
 /// The source-audited release new profiles default to. The audit and its
 /// qualification status (the hosted all-profile Lab run, also recorded in the
-/// catalog's `qualification`) are in `docs/audit/gateway-1.5.0-delta.md`.
-pub const DEFAULT_COMPATIBILITY_ID: &str = "ferrum-edge-1.5.0";
+/// catalog's `qualification`) are in `docs/audit/gateway-1.6.0-delta.md`.
+pub const DEFAULT_COMPATIBILITY_ID: &str = "ferrum-edge-1.6.0";
 
 const EDGE_1_0_1: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.0.1/outcomes.json");
 const EDGE_1_1_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.1.0/outcomes.json");
 const EDGE_1_2_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.2.0/outcomes.json");
 const EDGE_1_4_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.4.0/outcomes.json");
 const EDGE_1_5_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.5.0/outcomes.json");
+const EDGE_1_6_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.6.0/outcomes.json");
 
 /// Every embedded catalog, oldest release first: (compatibility id, outcomes.json).
 const EMBEDDED: &[(&str, &str)] = &[
@@ -36,6 +37,7 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("ferrum-edge-1.2.0", EDGE_1_2_0),
     ("ferrum-edge-1.4.0", EDGE_1_4_0),
     ("ferrum-edge-1.5.0", EDGE_1_5_0),
+    ("ferrum-edge-1.6.0", EDGE_1_6_0),
 ];
 
 #[derive(Debug, Deserialize)]
@@ -871,7 +873,10 @@ mod tests {
     #[test]
     fn every_embedded_catalog_loads_under_its_own_id_with_all_public_tokens() {
         let ids: Vec<&str> = compatibility_ids().collect();
-        assert_eq!(ids, ["ferrum-edge-1.0.1", "ferrum-edge-1.1.0", "ferrum-edge-1.2.0", "ferrum-edge-1.4.0", "ferrum-edge-1.5.0"]);
+        assert_eq!(
+            ids,
+            ["ferrum-edge-1.0.1", "ferrum-edge-1.1.0", "ferrum-edge-1.2.0", "ferrum-edge-1.4.0", "ferrum-edge-1.5.0", "ferrum-edge-1.6.0"]
+        );
         for id in ids {
             let c = catalog_for(id).expect("embedded");
             assert_eq!(c.compatibility_id, id);
@@ -885,7 +890,7 @@ mod tests {
             assert!(c.outcomes.iter().all(|o| seen.insert(o.id.as_str())), "{id}: duplicate outcome ids");
         }
         assert_eq!(default_catalog().compatibility_id, DEFAULT_COMPATIBILITY_ID);
-        assert_eq!(default_catalog().release_label(), "Ferrum Edge 1.5.0");
+        assert_eq!(default_catalog().release_label(), "Ferrum Edge 1.6.0");
     }
 
     /// Ferrum Edge 1.1.0 refuses a repeated oidc_relying_party callback
@@ -906,7 +911,7 @@ mod tests {
         };
         let ids =
             |id: &str| -> Vec<String> { catalog_for(id).unwrap().match_signal(&signal).into_iter().map(|(o, _)| o.id.clone()).collect() };
-        for id in ["ferrum-edge-1.1.0", "ferrum-edge-1.2.0", "ferrum-edge-1.4.0", "ferrum-edge-1.5.0"] {
+        for id in ["ferrum-edge-1.1.0", "ferrum-edge-1.2.0", "ferrum-edge-1.4.0", "ferrum-edge-1.5.0", "ferrum-edge-1.6.0"] {
             assert_eq!(ids(id), ["plugin.oidc_relying_party.callback_repeated_parameter"], "{id}");
         }
         assert!(ids("ferrum-edge-1.0.1").is_empty());
@@ -946,7 +951,7 @@ mod tests {
                 grpc_web_frame: false,
                 grpc_message: None,
             };
-            for id in ["ferrum-edge-1.2.0", "ferrum-edge-1.4.0", "ferrum-edge-1.5.0"] {
+            for id in ["ferrum-edge-1.2.0", "ferrum-edge-1.4.0", "ferrum-edge-1.5.0", "ferrum-edge-1.6.0"] {
                 assert_eq!(ids(id, &signal), [expected], "{id}: {text}");
             }
             assert!(ids("ferrum-edge-1.1.0", &signal).is_empty(), "{text}");
@@ -972,11 +977,65 @@ mod tests {
                 grpc_web_frame: expected == "plugin.grpc_web.backend_trailer_frame_refused",
                 grpc_message: Some(message),
             };
-            for id in ["ferrum-edge-1.2.0", "ferrum-edge-1.4.0", "ferrum-edge-1.5.0"] {
+            for id in ["ferrum-edge-1.2.0", "ferrum-edge-1.4.0", "ferrum-edge-1.5.0", "ferrum-edge-1.6.0"] {
                 assert_eq!(ids(id, &signal), [expected], "{id}: {message}");
             }
             assert!(ids("ferrum-edge-1.1.0", &signal).is_empty(), "{message}");
         }
+    }
+
+    /// What Ferrum Edge 1.6.0 added or worded anew matches in its own catalog
+    /// and not in the 1.5.0 one.
+    #[test]
+    fn catalog_1_6_0_adds_its_own_outcomes() {
+        let ids = |id: &str, signal: &Signal<'_>| -> Vec<String> {
+            let m = catalog_for(id).unwrap().match_signal(signal);
+            m.into_iter().filter(|(_, m)| *m == MatchStrength::Exact).map(|(o, _)| o.id.clone()).collect()
+        };
+        let circuit = |message: &str| {
+            format!(r#"{{"error":{{"message":"{message}","type":"server_error","param":null,"code":"provider_circuit_open"}}}}"#)
+        };
+        let open = "plugin.ai_federation.provider_circuit_open";
+        let refused_host = r#"{"message":"the Istio VirtualService of this host was refused","status_code":500}"#.to_string();
+        let http = [
+            (500, refused_host, "plugin.request_termination.mesh_virtual_service_refused", "ferrum-edge-1.6.0", "ferrum-edge-1.5.0"),
+            (
+                503,
+                circuit("All matching AI providers that accept this request have an open circuit"),
+                open,
+                "ferrum-edge-1.6.0",
+                "ferrum-edge-1.5.0",
+            ),
+            (503, circuit("All matching AI provider circuits are open"), open, "ferrum-edge-1.5.0", "ferrum-edge-1.6.0"),
+        ];
+        for (status, text, expected, with, without) in http {
+            let bf = body_facts(Some("application/json"), text.as_bytes());
+            let signal = Signal {
+                status,
+                token: None,
+                body_text: &text,
+                body: &bf,
+                grpc_status: None,
+                grpc_no_message: false,
+                grpc_web_frame: false,
+                grpc_message: None,
+            };
+            assert!(ids(with, &signal).iter().any(|id| id == expected), "{with}: {text}");
+            assert!(ids(without, &signal).iter().all(|id| id != expected), "{without}: {text}");
+        }
+        let bf = body_facts(Some("application/grpc"), b"");
+        let signal = Signal {
+            status: 200,
+            token: None,
+            body_text: "",
+            body: &bf,
+            grpc_status: Some(13),
+            grpc_no_message: true,
+            grpc_web_frame: false,
+            grpc_message: Some("the Istio VirtualService of this host was refused"),
+        };
+        assert_eq!(ids("ferrum-edge-1.6.0", &signal), ["plugin.request_termination.mesh_virtual_service_refused.grpc"]);
+        assert!(ids("ferrum-edge-1.5.0", &signal).is_empty());
     }
 
     /// How a gRPC status arrived rules outcomes out: a refusal before dispatch

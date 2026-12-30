@@ -6,6 +6,31 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-30
+
+Minor release: Anvil `1.6.0` adds the `ferrum-edge-1.6.0` gateway
+compatibility catalog and pins to Ferrum Edge `v1.6.0`
+(`2c97e5870c91b6bef1e553496b6722a6fdb5f832`) and `contracts-edge-1.6.0`
+(`844e283df52724a5ca98255224d44b702e5bc9ac`); the catalogs for Edge `v1.5.0`, `v1.4.0`, `v1.2.0`,
+`v1.1.0` and `v1.0.1` stay embedded and supported. WSDL imports read more type
+facets and overloaded operations, browser sign-ins send the OAuth audience, and
+Settings no longer deletes history because of an emptied limit. Read the
+[upgrade guide](docs/upgrade-guide.md#160) if you use `$randomInt` with
+arguments, or an OAuth audience in browser sign-ins.
+
+### Added
+
+- **Ferrum Edge `v1.6.0` compatibility:** The `ferrum-edge-1.6.0` catalog
+  (645 outcomes, source-audited against Edge `v1.6.0`; see
+  [docs/audit/gateway-1.6.0-delta.md](docs/audit/gateway-1.6.0-delta.md)) is
+  the default for new gateway profiles. Edge has no new error token. New are the
+  `500` and gRPC status `13` for a host whose Istio VirtualService was refused.
+  The `503` for a route without a target also covers mesh tunnels and
+  destinations that a refused DestinationRule closed, and the `ai_federation`
+  `503` for open provider circuits has a new text. The catalog also records which
+  requests and answers the AI, mesh authorization, gRPC-Web, WAF and `jwks_auth`
+  plugins of `v1.6.0` treat differently.
+
 ### Changed
 
 - **Hosted Lab results for Ferrum Edge `v1.5.0`:** The `ferrum-edge-1.5.0`
@@ -56,6 +81,15 @@ and the [security and support policy](SECURITY.md#supported-versions).
   the dynamic variables ([docs/requests.md](docs/requests.md)), and the CLI's
   common options, exit codes and MCP options ([docs/cli.md](docs/cli.md)). The
   docs no longer say that app or CLI bundles can carry history.
+
+### Security
+
+- **D-Bus denial of service on Linux:** `zbus` moves to `5.19.2`
+  (RUSTSEC-2026-0740) and `zvariant` to `5.15.2` (RUSTSEC-2026-0741). One message
+  from another program could cut Anvil off from the session bus, which it uses for
+  the system keyring, or use up its memory.
+- **Test tooling:** `minimatch` moves to `11.0.31` for a denial of service advisory.
+  It is not part of the shipped app.
 
 ## [1.5.0] - 2026-12-29
 

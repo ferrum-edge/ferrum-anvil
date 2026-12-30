@@ -1,5 +1,37 @@
 # Upgrade guide
 
+## 1.6.0
+
+`1.6.0` reads every `1.5.0` profile, bundle and backup as it is. These
+behaviors change:
+
+- **Gateway compatibility:** New Ferrum gateway profiles use
+  `ferrum-edge-1.6.0`. So does the profile that `anvil send --trust-ferrum`
+  uses for one send, or saves with `--save-trust`, when no saved profile covers
+  the host; otherwise the saved one is used. Existing
+  profiles keep the compatibility id they name, and the earlier catalogs stay
+  embedded. Switch a profile to `ferrum-edge-1.6.0` once its gateway runs Edge
+  `v1.6.0`. Whoever upgrades the gateway should read Ferrum Edge's own upgrade
+  guide first: `v1.6.0` refuses some settings, Kubernetes resources and AI
+  requests that earlier releases accepted.
+- **`$randomInt` arguments:** `{{$randomInt …}}` with arguments that are not two
+  whole numbers fails the send, and a JMeter export refuses it. Before, a
+  mistyped bound became 0 or 1000. Correct the arguments, or leave them out.
+- **OAuth audience in browser sign-ins:** The audience of an authorization-code
+  profile is now sent to the authorization endpoint. If the audience holds a
+  secret variable, the sign-in is refused, because the browser would show the
+  value: use a variable that is not secret. If the provider refuses the
+  audience, remove it from the profile.
+- **WSDL imports:** Reimporting a WSDL can show samples as changed once, because
+  they now follow more of the schema. An overloaded operation that the binding's
+  names do not select, and a solicit-response operation, are reported and no
+  longer imported.
+- **History limits:** Settings asks before it saves a limit of 0, which deletes
+  the recorded history of every workspace. A limit of 0 days now also deletes
+  records dated in the future.
+- **`anvil workload probe --audience`** refuses a blank value. A script that
+  passes an empty variable now fails instead of skipping the JWT-SVID check.
+
 ## 1.5.0
 
 `1.5.0` reads every `1.4.0` profile, bundle and backup as it is. These
