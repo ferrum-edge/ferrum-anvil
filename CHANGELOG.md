@@ -6,6 +6,31 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+## [1.6.0] - @@ANVIL_DATE@@
+
+Minor release: Anvil `1.6.0` adds the `ferrum-edge-1.6.0` gateway
+compatibility catalog and pins to Ferrum Edge `v1.6.0`
+(`@@EDGE_COMMIT@@`) and `contracts-edge-1.6.0`
+(`@@CONTRACTS_COMMIT@@`); the catalogs for Edge `v1.5.0`, `v1.4.0`, `v1.2.0`,
+`v1.1.0` and `v1.0.1` stay embedded and supported. WSDL imports read more type
+facets and overloaded operations, browser sign-ins send the OAuth audience, and
+Settings no longer deletes history because of an emptied limit. Read the
+[upgrade guide](docs/upgrade-guide.md#160) if you use `$randomInt` with
+arguments, or an OAuth audience in browser sign-ins.
+
+### Added
+
+- **Ferrum Edge `v1.6.0` compatibility:** The `ferrum-edge-1.6.0` catalog
+  (645 outcomes, source-audited against Edge `v1.6.0`; see
+  [docs/audit/gateway-1.6.0-delta.md](docs/audit/gateway-1.6.0-delta.md)) is
+  the default for new gateway profiles. Edge has no new error token. New are the
+  `500` and gRPC status `13` for a host whose Istio VirtualService was refused.
+  The `503` for a route without a target also covers mesh tunnels and
+  destinations that a refused DestinationRule closed, and the `ai_federation`
+  `503` for open provider circuits has a new text. The catalog also records which
+  requests and answers the AI, mesh authorization, gRPC-Web, WAF and `jwks_auth`
+  plugins of `v1.6.0` treat differently.
+
 ### Changed
 
 - **Hosted Lab results for Ferrum Edge `v1.5.0`:** The `ferrum-edge-1.5.0`

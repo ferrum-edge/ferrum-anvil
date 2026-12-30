@@ -1353,7 +1353,8 @@ mod tests {
     fn records_name_the_catalog_actually_used() {
         let v = crate::render::catalog().version.clone();
         let t = |id: &str| FerrumTrust::Trusted { profile_name: "p".into(), compatibility_id: id.into(), channel_authenticated: true };
-        let supported = ["ferrum-edge-1.0.1", "ferrum-edge-1.1.0", "ferrum-edge-1.2.0", "ferrum-edge-1.4.0", "ferrum-edge-1.5.0"];
+        let supported =
+            ["ferrum-edge-1.0.1", "ferrum-edge-1.1.0", "ferrum-edge-1.2.0", "ferrum-edge-1.4.0", "ferrum-edge-1.5.0", "ferrum-edge-1.6.0"];
         for id in supported {
             assert_eq!(crate::catalog_version_for(&t(id)), format!("findings:{v} ferrum:{id}"));
         }

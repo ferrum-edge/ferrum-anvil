@@ -48,7 +48,7 @@ runs every profile against the default pin (about 11 to 12 minutes, inside the
 time the Rust jobs already take), and its macOS job runs the core profile. The
 scheduled run (Tuesday and Friday) runs every profile on both systems against
 the default pin in `lab/gateway/RELEASE.lock` only. Other supported pins
-(`lab/gateway/releases/*.lock`, currently `v1.4.0`, `v1.2.0`, `v1.1.0` and `v1.0.1`) are exercised only when
+(`lab/gateway/releases/*.lock`, currently `v1.5.0`, `v1.4.0`, `v1.2.0`, `v1.1.0` and `v1.0.1`) are exercised only when
 the workflow is dispatched with that `release`. Before this,
 pull requests ran only the core profile, so a dependency bump that broke the
 `tls` profile's DTLS mTLS scenario (PROTO-022) merged green and failed every
@@ -261,8 +261,8 @@ It refuses to keep a binary whose SHA-256 differs from its lock:
 
 - `lab/gateway/RELEASE.lock`: the default pin (its release and hosted Anvil
   qualification are recorded in the matching `docs/audit/gateway-<release>-delta.md`);
-- `lab/gateway/releases/<release>.lock`: every supported release (v1.5.0,
-  v1.4.0, v1.2.0, v1.1.0 and v1.0.1; pre-1.0 releases were retired, see [lab/README.md](lab/README.md)).
+- `lab/gateway/releases/<release>.lock`: every supported release (v1.6.0,
+  v1.5.0, v1.4.0, v1.2.0, v1.1.0 and v1.0.1; pre-1.0 releases were retired, see [lab/README.md](lab/README.md)).
 
 Each lock pins macOS (arm64, x86_64), Linux (x86_64, arm64) and Windows
 (x86_64) assets. The workflow passes the release in `ANVIL_LAB_RELEASE`: pull

@@ -9,7 +9,9 @@ Baseline: Ferrum Edge `v1.4.0` (`51db83be5d135b3d0351914a5555d52622a98865`) and 
 ## Summary
 
 `ferrum-edge-1.5.0` is the default gateway compatibility catalog in Ferrum
-Anvil `1.5.0`. `ferrum-edge-1.4.0`, `ferrum-edge-1.2.0`, `ferrum-edge-1.1.0` and
+Anvil `1.5.0`; since Anvil `1.6.0` the default is
+[`ferrum-edge-1.6.0`](gateway-1.6.0-delta.md), and this one stays supported.
+`ferrum-edge-1.4.0`, `ferrum-edge-1.2.0`, `ferrum-edge-1.1.0` and
 `ferrum-edge-1.0.1` stay embedded and supported; profiles that name one keep it.
 Relative to `v1.4.0`, Ferrum Edge `v1.5.0` adds and changes no token, error
 class, header or response body format that a client of the proxy sees. One plugin
@@ -99,7 +101,12 @@ catalog.
   qualified by the hosted runs below. The catalog embedded in `anvil-v1.5.0`
   still says `source_audited_pending_hosted_lab`: these runs were recorded
   after that release. Nothing else in it differs.
-- **Hosted Lab:** The runs fetched the published `v1.5.0` binaries, checked
+- **Hosted Lab:** Since `anvil-v1.6.0` the default pin is `v1.6.0`, so pull
+  requests and the scheduled Lab no longer exercise `v1.5.0`; it stays a
+  supported pin (`lab/gateway/releases/v1.5.0.lock`) and runs only when the Lab
+  workflow is dispatched with `release: v1.5.0` or locally with
+  `anvil-lab --release v1.5.0 run all --untrusted-pass` (see
+  [Running](../lab/README.md#running)). The runs below fetched the published `v1.5.0` binaries, checked
   them against `RELEASE.lock` and ran the profiles below with
   `--untrusted-pass`: each scenario that could run there ran with and without a
   trusted Ferrum profile. The others are recorded as skipped and did not run.

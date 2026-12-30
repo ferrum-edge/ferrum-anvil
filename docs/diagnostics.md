@@ -310,8 +310,8 @@ body.
 
 ## Ferrum Edge catalogs (`catalog/ferrum/<compatibility-id>/outcomes.json`)
 
-Anvil embeds one source-audited catalog per supported gateway release. v1.5.0 (the
-default), v1.4.0, v1.2.0, v1.1.0 and v1.0.1 are supported; pre-1.0 (`0.9.x`) catalogs have been retired.
+Anvil embeds one source-audited catalog per supported gateway release. v1.6.0 (the
+default), v1.5.0, v1.4.0, v1.2.0, v1.1.0 and v1.0.1 are supported; pre-1.0 (`0.9.x`) catalogs have been retired.
 Ferrum Edge v1.1.1 has no catalog of its own: it changed no outcome of the v1.1.0
 inventory, so a gateway on v1.1.1 uses `ferrum-edge-1.1.0`. v1.2.1 has none either: for a
 gateway on it, use `ferrum-edge-1.2.0`
@@ -321,7 +321,8 @@ covers that pair ([audit](audit/gateway-1.4.0-delta.md#ferrum-edge-v121-and-v130
 
 | Compatibility id | Release | Outcomes | Audit |
 |---|---|---|---|
-| `ferrum-edge-1.5.0` (default) | v1.5.0, `bb0ac8d` | **643** (verified across `v1.4.0` → `v1.5.0` delta) | [audit/gateway-1.5.0-delta.md](audit/gateway-1.5.0-delta.md) (source delta; [qualification status](audit/gateway-1.5.0-delta.md#qualification-status)) |
+| `ferrum-edge-1.6.0` (default) | v1.6.0, `@@EDGE_SHA7@@` | **645** (verified across `v1.5.0` → `v1.6.0` delta) | [audit/gateway-1.6.0-delta.md](audit/gateway-1.6.0-delta.md) (source delta; [qualification status](audit/gateway-1.6.0-delta.md#qualification-status)) |
+| `ferrum-edge-1.5.0` | v1.5.0, `bb0ac8d` | **643** (verified across `v1.4.0` → `v1.5.0` delta) | [audit/gateway-1.5.0-delta.md](audit/gateway-1.5.0-delta.md) (source delta; [qualification status](audit/gateway-1.5.0-delta.md#qualification-status)) |
 | `ferrum-edge-1.4.0` | v1.4.0, `51db83b` | **643** (verified across `v1.2.0` → `v1.4.0` delta) | [audit/gateway-1.4.0-delta.md](audit/gateway-1.4.0-delta.md) (source delta; [qualification status](audit/gateway-1.4.0-delta.md#qualification-status)) |
 | `ferrum-edge-1.2.0` | v1.2.0, `409d89d` | **643** (verified across `v1.1.0` → `v1.2.0` delta) | [audit/gateway-1.2.0-delta.md](audit/gateway-1.2.0-delta.md) (source delta; [qualification status](audit/gateway-1.2.0-delta.md#qualification-status)) |
 | `ferrum-edge-1.1.0` | v1.1.0, `2835498` | **632** (verified across `v1.0.1` → `v1.1.0` delta) | [audit/gateway-1.1.0-delta.md](audit/gateway-1.1.0-delta.md) (source delta; [qualification status](audit/gateway-1.1.0-delta.md#qualification-status)) |
@@ -719,11 +720,13 @@ only presentation; every card shows its own confidence.
   repeated `oidc_relying_party` callback parameter 400 matches in every
   catalog from 1.1.0 on, not in 1.0.1. The outcomes v1.2.0 added match only in
   the catalogs from 1.2.0 on, and a refusal before connecting names `connection_failure`
-  there and `backend_error` in the earlier catalogs.
+  there and `backend_error` in the earlier catalogs. The refusal of a host whose
+  Istio VirtualService was refused, and the v1.6.0 text for open provider circuits,
+  match only in the 1.6.0 catalog.
 - Engine scenario tests over real sockets (`crates/anvil-engine/tests`).
 - The real-gateway lab ([lab/](lab/)), run against every supported release
   (`anvil-lab --release <tag> …`; the default is the `RELEASE.lock` pin,
-  v1.5.0, source-audited; [qualification status](audit/gateway-1.5.0-delta.md#qualification-status)). Every lab profile's trusted profile declares the running release's
+  v1.6.0, source-audited; [qualification status](audit/gateway-1.6.0-delta.md#qualification-status)). Every lab profile's trusted profile declares the running release's
   compatibility id, and the lab refuses to run a release without its own
   catalog. Every scenario runs trusted and untrusted: no `ferrum.*`
   gateway attribution may appear when the destination is untrusted, and

@@ -1265,7 +1265,7 @@ anvil mcp-discover Tools --workspace Demo
 ## Shared diagnostic preview
 
 Desktop Import → Diagnostic preview accepts pasted/file JSON for the published
-`contracts-edge-1.5.0` finding, reference and accepted unchanged shared report v1,
+`contracts-edge-1.6.0` finding, reference and accepted unchanged shared report v1,
 plus the exact historical Alloy CLI envelope. Preview stays read-only, bounded and
 in memory; imported facts remain unverified with unknown Anvil confidence. It does
 not apply changes, fetch URLs/Edge records, trust supplied claims or attribute timings.
