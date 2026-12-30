@@ -661,8 +661,8 @@ the modified file under MPL-2.0.
 | yasna | 0.6.0 | MIT OR Apache-2.0 | https://github.com/qnighy/yasna.rs |
 | yoke | 0.8.3 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | yoke-derive | 0.8.2 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| zbus | 5.19.1 | MIT | https://github.com/z-galaxy/zbus/ |
-| zbus_macros | 5.19.1 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus | 5.19.2 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus_macros | 5.19.2 | MIT | https://github.com/z-galaxy/zbus/ |
 | zbus_names | 4.3.4 | MIT | https://github.com/z-galaxy/zbus/ |
 | zbus-secret-service-keyring-store | 1.0.1 | MIT OR Apache-2.0 | https://github.com/open-source-cooperative/zbus-secret-service-keyring-store.git |
 | zcheapstr | 1.1.0 | MIT | https://github.com/z-galaxy/zcheapstr/ |
@@ -681,9 +681,9 @@ the modified file under MPL-2.0.
 | zstd | 0.14.6 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
 | zstd-safe | 8.5.0 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
 | zstd-sys | 2.2.1+zstd.1.6.0 | BSD-3-Clause AND BSD-2-Clause | https://github.com/gyscos/zstd-rs |
-| zvariant | 5.15.0 | MIT | https://github.com/z-galaxy/zbus/ |
+| zvariant | 5.15.2 | MIT | https://github.com/z-galaxy/zbus/ |
 | zvariant_derive | 5.15.0 | MIT | https://github.com/z-galaxy/zbus/ |
-| zvariant_utils | 4.2.0 | MIT | https://github.com/z-galaxy/zbus/ |
+| zvariant_utils | 4.2.1 | MIT | https://github.com/z-galaxy/zbus/ |
 
 ## npm packages bundled into the desktop UI (4)
 

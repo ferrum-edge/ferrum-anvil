@@ -82,6 +82,15 @@ arguments, or an OAuth audience in browser sign-ins.
   common options, exit codes and MCP options ([docs/cli.md](docs/cli.md)). The
   docs no longer say that app or CLI bundles can carry history.
 
+### Security
+
+- **D-Bus denial of service on Linux:** `zbus` moves to `5.19.2`
+  (RUSTSEC-2026-0740) and `zvariant` to `5.15.2` (RUSTSEC-2026-0741). One message
+  from another program could cut Anvil off from the session bus, which it uses for
+  the system keyring, or use up its memory.
+- **Test tooling:** `minimatch` moves to `11.0.31` for a denial of service advisory.
+  It is not part of the shipped app.
+
 ## [1.5.0] - 2026-12-29
 
 Minor release: Anvil `1.5.0` adds the `ferrum-edge-1.5.0` gateway
