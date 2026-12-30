@@ -120,9 +120,10 @@ catalog.
   (`live_1_6_0_evidence: true`). Source-audited against immutable Edge
   `v1.6.0` (`2c97e5870c91b6bef1e553496b6722a6fdb5f832`) and
   `contracts-edge-1.6.0` (`844e283df52724a5ca98255224d44b702e5bc9ac`), and
-  qualified by the hosted runs below. The catalog embedded in `anvil-v1.6.0`
-  still says `source_audited_pending_hosted_lab`: these runs were recorded
-  after that release. Nothing else in it differs.
+  qualified by the hosted runs below. These runs were recorded after the
+  release, so the catalog embedded in `anvil-v1.6.0` still has
+  `source_audited_pending_hosted_lab`, `live_1_6_0_evidence: false` and a
+  `scope` that says no Lab run is recorded. Its outcomes are the same.
 - **Hosted Lab:** The runs fetched the published `v1.6.0` binaries, checked
   them against `RELEASE.lock` and ran the profiles below with
   `--untrusted-pass`: each scenario that could run there ran with and without a
