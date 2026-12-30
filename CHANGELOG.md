@@ -6,12 +6,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
-## [1.6.0] - @@ANVIL_DATE@@
+## [1.6.0] - 2026-12-30
 
 Minor release: Anvil `1.6.0` adds the `ferrum-edge-1.6.0` gateway
 compatibility catalog and pins to Ferrum Edge `v1.6.0`
-(`@@EDGE_COMMIT@@`) and `contracts-edge-1.6.0`
-(`@@CONTRACTS_COMMIT@@`); the catalogs for Edge `v1.5.0`, `v1.4.0`, `v1.2.0`,
+(`2c97e5870c91b6bef1e553496b6722a6fdb5f832`) and `contracts-edge-1.6.0`
+(`844e283df52724a5ca98255224d44b702e5bc9ac`); the catalogs for Edge `v1.5.0`, `v1.4.0`, `v1.2.0`,
 `v1.1.0` and `v1.0.1` stay embedded and supported. WSDL imports read more type
 facets and overloaded operations, browser sign-ins send the OAuth audience, and
 Settings no longer deletes history because of an emptied limit. Read the

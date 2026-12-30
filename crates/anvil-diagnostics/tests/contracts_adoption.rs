@@ -309,7 +309,7 @@ fn pinned_contract_hashes_and_anvil_copies_match() {
     let pin = parse_pin(&pin).unwrap_or_else(|error| panic!("contracts/ferrum-contracts/PIN: {error}"));
     let tag = pin.tag.as_str();
     assert_eq!(tag, "contracts-edge-1.6.0");
-    assert_eq!(pin.commit, "@@CONTRACTS_COMMIT@@");
+    assert_eq!(pin.commit, "844e283df52724a5ca98255224d44b702e5bc9ac");
     assert!(pin.edge_version.as_deref().is_none_or(|version| version == "v1.6.0"), "edge_version {:?}", pin.edge_version);
     let hashes: BTreeMap<String, String> = pin.rows.into_iter().collect();
     let expected_files: BTreeSet<String> = [
@@ -387,7 +387,7 @@ fn pinned_contract_hashes_and_anvil_copies_match() {
     for vocabulary in [&errors, &headers] {
         for source in vocabulary["provenance"].as_array().unwrap() {
             assert_eq!(source["ref"], "v1.6.0");
-            assert_eq!(source["commit"], "@@EDGE_COMMIT@@");
+            assert_eq!(source["commit"], "2c97e5870c91b6bef1e553496b6722a6fdb5f832");
         }
     }
     // The lab's default pin is a release the contract pin covers.

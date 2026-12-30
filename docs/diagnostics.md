@@ -321,7 +321,7 @@ covers that pair ([audit](audit/gateway-1.4.0-delta.md#ferrum-edge-v121-and-v130
 
 | Compatibility id | Release | Outcomes | Audit |
 |---|---|---|---|
-| `ferrum-edge-1.6.0` (default) | v1.6.0, `@@EDGE_SHA7@@` | **645** (verified across `v1.5.0` → `v1.6.0` delta) | [audit/gateway-1.6.0-delta.md](audit/gateway-1.6.0-delta.md) (source delta; [qualification status](audit/gateway-1.6.0-delta.md#qualification-status)) |
+| `ferrum-edge-1.6.0` (default) | v1.6.0, `2c97e58` | **645** (verified across `v1.5.0` → `v1.6.0` delta) | [audit/gateway-1.6.0-delta.md](audit/gateway-1.6.0-delta.md) (source delta; [qualification status](audit/gateway-1.6.0-delta.md#qualification-status)) |
 | `ferrum-edge-1.5.0` | v1.5.0, `bb0ac8d` | **643** (verified across `v1.4.0` → `v1.5.0` delta) | [audit/gateway-1.5.0-delta.md](audit/gateway-1.5.0-delta.md) (source delta; [qualification status](audit/gateway-1.5.0-delta.md#qualification-status)) |
 | `ferrum-edge-1.4.0` | v1.4.0, `51db83b` | **643** (verified across `v1.2.0` → `v1.4.0` delta) | [audit/gateway-1.4.0-delta.md](audit/gateway-1.4.0-delta.md) (source delta; [qualification status](audit/gateway-1.4.0-delta.md#qualification-status)) |
 | `ferrum-edge-1.2.0` | v1.2.0, `409d89d` | **643** (verified across `v1.1.0` → `v1.2.0` delta) | [audit/gateway-1.2.0-delta.md](audit/gateway-1.2.0-delta.md) (source delta; [qualification status](audit/gateway-1.2.0-delta.md#qualification-status)) |

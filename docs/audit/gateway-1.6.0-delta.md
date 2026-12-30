@@ -1,8 +1,8 @@
 # Ferrum Edge v1.6.0 source delta audit
 
 Audited target:
-- **Ferrum Edge `v1.6.0`**: immutable commit `@@EDGE_COMMIT@@` (GitHub release `@@EDGE_RELEASE_ID@@`, published `@@EDGE_PUBLISHED@@`)
-- **Ferrum Contracts `contracts-edge-1.6.0`**: tag `contracts-edge-1.6.0`, commit `@@CONTRACTS_COMMIT@@`
+- **Ferrum Edge `v1.6.0`**: immutable commit `2c97e5870c91b6bef1e553496b6722a6fdb5f832` (GitHub release `503656438`, published `2026-12-30`)
+- **Ferrum Contracts `contracts-edge-1.6.0`**: tag `contracts-edge-1.6.0`, commit `844e283df52724a5ca98255224d44b702e5bc9ac`
 
 Baseline: Ferrum Edge `v1.5.0` (`bb0ac8d7ef7b4730503da236ac2ec4ede0a83366`) and `contracts-edge-1.5.0` (`80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1`).
 
@@ -104,7 +104,7 @@ catalog.
 ## Lab profiles and pins
 
 - `lab/gateway/RELEASE.lock` and `lab/gateway/releases/v1.6.0.lock` pin Edge
-  `v1.6.0` (`@@EDGE_SHA7@@`). The five release asset checksums are those of the
+  `v1.6.0` (`2c97e58`). The five release asset checksums are those of the
   published GitHub release.
 - `lab/gateway/releases/v1.5.0.lock`, `v1.4.0.lock`, `v1.2.0.lock`,
   `v1.1.0.lock` and `v1.0.1.lock` are kept as the supported pins.
@@ -117,8 +117,8 @@ catalog.
 
 - **Catalog state:** `source_audited_pending_hosted_lab`
   (`live_1_6_0_evidence: false`). Source-audited against immutable Edge
-  `v1.6.0` (`@@EDGE_COMMIT@@`) and `contracts-edge-1.6.0`
-  (`@@CONTRACTS_COMMIT@@`).
+  `v1.6.0` (`2c97e5870c91b6bef1e553496b6722a6fdb5f832`) and `contracts-edge-1.6.0`
+  (`844e283df52724a5ca98255224d44b702e5bc9ac`).
 - **Hosted Lab:** No run against a `v1.6.0` binary is recorded yet. The Lab
   runs against this pin on PRs that touch the engine, diagnostics or lab (all
   profiles on Linux, `core` on macOS) and on the schedule (Tuesday and Friday,
