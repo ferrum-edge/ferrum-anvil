@@ -39,10 +39,12 @@ does not end an interactive session that is open (WebSocket, SSE, gRPC, TCP or
 UDP).
 
 A redirect with status 303 (except after a `HEAD`), and one with status 301 or
-302 after a `POST`, is followed with a `GET` without the body. The headers that
-describe the body, such as `Content-Type`, `Content-Encoding` and
-`Content-Digest`, are not sent with it, and neither is `Expect`. Authentication
-that signs each request can add a digest of the empty body.
+302 after a `POST`, is followed with a `GET` without the body. When this changes
+the method or drops a body that was not empty, `Expect` and the headers that
+describe the body, such as `Content-Encoding` and `Content-Digest`, are not sent
+with it. An empty `GET` that is answered with 303 keeps them. `Content-Type` is
+not sent after a redirect without a body. Authentication that signs each request
+can add a digest of the empty body.
 
 A stored OAuth 2 access token is not reused when it expires within 30 seconds.
 The next send refreshes it or requests a new one, and uses that whatever its

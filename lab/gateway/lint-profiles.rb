@@ -2,8 +2,8 @@
 # frozen_string_literal: true
 #
 # Structural lint for the Ferrum Anvil gateway lab profiles (the supported ferrum-edge releases,
-# v1.6.0 (the default pin), v1.5.0, v1.4.0, v1.2.0, v1.1.0 and v1.0.1). Pre-1.0 releases (0.9.x) are retired; the lists
-# below cover the keys accepted by all of them (including the v1.0.0 strict-config closure that
+# v1.7.0 (the default pin), v1.6.0, v1.5.0, v1.4.0, v1.2.0, v1.1.0 and v1.0.1). Pre-1.0 releases (0.9.x) are retired; the
+# lists below cover the keys accepted by all of them (including the v1.0.0 strict-config closure that
 # removed passive health-check no-ops). v1.1.0 adds and removes no operator config field or plugin
 # config key (its OpenAPI changes only descriptions; see docs/audit/gateway-1.1.0-delta.md).
 # v1.2.0 removes none of the listed keys and adds some (among them the passive health-check keys
@@ -12,8 +12,8 @@
 # them. It also requires `config` on an enabled plugin of ten more kinds (#7953); every profile sets
 # it. See docs/audit/gateway-1.2.0-delta.md. v1.4.0 removes none of the listed keys; its two new
 # plugin config keys since v1.2.0 (cache_verified_tokens and redis_local_copy_max_bytes, both from
-# v1.3.0) are refused by the earlier releases, so profiles do not use them. v1.5.0 and v1.6.0 add and
-# remove no operator config field or plugin config key.
+# v1.3.0) are refused by the earlier releases, so profiles do not use them. v1.5.0, v1.6.0 and
+# v1.7.0 add and remove no operator config field or plugin config key.
 #
 # Why this exists: `ferrum-edge validate` rejects unknown keys on GatewayConfig, Proxy,
 # Consumer, PluginConfig and Upstream (serde deny_unknown_fields), and every plugin used here

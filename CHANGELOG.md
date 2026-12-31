@@ -6,6 +6,30 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-31
+
+Minor release: Anvil `1.7.0` adds the `ferrum-edge-1.7.0` gateway
+compatibility catalog and pins to Ferrum Edge `v1.7.0`
+(`4b510626b22ca87b3625f7d3db5a550a617899a8`) and `contracts-edge-1.7.0`
+(`bdc4689f733ce70b4fcd4c60344712774216f67e`); the catalogs for Edge `v1.6.0`, `v1.5.0`, `v1.4.0`,
+`v1.2.0`, `v1.1.0` and `v1.0.1` stay embedded and supported. Token times with a
+fraction are read, a redirect that drops the body no longer sends the headers
+about it, and assertions compare large whole numbers exactly. Read the
+[upgrade guide](docs/upgrade-guide.md#170) if a request with such headers is
+redirected, or if you compare numbers above 2^53.
+
+### Added
+
+- **Ferrum Edge `v1.7.0` compatibility:** The `ferrum-edge-1.7.0` catalog
+  (645 outcomes, source-audited against Edge `v1.7.0`; see
+  [docs/audit/gateway-1.7.0-delta.md](docs/audit/gateway-1.7.0-delta.md)) is
+  the default for new gateway profiles. Edge has no new error token, status or
+  response body: `v1.7.0` changes only AI plugins. The catalog records which
+  requests and answers they refuse or redact that earlier releases let through.
+  These are custom tool calls of the OpenAI Responses API in `ai_tool_governor`,
+  and the sources that an answer cites and the data of Gemini tools in the
+  plugins that inspect AI text.
+
 ### Changed
 
 - **Hosted Lab results for Ferrum Edge `v1.6.0`:** The `ferrum-edge-1.6.0`
@@ -25,8 +49,9 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `Content-Disposition`, `Content-MD5`, `Last-Modified` and the digest headers)
   and `Expect` are no longer sent with it. `Content-Type` already was not.
 - **Assertions on large whole numbers:** `less_than` and `greater_than` compare
-  whole numbers of up to 64 bits exactly. Before, two different numbers above
-  2^53 could count as equal.
+  whole numbers of up to 64 bits exactly, if both are written without a decimal
+  point and an exponent. Before, two different numbers above 2^53 could count as
+  equal.
 - **Think time of a canceled run:** A step canceled during its think time reports
   the time it waited (`delay_ms`), not the whole planned time.
 - **JWT hint in the auth editor:** It no longer says that a signed JWT gets a
@@ -36,8 +61,9 @@ and the [security and support policy](SECURITY.md#supported-versions).
 ### Security
 
 - **Test tooling:** `domutils` moves to `4.1.2` for denial of service
-  advisories, through a temporary local shim until cheerio supports it. It is
-  not part of the shipped app.
+  advisories, through a temporary local shim until cheerio supports it. `glob`
+  moves to `15.0.20` and `js-yaml` 4 to `4.3.3` for their advisories. None of
+  them is part of the shipped app.
 
 ## [1.6.0] - 2026-12-30
 
