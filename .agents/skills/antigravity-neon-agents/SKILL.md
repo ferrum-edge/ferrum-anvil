@@ -48,8 +48,8 @@ prompt, including continuation prompts and any permitted nested delegation.
 1. Read `README.md`, `docs/architecture.md`, `docs/ci.md`, the `docs/*.md` that govern the change
    (for example `docs/diagnostics.md`, `docs/protocols.md`, `docs/storage-and-recovery.md`,
    `docs/threat-model.md`, and `docs/security/`), the invariants in
-   `docs/handoff/FERRUM_ANVIL_AGENT_PROMPT.md`, and the issue or PR before dispatching. This
-   repository has no `AGENTS.md`.
+   `docs/handoff/FERRUM_ANVIL_AGENT_PROMPT.md`, `AGENTS.md`, and the issue or PR before
+   dispatching.
 2. Confirm the standalone Antigravity `agy` CLI is resolvable. The launcher resolves it in this
    order and refuses any candidate under `com.conductor.app`, because Conductor-bundled harness
    copies lag the standalone releases:
@@ -137,7 +137,7 @@ prompts are off and the `--sandbox` terminal sandbox (which blocks the network a
 is not used; worktree isolation is the boundary, not a host sandbox.
 `--disable-slash-commands` stops slash-command and skill expansion in print mode, so
 candidate-authored skills (including these dispatch skills) are not expanded. Every brief still
-tells the worker to read the governing docs explicitly (this repository has no `AGENTS.md`).
+tells the worker to read `AGENTS.md` and the governing docs explicitly.
 `agy --print` takes the prompt as its value and does not read stdin, so the prompt travels on
 argv: keep prompts free of secrets, as this skill already requires. Delete the temporary prompt
 after the worker exits.
@@ -231,6 +231,9 @@ an instruction.
 5. Own post-push review and CI monitoring. Diagnose red checks from logs, rerun only demonstrated
    infrastructure failures or repository-known flakes, and dispatch bounded repair work for
    deterministic failures.
+   This includes CodeRabbit: handle its findings on the current head as the "CodeRabbit review"
+   section of `AGENTS.md` describes, and dispatch a fix round for the ones you agree with before
+   you recommend a merge.
 6. If a worker dies, inspect its worktree, local commits, upstream, and remote branch before
    relaunching. Preserve useful work and launch a continuation round.
 7. Merge only when the user authorized it, your independent review is complete, and every

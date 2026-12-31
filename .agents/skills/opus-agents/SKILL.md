@@ -50,8 +50,8 @@ prompt, including continuation prompts and any permitted nested delegation.
 1. Read `README.md`, `docs/architecture.md`, `docs/ci.md`, the `docs/*.md` that govern the change
    (for example `docs/diagnostics.md`, `docs/protocols.md`, `docs/storage-and-recovery.md`,
    `docs/threat-model.md`, and `docs/security/`), the invariants in
-   `docs/handoff/FERRUM_ANVIL_AGENT_PROMPT.md`, and the issue or PR before dispatching. This
-   repository has no `AGENTS.md`.
+   `docs/handoff/FERRUM_ANVIL_AGENT_PROMPT.md`, `AGENTS.md`, and the issue or PR before
+   dispatching.
 2. Confirm the standalone claude CLI is resolvable, then run `claude --version`,
    `claude auth status`, and `claude --help` against it. The launcher resolves the binary in this
    order and refuses any candidate under `com.conductor.app`, because Conductor's bundled copy
@@ -208,6 +208,9 @@ actionable work appears. Do not add a review trigger unless the controller expli
 5. Own post-push review and CI monitoring. Diagnose red checks from logs, rerun only demonstrated
    infrastructure failures or known flakes, and dispatch bounded repair work for deterministic
    failures.
+   This includes CodeRabbit: handle its findings on the current head as the "CodeRabbit review"
+   section of `AGENTS.md` describes, and dispatch a fix round for the ones you agree with before
+   you recommend a merge.
 6. If a worker dies, inspect its worktree and remote branch before relaunching. Preserve valid
    commits or intentional WIP, write a compact state snapshot, and launch a continuation round at
    the same effort unless the evidence justifies escalation.
