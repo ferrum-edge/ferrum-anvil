@@ -1,4 +1,5 @@
-//! The data this crate compiles in (`include_str!`) lives under `data/`, inside
+//! The data this crate compiles in (with `include_str!`, or compressed by
+//! `build.rs` for the Ferrum Edge catalogs) lives under `data/`, inside
 //! the crate, so the crate can be published to crates.io (a package cannot
 //! reach files outside its own directory). The repository's own copies stay
 //! canonical: `catalog/` and the pinned `contracts/ferrum-contracts/`. Each

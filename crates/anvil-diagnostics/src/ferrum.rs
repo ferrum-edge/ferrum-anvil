@@ -16,6 +16,7 @@ use crate::facts::BodyFacts;
 use regex::Regex;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::OnceLock;
 
 /// The source-audited release new profiles default to. The audit and its
@@ -23,16 +24,17 @@ use std::sync::OnceLock;
 /// catalog's `qualification`) are in `docs/audit/gateway-1.7.0-delta.md`.
 pub const DEFAULT_COMPATIBILITY_ID: &str = "ferrum-edge-1.7.0";
 
-const EDGE_1_0_1: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.0.1/outcomes.json");
-const EDGE_1_1_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.1.0/outcomes.json");
-const EDGE_1_2_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.2.0/outcomes.json");
-const EDGE_1_4_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.4.0/outcomes.json");
-const EDGE_1_5_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.5.0/outcomes.json");
-const EDGE_1_6_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.6.0/outcomes.json");
-const EDGE_1_7_0: &str = include_str!("../data/catalog/ferrum/ferrum-edge-1.7.0/outcomes.json");
+const EDGE_1_0_1: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ferrum-edge-1.0.1.json.gz"));
+const EDGE_1_1_0: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ferrum-edge-1.1.0.json.gz"));
+const EDGE_1_2_0: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ferrum-edge-1.2.0.json.gz"));
+const EDGE_1_4_0: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ferrum-edge-1.4.0.json.gz"));
+const EDGE_1_5_0: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ferrum-edge-1.5.0.json.gz"));
+const EDGE_1_6_0: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ferrum-edge-1.6.0.json.gz"));
+const EDGE_1_7_0: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ferrum-edge-1.7.0.json.gz"));
 
-/// Every embedded catalog, oldest release first: (compatibility id, outcomes.json).
-const EMBEDDED: &[(&str, &str)] = &[
+/// Every embedded catalog, oldest release first: (compatibility id, its
+/// `outcomes.json` under `data/`, compressed by `build.rs`).
+const EMBEDDED: &[(&str, &[u8])] = &[
     ("ferrum-edge-1.0.1", EDGE_1_0_1),
     ("ferrum-edge-1.1.0", EDGE_1_1_0),
     ("ferrum-edge-1.2.0", EDGE_1_2_0),
@@ -349,8 +351,12 @@ pub fn catalogs() -> &'static [FerrumCatalog] {
     C.get_or_init(|| {
         EMBEDDED
             .iter()
-            .map(|(id, raw)| {
-                let c = load(raw).unwrap_or_else(|e| panic!("embedded Ferrum catalog {id} is invalid: {e}"));
+            .map(|(id, gz)| {
+                let mut raw = String::new();
+                flate2::read::GzDecoder::new(*gz)
+                    .read_to_string(&mut raw)
+                    .unwrap_or_else(|e| panic!("embedded Ferrum catalog {id} cannot be read: {e}"));
+                let c = load(&raw).unwrap_or_else(|e| panic!("embedded Ferrum catalog {id} is invalid: {e}"));
                 assert_eq!(c.compatibility_id, *id, "catalog file declares a different compatibility id");
                 c
             })

@@ -11,7 +11,7 @@ publish = true
 keywords = ["api", "http", "diagnostics", "gateway", "ferrum"]
 categories = ["development-tools::testing", "development-tools::debugging"]
 # Only what the build needs: tests, examples and their fixtures stay in the repository.
-include = ["src/**", "data/**"]
+include = ["src/**", "data/**", "build.rs"]
 
 # The library keeps its pre-rename name, so `use anvil_diagnostics::` is unchanged.
 [lib]
@@ -22,10 +22,14 @@ anvil-domain.workspace = true
 anvil-xml-limits.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+flate2.workspace = true
 regex.workspace = true
 roxmltree.workspace = true
 thiserror.workspace = true
 url.workspace = true
+
+[build-dependencies]
+flate2.workspace = true
 
 [dev-dependencies]
 anvil-xml-limits = { workspace = true, features = ["test-support"] }

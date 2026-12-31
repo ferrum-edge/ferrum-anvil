@@ -1897,6 +1897,7 @@ version = "1.7.0"
 dependencies = [
  "ferrum-anvil-domain",
  "ferrum-anvil-xml-limits",
+ "flate2",
  "jsonschema",
  "regex",
  "roxmltree",

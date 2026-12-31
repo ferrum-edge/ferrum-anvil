@@ -35,6 +35,9 @@ redirected, or if you compare numbers above 2^53.
 - **Hosted Lab results for Ferrum Edge `v1.6.0`:** The `ferrum-edge-1.6.0`
   catalog records its hosted Lab qualification against the published Edge
   binaries. No outcome changed.
+- **Smaller app and CLI:** The gateway catalogs are stored compressed in the app
+  and the CLI. The installed macOS app (Apple silicon) is about 9 MiB smaller
+  than `1.6.0`. What a catalog says did not change.
 
 ### Fixed
 

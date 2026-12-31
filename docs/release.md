@@ -1179,7 +1179,8 @@ depends on the forks by name (`h3 = { package = "ferrum-anvil-h3", version =
 "=0.0.8", path = "vendor/..." }`), and the graph contains no upstream `h3`,
 `h3-quinn`, `tungstenite` or `tokio-tungstenite`. A package contains only what
 its build needs (`include` in each `Cargo.toml`: `src/`, plus
-`crates/anvil-contract/rulesets/`), not its tests or fixtures. The data
+`crates/anvil-contract/rulesets/` and `crates/anvil-diagnostics/build.rs`, which
+compresses the Ferrum Edge catalogs), not its tests or fixtures. The data
 `ferrum-anvil-diagnostics` compiles in sits in
 `crates/anvil-diagnostics/data/`, byte-identical copies of `catalog/` and of
 the pinned `contracts/ferrum-contracts/` files it needs (a package cannot reach
