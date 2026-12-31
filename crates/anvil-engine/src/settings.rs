@@ -121,4 +121,63 @@ mod tests {
         assert_eq!(src("http_version").as_deref(), Some("request"));
         assert_eq!(src("timeouts.connect_ms").as_deref(), Some("folder:api"));
     }
+
+    fn layers(all: Vec<(&str, SettingsOverrides)>) -> Vec<(String, SettingsOverrides)> {
+        all.into_iter().map(|(label, o)| (label.to_string(), o)).collect()
+    }
+
+    fn sources<'a>(e: &'a EffectiveSettings, field: &str) -> Vec<&'a str> {
+        e.sources.iter().filter(|s| s.field == field).map(|s| s.layer.as_str()).collect()
+    }
+
+    /// "No proxy" is a choice, not the absence of one: it overrides a proxy
+    /// an outer layer selected, while a layer that says nothing inherits it.
+    #[test]
+    fn an_explicit_no_proxy_overrides_an_inherited_one() {
+        let id = anvil_domain::Id::new();
+        let proxy = |p| SettingsOverrides { proxy_profile_id: Some(p), ..Default::default() };
+        let mut all = vec![("workspace", proxy(ProxySelection::Profile { id })), ("folder:api", SettingsOverrides::default())];
+        let e = resolve(&layers(all.clone()));
+        assert_eq!(e.proxy_profile_id, Some(id), "a layer without a choice inherits");
+        assert_eq!(sources(&e, "proxy"), ["workspace"]);
+        all.push(("request", proxy(ProxySelection::None)));
+        let e = resolve(&layers(all.clone()));
+        assert_eq!(e.proxy_profile_id, None);
+        assert_eq!(sources(&e, "proxy"), ["request"], "one source, the layer that decided");
+        all.push(("run", proxy(ProxySelection::Profile { id })));
+        assert_eq!(resolve(&layers(all)).proxy_profile_id, Some(id));
+    }
+
+    /// Overrides add up across layers; for one host (names compare ignoring
+    /// case) only the innermost layer's addresses are left, never both.
+    #[test]
+    fn dns_overrides_accumulate_and_the_inner_layer_replaces_a_host() {
+        let dns = |entries: &[(&str, &str)]| SettingsOverrides {
+            dns_overrides: entries.iter().map(|(h, a)| DnsOverride { host: h.to_string(), addresses: vec![a.to_string()] }).collect(),
+            ..Default::default()
+        };
+        let e = resolve(&layers(vec![
+            ("workspace", dns(&[("api.example.test", "192.0.2.1"), ("db.example.test", "192.0.2.2")])),
+            ("folder:api", SettingsOverrides::default()),
+            ("request", dns(&[("API.Example.Test", "198.51.100.1")])),
+        ]));
+        let hosts: Vec<(&str, &str)> = e.dns_overrides.iter().map(|d| (d.host.as_str(), d.addresses[0].as_str())).collect();
+        assert_eq!(hosts, [("db.example.test", "192.0.2.2"), ("API.Example.Test", "198.51.100.1")]);
+        assert_eq!(sources(&e, "dns_overrides"), ["request"]);
+    }
+
+    /// Each timeout class inherits on its own, and a deadline a layer turns
+    /// off stays off instead of falling back to the default.
+    #[test]
+    fn timeouts_inherit_class_by_class() {
+        let timeouts = |t| SettingsOverrides { timeouts: Some(t), ..Default::default() };
+        let e = resolve(&layers(vec![
+            ("workspace", timeouts(TimeoutOverrides { connect_ms: Some(Some(1)), total_ms: Some(Some(2)), ..Default::default() })),
+            ("request", timeouts(TimeoutOverrides { total_ms: Some(None), dns_ms: Some(Some(0)), ..Default::default() })),
+        ]));
+        assert_eq!(e.timeouts, Timeouts { connect_ms: Some(1), total_ms: None, dns_ms: Some(0), ..Timeouts::default() });
+        assert_eq!(sources(&e, "timeouts.connect_ms"), ["workspace"]);
+        assert_eq!(sources(&e, "timeouts.total_ms"), ["request"]);
+        assert!(sources(&e, "timeouts.body_idle_ms").is_empty(), "a default has no source");
+    }
 }

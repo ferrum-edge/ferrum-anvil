@@ -529,4 +529,75 @@ mod tests {
             assert_eq!((e.kind, e.field.as_deref()), (FailureKind::UnresolvedVariable, Some("url")), "{args}");
         }
     }
+
+    /// A secret variable that cannot be expanded is reported without what it
+    /// holds: the text of the vault value would otherwise reach the error, the
+    /// report and the logs.
+    #[test]
+    fn a_secret_variable_that_cannot_be_expanded_does_not_reveal_its_value() {
+        let template = "pw-{{tok-SENSITIVE-inner-1}}";
+        let plain = Resolver::new(vec![layer("env", &[("key", template, false)])], None);
+        assert!(plain.resolve("{{key}}", "url").unwrap_err().message.contains("tok-SENSITIVE-inner-1"));
+
+        let r = Resolver::new(vec![layer("env", &[("key", template, true), ("outer", "x-{{key}}", false)])], None);
+        for failure in [r.resolve("{{key}}", "url"), r.resolve("{{outer}}", "url"), r.resolve_entry(0, 0, "url")].map(Result::unwrap_err) {
+            assert_eq!(failure.kind, FailureKind::UnresolvedVariable);
+            assert_eq!(failure.message, "could not resolve a secret variable; check the vault and active variables");
+        }
+    }
+
+    #[test]
+    fn nesting_is_bounded_and_the_deepest_allowed_chain_resolves() {
+        let chain = |links: usize| {
+            let vars = (0..=links)
+                .map(|i| VarEntry {
+                    name: format!("v{i}"),
+                    value: if i == links { "end".into() } else { format!("{{{{v{}}}}}", i + 1) },
+                    secret: false,
+                    literal: false,
+                })
+                .collect();
+            Resolver::new(vec![VarLayer { label: "env".into(), vars }], None).resolve("{{v0}}", "url")
+        };
+        assert_eq!(chain(MAX_DEPTH).unwrap(), "end");
+        let e = chain(MAX_DEPTH + 1).unwrap_err();
+        assert_eq!((e.kind, e.field.as_deref()), (FailureKind::VariableCycle, Some("url")));
+        assert!(e.message.contains("exceeded 16 levels"), "{}", e.message);
+    }
+
+    /// An entry is resolved as itself, not as the entry of an inner layer that
+    /// shadows its name; a reference back to its own name is a cycle.
+    #[test]
+    fn an_entry_resolved_by_position_is_not_shadowed_by_a_later_layer() {
+        let r = Resolver::new(
+            vec![
+                layer("workspace", &[("url", "https://{{host}}/", false), ("host", "ws.example", false)]),
+                layer("run", &[("url", "evil", false)]),
+            ],
+            None,
+        );
+        assert_eq!(r.resolve("{{url}}", "x").unwrap(), "evil");
+        assert_eq!(r.resolve_entry(0, 0, "x").unwrap(), "https://ws.example/");
+        let r = Resolver::new(vec![layer("workspace", &[("url", "a{{url}}", false)])], None);
+        assert_eq!(r.resolve_entry(0, 0, "x").unwrap_err().kind, FailureKind::VariableCycle);
+    }
+
+    #[test]
+    fn malformed_references_are_literal_text_or_errors_never_empty() {
+        let r = Resolver::new(vec![layer("env", &[("a", "1", false)])], Some(42));
+        assert_eq!(r.resolve("{{a}}-{{a", "x").unwrap(), "1-{{a", "unterminated braces are literal text");
+        assert_eq!(r.resolve("}}{a}{{ a }}", "x").unwrap(), "}}{a}1");
+        for input in ["{{}}", "{{  }}", "{{A}}", "{{$}}", "{{$nope}}", "{{$randomFrom}}", "{{$randomFrom ||}}"] {
+            let e = r.resolve(input, "url").unwrap_err();
+            assert_eq!((e.kind, e.field.as_deref()), (FailureKind::UnresolvedVariable, Some("url")), "{input}");
+        }
+        assert_eq!(r.resolve("{{$randomFrom |only one|}}", "x").unwrap(), "only one", "empty choices are never picked");
+    }
+
+    /// The stand-in replaces exactly what `resolve` treats as a helper.
+    #[test]
+    fn masking_dynamic_helpers_keeps_every_other_reference() {
+        assert_eq!(mask_dynamic("{{ $uuid }}/{{host}}/{{$randomInt 1 9}}/{{$x", "S"), "S/{{host}}/S/{{$x");
+        assert_eq!(mask_dynamic("{{ host }} $uuid {$uuid}", "S"), "{{ host }} $uuid {$uuid}");
+    }
 }

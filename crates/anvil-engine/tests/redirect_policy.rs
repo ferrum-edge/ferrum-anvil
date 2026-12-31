@@ -561,6 +561,84 @@ async fn secret_body_follows_a_same_origin_redirect() {
     assert!(not_refused(&o));
 }
 
+/// A request to `/echo` as the fixture received it.
+struct Echoed {
+    method: String,
+    body_bytes: u64,
+    headers: Vec<(String, String)>,
+}
+
+fn echoed(f: &fx::Fixture) -> Vec<Echoed> {
+    f.log
+        .entries()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            GroundTruth::RequestReceived { method, path, body_bytes, headers } if path.starts_with("/echo") => {
+                Some(Echoed { method, body_bytes, headers })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// RFC 9110 §15.4: a 303 is followed with GET (HEAD stays HEAD) and a 301 or
+/// 302 turns a POST into a GET, both without the body; every other method,
+/// and any method after a 307 or 308, is sent again as it was, body included.
+/// A POST replayed by mistake repeats its side effect at the new target.
+#[tokio::test]
+async fn a_redirect_rewrites_the_method_and_drops_the_body_only_where_it_must() {
+    init();
+    const TEXT: &str = "sku=1&qty=2";
+    let sent = TEXT.len() as u64;
+    let e = Engine::new();
+    for (status, method, next, body_bytes) in [
+        (303u16, "POST", "GET", 0),
+        (303, "PUT", "GET", 0),
+        (303, "DELETE", "GET", 0),
+        (303, "HEAD", "HEAD", 0),
+        (301, "POST", "GET", 0),
+        (302, "POST", "GET", 0),
+        (301, "PUT", "PUT", sent),
+        (302, "PATCH", "PATCH", sent),
+        (307, "POST", "POST", sent),
+        (308, "POST", "POST", sent),
+    ] {
+        let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+        let mut ctx = ctx_for(&f.url(&format!("/redirect?to=/echo&status={status}")));
+        ctx.spec.method = method.into();
+        if method != "HEAD" {
+            ctx.spec.body = Body::Raw { text: TEXT.into(), content_type: Some("application/x-www-form-urlencoded".into()) };
+        }
+        let o = run(&e, &ctx).await;
+        let case = format!("{status} after {method}");
+        assert_eq!(o.record.response.as_ref().map(|r| r.status), Some(200), "{case}: {:?}", o.record.outcome);
+        assert_eq!(o.record.attempts[1].reason, anvil_domain::execution::AttemptReason::Redirect { status }, "{case}");
+        let hops = echoed(&f);
+        assert_eq!(hops.len(), 1, "{case}");
+        assert_eq!((hops[0].method.as_str(), hops[0].body_bytes), (next, body_bytes), "{case}");
+        assert_eq!(has_header(&hops[0].headers, "content-type"), body_bytes > 0, "{case}: a Content-Type goes with its body only");
+    }
+}
+
+/// A 303 to another origin has no body to withhold: it is followed as a GET,
+/// and neither the secret body nor the credentials reach the new origin.
+#[tokio::test]
+async fn a_303_to_another_origin_leaves_a_secret_body_behind_and_is_followed() {
+    init();
+    let (a, b) = (fx::serve("127.0.0.1:0", None).await.unwrap(), fx::serve("127.0.0.1:0", None).await.unwrap());
+    let e = Engine::new();
+    let mut ctx = ctx_for(&a.url(&format!("/redirect?to={}&status=303", url_encode(&b.url("/echo")))));
+    with_configured_credentials(&mut ctx);
+    post(&mut ctx, "tenant=t-{{tenant_key}}");
+    let o = run(&e, &ctx).await;
+    assert!(not_refused(&o), "{:?}", o.record.outcome.warnings);
+    assert_withheld_note(&o);
+    let hops = echoed(&b);
+    assert_eq!(hops.len(), 1);
+    assert_eq!((hops[0].method.as_str(), hops[0].body_bytes), ("GET", 0));
+    assert!(!format!("{:?}", b.log.entries()).contains("tok-SENSITIVE-"), "a credential reached the other origin");
+}
+
 // --------------------------------------------------------- scheme / TLS ---
 
 /// One port that speaks both schemes: a TLS client hello is relayed to
