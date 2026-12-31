@@ -38,6 +38,7 @@
     "@wdio/spec-reporter": "10.2.0",
     "@wdio/tauri-service": "2.0.0",
     "@wdio/types": "10.2.0",
+    "domutils": "file:vendor/domutils-compat",
     "jsdom": "31.3.0",
     "json-schema-to-typescript": "16.0.0",
     "typescript": "7.1.2",
@@ -51,6 +52,7 @@
       "glob": "^14.0.3"
     },
     "css-what": "^8.1.0",
+    "domutils": "$domutils",
     "mocha": {
       "glob": "^14.0.3",
       "minimatch": "^11.0.1"
