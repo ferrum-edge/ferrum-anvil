@@ -34,7 +34,7 @@ explicitly assigns that operation.
 
 - Do not assume that project instructions were loaded for you: the launcher keeps the worktree's
   own CLI configuration out of this session. Open the files named in the next item yourself.
-- This repository has no `AGENTS.md`. Read `README.md`, `docs/architecture.md`, `docs/ci.md`, the
+- Read `AGENTS.md`, `README.md`, `docs/architecture.md`, `docs/ci.md`, the
   `docs/*.md` that govern the change, the invariants in `docs/handoff/FERRUM_ANVIL_AGENT_PROMPT.md`,
   and the documentation named by the issue or PR before touching governed code.
 - Read the issue or PR directly with `gh`; do not rely only on the dispatch summary.
@@ -103,6 +103,8 @@ and report, exit; the controller owns post-push CI and review monitoring.
 5. When review handling is assigned, fetch all review threads. Findings may live there rather than
    in the top-level review body. Verify each finding against the code, fix valid ones, and rebut
    false positives with file-and-line evidence.
+   For CodeRabbit, follow the "CodeRabbit review" section of `AGENTS.md`: reply in each thread
+   with the fixing commit or the evidence for declining, then resolve it.
 6. When CI diagnosis is assigned, inspect every red check's logs. Fix deterministic failures;
    rerun only demonstrated infrastructure outages or known flakes.
 7. Never merge, delete the worktree, or delete the branch.
