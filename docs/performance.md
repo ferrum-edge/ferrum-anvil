@@ -130,7 +130,11 @@ What that shows:
   `outcomes.json` is about 1.9 MB: three in 0.1.0, eight in 0.1.5, nine in
   0.1.9, one in 1.0.0 and two in 1.1.0, which is why data rose to 15.5 MiB
   and fell back to 4.8 MiB. The web UI adds under 1 MiB (`dist/` is 860 KiB
-  before compression).
+  before compression). Since 1.7.0 the catalogs are embedded compressed
+  (`crates/anvil-diagnostics/build.rs`): the seven of 1.7.0 are 13.0 MiB as
+  text and 1.9 MiB compressed. As text, the seventh would have taken
+  `anvil-desktop` over its ceiling (`anvil-v1.6.0`: 62.8 MiB aarch64, 68.7 MiB
+  x64). They are decompressed once, when a catalog is first used.
 
 `cargo bloat --crates` at `8a6291a4` (symbols kept, 45.5 MiB of code)
 attributes about 24 MiB to Anvil's own crates (the desktop command layer
@@ -245,7 +249,7 @@ enforced at release.
 | Budget | Ceiling | Measured |
 |---|---|---|
 | `.dmg` download size | 32 MiB (20 MiB until 2026-12-14) | 25.5 MiB aarch64, 27.3 MiB x64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 27.1 MiB aarch64, 28.7 MiB x64 |
-| `anvil-desktop` binary | 64 MiB aarch64, 70 MiB x64 (from #744) | 54.7 MiB aarch64, 60.8 MiB x64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 62.2 MiB aarch64, 66.7 MiB x64 |
+| `anvil-desktop` binary | 64 MiB aarch64, 70 MiB x64 (from #744) | 54.7 MiB aarch64, 60.8 MiB x64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 62.2 MiB aarch64, 66.7 MiB x64; `anvil-v1.6.0`: 62.8 MiB aarch64, 68.7 MiB x64; the 1.7.0 release branch, built locally: 53.5 MiB aarch64 |
 | Desktop idle RSS at the lock screen | 150 MiB | 87–97 MiB |
 | Desktop peak RSS through the E2E suite | 350 MiB | 236 MiB |
 | Load worker peak RSS (small run) | 64 MiB | 21 MiB (up to 37 MiB in the heavier runs in load.md) |

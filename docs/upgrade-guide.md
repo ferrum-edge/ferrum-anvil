@@ -1,5 +1,35 @@
 # Upgrade guide
 
+## 1.7.0
+
+`1.7.0` reads every `1.6.0` profile, bundle and backup as it is. These
+behaviors change:
+
+- **Gateway compatibility:** New Ferrum gateway profiles use
+  `ferrum-edge-1.7.0`. So does the profile that `anvil send --trust-ferrum`
+  uses for one send, or saves with `--save-trust`, when no saved profile covers
+  the host; otherwise the saved one is used. Existing
+  profiles keep the compatibility id they name, and the earlier catalogs stay
+  embedded. Switch a profile to `ferrum-edge-1.7.0` once its gateway runs Edge
+  `v1.7.0`. Whoever upgrades the gateway should read Ferrum Edge's own upgrade
+  guide first: the AI plugins of `v1.7.0` check more text, and refuse some
+  requests and answers that earlier releases let through. `v1.7.0` also fixes a
+  denial of service in `ai_semantic_firewall` and `ai_semantic_cache`
+  ([GHSA-7qw3-mh9h-85g8](https://github.com/ferrum-edge/ferrum-edge/security/advisories/GHSA-7qw3-mh9h-85g8)).
+- **Redirects that drop the body:** When a redirect changes the method to `GET`
+  or drops a body that was not empty, `Expect` and the configured headers about
+  the body, such as `Content-Encoding`, `Content-Language` and `Content-Digest`,
+  are no longer sent with the next request. If the redirect target needs one of
+  them, send a request to it directly.
+- **Assertions on large whole numbers:** `less_than` and `greater_than` can have
+  another result for whole numbers above 2^53, such as long ids, because
+  two different numbers no longer count as equal.
+- **Token times with a fraction:** A JWT whose `exp` or `nbf` has a fraction now
+  gets the warnings for an expired or not yet valid token. A JWT-SVID with such
+  a time becomes valid, and expires, up to a second later than before.
+- **Canceled runs:** For a step canceled during its think time, the report has
+  the time that it waited in `delay_ms`, not the planned time.
+
 ## 1.6.0
 
 `1.6.0` reads every `1.5.0` profile, bundle and backup as it is. These

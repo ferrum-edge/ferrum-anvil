@@ -5,10 +5,11 @@ The failure lab (`crates/anvil-lab`) runs failure-matrix scenarios through Anvil
 gateway response is mocked. Each scenario checks Anvil's conclusion against independent ground
 truth (fixture logs, the gateway's operator log, admin endpoints) that the engine never sees.
 
-The selected default is the source-audited **v1.6.0 release**
-(`lab/gateway/RELEASE.lock`, also `lab/gateway/releases/v1.6.0.lock`); its hosted Anvil
+The selected default is the source-audited **v1.7.0 release**
+(`lab/gateway/RELEASE.lock`, also `lab/gateway/releases/v1.7.0.lock`); its hosted Anvil
 qualification status is in the
-[source delta audit](../audit/gateway-1.6.0-delta.md#qualification-status).
+[source delta audit](../audit/gateway-1.7.0-delta.md#qualification-status).
+v1.6.0 (`lab/gateway/releases/v1.6.0.lock`, [audit](../audit/gateway-1.6.0-delta.md)),
 v1.5.0 (`lab/gateway/releases/v1.5.0.lock`, [audit](../audit/gateway-1.5.0-delta.md)),
 v1.4.0 (`lab/gateway/releases/v1.4.0.lock`, [audit](../audit/gateway-1.4.0-delta.md)),
 v1.2.0 (`lab/gateway/releases/v1.2.0.lock`, [audit](../audit/gateway-1.2.0-delta.md)),
@@ -18,8 +19,8 @@ supported and run with `--release <tag>`.
 Pre-1.0 releases (`0.9.x`) and their locks were retired for Anvil `1.0.0`. Scenario code
 expects the signals of every supported release. v1.1.0 changed no signal a scenario depends
 on. v1.2.0 changed two, and those scenarios check the release under test: the body text of
-`EXT-E21-REQ-DUP`, and the outcome the second lookalike of `UP-018` matches. The source audits of v1.4.0, v1.5.0
-and v1.6.0 found no change to a signal a scenario depends on.
+`EXT-E21-REQ-DUP`, and the outcome the second lookalike of `UP-018` matches. The source audits of v1.4.0, v1.5.0,
+v1.6.0 and v1.7.0 found no change to a signal a scenario depends on.
 
 ## Running
 
@@ -42,7 +43,7 @@ cargo run -p anvil-lab -- --release v1.0.1 run <profile> --untrusted-pass
 
 - **Release.** `--release <tag>` (or `$ANVIL_LAB_RELEASE`) selects
   `lab/gateway/releases/<tag>.lock`; otherwise the lab uses `lab/gateway/RELEASE.lock`. The trusted
-  Ferrum profile of every profile declares that release's compatibility id (`ferrum-edge-1.6.0`
+  Ferrum profile of every profile declares that release's compatibility id (`ferrum-edge-1.7.0`
   by default), so diagnoses use its catalog. `run` and `up` refuse to
   start a release Anvil has no catalog for (or only one audited at another commit).
 - **Binary lookup.** `$ANVIL_LAB_FERRUM_BIN`, then `lab/bin/<release>/<asset>`, then

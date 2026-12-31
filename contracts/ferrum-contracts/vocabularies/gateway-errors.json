@@ -2,13 +2,13 @@
   "$schema": "https://github.com/ferrum-edge/ferrum-contracts/schemas/vocabulary-gateway-errors/v1.schema.json",
   "vocabulary": "gateway-errors",
   "version": 1,
-  "edge_release": "v1.6.0",
+  "edge_release": "v1.7.0",
   "description": "Ferrum Edge's closed error vocabularies: the granular ErrorClass (access-log error_class, ferrum_requests_total{error_class}, stream disconnect metrics) and the nine coarse client-facing X-Gateway-Error tokens. The header token is a stable contract and must not change spelling.",
   "provenance": [
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.6.0",
-      "commit": "2c97e5870c91b6bef1e553496b6722a6fdb5f832",
+      "ref": "v1.7.0",
+      "commit": "4b510626b22ca87b3625f7d3db5a550a617899a8",
       "path": "src/retry.rs",
       "symbols": [
         "ErrorClass",
@@ -34,8 +34,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.6.0",
-      "commit": "2c97e5870c91b6bef1e553496b6722a6fdb5f832",
+      "ref": "v1.7.0",
+      "commit": "4b510626b22ca87b3625f7d3db5a550a617899a8",
       "path": "docs/error_classification.md",
       "sections": [
         "Canonical taxonomy (ErrorClass)",
@@ -52,8 +52,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.6.0",
-      "commit": "2c97e5870c91b6bef1e553496b6722a6fdb5f832",
+      "ref": "v1.7.0",
+      "commit": "4b510626b22ca87b3625f7d3db5a550a617899a8",
       "path": "docs/size_limits.md",
       "sections": [
         "gRPC and gRPC-Web framing of pre-routing refusals",
@@ -63,8 +63,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.6.0",
-      "commit": "2c97e5870c91b6bef1e553496b6722a6fdb5f832",
+      "ref": "v1.7.0",
+      "commit": "4b510626b22ca87b3625f7d3db5a550a617899a8",
       "path": "src/proxy/mod.rs",
       "symbols": [
         "http_backend_failure_status_and_body",
@@ -380,7 +380,7 @@
   "main_branch_delta": {
     "repo": "ferrum-edge/ferrum-edge",
     "ref": "main",
-    "commit": "2c97e5870c91b6bef1e553496b6722a6fdb5f832",
-    "summary": "No contract-visible changes beyond v1.6.0 (2c97e5870c91b6bef1e553496b6722a6fdb5f832) at Edge main 2c97e5870c91b6bef1e553496b6722a6fdb5f832."
+    "commit": "4b510626b22ca87b3625f7d3db5a550a617899a8",
+    "summary": "No contract-visible changes beyond v1.7.0 (4b510626b22ca87b3625f7d3db5a550a617899a8) at Edge main 4b510626b22ca87b3625f7d3db5a550a617899a8."
   }
 }

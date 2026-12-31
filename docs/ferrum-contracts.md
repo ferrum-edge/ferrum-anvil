@@ -3,15 +3,16 @@
 Anvil vendors the Ferrum Edge contracts it consumes under
 [`contracts/ferrum-contracts`](../contracts/ferrum-contracts). The current pin
 is recorded in `contracts/ferrum-contracts/PIN`: signed tag
-`contracts-edge-1.6.0`, commit `844e283df52724a5ca98255224d44b702e5bc9ac` (the merge commit of
-ferrum-contracts#145), targeting published immutable Ferrum Edge `v1.6.0`
-(`2c97e5870c91b6bef1e553496b6722a6fdb5f832`). Its release record is
-`docs/releases/contracts-edge-1.6.0.md` at that tag, and the
-[tag release](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.6.0)
+`contracts-edge-1.7.0`, commit `bdc4689f733ce70b4fcd4c60344712774216f67e` (the merge commit of
+ferrum-contracts#146), targeting published immutable Ferrum Edge `v1.7.0`
+(`4b510626b22ca87b3625f7d3db5a550a617899a8`). Its release record is
+`docs/releases/contracts-edge-1.7.0.md` at that tag, and the
+[tag release](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.7.0)
 records the signed-tag verification.
 
-The lab and new-profile default select `v1.6.0` (`ferrum-edge-1.6.0`),
-source-audited ([delta audit](audit/gateway-1.6.0-delta.md)); `v1.5.0`
+The lab and new-profile default select `v1.7.0` (`ferrum-edge-1.7.0`),
+source-audited ([delta audit](audit/gateway-1.7.0-delta.md)); `v1.6.0`
+(`ferrum-edge-1.6.0`, [delta audit](audit/gateway-1.6.0-delta.md)), `v1.5.0`
 (`ferrum-edge-1.5.0`, [delta audit](audit/gateway-1.5.0-delta.md)), `v1.4.0`
 (`ferrum-edge-1.4.0`, [delta audit](audit/gateway-1.4.0-delta.md)), `v1.2.0`
 (`ferrum-edge-1.2.0`, [delta audit](audit/gateway-1.2.0-delta.md)), `v1.1.0`
@@ -22,6 +23,7 @@ in Anvil `1.0.0` (see [lab/README.md](lab/README.md)).
 
 | Edge release | Contracts tag |
 | --- | --- |
+| `v1.7.0` | `contracts-edge-1.7.0` |
 | `v1.6.0` | `contracts-edge-1.6.0` |
 | `v1.5.0` | `contracts-edge-1.5.0` |
 | `v1.4.0` | `contracts-edge-1.4.0` |
@@ -29,12 +31,10 @@ in Anvil `1.0.0` (see [lab/README.md](lab/README.md)).
 | `v1.1.0` | `contracts-edge-1.1.0` |
 | `v1.0.1` | `contracts-edge-1.0.1` |
 
-Vendored files are kept byte-exact with `contracts-edge-1.6.0`. Relative to
-`contracts-edge-1.5.0`, two files change: the gateway error and header
-vocabularies name the new Edge release and commit as their source, and one note
-in each says what `v1.6.0` changed. The `503` for a route without an upstream
-target also answers a mesh HBONE CONNECT, and request trailers lose the whole
-`x-forwarded-*` namespace. The 21 `ErrorClass` values, the nine closed
+Vendored files are kept byte-exact with `contracts-edge-1.7.0`. Relative to
+`contracts-edge-1.6.0`, two files change: the gateway error and header
+vocabularies name the new Edge release and commit as their source. Nothing else
+in them changes: the 21 `ErrorClass` values, the nine closed
 `X-Gateway-Error` tokens, every meaning, the rejection-phase mappings and the
 gateway diagnostic headers are the same, and the other pinned files, all schemas
 and fixtures among them, are unchanged.
@@ -54,7 +54,7 @@ Hosted `anvil-diagnostics` gates parse `PIN` strictly (positional headers;
 sorted, unique, canonical rows; no `PIN` self-row), refuse a symbolic link or
 any other non-regular entry under the vendored tree, and check every vendored
 byte against `PIN` and exact adopted file presence; token/class/header parity
-with the `ferrum-edge-1.6.0`, `ferrum-edge-1.5.0`, `ferrum-edge-1.4.0` and `ferrum-edge-1.2.0` catalogs, and with the
+with the `ferrum-edge-1.7.0`, `ferrum-edge-1.6.0`, `ferrum-edge-1.5.0`, `ferrum-edge-1.4.0` and `ferrum-edge-1.2.0` catalogs, and with the
 `ferrum-edge-1.1.0` and `ferrum-edge-1.0.1` catalogs apart from what v1.2.0 changed in the error
 vocabulary (listed in the test); the current owner source identity; local
 `DiagnosticFinding` schema parity; and strict diagnostic-ref reader

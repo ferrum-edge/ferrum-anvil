@@ -2932,7 +2932,7 @@ mod tests {
             "name": "lab gateway",
             "kind": "ferrum_gateway",
             "hosts": [{"host": host}],
-            "compatibility_id": "ferrum-edge-1.6.0",
+            "compatibility_id": "ferrum-edge-1.7.0",
             "require_verified_tls": false,
             "detail": {"base_url": base_url, "credential": credential},
             "created_at": "2026-01-01T00:00:00Z",

@@ -180,7 +180,7 @@ value from the response as text and compares it with the expected text:
 | `equals` / `not_equals` | the text is / is not exactly the expected text (an absent value is not equal) |
 | `contains` / `not_contains` | the text contains / does not contain the expected text as a substring (an absent value contains nothing) |
 | `matches` | the text matches the expected regular expression (anywhere unless anchored with `^…$`) |
-| `less_than` / `greater_than` | both parse as numbers and compare that way (otherwise the assertion fails); two whole numbers of up to 64 bits compare exactly |
+| `less_than` / `greater_than` | both parse as numbers and compare that way (otherwise the assertion fails). Two whole numbers of up to 64 bits compare exactly if both are written without a decimal point and an exponent; otherwise the numbers are rounded to floating point first, so two that are almost equal can count as equal |
 
 What the value is depends on the kind:
 

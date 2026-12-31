@@ -9,7 +9,9 @@ Baseline: Ferrum Edge `v1.5.0` (`bb0ac8d7ef7b4730503da236ac2ec4ede0a83366`) and 
 ## Summary
 
 `ferrum-edge-1.6.0` is the default gateway compatibility catalog in Ferrum
-Anvil `1.6.0`. `ferrum-edge-1.5.0`, `ferrum-edge-1.4.0`, `ferrum-edge-1.2.0`,
+Anvil `1.6.0`; since Anvil `1.7.0` the default is
+[`ferrum-edge-1.7.0`](gateway-1.7.0-delta.md), and this one stays supported.
+`ferrum-edge-1.5.0`, `ferrum-edge-1.4.0`, `ferrum-edge-1.2.0`,
 `ferrum-edge-1.1.0` and `ferrum-edge-1.0.1` stay embedded and supported; profiles
 that name one keep it. Relative to `v1.5.0`, Ferrum Edge `v1.6.0` adds and changes
 no token, error class or gateway diagnostic header. One answer is new, for the
@@ -124,7 +126,12 @@ catalog.
   release, so the catalog embedded in `anvil-v1.6.0` still has
   `source_audited_pending_hosted_lab`, `live_1_6_0_evidence: false` and a
   `scope` that says no Lab run is recorded. Its outcomes are the same.
-- **Hosted Lab:** The runs fetched the published `v1.6.0` binaries, checked
+- **Hosted Lab:** Since `anvil-v1.7.0` the default pin is `v1.7.0`, so pull
+  requests and the scheduled Lab no longer exercise `v1.6.0`; it stays a
+  supported pin (`lab/gateway/releases/v1.6.0.lock`) and runs only when the Lab
+  workflow is dispatched with `release: v1.6.0` or locally with
+  `anvil-lab --release v1.6.0 run all --untrusted-pass` (see
+  [Running](../lab/README.md#running)). The runs below fetched the published `v1.6.0` binaries, checked
   them against `RELEASE.lock` and ran the profiles below with
   `--untrusted-pass`: each scenario that could run there ran with and without a
   trusted Ferrum profile. The others are recorded as skipped and did not run.

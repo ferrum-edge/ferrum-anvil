@@ -120,4 +120,4 @@ value at run time) or a vault reference, as for any other credential.
   `soap_ws_security` plugin accepts envelopes Anvil signs with the key its
   route trusts, and refuses an Anvil-signed Body altered after signing and a
   signature by an untrusted certificate. Ferrum Edge v1.0.1, v1.1.0,
-  v1.2.0, v1.4.0, v1.5.0 and v1.6.0 verify RSA signatures only, so ECDSA is verified by xmlsec1, not the Lab.
+  v1.2.0, v1.4.0, v1.5.0, v1.6.0 and v1.7.0 verify RSA signatures only, so ECDSA is verified by xmlsec1, not the Lab.

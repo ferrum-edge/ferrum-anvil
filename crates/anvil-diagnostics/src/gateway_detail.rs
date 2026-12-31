@@ -108,7 +108,7 @@ pub const ERROR_CLASSES: [&str; 21] = [
 /// `ErrorClass` labels added on unreleased Ferrum Edge `main` beyond the
 /// pinned `vocabularies/gateway-errors.json` that Anvil already accepts and
 /// explains ahead of the Edge release (folded into [`ERROR_CLASSES`] when the
-/// contracts pin advances). None at the pinned release: Ferrum Edge v1.6.0
+/// contracts pin advances). None at the pinned release: Ferrum Edge v1.7.0
 /// has the same classes as v1.2.0, and all are
 /// in [`ERROR_CLASSES`].
 pub const UPCOMING_ERROR_CLASSES: [&str; 0] = [];
