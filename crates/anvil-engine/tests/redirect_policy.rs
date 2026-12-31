@@ -1200,3 +1200,51 @@ async fn a_redirect_hop_whose_request_cannot_be_prepared_is_not_followed() {
     assert!(inferred(&o).iter().any(|i| i.contains("was not sent")), "{:?}", inferred(&o));
     assert_refused_outcome(&o, "the request to its target could not be prepared");
 }
+
+/// RFC 9110 §15.4: when a redirect turns a request into a GET without its
+/// body, the headers that describe that body go with it, in any letter case.
+/// A redirect that resends the body keeps them, and one that drops nothing
+/// leaves a configured header alone.
+#[tokio::test]
+async fn headers_about_the_content_are_dropped_with_it_on_a_redirect() {
+    init();
+    let e = Engine::new();
+    let about_content = [
+        ("Content-Encoding", "gzip"),
+        ("content-language", "de"),
+        ("Content-Location", "/orders/draft"),
+        ("Content-Range", "bytes 0-6/7"),
+        ("Content-Disposition", "inline"),
+        ("Content-Digest", "sha-256=:AAAA:"),
+        ("Content-MD5", "AAAA"),
+        ("DIGEST", "sha-256=AAAA"),
+        ("Repr-Digest", "sha-256=:AAAA:"),
+        ("Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"),
+        ("Expect", "100-continue"),
+    ];
+    for (status, method, keeps) in
+        [(302, "POST", false), (301, "POST", false), (303, "PUT", false), (307, "POST", true), (302, "PUT", true), (302, "GET", true)]
+    {
+        let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+        let mut ctx = ctx_for(&f.url(&format!("/redirect?to={}&status={status}", url_encode("/echo"))));
+        if method != "GET" {
+            post(&mut ctx, "sku=1&n");
+            ctx.spec.method = method.into();
+        }
+        for (name, value) in about_content {
+            ctx.spec.headers.push(KeyValue::new(name, value));
+        }
+        ctx.spec.headers.push(KeyValue::new("Accept-Language", "de"));
+        ctx.spec.headers.push(KeyValue::new("X-Content-Note", "kept"));
+        let o = run(&e, &ctx).await;
+        let hops = received(&f);
+        assert_eq!(hops.len(), 2, "{status} after {method}: {:?}", o.record.outcome);
+        for (name, _) in about_content {
+            assert!(has_header(&hops[0].1, name), "{status} after {method}: {name} is sent first");
+            assert_eq!(has_header(&hops[1].1, name), keeps, "{status} after {method}: {name}");
+        }
+        for name in ["Accept-Language", "X-Content-Note"] {
+            assert!(has_header(&hops[1].1, name), "{status} after {method}: {name} is not about the content");
+        }
+    }
+}

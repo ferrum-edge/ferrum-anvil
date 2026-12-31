@@ -180,7 +180,7 @@ value from the response as text and compares it with the expected text:
 | `equals` / `not_equals` | the text is / is not exactly the expected text (an absent value is not equal) |
 | `contains` / `not_contains` | the text contains / does not contain the expected text as a substring (an absent value contains nothing) |
 | `matches` | the text matches the expected regular expression (anywhere unless anchored with `^…$`) |
-| `less_than` / `greater_than` | both parse as numbers and compare that way (otherwise the assertion fails) |
+| `less_than` / `greater_than` | both parse as numbers and compare that way (otherwise the assertion fails); two whole numbers of up to 64 bits compare exactly |
 
 What the value is depends on the kind:
 
@@ -339,9 +339,10 @@ HTTP (or handshake) status, gRPC status, redacted summary and message,
 wall-clock `duration_ms`, `exchange_ms` (sum of attempt durations, including
 redirect hops, retries and protocol fallback; a `latency_ms` assertion
 evaluates this same exchange time),
-`delay_ms`, assertion results (redacted, ≤ 50), top findings (code, title,
-confidence, severity; highest severity first, ≤ 5) and the names of
-extracted variables. Never response bodies or extracted values.
+`delay_ms` (the think time waited, which is shorter than the planned one when
+the run was canceled during it), assertion results (redacted, ≤ 50), top
+findings (code, title, confidence, severity; highest severity first, ≤ 5) and
+the names of extracted variables. Never response bodies or extracted values.
 
 Totals balance: `steps_executed = steps_passed + steps_failed +
 steps_canceled_in_flight`, and every planned step of a started iteration is

@@ -209,6 +209,7 @@ impl Run {
 
             // Think time (cancellable).
             if step.delay_ms > 0 {
+                let waiting = Instant::now();
                 let canceled = tokio::select! {
                     _ = tokio::time::sleep(Duration::from_millis(step.delay_ms)) => false,
                     _ = cancel.cancelled() => true,
@@ -216,7 +217,9 @@ impl Run {
                 if canceled {
                     self.completion = RunnerCompletion::Canceled;
                     stop = true;
-                    let s = not_executed(pos, step, RunStepStatus::Canceled, "canceled during think time; not sent".into(), step.delay_ms);
+                    // The report has the time waited, not the time planned.
+                    let waited = (waiting.elapsed().as_millis() as u64).min(step.delay_ms);
+                    let s = not_executed(pos, step, RunStepStatus::Canceled, "canceled during think time; not sent".into(), waited);
                     self.finish_step(it, s, &mut steps, &mut omitted);
                     continue;
                 }

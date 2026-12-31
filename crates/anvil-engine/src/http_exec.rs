@@ -623,6 +623,25 @@ fn same_listener(a: &Target, b: &Target) -> bool {
     a.host.eq_ignore_ascii_case(&b.host) && a.port == b.port
 }
 
+/// Request headers about the content, which a redirect that drops the content
+/// drops too (RFC 9110 §15.4), with the digest fields that replaced `Digest`
+/// (RFC 9530) and the obsolete `Content-MD5`. A request without content must
+/// not expect `100-continue` either (RFC 9110 §10.1.1). `Content-Type` and
+/// `Content-Length` are not sent with an empty body at all.
+const CONTENT_HEADERS: [&str; 11] = [
+    "content-encoding",
+    "content-language",
+    "content-location",
+    "content-range",
+    "content-disposition",
+    "content-digest",
+    "content-md5",
+    "digest",
+    "repr-digest",
+    "last-modified",
+    "expect",
+];
+
 fn is_redirect(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
 }
@@ -1238,6 +1257,10 @@ pub(crate) async fn execute_viewing(
                         }
                         if body.is_empty() {
                             headers.retain(|(n, _)| !n.eq_ignore_ascii_case("content-type") && !n.eq_ignore_ascii_case("content-length"));
+                        }
+                        // The headers that describe the content go with it.
+                        if method != current.method || body.len() != current.body.len() {
+                            headers.retain(|(n, _)| !CONTENT_HEADERS.iter().any(|c| n.eq_ignore_ascii_case(c)));
                         }
                         let mut with_credentials = current.with_credentials;
                         // Recorded once the hop is prepared: a hop refused

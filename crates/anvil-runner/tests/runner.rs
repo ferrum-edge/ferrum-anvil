@@ -1424,3 +1424,35 @@ async fn a_step_sent_to_a_gateway_by_an_extracted_value_starts_no_diagnostic_loo
     assert!(!p.history_text().contains(RUN_STEP_LOOKUP_NOTE), "{}", p.history_text());
     assert!(!r.notes.iter().any(|n| n == RUN_LOOKUPS_LIMITED_NOTE), "{:?}", r.notes);
 }
+
+/// `RunStep::delay_ms` is the think time waited: a step canceled while it
+/// waits reports how long it waited, not how long it would have.
+#[tokio::test]
+async fn a_step_canceled_during_think_time_reports_the_time_it_waited() {
+    init();
+    const WAITED_MS: u64 = 40;
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let mut p = Recording::default();
+    let id = p.add("Echo", step_echo(&f, "echo", &[]));
+    let mut pl = plan(&[(id, "First"), (id, "Waiting")]);
+    pl.steps[0].delay_ms = 1;
+    pl.steps[1].delay_ms = anvil_runner::MAX_DELAY_MS;
+    let cancel = CancellationToken::new();
+    let c = cancel.clone();
+    // On this current-thread runtime the task starts once the second step waits.
+    let sink: anvil_runner::RunEventSink = Arc::new(move |e: RunEvent| {
+        if let RunEvent::StepFinished { step: 0, .. } = &e {
+            let c = c.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(WAITED_MS)).await;
+                c.cancel();
+            });
+        }
+    });
+    let engine = Engine::new();
+    let r = anvil_runner::run(&engine, &p, pl, RunOptions { events: Some(sink), ..Default::default() }, cancel).await.unwrap();
+    let s = &r.iterations[0].steps;
+    assert_eq!((s[0].status, s[0].delay_ms), (RunStepStatus::Passed, 1), "a wait that ended reports its whole time");
+    assert_eq!(s[1].status, RunStepStatus::Canceled);
+    assert!((WAITED_MS..anvil_runner::MAX_DELAY_MS).contains(&s[1].delay_ms), "{}", s[1].delay_ms);
+}

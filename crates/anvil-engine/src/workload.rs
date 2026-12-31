@@ -31,6 +31,7 @@
 use crate::context::{ExecutionContext, SecretResolver, resolve_sensitive};
 use crate::prepare;
 use crate::vars::Resolver;
+use anvil_auth::jwt::NumericDate;
 use anvil_domain::Id;
 use anvil_domain::auth::AuthConfig;
 use anvil_domain::execution::{FailureKind, Phase, TransportFailure};
@@ -531,10 +532,6 @@ fn open_token_file(path: &str) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
-fn ts(v: Option<&serde_json::Value>) -> Option<i64> {
-    v.and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
-}
-
 fn when(t: i64) -> Option<Timestamp> {
     Timestamp::from_unix_seconds(t)
 }
@@ -594,8 +591,9 @@ pub fn check_jwt_svid(
     s.key_id = decoded.kid().map(String::from);
     s.has_issuer = decoded.claims.contains_key("iss");
     let c = &decoded.claims;
-    s.issued_at = ts(c.get("iat")).and_then(when);
-    s.not_before = ts(c.get("nbf")).and_then(when);
+    let time = |name| NumericDate::from_claim(c.get(name));
+    s.issued_at = time("iat").and_then(NumericDate::to_timestamp);
+    s.not_before = time("nbf").and_then(NumericDate::to_timestamp);
     match anvil_auth::jwt_svid::algorithm_problem(decoded.alg()) {
         None => s.checks.push(check(K::Algorithm, Passed, format!("alg {}", decoded.alg().unwrap_or_default()))),
         Some(p) => s.checks.push(check(K::Algorithm, Failed, p)),
@@ -627,19 +625,19 @@ pub fn check_jwt_svid(
             }
         }
     }
-    match ts(c.get("exp")) {
+    match time("exp") {
         None => s.checks.push(check(K::Expiry, Failed, "the token has no exp claim")),
         Some(exp) => {
-            s.expires_at = when(exp);
-            // `exp` and `nbf` come from the token: saturate, never wrap.
-            let left = exp.saturating_sub(now.unix_seconds());
+            s.expires_at = exp.to_timestamp();
+            let now = NumericDate::from(now);
+            let left = exp.seconds_after(now);
             if left <= 0 {
                 s.checks.push(check(K::Expiry, Failed, format!("exp is {}s in the past by this machine's clock", left.unsigned_abs())));
-            } else if let Some(nbf) = ts(c.get("nbf")).filter(|n| *n > now.unix_seconds()) {
+            } else if let Some(nbf) = time("nbf").filter(|n| *n > now) {
                 s.checks.push(check(
                     K::Expiry,
                     Failed,
-                    format!("nbf is {}s in the future by this machine's clock", nbf.saturating_sub(now.unix_seconds())),
+                    format!("nbf is {}s in the future by this machine's clock", nbf.seconds_after(now)),
                 ));
             } else {
                 s.checks.push(check(K::Expiry, Passed, format!("expires in {left}s by this machine's clock")));
@@ -765,8 +763,9 @@ async fn acquire_jwt_svid(
                                 call_record(WorkloadRpc::FetchJwtSvid, endpoint, "JWT-SVID auth", false, Some(timed.duration), None).await,
                             );
                             let claims = anvil_auth::jwt_svid::decode(&f.token).ok().map(|d| d.claims);
-                            let exp = claims.as_ref().and_then(|c| ts(c.get("exp")));
-                            let iat = claims.as_ref().and_then(|c| ts(c.get("iat"))).unwrap_or(now.unix_seconds());
+                            let time = |name| NumericDate::from_claim(claims.as_ref()?.get(name)).map(NumericDate::unix_seconds);
+                            let exp = time("exp");
+                            let iat = time("iat").unwrap_or(now.unix_seconds());
                             if let Some(exp) = exp {
                                 // Reuse until half its lifetime, and never within the margin.
                                 let refresh =
@@ -1087,6 +1086,44 @@ mod tests {
         let expiry = s.checks.iter().find(|c| c.check == JwtSvidCheckKind::Expiry).unwrap();
         assert_eq!(expiry.result, CheckResult::Failed, "{expiry:?}");
         assert!(expiry.detail.contains("in the past"), "{expiry:?}");
+    }
+
+    /// RFC 7519 §2 and §4.1.4: a fraction of `exp` and `nbf` counts, on both
+    /// sides of the instant, and the summary shows it. Whole seconds read as
+    /// they always did.
+    #[test]
+    fn a_jwt_svid_is_valid_from_nbf_until_exp_to_the_fraction() {
+        use base64::Engine as _;
+        let seg = |v: serde_json::Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
+        let checked = |claims: serde_json::Value, (secs, nanos)| {
+            let mut all = serde_json::json!({"sub": "spiffe://example.org/w", "aud": ["a"]});
+            all.as_object_mut().unwrap().extend(claims.as_object().unwrap().clone());
+            let token = format!("{}.{}.c2ln", seg(serde_json::json!({"alg": "ES256"})), seg(all));
+            let now = Timestamp::from_unix(secs, nanos).unwrap();
+            let s = check_jwt_svid(&token, &["a".into()], None, None, JwtSvidSourceKind::Value, now);
+            let expiry = s.checks.iter().find(|c| c.check == JwtSvidCheckKind::Expiry).unwrap();
+            (expiry.result, expiry.detail.replace(" by this machine's clock", ""), s.not_before, s.expires_at)
+        };
+        use CheckResult::*;
+        let fraction = serde_json::json!({"nbf": 1000.5, "exp": 2000.5});
+        let whole = serde_json::json!({"nbf": 1000, "exp": 2000});
+        for (claims, now, result, detail) in [
+            (&fraction, (1000, 499_999_999), Failed, "nbf is 1s in the future"),
+            (&fraction, (1000, 500_000_000), Passed, "expires in 1000s"),
+            (&fraction, (2000, 250_000_000), Passed, "expires in 1s"),
+            (&fraction, (2000, 500_000_000), Failed, "exp is 0s in the past"),
+            (&fraction, (2002, 0), Failed, "exp is 1s in the past"),
+            (&whole, (998, 900_000_000), Failed, "nbf is 2s in the future"),
+            (&whole, (1000, 0), Passed, "expires in 1000s"),
+            (&whole, (1999, 999_999_999), Passed, "expires in 1s"),
+            (&whole, (2000, 0), Failed, "exp is 0s in the past"),
+            (&whole, (2002, 900_000_000), Failed, "exp is 2s in the past"),
+        ] {
+            let (r, d, ..) = checked(claims.clone(), now);
+            assert_eq!((r, d.as_str()), (result, detail), "{claims} at {now:?}");
+        }
+        let (.., not_before, expires_at) = checked(fraction, (1500, 0));
+        assert_eq!((not_before, expires_at), (Timestamp::from_unix(1000, 500_000_000), Timestamp::from_unix(2000, 500_000_000)));
     }
 
     fn temp_path(name: &str) -> std::path::PathBuf {

@@ -12,6 +12,27 @@ and the [security and support policy](SECURITY.md#supported-versions).
   catalog records its hosted Lab qualification against the published Edge
   binaries. No outcome changed.
 
+### Fixed
+
+- **JWTs with fractional times:** The fraction of a token's `exp` or `nbf`, such
+  as `1767225600.5`, is read. Before, the JWT inspector and the local credential
+  check ignored such a claim, which could show a wrong status or miss a warning,
+  and the JWT-SVID checks dropped the fraction, so a token counted as expired,
+  or as valid, up to a second early. The times shown have the fraction.
+- **Redirects that drop the body:** When a redirect turns a request into a `GET`
+  without its body, configured headers about the body (`Content-Encoding`,
+  `Content-Language`, `Content-Location`, `Content-Range`,
+  `Content-Disposition`, `Content-MD5`, `Last-Modified` and the digest headers)
+  and `Expect` are no longer sent with it. `Content-Type` already was not.
+- **Assertions on large whole numbers:** `less_than` and `greater_than` compare
+  whole numbers of up to 64 bits exactly. Before, two different numbers above
+  2^53 could count as equal.
+- **Think time of a canceled run:** A step canceled during its think time reports
+  the time it waited (`delay_ms`), not the whole planned time.
+- **JWT hint in the auth editor:** It no longer says that a signed JWT gets a
+  `jti`, or that a token without a lifetime is always fresh. Anvil adds `iat`
+  and, with a lifetime, `exp`; a `jti` can be set as an extra claim.
+
 ### Security
 
 - **Test tooling:** `domutils` moves to `4.1.2` for denial of service

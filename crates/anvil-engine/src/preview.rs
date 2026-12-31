@@ -49,7 +49,7 @@ pub struct EffectiveRequest {
 
 /// Whether the credential `auth` sends changes from one send to the next,
 /// so the value a preview shows is not the one sent: an HMAC signature, a
-/// DPoP proof, a JWT (`iat`/`exp`/`jti`) and a WS-Security header (nonce and
+/// DPoP proof, a JWT (`iat`/`exp`) and a WS-Security header (nonce and
 /// created time) are generated for each send, and a JWT-SVID is fetched (or
 /// read) and checked when the request is sent. A multi-auth varies when any
 /// of its profiles does.
