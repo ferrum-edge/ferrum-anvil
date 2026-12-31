@@ -325,6 +325,64 @@ async fn extracted_values_and_dataset_rows_stay_on_their_side_of_an_import_root(
     assert_eq!(r.notes.iter().filter(|n| n.as_str() == skipped).count(), 1, "{:?}", r.notes);
 }
 
+/// docs/runner.md: "Extracted values never cross iterations". A step that
+/// uses a token before this iteration's login must not send the previous
+/// iteration's (another dataset row's user, say): it is not sent at all.
+#[tokio::test]
+async fn a_value_extracted_in_one_iteration_is_not_sent_in_the_next() {
+    init();
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let mut p = Recording::default();
+    let early = p.add("Early", step_echo(&f, "early", &[("X-Token", "{{auth_token}}")]));
+    let login = p.add("Login", token_login(&f, "tok-user-0001"));
+    let after = p.add("After", step_echo(&f, "after", &[("X-Token", "{{auth_token}}")]));
+    let mut pl = plan(&[(early, "Early"), (login, "Login"), (after, "After")]);
+    pl.iterations = 2;
+    let r = anvil_runner::run(&Engine::new(), &p, pl, RunOptions::default(), CancellationToken::new()).await.unwrap();
+    assert_eq!(r.iterations.len(), 2);
+    for it in &r.iterations {
+        let status: Vec<RunStepStatus> = it.steps.iter().map(|s| s.status).collect();
+        assert_eq!(status, [RunStepStatus::Failed, RunStepStatus::Passed, RunStepStatus::Passed], "iteration {}", it.index);
+        assert_eq!(it.steps[0].failed_dimensions, [OutcomeDimension::Transport]);
+    }
+    // Ground truth: the early step never reached the peer.
+    let after = ("after".to_string(), Some("tok-user-0001".to_string()), None);
+    assert_eq!(received_steps(&f), [after.clone(), after]);
+}
+
+/// docs/runner.md, "Variables and precedence": saved variables, then the
+/// iteration's dataset row, then what this iteration extracted. A key missing
+/// from a JSON row leaves the variable to the saved value, while `null` is an
+/// empty string that overrides it.
+#[tokio::test]
+async fn a_dataset_row_overrides_saved_variables_and_an_extraction_overrides_the_row() {
+    init();
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let mut p = Recording::default();
+    let before = p.add("Before", step_echo(&f, "before", &[("X-Token", "[{{auth_token}}]")]));
+    let login = p.add("Login", token_login(&f, "tok-extracted-3"));
+    let after = p.add("After", step_echo(&f, "after", &[("X-Token", "[{{auth_token}}]")]));
+    for (_, ctx) in p.inner.steps.values_mut() {
+        let saved = VarEntry { name: "auth_token".into(), value: "saved-1".into(), secret: false, literal: false };
+        ctx.var_layers.push(VarLayer { label: "environment:lab".into(), vars: vec![saved] });
+    }
+    let mut pl = plan(&[(before, "Before"), (login, "Login"), (after, "After")]);
+    let rows = br#"[{"auth_token":"row-2"},{"other":"x"},{"auth_token":null}]"#;
+    pl.dataset = Some(RunDataset::parse("tokens", DatasetFormat::Json, rows, &[]).unwrap());
+    let r = anvil_runner::run(&Engine::new(), &p, pl, RunOptions::default(), CancellationToken::new()).await.unwrap();
+    assert!(r.passed(), "{r:#?}");
+    let sent: Vec<(String, String)> = received_steps(&f).into_iter().map(|(step, token, _)| (step, token.unwrap())).collect();
+    let expected = [
+        ("before", "[row-2]"),
+        ("after", "[tok-extracted-3]"),
+        ("before", "[saved-1]"),
+        ("after", "[tok-extracted-3]"),
+        ("before", "[]"),
+        ("after", "[tok-extracted-3]"),
+    ];
+    assert_eq!(sent, expected.map(|(step, token)| (step.to_string(), token.to_string())));
+}
+
 #[tokio::test]
 async fn csv_and_json_datasets_drive_iterations_and_sensitive_columns_stay_out_of_reports() {
     init();
@@ -586,6 +644,42 @@ async fn cancellation_mid_run_finishes_with_a_partial_report() {
     assert!(html.contains("Partial report"));
 }
 
+/// Canceling while a step waits out its delay ends the wait: the step says it
+/// was not sent, and neither it nor anything after it reaches the peer.
+#[tokio::test]
+async fn cancellation_during_think_time_sends_nothing_more() {
+    init();
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let mut p = Recording::default();
+    let first = p.add("First", RequestSpec::http("GET", &f.url("/count/first")));
+    let waiting = p.add("Waiting", RequestSpec::http("GET", &f.url("/count/waiting")));
+    let mut pl = plan(&[(first, "First"), (waiting, "Waiting"), (first, "Later")]);
+    pl.steps[1].delay_ms = anvil_runner::MAX_DELAY_MS;
+    pl.iterations = 2;
+    let cancel = CancellationToken::new();
+    let c = cancel.clone();
+    // The run has no other await between finishing step 0 and the delay, so
+    // on this current-thread runtime the task cancels during the delay.
+    let sink: anvil_runner::RunEventSink = Arc::new(move |e: RunEvent| {
+        if let RunEvent::StepFinished { step: 0, .. } = &e {
+            let c = c.clone();
+            tokio::spawn(async move { c.cancel() });
+        }
+    });
+    let opts = RunOptions { events: Some(sink), ..Default::default() };
+    let engine = Engine::new();
+    let run = anvil_runner::run(&engine, &p, pl, opts, cancel);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(60), run).await.expect("the delay is cut short").unwrap();
+    assert_eq!(r.completion, RunnerCompletion::Canceled);
+    assert!(r.partial && !r.passed());
+    assert_eq!(r.iterations.len(), 1);
+    let s = &r.iterations[0].steps;
+    assert_eq!(s.iter().map(|x| x.status).collect::<Vec<_>>(), [RunStepStatus::Passed, RunStepStatus::Canceled, RunStepStatus::Canceled]);
+    assert_eq!((s[1].message.as_deref(), s[1].execution_id), (Some("canceled during think time; not sent"), None));
+    assert_eq!((r.totals.steps_canceled_in_flight, r.totals.steps_canceled), (0, 2));
+    assert_eq!(f.log.requests(), [("GET".to_string(), "/count/first".to_string())]);
+}
+
 #[tokio::test]
 async fn junit_is_well_formed_with_hostile_names_and_html_escapes_response_markup() {
     init();
@@ -704,6 +798,73 @@ async fn provider_errors_are_step_errors_and_fatal_errors_abort() {
     assert_eq!(r.iterations.len(), 1, "no further iteration after an abort");
     assert_eq!(f.log.count_requests(), 1);
     assert_eq!((r.totals.steps_errored, r.totals.steps_skipped, r.totals.steps_canceled), (2, 1, 1));
+}
+
+/// A step that could not be prepared is a failure for `stop_on_failure` too:
+/// the steps that build on it are not sent, and the next iteration still runs.
+#[tokio::test]
+async fn stop_on_failure_also_stops_at_a_step_that_could_not_be_prepared() {
+    init();
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    let mut p = Recording::default();
+    let ok = p.add("OK", step_echo(&f, "ok", &[]));
+    let after = p.add("After", step_echo(&f, "after", &[]));
+    let mut pl = plan(&[(ok, "OK"), (Id::new(), "Gone"), (after, "After")]);
+    pl.stop_on_failure = true;
+    pl.iterations = 2;
+    let r = anvil_runner::run(&Engine::new(), &p, pl, RunOptions::default(), CancellationToken::new()).await.unwrap();
+    assert_eq!(r.completion, RunnerCompletion::Completed);
+    assert_eq!(r.iterations.len(), 2);
+    for it in &r.iterations {
+        let status: Vec<RunStepStatus> = it.steps.iter().map(|s| s.status).collect();
+        assert_eq!(status, [RunStepStatus::Passed, RunStepStatus::Error, RunStepStatus::Skipped]);
+        assert_eq!((it.status, it.stopped_at_step), (RunIterationStatus::Failed, Some(1)));
+    }
+    let sent: Vec<String> = received_steps(&f).into_iter().map(|(step, ..)| step).collect();
+    assert_eq!(sent, ["ok", "ok"]);
+}
+
+/// The history hand-over after a step was sent: a step that cannot be
+/// recorded is noted and the run goes on, while a fatal error (the vault
+/// locked) aborts it before the next step. The step already sent keeps its
+/// own result either way.
+#[tokio::test]
+async fn a_step_that_cannot_be_recorded_is_noted_and_a_fatal_record_error_aborts() {
+    init();
+    struct Unrecorded(Recording, StepError);
+    impl StepProvider for Unrecorded {
+        fn step(&self, id: &Id) -> Result<ProvidedStep, StepError> {
+            self.0.step(id)
+        }
+        fn record(&self, _: &ExecutionOutput) -> Result<(), StepError> {
+            Err(self.1.clone())
+        }
+    }
+    let f = fx::serve("127.0.0.1:0", None).await.unwrap();
+    for fatal in [false, true] {
+        f.log.clear();
+        let mut inner = Recording::default();
+        let a = inner.add("A", step_echo(&f, "a", &[]));
+        let b = inner.add("B", step_echo(&f, "b", &[]));
+        let why = "the history store is locked".to_string();
+        let p = Unrecorded(inner, if fatal { StepError::Fatal(why.clone()) } else { StepError::Step(why.clone()) });
+        let r = anvil_runner::run(&Engine::new(), &p, plan(&[(a, "A"), (b, "B")]), RunOptions::default(), CancellationToken::new())
+            .await
+            .unwrap();
+        let sent: Vec<String> = received_steps(&f).into_iter().map(|(step, ..)| step).collect();
+        let s = &r.iterations[0].steps;
+        assert_eq!(s[0].status, RunStepStatus::Passed);
+        if fatal {
+            assert_eq!((r.completion, r.abort_reason.as_deref()), (RunnerCompletion::Aborted, Some(why.as_str())));
+            assert!(r.partial && !r.passed());
+            assert_eq!((s[1].status, r.iterations[0].status), (RunStepStatus::Canceled, RunIterationStatus::Incomplete));
+            assert_eq!(sent, ["a"], "nothing is sent after the abort");
+        } else {
+            assert!(r.passed(), "{r:#?}");
+            assert_eq!(sent, ["a", "b"]);
+            assert!(r.notes.iter().any(|n| n.contains("could not be recorded in history") && n.contains(&why)), "{:?}", r.notes);
+        }
+    }
 }
 
 #[tokio::test]

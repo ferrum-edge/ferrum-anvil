@@ -240,4 +240,65 @@ mod tests {
         let d = decode(&token_with(&fresh_key(), Some("k"), Algorithm::ES256)).unwrap();
         assert_eq!((d.alg(), d.kid()), (Some("ES256"), Some("k")));
     }
+
+    /// A bundle key that declares no `alg` permits only what its own type can
+    /// produce: the token's header never chooses the algorithm family.
+    #[test]
+    fn a_key_without_an_alg_permits_only_what_its_type_can_produce() {
+        let k = fresh_key();
+        let t = token_with(&k, Some("k1"), Algorithm::ES256);
+        let mut same = key(&k, "k1");
+        same.as_object_mut().unwrap().remove("alg");
+        assert_eq!(verify_signature(&t, &jwks(serde_json::json!([same]))).unwrap(), "k1");
+        for other in [
+            serde_json::json!({"kty": "EC", "crv": "P-384", "x": k.x, "y": k.y, "kid": "k1"}),
+            serde_json::json!({"kty": "RSA", "n": k.x, "e": "AQAB", "kid": "k1"}),
+            serde_json::json!({"kty": "oct", "k": k.x, "kid": "k1"}),
+            serde_json::json!({"kty": "OKP", "crv": "Ed25519", "x": k.x, "kid": "k1"}),
+        ] {
+            let e = verify_signature(&t, &jwks(serde_json::json!([other]))).unwrap_err();
+            assert!(e.contains("type cannot produce alg ES256"), "{other}: {e}");
+        }
+    }
+
+    /// Two keys under one kid are ambiguous even when one of them verifies,
+    /// and a key published for another use is not a candidate at all.
+    #[test]
+    fn a_repeated_kid_is_refused_and_keys_for_another_use_are_ignored() {
+        let (k, other) = (fresh_key(), fresh_key());
+        let t = token_with(&k, Some("k1"), Algorithm::ES256);
+        let e = verify_signature(&t, &jwks(serde_json::json!([key(&k, "k1"), key(&other, "k1")]))).unwrap_err();
+        assert!(e.contains("several keys with kid k1"), "{e}");
+        for other_use in [serde_json::json!("enc"), serde_json::json!(1), serde_json::Value::Null] {
+            let mut unusable = key(&k, "k1");
+            unusable["use"] = other_use.clone();
+            let e = verify_signature(&t, &jwks(serde_json::json!([unusable.clone()]))).unwrap_err();
+            assert!(e.contains("no signing key with kid k1"), "{other_use}: {e}");
+            // Nor does it make the real key ambiguous.
+            assert_eq!(verify_signature(&t, &jwks(serde_json::json!([unusable, key(&k, "k1")]))).unwrap(), "k1");
+        }
+        for bundle in [&b"not json"[..], b"{}", br#"{"keys":{}}"#, br#"{"keys":[]}"#] {
+            assert!(verify_signature(&t, bundle).is_err());
+        }
+    }
+
+    /// The limits are exact, and one that is passed is reported even when the
+    /// content is malformed too: it is not parsed.
+    #[test]
+    fn oversized_tokens_and_segments_are_refused_before_parsing() {
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let claims = |bytes: usize| format!("{{\"a\":\"{}\"}}", "x".repeat(bytes - 8));
+        let token = |claims: &str| format!("e30.{}.c2ln", b64(claims.as_bytes()));
+        assert!(decode(&token(&claims(MAX_SEGMENT_BYTES))).is_ok(), "the limit itself is accepted");
+        for oversized in [claims(MAX_SEGMENT_BYTES + 1), "{".repeat(MAX_SEGMENT_BYTES + 1)] {
+            let e = decode(&token(&oversized)).unwrap_err();
+            assert!(e.contains("claims segment is larger than 8192 bytes"), "{e}");
+        }
+        let sized = |bytes: usize| format!("e30.e30.{}", "A".repeat(bytes - 8));
+        assert!(decode(&sized(MAX_TOKEN_BYTES)).is_ok(), "the limit itself is accepted");
+        for oversized in [sized(MAX_TOKEN_BYTES + 1), "!".repeat(MAX_TOKEN_BYTES + 1)] {
+            let e = decode(&oversized).unwrap_err();
+            assert!(e.contains("larger than 16384 bytes"), "{e}");
+        }
+    }
 }

@@ -182,4 +182,69 @@ mod tests {
         let i = inspect(t, Timestamp::now(), 0).unwrap();
         assert!(i.notes.iter().any(|n| n.contains("unsigned")));
     }
+
+    fn token(claims: serde_json::Value) -> String {
+        let seg = |v: serde_json::Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
+        format!("{}.{}.c2ln", seg(serde_json::json!({"alg": "HS256"})), seg(claims))
+    }
+
+    /// RFC 7519 §4.1.4: a token is not accepted "on or after" `exp`; §4.1.5:
+    /// not before `nbf`. The leeway widens both ends by the same amount.
+    #[test]
+    fn time_status_at_the_exact_boundaries_and_with_leeway() {
+        let at = |t: &str, secs, leeway| inspect(t, Timestamp::from_unix_seconds(secs).unwrap(), leeway).unwrap().time_status;
+        let t = token(serde_json::json!({"nbf": 1000, "exp": 2000}));
+        for (secs, leeway, expected) in [
+            (999, 0, TimeStatus::NotYetValid),
+            (1000, 0, TimeStatus::Valid),
+            (1999, 0, TimeStatus::Valid),
+            (2000, 0, TimeStatus::Expired),
+            (969, 30, TimeStatus::NotYetValid),
+            (970, 30, TimeStatus::Valid),
+            (2029, 30, TimeStatus::Valid),
+            (2030, 30, TimeStatus::Expired),
+        ] {
+            assert_eq!(at(&t, secs, leeway), expected, "at {secs} with {leeway} s leeway");
+        }
+        // Without `exp` nothing claims the token is still valid.
+        assert_eq!(at(&token(serde_json::json!({"nbf": 1000})), 5000, 0), TimeStatus::NoExpiry);
+        assert_eq!(at(&token(serde_json::json!({"nbf": 1000})), 999, 0), TimeStatus::NotYetValid);
+    }
+
+    /// The typed fields are what the editor shows, so an additional claim of
+    /// the same name never replaces them; one the profile leaves unset stands.
+    #[test]
+    fn additional_claims_never_replace_the_typed_ones() {
+        let now = Timestamp::from_unix_seconds(1_800_000_000).unwrap();
+        let key = "tok-SENSITIVE-jwt-hmac-claims-test-key";
+        let claims = JwtClaims { sub: Some("bob".into()), aud: Some("api".into()), expires_in_secs: Some(60), ..Default::default() };
+        let extra = serde_json::json!({"sub": "admin", "aud": "other", "exp": 9_999_999_999i64, "iat": 1, "iss": "extra", "role": "r"});
+        let t = sign(JwtAlgorithm::HS256, key, &claims, &extra, Some("k1"), now).unwrap();
+        let i = inspect(&t, now, 0).unwrap();
+        let expected = [
+            ("sub", serde_json::json!("bob")),
+            ("aud", serde_json::json!("api")),
+            ("exp", serde_json::json!(1_800_000_060)),
+            ("iat", serde_json::json!(1_800_000_000)),
+            ("iss", serde_json::json!("extra")),
+            ("role", serde_json::json!("r")),
+        ];
+        for (name, value) in expected {
+            assert_eq!(i.claims[name], value, "{name}");
+        }
+        assert_eq!(i.header["kid"], "k1");
+    }
+
+    #[test]
+    fn an_empty_secret_or_claims_that_are_not_an_object_are_not_signed() {
+        let now = Timestamp::from_unix_seconds(1_800_000_000).unwrap();
+        let sign = |alg, key, extra| sign(alg, key, &JwtClaims::default(), &extra, None, now).map_err(|e| e.to_string());
+        for alg in [JwtAlgorithm::HS256, JwtAlgorithm::HS384, JwtAlgorithm::HS512] {
+            assert_eq!(sign(alg, "", serde_json::Value::Null).unwrap_err(), "JWT HMAC secret is empty", "anyone could sign with it");
+        }
+        for extra in [serde_json::json!([]), serde_json::json!("sub"), serde_json::json!(1)] {
+            let e = sign(JwtAlgorithm::HS256, "tok-SENSITIVE-jwt-hmac-claims-test-key", extra).unwrap_err();
+            assert_eq!(e, "additional JWT claims must be a JSON object");
+        }
+    }
 }
