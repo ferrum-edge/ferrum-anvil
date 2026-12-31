@@ -561,37 +561,40 @@ async fn secret_body_follows_a_same_origin_redirect() {
     assert!(not_refused(&o));
 }
 
-/// A request to `/echo` as the fixture received it.
-struct Echoed {
+/// A request as the fixture received it.
+struct Received {
     method: String,
     body_bytes: u64,
     headers: Vec<(String, String)>,
 }
 
-fn echoed(f: &fx::Fixture) -> Vec<Echoed> {
+/// Every request the fixture received whose path starts with `prefix`, in order.
+fn received_at(f: &fx::Fixture, prefix: &str) -> Vec<Received> {
     f.log
         .entries()
         .into_iter()
         .filter_map(|e| match e.event {
-            GroundTruth::RequestReceived { method, path, body_bytes, headers } if path.starts_with("/echo") => {
-                Some(Echoed { method, body_bytes, headers })
+            GroundTruth::RequestReceived { method, path, body_bytes, headers } if path.starts_with(prefix) => {
+                Some(Received { method, body_bytes, headers })
             }
             _ => None,
         })
         .collect()
 }
 
-/// RFC 9110 §15.4: a 303 is followed with GET (HEAD stays HEAD) and a 301 or
-/// 302 turns a POST into a GET, both without the body; every other method,
-/// and any method after a 307 or 308, is sent again as it was, body included.
-/// A POST replayed by mistake repeats its side effect at the new target.
+/// Anvil's policy for the method of a followed redirect: a 303 is followed
+/// with GET (HEAD stays HEAD), and a 301 or 302 turns a POST into a GET, which
+/// RFC 9110 §15.4 allows but does not require. Both go without the body. Every
+/// other method, and any method after a 307 or 308, is sent again as it was,
+/// body included. A POST replayed by mistake repeats its side effect at the
+/// new target. The HEAD case has no body: it is about the method only.
 #[tokio::test]
 async fn a_redirect_rewrites_the_method_and_drops_the_body_only_where_it_must() {
     init();
     const TEXT: &str = "sku=1&qty=2";
     let sent = TEXT.len() as u64;
     let e = Engine::new();
-    for (status, method, next, body_bytes) in [
+    for (status, method, next, resent) in [
         (303u16, "POST", "GET", 0),
         (303, "PUT", "GET", 0),
         (303, "DELETE", "GET", 0),
@@ -613,10 +616,13 @@ async fn a_redirect_rewrites_the_method_and_drops_the_body_only_where_it_must() 
         let case = format!("{status} after {method}");
         assert_eq!(o.record.response.as_ref().map(|r| r.status), Some(200), "{case}: {:?}", o.record.outcome);
         assert_eq!(o.record.attempts[1].reason, anvil_domain::execution::AttemptReason::Redirect { status }, "{case}");
-        let hops = echoed(&f);
-        assert_eq!(hops.len(), 1, "{case}");
-        assert_eq!((hops[0].method.as_str(), hops[0].body_bytes), (next, body_bytes), "{case}");
-        assert_eq!(has_header(&hops[0].headers, "content-type"), body_bytes > 0, "{case}: a Content-Type goes with its body only");
+        let hops = received_at(&f, "/");
+        assert_eq!(hops.len(), 2, "{case}");
+        let first = if method == "HEAD" { 0 } else { sent };
+        assert_eq!((hops[0].method.as_str(), hops[0].body_bytes), (method, first), "{case}: the request as configured");
+        assert_eq!(has_header(&hops[0].headers, "content-type"), first > 0, "{case}");
+        assert_eq!((hops[1].method.as_str(), hops[1].body_bytes), (next, resent), "{case}");
+        assert_eq!(has_header(&hops[1].headers, "content-type"), resent > 0, "{case}: a Content-Type goes with its body only");
     }
 }
 
@@ -633,7 +639,7 @@ async fn a_303_to_another_origin_leaves_a_secret_body_behind_and_is_followed() {
     let o = run(&e, &ctx).await;
     assert!(not_refused(&o), "{:?}", o.record.outcome.warnings);
     assert_withheld_note(&o);
-    let hops = echoed(&b);
+    let hops = received_at(&b, "/echo");
     assert_eq!(hops.len(), 1);
     assert_eq!((hops[0].method.as_str(), hops[0].body_bytes), ("GET", 0));
     assert!(!format!("{:?}", b.log.entries()).contains("tok-SENSITIVE-"), "a credential reached the other origin");

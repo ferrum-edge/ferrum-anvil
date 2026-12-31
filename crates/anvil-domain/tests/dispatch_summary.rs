@@ -1,6 +1,6 @@
-//! `DispatchState::summarize`: the whole-request answer to "may the server
-//! have processed this?", which decides whether a user is told that sending
-//! again is safe.
+//! `DispatchState::summarize`: the dispatch evidence of all attempts together,
+//! as the outcome of the whole request states it. One attempt that may have
+//! reached the peer is never hidden by others that did not.
 
 use anvil_domain::execution::DispatchState::{self, *};
 

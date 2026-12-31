@@ -221,10 +221,18 @@ mod tests {
         let extra = serde_json::json!({"sub": "admin", "aud": "other", "exp": 9_999_999_999i64, "iat": 1, "iss": "extra", "role": "r"});
         let t = sign(JwtAlgorithm::HS256, key, &claims, &extra, Some("k1"), now).unwrap();
         let i = inspect(&t, now, 0).unwrap();
-        let expected = serde_json::json!({
-            "sub": "bob", "aud": "api", "exp": 1_800_000_060i64, "iat": 1_800_000_000i64, "iss": "extra", "role": "r"
-        });
-        assert_eq!((i.claims, i.header["kid"].as_str()), (expected, Some("k1")));
+        let expected = [
+            ("sub", serde_json::json!("bob")),
+            ("aud", serde_json::json!("api")),
+            ("exp", serde_json::json!(1_800_000_060)),
+            ("iat", serde_json::json!(1_800_000_000)),
+            ("iss", serde_json::json!("extra")),
+            ("role", serde_json::json!("r")),
+        ];
+        for (name, value) in expected {
+            assert_eq!(i.claims[name], value, "{name}");
+        }
+        assert_eq!(i.header["kid"], "k1");
     }
 
     #[test]

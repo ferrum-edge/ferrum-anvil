@@ -152,17 +152,19 @@ mod tests {
     /// case) only the innermost layer's addresses are left, never both.
     #[test]
     fn dns_overrides_accumulate_and_the_inner_layer_replaces_a_host() {
-        let dns = |entries: &[(&str, &str)]| SettingsOverrides {
-            dns_overrides: entries.iter().map(|(h, a)| DnsOverride { host: h.to_string(), addresses: vec![a.to_string()] }).collect(),
-            ..Default::default()
+        let entry = |host: &str, addresses: &[&str]| DnsOverride {
+            host: host.into(),
+            addresses: addresses.iter().map(|a| a.to_string()).collect(),
         };
+        let dns = |dns_overrides| SettingsOverrides { dns_overrides, ..Default::default() };
+        let db = entry("db.example.test", &["192.0.2.3", "192.0.2.4"]);
+        let inner = entry("API.Example.Test", &["198.51.100.1", "198.51.100.2"]);
         let e = resolve(&layers(vec![
-            ("workspace", dns(&[("api.example.test", "192.0.2.1"), ("db.example.test", "192.0.2.2")])),
+            ("workspace", dns(vec![entry("api.example.test", &["192.0.2.1", "192.0.2.2"]), db.clone()])),
             ("folder:api", SettingsOverrides::default()),
-            ("request", dns(&[("API.Example.Test", "198.51.100.1")])),
+            ("request", dns(vec![inner.clone()])),
         ]));
-        let hosts: Vec<(&str, &str)> = e.dns_overrides.iter().map(|d| (d.host.as_str(), d.addresses[0].as_str())).collect();
-        assert_eq!(hosts, [("db.example.test", "192.0.2.2"), ("API.Example.Test", "198.51.100.1")]);
+        assert_eq!(e.dns_overrides, [db, inner]);
         assert_eq!(sources(&e, "dns_overrides"), ["request"]);
     }
 

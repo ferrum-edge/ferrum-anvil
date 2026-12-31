@@ -282,15 +282,23 @@ mod tests {
         }
     }
 
+    /// The limits are exact, and one that is passed is reported even when the
+    /// content is malformed too: it is not parsed.
     #[test]
     fn oversized_tokens_and_segments_are_refused_before_parsing() {
         let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
         let claims = |bytes: usize| format!("{{\"a\":\"{}\"}}", "x".repeat(bytes - 8));
         let token = |claims: &str| format!("e30.{}.c2ln", b64(claims.as_bytes()));
         assert!(decode(&token(&claims(MAX_SEGMENT_BYTES))).is_ok(), "the limit itself is accepted");
-        let e = decode(&token(&claims(MAX_SEGMENT_BYTES + 1))).unwrap_err();
-        assert!(e.contains("claims segment is larger than 8192 bytes"), "{e}");
-        let e = decode(&format!("e30.e30.{}", "A".repeat(MAX_TOKEN_BYTES))).unwrap_err();
-        assert!(e.contains("larger than 16384 bytes"), "{e}");
+        for oversized in [claims(MAX_SEGMENT_BYTES + 1), "{".repeat(MAX_SEGMENT_BYTES + 1)] {
+            let e = decode(&token(&oversized)).unwrap_err();
+            assert!(e.contains("claims segment is larger than 8192 bytes"), "{e}");
+        }
+        let sized = |bytes: usize| format!("e30.e30.{}", "A".repeat(bytes - 8));
+        assert!(decode(&sized(MAX_TOKEN_BYTES)).is_ok(), "the limit itself is accepted");
+        for oversized in [sized(MAX_TOKEN_BYTES + 1), "!".repeat(MAX_TOKEN_BYTES + 1)] {
+            let e = decode(&oversized).unwrap_err();
+            assert!(e.contains("larger than 16384 bytes"), "{e}");
+        }
     }
 }

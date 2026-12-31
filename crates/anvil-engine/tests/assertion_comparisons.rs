@@ -40,11 +40,15 @@ fn response(status: u16, headers: &[(&str, &str)]) -> ResponseRecord {
 }
 
 fn check(kind: AssertionKind, response: Option<&ResponseRecord>, body: &str) -> AssertionResult {
+    check_timed(kind, response, body, None)
+}
+
+fn check_timed(kind: AssertionKind, response: Option<&ResponseRecord>, body: &str, latency_ms: Option<u64>) -> AssertionResult {
     let observed = Observed {
         response,
         body: body.as_bytes(),
         body_unavailable: None,
-        latency_ms: None,
+        latency_ms,
         protocol_status: &ProtocolStatus::None,
         stream: None,
         findings: &[],
@@ -99,6 +103,8 @@ fn numbers_compare_as_numbers_and_text_that_is_not_one_fails_both_ways() {
         ("1e3", "999.5", false, true),
         ("0.1", "0.10", false, false),
         ("5", " 5 ", false, false),
+        ("5", " 6 ", true, false),
+        ("5", " 4 ", false, true),
     ] {
         for body in [format!(r#"{{"n":{actual}}}"#), format!(r#"{{"n":" {actual} "}}"#)] {
             verdict(&json("$.n", LessThan, expected, &body), less);
@@ -167,9 +173,9 @@ fn a_check_that_cannot_be_evaluated_fails_whatever_its_comparison() {
 }
 
 /// Without a response there is no status: only the comparisons an absent value
-/// passes hold, and never a list of accepted statuses or a latency budget.
+/// passes hold, and never a list of accepted statuses.
 #[test]
-fn a_request_without_a_response_meets_no_positive_status_or_latency_check() {
+fn a_request_without_a_response_meets_no_positive_status_check() {
     fn status(comparison: Comparison, value: &str, r: Option<&ResponseRecord>) -> AssertionResult {
         check(AssertionKind::Status { comparison, value: value.into() }, r, "")
     }
@@ -180,5 +186,19 @@ fn a_request_without_a_response_meets_no_positive_status_or_latency_check() {
     verdict(&check(AssertionKind::StatusIn { values: vec![200, 204] }, None, ""), false);
     verdict(&check(AssertionKind::StatusIn { values: vec![200, 204] }, Some(&response(204, &[])), ""), true);
     verdict(&check(AssertionKind::StatusIn { values: vec![] }, Some(&response(204, &[])), ""), false);
-    verdict(&check(AssertionKind::LatencyMs { max: u64::MAX }, None, ""), false);
+}
+
+/// The latency is the time of the attempts, so a request that failed without a
+/// response has one and is held to its budget. Only a request with no attempt
+/// has none, and it meets no budget.
+#[test]
+fn a_latency_budget_needs_a_measured_time_not_a_response() {
+    let r = response(200, &[]);
+    for response in [None, Some(&r)] {
+        let within = |latency_ms, max| check_timed(AssertionKind::LatencyMs { max }, response, "", latency_ms);
+        verdict(&within(Some(10), 100), true);
+        verdict(&within(Some(100), 100), true);
+        verdict(&within(Some(101), 100), false);
+        verdict(&within(None, u64::MAX), false);
+    }
 }
