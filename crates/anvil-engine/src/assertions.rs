@@ -1038,7 +1038,7 @@ mod tests {
 
     /// Two ids above 2^53 can be one `f64`; whole numbers are not read as one.
     #[test]
-    fn whole_numbers_of_any_size_compare_exactly() {
+    fn whole_numbers_of_64_bits_compare_exactly() {
         for (smaller, larger) in [
             ("9007199254740992", "9007199254740993"),
             ("-9007199254740993", "-9007199254740992"),

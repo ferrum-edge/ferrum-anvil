@@ -1136,6 +1136,7 @@ async fn headers_about_the_content_are_dropped_with_it_on_a_redirect() {
         ("DIGEST", "sha-256=AAAA"),
         ("Repr-Digest", "sha-256=:AAAA:"),
         ("Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"),
+        ("Expect", "100-continue"),
     ];
     for (status, method, keeps) in
         [(302, "POST", false), (301, "POST", false), (303, "PUT", false), (307, "POST", true), (302, "PUT", true), (302, "GET", true)]

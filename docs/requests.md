@@ -41,7 +41,8 @@ UDP).
 A redirect with status 303 (except after a `HEAD`), and one with status 301 or
 302 after a `POST`, is followed with a `GET` without the body. The headers that
 describe the body, such as `Content-Type`, `Content-Encoding` and
-`Content-Digest`, are not sent with it.
+`Content-Digest`, are not sent with it, and neither is `Expect`. Authentication
+that signs each request can add a digest of the empty body.
 
 A stored OAuth 2 access token is not reused when it expires within 30 seconds.
 The next send refreshes it or requests a new one, and uses that whatever its

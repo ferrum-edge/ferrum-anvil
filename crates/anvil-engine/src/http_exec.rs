@@ -625,9 +625,10 @@ fn same_listener(a: &Target, b: &Target) -> bool {
 
 /// Request headers about the content, which a redirect that drops the content
 /// drops too (RFC 9110 §15.4), with the digest fields that replaced `Digest`
-/// (RFC 9530) and the obsolete `Content-MD5`. `Content-Type` and
+/// (RFC 9530) and the obsolete `Content-MD5`. A request without content must
+/// not expect `100-continue` either (RFC 9110 §10.1.1). `Content-Type` and
 /// `Content-Length` are not sent with an empty body at all.
-const CONTENT_HEADERS: [&str; 10] = [
+const CONTENT_HEADERS: [&str; 11] = [
     "content-encoding",
     "content-language",
     "content-location",
@@ -638,6 +639,7 @@ const CONTENT_HEADERS: [&str; 10] = [
     "digest",
     "repr-digest",
     "last-modified",
+    "expect",
 ];
 
 fn is_redirect(status: u16) -> bool {

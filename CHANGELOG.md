@@ -23,15 +23,15 @@ and the [security and support policy](SECURITY.md#supported-versions).
   without its body, configured headers about the body (`Content-Encoding`,
   `Content-Language`, `Content-Location`, `Content-Range`,
   `Content-Disposition`, `Content-MD5`, `Last-Modified` and the digest headers)
-  are no longer sent with it. `Content-Type` already was not.
+  and `Expect` are no longer sent with it. `Content-Type` already was not.
 - **Assertions on large whole numbers:** `less_than` and `greater_than` compare
-  whole numbers exactly. Before, two different numbers above 2^53 could count as
-  equal.
+  whole numbers of up to 64 bits exactly. Before, two different numbers above
+  2^53 could count as equal.
 - **Think time of a canceled run:** A step canceled during its think time reports
   the time it waited (`delay_ms`), not the whole planned time.
 - **JWT hint in the auth editor:** It no longer says that a signed JWT gets a
-  `jti`. Anvil adds `iat` and, with a lifetime, `exp`; a `jti` can be set as an
-  extra claim.
+  `jti`, or that a token without a lifetime is always fresh. Anvil adds `iat`
+  and, with a lifetime, `exp`; a `jti` can be set as an extra claim.
 
 ## [1.6.0] - 2026-12-30
 
