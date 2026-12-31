@@ -12,6 +12,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   catalog records its hosted Lab qualification against the published Edge
   binaries. No outcome changed.
 
+### Security
+
+- **Test tooling:** `domutils` moves to `4.1.2` for denial of service
+  advisories, through a temporary local shim until cheerio supports it. It is
+  not part of the shipped app.
+
 ## [1.6.0] - 2026-12-30
 
 Minor release: Anvil `1.6.0` adds the `ferrum-edge-1.6.0` gateway

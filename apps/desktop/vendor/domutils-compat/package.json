@@ -1,0 +1,16 @@
+{
+  "name": "domutils",
+  "version": "4.1.2-anvil.1",
+  "description": "Temporary shim: domutils 4 with the exports of domutils 3 that cheerio 1.2.0 still uses. See README.md.",
+  "private": true,
+  "license": "SEE LICENSE IN ../../../../LICENSE",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "domhandler": "^5.0.3",
+    "domutils-upstream": "npm:domutils@^4.1.2"
+  }
+}

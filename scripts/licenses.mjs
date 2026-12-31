@@ -172,7 +172,9 @@ function crates() {
 function npmPackages() {
   const lock = JSON.parse(readFileSync(join(root, "apps/desktop/package-lock.json"), "utf8"));
   return Object.entries(lock.packages)
-    .filter(([path, p]) => path && !p.dev && !p.devOptional)
+    // A `link` entry only points at a local package, which has its own entry with
+    // the version, license and `dev` flag; npm puts none of them on the link.
+    .filter(([path, p]) => path && !p.link && !p.dev && !p.devOptional)
     .map(([path, p]) => {
       const name = path.replace(NODE_MODULES_PREFIX, "");
       return { ecosystem: "npm", name, version: p.version, license: p.license ?? null, source: `https://www.npmjs.com/package/${name}/v/${p.version}`, notices: [] };
