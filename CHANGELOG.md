@@ -12,6 +12,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   catalog records its hosted Lab qualification against the published Edge
   binaries. No outcome changed.
 
+### Fixed
+
+- **JWTs with fractional times:** A token whose `exp` or `nbf` has a fraction,
+  such as `1767225600.5`, was shown as having no expiry and gave no warning
+  before a send. The JWT inspector and the local credential check now read it.
+
 ## [1.6.0] - 2026-12-30
 
 Minor release: Anvil `1.6.0` adds the `ferrum-edge-1.6.0` gateway

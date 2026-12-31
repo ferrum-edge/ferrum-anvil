@@ -94,6 +94,18 @@ pub struct Inspection {
     pub notes: Vec<String>,
 }
 
+/// A time claim in seconds since the epoch. RFC 7519 §2 lets a NumericDate have
+/// a fraction, so `1767225600.5` is as good a value as `1767225600`.
+fn numeric_date(claims: &serde_json::Value, name: &str) -> Option<f64> {
+    claims.get(name).and_then(|v| v.as_f64())
+}
+
+/// The instant of the time claim `name` to the second; `None` when the claim is
+/// absent, not a number or out of range.
+pub fn time_claim(claims: &serde_json::Value, name: &str) -> Option<Timestamp> {
+    numeric_date(claims, name).and_then(|t| Timestamp::from_unix_seconds(t.floor() as i64))
+}
+
 /// Decode a JWT for display. Never treats the token as verified.
 pub fn inspect(token: &str, now: Timestamp, leeway_secs: i64) -> Result<Inspection, AuthError> {
     let parts: Vec<&str> = token.trim().split('.').collect();
@@ -108,20 +120,18 @@ pub fn inspect(token: &str, now: Timestamp, leeway_secs: i64) -> Result<Inspecti
     };
     let header = dec(parts[0])?;
     let claims = dec(parts[1])?;
-    let ts = now.unix_seconds();
-    let exp = claims.get("exp").and_then(|v| v.as_i64());
-    let nbf = claims.get("nbf").and_then(|v| v.as_i64());
+    let ts = now.unix_millis() as f64 / 1000.0;
+    let leeway = leeway_secs as f64;
+    let exp = numeric_date(&claims, "exp");
+    let nbf = numeric_date(&claims, "nbf");
+    let shown = |name| time_claim(&claims, name).map(|d| d.to_rfc3339()).unwrap_or_default();
     let mut notes = vec!["Decoded only: the signature has not been verified.".to_string()];
-    let time_status = if let Some(n) = nbf.filter(|n| ts + leeway_secs < *n) {
-        notes.push(format!(
-            "Not valid until {} (local clock).",
-            Timestamp::from_unix_seconds(n).map(|d| d.to_rfc3339()).unwrap_or_default()
-        ));
+    let time_status = if nbf.is_some_and(|n| ts + leeway < n) {
+        notes.push(format!("Not valid until {} (local clock).", shown("nbf")));
         TimeStatus::NotYetValid
     } else if let Some(e) = exp {
-        if ts - leeway_secs >= e {
-            notes
-                .push(format!("Expired at {} (local clock).", Timestamp::from_unix_seconds(e).map(|d| d.to_rfc3339()).unwrap_or_default()));
+        if ts - leeway >= e {
+            notes.push(format!("Expired at {} (local clock).", shown("exp")));
             TimeStatus::Expired
         } else {
             TimeStatus::Valid
@@ -174,6 +184,29 @@ mod tests {
         let nbf = JwtClaims { not_before_offset_secs: Some(i64::MAX - 1), ..Default::default() };
         let e = sign(JwtAlgorithm::HS256, key, &nbf, &serde_json::Value::Null, None, now).unwrap_err();
         assert_eq!(e.to_string(), "JWT not-before offset is out of range");
+    }
+
+    /// RFC 7519 §2: a NumericDate may have a fraction. Such a token expires and
+    /// becomes valid at that very instant, not a second earlier or later.
+    #[test]
+    fn fractional_time_claims_are_honored() {
+        let seg = |v: serde_json::Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
+        let claims = serde_json::json!({"nbf": 1000.25, "exp": 2000.5});
+        let t = format!("{}.{}.c2ln", seg(serde_json::json!({"alg": "HS256"})), seg(claims));
+        let at = |millis, leeway| inspect(&t, Timestamp::from_unix_millis(millis).unwrap(), leeway).unwrap();
+        for (millis, leeway, expected) in [
+            (1_000_249, 0, TimeStatus::NotYetValid),
+            (1_000_250, 0, TimeStatus::Valid),
+            (999_250, 1, TimeStatus::Valid),
+            (2_000_499, 0, TimeStatus::Valid),
+            (2_000_500, 0, TimeStatus::Expired),
+            (2_001_499, 1, TimeStatus::Valid),
+            (2_001_500, 1, TimeStatus::Expired),
+        ] {
+            assert_eq!(at(millis, leeway).time_status, expected, "at {millis} ms with leeway {leeway}");
+        }
+        let shown = Timestamp::from_unix_seconds(2000).unwrap().to_rfc3339();
+        assert!(at(3_000_000, 0).notes.contains(&format!("Expired at {shown} (local clock).")));
     }
 
     #[test]
