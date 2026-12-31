@@ -33,6 +33,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
   `jti`, or that a token without a lifetime is always fresh. Anvil adds `iat`
   and, with a lifetime, `exp`; a `jti` can be set as an extra claim.
 
+### Security
+
+- **Test tooling:** `domutils` moves to `4.1.2` for denial of service
+  advisories, through a temporary local shim until cheerio supports it. It is
+  not part of the shipped app.
+
 ## [1.6.0] - 2026-12-30
 
 Minor release: Anvil `1.6.0` adds the `ferrum-edge-1.6.0` gateway
