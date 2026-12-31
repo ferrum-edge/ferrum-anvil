@@ -94,16 +94,69 @@ pub struct Inspection {
     pub notes: Vec<String>,
 }
 
-/// A time claim in seconds since the epoch. RFC 7519 §2 lets a NumericDate have
-/// a fraction, so `1767225600.5` is as good a value as `1767225600`.
-fn numeric_date(claims: &serde_json::Value, name: &str) -> Option<f64> {
-    claims.get(name).and_then(|v| v.as_f64())
+/// A NumericDate (RFC 7519 §2): seconds since the epoch, which may have a
+/// fraction. Compared as integers, so a boundary is not moved by rounding.
+/// Claims come from the token, so arithmetic saturates and never wraps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NumericDate {
+    /// Rounded toward negative infinity.
+    secs: i64,
+    /// Added to `secs`, below one second.
+    nanos: u32,
 }
 
-/// The instant of the time claim `name` to the second; `None` when the claim is
-/// absent, not a number or out of range.
-pub fn time_claim(claims: &serde_json::Value, name: &str) -> Option<Timestamp> {
-    numeric_date(claims, name).and_then(|t| Timestamp::from_unix_seconds(t.floor() as i64))
+impl NumericDate {
+    /// The time claim `v`; `None` when it is absent or not a number. A fraction
+    /// is read to the microsecond, about what a JSON number (`f64`) resolves
+    /// at today's dates, so a claim with up to six decimals is exact.
+    pub fn from_claim(v: Option<&serde_json::Value>) -> Option<Self> {
+        let v = v?;
+        if let Some(secs) = v.as_i64() {
+            return Some(NumericDate { secs, nanos: 0 });
+        }
+        let f = v.as_f64()?;
+        let whole = f.floor();
+        let micros = ((f - whole) * 1e6).round() as u32;
+        // `as` saturates. A fraction that rounds up to one is the next second.
+        let secs = whole as i64;
+        Some(if micros >= 1_000_000 {
+            NumericDate { secs: secs.saturating_add(1), nanos: 0 }
+        } else {
+            NumericDate { secs, nanos: micros * 1_000 }
+        })
+    }
+
+    /// Whole seconds since the epoch, rounded toward negative infinity.
+    pub fn unix_seconds(self) -> i64 {
+        self.secs
+    }
+
+    /// `self` moved by `secs` seconds.
+    pub fn saturating_add(self, secs: i64) -> Self {
+        NumericDate { secs: self.secs.saturating_add(secs), ..self }
+    }
+
+    /// `self` moved back by `secs` seconds.
+    pub fn saturating_sub(self, secs: i64) -> Self {
+        NumericDate { secs: self.secs.saturating_sub(secs), ..self }
+    }
+
+    /// Seconds from `earlier` to `self`, rounded up: positive exactly when
+    /// `self` is later.
+    pub fn seconds_after(self, earlier: Self) -> i64 {
+        self.secs.saturating_sub(earlier.secs).saturating_add((self.nanos > earlier.nanos).into())
+    }
+
+    /// The instant with its fraction; `None` when out of range.
+    pub fn to_timestamp(self) -> Option<Timestamp> {
+        Timestamp::from_unix(self.secs, self.nanos)
+    }
+}
+
+impl From<Timestamp> for NumericDate {
+    fn from(t: Timestamp) -> Self {
+        NumericDate { secs: t.unix_seconds(), nanos: t.subsec_nanos() }
+    }
 }
 
 /// Decode a JWT for display. Never treats the token as verified.
@@ -120,18 +173,17 @@ pub fn inspect(token: &str, now: Timestamp, leeway_secs: i64) -> Result<Inspecti
     };
     let header = dec(parts[0])?;
     let claims = dec(parts[1])?;
-    let ts = now.unix_millis() as f64 / 1000.0;
-    let leeway = leeway_secs as f64;
-    let exp = numeric_date(&claims, "exp");
-    let nbf = numeric_date(&claims, "nbf");
-    let shown = |name| time_claim(&claims, name).map(|d| d.to_rfc3339()).unwrap_or_default();
+    let now = NumericDate::from(now);
+    let exp = NumericDate::from_claim(claims.get("exp"));
+    let nbf = NumericDate::from_claim(claims.get("nbf"));
+    let shown = |t: NumericDate| t.to_timestamp().map(|d| d.to_rfc3339()).unwrap_or_default();
     let mut notes = vec!["Decoded only: the signature has not been verified.".to_string()];
-    let time_status = if nbf.is_some_and(|n| ts + leeway < n) {
-        notes.push(format!("Not valid until {} (local clock).", shown("nbf")));
+    let time_status = if let Some(n) = nbf.filter(|n| now.saturating_add(leeway_secs) < *n) {
+        notes.push(format!("Not valid until {} (local clock).", shown(n)));
         TimeStatus::NotYetValid
     } else if let Some(e) = exp {
-        if ts - leeway >= e {
-            notes.push(format!("Expired at {} (local clock).", shown("exp")));
+        if now.saturating_sub(leeway_secs) >= e {
+            notes.push(format!("Expired at {} (local clock).", shown(e)));
             TimeStatus::Expired
         } else {
             TimeStatus::Valid
@@ -187,26 +239,72 @@ mod tests {
     }
 
     /// RFC 7519 §2: a NumericDate may have a fraction. Such a token expires and
-    /// becomes valid at that very instant, not a second earlier or later.
+    /// becomes valid at that very instant, on a clock with nanoseconds, and
+    /// the leeway moves the instant without rounding it.
     #[test]
     fn fractional_time_claims_are_honored() {
-        let seg = |v: serde_json::Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
-        let claims = serde_json::json!({"nbf": 1000.25, "exp": 2000.5});
-        let t = format!("{}.{}.c2ln", seg(serde_json::json!({"alg": "HS256"})), seg(claims));
-        let at = |millis, leeway| inspect(&t, Timestamp::from_unix_millis(millis).unwrap(), leeway).unwrap();
-        for (millis, leeway, expected) in [
-            (1_000_249, 0, TimeStatus::NotYetValid),
-            (1_000_250, 0, TimeStatus::Valid),
-            (999_250, 1, TimeStatus::Valid),
-            (2_000_499, 0, TimeStatus::Valid),
-            (2_000_500, 0, TimeStatus::Expired),
-            (2_001_499, 1, TimeStatus::Valid),
-            (2_001_500, 1, TimeStatus::Expired),
+        use TimeStatus::*;
+        let seg = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+        let inspected = |claims: &str, (secs, nanos), leeway| {
+            let t = format!("{}.{}.c2ln", seg(r#"{"alg":"HS256"}"#), seg(claims));
+            inspect(&t, Timestamp::from_unix(secs, nanos).unwrap(), leeway).unwrap()
+        };
+        for (claims, now, leeway, expected) in [
+            (r#"{"nbf":1000.25,"exp":2000.5}"#, (1000, 249_999_999), 0, NotYetValid),
+            (r#"{"nbf":1000.25,"exp":2000.5}"#, (1000, 250_000_000), 0, Valid),
+            (r#"{"nbf":1000.25,"exp":2000.5}"#, (999, 250_000_000), 1, Valid),
+            (r#"{"nbf":1000.25,"exp":2000.5}"#, (2000, 499_999_999), 0, Valid),
+            (r#"{"nbf":1000.25,"exp":2000.5}"#, (2000, 500_000_000), 0, Expired),
+            (r#"{"nbf":1000.25,"exp":2000.5}"#, (2001, 499_999_999), 1, Valid),
+            (r#"{"nbf":1000.25,"exp":2000.5}"#, (2001, 500_000_000), 1, Expired),
+            // Below a millisecond, at today's dates.
+            (r#"{"exp":1767225600.0005}"#, (1_767_225_600, 499_999), 0, Valid),
+            (r#"{"exp":1767225600.0005}"#, (1_767_225_600, 500_000), 0, Expired),
+            (r#"{"nbf":1767225600.123457,"exp":1767225601}"#, (1_767_225_600, 123_456_999), 0, NotYetValid),
+            (r#"{"nbf":1767225600.123457,"exp":1767225601}"#, (1_767_225_600, 123_457_000), 0, Valid),
+            // Fractions that a binary number does not hold exactly.
+            (r#"{"exp":1023.003}"#, (1024, 2_999_999), 1, Valid),
+            (r#"{"exp":1023.003}"#, (1024, 3_000_000), 1, Expired),
+            (r#"{"exp":999.9999999}"#, (999, 999_999_999), 0, Valid),
+            (r#"{"exp":-0.5}"#, (-1, 499_999_999), 0, Valid),
+            (r#"{"exp":-0.5}"#, (-1, 500_000_000), 0, Expired),
         ] {
-            assert_eq!(at(millis, leeway).time_status, expected, "at {millis} ms with leeway {leeway}");
+            assert_eq!(inspected(claims, now, leeway).time_status, expected, "{claims} at {now:?} with leeway {leeway}");
         }
-        let shown = Timestamp::from_unix_seconds(2000).unwrap().to_rfc3339();
-        assert!(at(3_000_000, 0).notes.contains(&format!("Expired at {shown} (local clock).")));
+        let notes = |claims, now| inspected(claims, now, 0).notes;
+        let expired = notes(r#"{"exp":1767225600.5}"#, (1_767_225_601, 0));
+        assert!(expired.contains(&"Expired at 2026-01-01T00:00:00.500+00:00 (local clock).".into()), "{expired:?}");
+        let early = notes(r#"{"nbf":1767225600.5}"#, (1_767_225_600, 250_000_000));
+        assert!(early.contains(&"Not valid until 2026-01-01T00:00:00.500+00:00 (local clock).".into()), "{early:?}");
+        // A whole second is shown without a fraction, as ever.
+        let whole = notes(r#"{"exp":1767225600}"#, (1_767_225_600, 1));
+        assert!(whole.contains(&"Expired at 2026-01-01T00:00:00+00:00 (local clock).".into()), "{whole:?}");
+    }
+
+    /// Claims and leeway of any size are compared, never wrapped or a panic.
+    #[test]
+    fn time_claims_at_the_limits_saturate() {
+        let at = |v: serde_json::Value| NumericDate::from_claim(Some(&v));
+        let (min, max) = (at(i64::MIN.into()).unwrap(), at(i64::MAX.into()).unwrap());
+        assert_eq!((min.saturating_sub(1), max.saturating_add(1)), (min, max));
+        assert_eq!((min.seconds_after(max), max.seconds_after(min)), (i64::MIN, i64::MAX));
+        assert_eq!((at(1e300.into()), at((-1e300).into())), (Some(max), Some(min)));
+        assert_eq!((min.to_timestamp(), max.to_timestamp()), (None, None));
+        for v in [serde_json::json!("1767225600"), serde_json::Value::Null, serde_json::json!([1])] {
+            assert_eq!(at(v), None);
+        }
+        let seg = |v: serde_json::Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
+        let now = Timestamp::from_unix(1_767_225_600, 1).unwrap();
+        for (claims, expected) in [
+            (serde_json::json!({"exp": i64::MIN}), TimeStatus::Expired),
+            (serde_json::json!({"exp": i64::MAX}), TimeStatus::Valid),
+            (serde_json::json!({"nbf": i64::MAX}), TimeStatus::NotYetValid),
+        ] {
+            let t = format!("{}.{}.c2ln", seg(serde_json::json!({"alg": "HS256"})), seg(claims.clone()));
+            for leeway in [0, 60] {
+                assert_eq!(inspect(&t, now, leeway).unwrap().time_status, expected, "{claims}");
+            }
+        }
     }
 
     #[test]

@@ -14,9 +14,24 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Fixed
 
-- **JWTs with fractional times:** A token whose `exp` or `nbf` has a fraction,
-  such as `1767225600.5`, was shown as having no expiry and gave no warning
-  before a send. The JWT inspector and the local credential check now read it.
+- **JWTs with fractional times:** The fraction of a token's `exp` or `nbf`, such
+  as `1767225600.5`, is read. Before, the JWT inspector and the local credential
+  check ignored such a claim, which could show a wrong status or miss a warning,
+  and the JWT-SVID checks dropped the fraction, so a token counted as expired,
+  or as valid, up to a second early. The times shown have the fraction.
+- **Redirects that drop the body:** When a redirect turns a request into a `GET`
+  without its body, configured headers about the body (`Content-Encoding`,
+  `Content-Language`, `Content-Location`, `Content-Range`,
+  `Content-Disposition`, `Content-MD5`, `Last-Modified` and the digest headers)
+  are no longer sent with it. `Content-Type` already was not.
+- **Assertions on large whole numbers:** `less_than` and `greater_than` compare
+  whole numbers exactly. Before, two different numbers above 2^53 could count as
+  equal.
+- **Think time of a canceled run:** A step canceled during its think time reports
+  the time it waited (`delay_ms`), not the whole planned time.
+- **JWT hint in the auth editor:** It no longer says that a signed JWT gets a
+  `jti`. Anvil adds `iat` and, with a lifetime, `exp`; a `jti` can be set as an
+  extra claim.
 
 ## [1.6.0] - 2026-12-30
 

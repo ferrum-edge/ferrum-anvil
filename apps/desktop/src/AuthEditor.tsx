@@ -223,7 +223,7 @@ function JwtFields({ a, onChange, workspaceId }: { a: Extract<AuthConfig, { type
         <Text label="Header" value={a.header_name ?? "Authorization"} onChange={(h) => onChange({ ...a, header_name: h ?? "Authorization" })} />
         <Text label="Prefix" value={a.prefix ?? "Bearer"} onChange={(p) => onChange({ ...a, prefix: p ?? "" })} />
       </div>
-      <p className="hint">A fresh token (iat/exp/jti) is signed for every send, so retries and load iterations never reuse an expired token. Anvil does not invent issuers or call a gateway token endpoint.</p>
+      <p className="hint">A fresh token (iat/exp) is signed for every send, so retries and load iterations never reuse an expired token. Anvil does not invent issuers or call a gateway token endpoint.</p>
     </>
   );
 }

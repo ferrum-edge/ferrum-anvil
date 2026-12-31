@@ -11,7 +11,10 @@ fn check_token(token: &str, out: &mut Vec<Draft>) {
     let Ok(i) = anvil_auth::jwt::inspect(token, anvil_domain::Timestamp::now(), 0) else { return };
     // The claim as the token has it, and the instant it names.
     let raw = |name| i.claims.get(name).map(|v| v.to_string()).unwrap_or_default();
-    let when = |name| anvil_auth::jwt::time_claim(&i.claims, name).map(|d| d.to_rfc3339()).unwrap_or_default();
+    let when = |name| {
+        let claim = anvil_auth::jwt::NumericDate::from_claim(i.claims.get(name));
+        claim.and_then(|t| t.to_timestamp()).map(|d| d.to_rfc3339()).unwrap_or_default()
+    };
     match i.time_status {
         anvil_auth::jwt::TimeStatus::Expired => out.push(
             Draft::new(
@@ -73,7 +76,7 @@ mod tests {
             let shown = format!("{:?}", out[0]);
             assert!(shown.contains(code), "{shown}");
             assert!(shown.contains(&format!("{seconds}.5")), "{shown}");
-            assert!(shown.contains(&anvil_domain::Timestamp::from_unix_seconds(seconds).unwrap().to_rfc3339()), "{shown}");
+            assert!(shown.contains(&anvil_domain::Timestamp::from_unix(seconds, 500_000_000).unwrap().to_rfc3339()), "{shown}");
         }
     }
 }

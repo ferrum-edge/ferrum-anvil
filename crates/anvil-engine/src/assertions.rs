@@ -13,6 +13,7 @@ use anvil_transport::session::{REDACT_LOOKAHEAD_BYTES, redact_then_cut};
 use anvil_xml_limits::{XmlLimits, check_xml_limits};
 use parking_lot::Mutex;
 use std::cell::OnceCell;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -366,12 +367,19 @@ fn compare(c: Comparison, actual: Option<&str>, expected: &str, rules: &Compiled
         Comparison::NotContains => !actual.map(|a| a.contains(expected)).unwrap_or(false),
         Comparison::Matches => rules.with_pattern(expected, |re| actual.map(|a| re.is_match(a)).unwrap_or(false))?,
         Comparison::LessThan | Comparison::GreaterThan => {
-            let (Some(a), Ok(e)) = (actual.and_then(|a| a.trim().parse::<f64>().ok()), expected.trim().parse::<f64>()) else {
-                return Ok(false);
-            };
-            if c == Comparison::LessThan { a < e } else { a > e }
+            let wanted = if c == Comparison::LessThan { Ordering::Less } else { Ordering::Greater };
+            actual.and_then(|a| compare_numbers(a.trim(), expected.trim())) == Some(wanted)
         }
     })
+}
+
+/// How two numbers compare; `None` when either is not one. Whole numbers
+/// compare exactly: as `f64`, two different ids above 2^53 can be equal.
+fn compare_numbers(a: &str, b: &str) -> Option<Ordering> {
+    if let (Ok(a), Ok(b)) = (a.parse::<i128>(), b.parse::<i128>()) {
+        return Some(a.cmp(&b));
+    }
+    a.parse::<f64>().ok()?.partial_cmp(&b.parse::<f64>().ok()?)
 }
 
 /// The value `path` selects in a JSON body as text: a string as its content,
@@ -1026,6 +1034,33 @@ mod tests {
     fn check(kind: AssertionKind, body: &str) -> AssertionResult {
         let a = Assertion { enabled: true, label: String::new(), kind };
         evaluate(&[a], &observed(body), &Redactor::default()).remove(0)
+    }
+
+    /// Two ids above 2^53 can be one `f64`; whole numbers are not read as one.
+    #[test]
+    fn whole_numbers_of_any_size_compare_exactly() {
+        for (smaller, larger) in [
+            ("9007199254740992", "9007199254740993"),
+            ("-9007199254740993", "-9007199254740992"),
+            ("18446744073709551614", "18446744073709551615"),
+            ("9", "10"),
+            ("1", "1.5"),
+            ("-1e3", "2"),
+        ] {
+            let holds = |actual: &str, comparison, expected: &str| {
+                check(AssertionKind::JsonPath { path: "$.n".into(), comparison, value: expected.into() }, &format!(r#"{{"n":{actual}}}"#))
+                    .passed
+            };
+            assert!(
+                holds(smaller, Comparison::LessThan, larger) && holds(larger, Comparison::GreaterThan, smaller),
+                "{smaller} < {larger}"
+            );
+            assert!(
+                !holds(larger, Comparison::LessThan, smaller) && !holds(smaller, Comparison::GreaterThan, larger),
+                "{smaller} < {larger}"
+            );
+            assert!(!holds(larger, Comparison::LessThan, larger) && !holds(larger, Comparison::GreaterThan, larger), "{larger} is itself");
+        }
     }
 
     #[test]
