@@ -6,7 +6,7 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
-## [1.7.0] - 2026-12-31
+## [1.7.0] - 2027-01-01
 
 Minor release: Anvil `1.7.0` adds the `ferrum-edge-1.7.0` gateway
 compatibility catalog and pins to Ferrum Edge `v1.7.0`
