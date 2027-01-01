@@ -47,12 +47,12 @@ on:
 permissions: {}
 
 env:
-  # Pin by full commit SHA, never a branch. 17d142d is ferrumedge main after
-  # ferrum-edge/ferrumedge#231; its Anvil pages and fixtures describe the
-  # published anvil-v1.6.0 (#231 moved them from 1.5.0). Move the pin before
+  # Pin by full commit SHA, never a branch. 1a72464 is ferrumedge main after
+  # ferrum-edge/ferrumedge#236; its Anvil pages and fixtures describe the
+  # published anvil-v1.7.0 (#236 moved them from 1.6.0). Move the pin before
   # tagging a release whose website pages changed (docs/release.md, step 1).
   FERRUMEDGE_REPOSITORY: ferrum-edge/ferrumedge
-  FERRUMEDGE_SHA: 17d142d8d251032317db5b2f4e4134edf6c5405a
+  FERRUMEDGE_SHA: 1a724649a9a31426cd2de642f718790f3bb3e0e7
   TEST_COMMAND: node --test --test-reporter=tap "tests/**/*.test.js"
 
 jobs:

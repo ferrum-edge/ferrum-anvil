@@ -6,6 +6,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Changed
+
+- **Hosted Lab results for Ferrum Edge `v1.7.0`:** The `ferrum-edge-1.7.0`
+  catalog records its hosted Lab qualification against the published Edge
+  binaries. No outcome changed.
+
 ### Security
 
 - **Dependency advisory on Linux:** `zbus` moves to `5.19.3`

@@ -98,19 +98,29 @@ catalog.
 - Lab profiles changed only in comments. `ferrum-edge validate` accepts all 25
   profile files with the published `v1.6.0` and `v1.7.0` binaries. No scenario
   depends on a [condition that changed](#changed-conditions), so no scenario
-  expectation needs a change.
+  expectation needs a change, and the [Lab runs](#qualification-status) passed
+  with them unchanged.
 
 ## Qualification status
 
-- **Catalog state:** `source_audited_pending_hosted_lab`
-  (`live_1_7_0_evidence: false`). Source-audited against immutable Edge
+- **Catalog state:** `reviewed_candidate_qualified`
+  (`live_1_7_0_evidence: true`). Source-audited against immutable Edge
   `v1.7.0` (`4b510626b22ca87b3625f7d3db5a550a617899a8`) and
-  `contracts-edge-1.7.0` (`bdc4689f733ce70b4fcd4c60344712774216f67e`).
-- **Hosted Lab:** No run against a `v1.7.0` binary is recorded yet. The Lab
-  runs against this pin on PRs that touch the engine, diagnostics or lab (all
-  profiles on Linux, `core` on macOS) and on the schedule (Tuesday and Friday,
-  all profiles on both systems). The release commit needs a successful
-  dispatched run before the tag (see [Releasing](../release.md#cutting-a-release)).
+  `contracts-edge-1.7.0` (`bdc4689f733ce70b4fcd4c60344712774216f67e`), and
+  qualified by the hosted runs below. These runs were recorded after the
+  release, so the catalog embedded in `anvil-v1.7.0` still has
+  `source_audited_pending_hosted_lab`, `live_1_7_0_evidence: false` and a
+  `scope` that says no Lab run is recorded. Its outcomes are the same.
+- **Hosted Lab:** The runs fetched the published `v1.7.0` binaries, checked
+  them against `RELEASE.lock` and ran the profiles below with
+  `--untrusted-pass`: each scenario that could run there ran with and without a
+  trusted Ferrum profile. The others are recorded as skipped and did not run.
+
+  | Run | Commit | macOS 15 | Ubuntu 26.04 |
+  |---|---|---|---|
+  | [53057768590](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/53057768590), dispatched, 2026-12-31 | `d8137cf0`, the release commit | all 14 profiles: 594 passed, 0 failed, 19 skipped | all 14 profiles: 592 passed, 0 failed, 20 skipped |
+  | [53048525158](https://github.com/ferrum-edge/ferrum-anvil/actions/runs/53048525158), release pull request, 2026-12-31 | head `93ba9214` | `core` only: 46 passed, 0 failed, 0 skipped | all 14 profiles: 592 passed, 0 failed, 20 skipped |
+
 - **What the runs do not show:** No scenario was added for the
   [conditions that changed](#changed-conditions) since `v1.6.0`, so those rest on
   the source audit.

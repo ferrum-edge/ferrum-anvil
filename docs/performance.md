@@ -86,6 +86,7 @@ Sizes of the macOS release assets as GitHub reports them (`gh release view <tag>
 | `anvil-v1.4.0` (`305a9ac6`) | 26.3 MiB | 28.0 MiB | 25.0 MiB |
 | `anvil-v1.5.0` (`e68dc79f`) | 26.6 MiB | 28.4 MiB | 25.3 MiB |
 | `anvil-v1.6.0` (`d3ee7411`) | 27.0 MiB | 28.7 MiB | 25.6 MiB |
+| `anvil-v1.7.0` (`d8137cf0`) | 27.2 MiB | 28.9 MiB | 25.9 MiB |
 
 The `.dmg` and the updater archive are compressed; the installed `.app` is
 not, and is almost entirely the `anvil-desktop` binary. Where its size comes
@@ -249,7 +250,7 @@ enforced at release.
 | Budget | Ceiling | Measured |
 |---|---|---|
 | `.dmg` download size | 32 MiB (20 MiB until 2026-12-14) | 25.5 MiB aarch64, 27.3 MiB x64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 27.1 MiB aarch64, 28.7 MiB x64 |
-| `anvil-desktop` binary | 64 MiB aarch64, 70 MiB x64 (from #744) | 54.7 MiB aarch64, 60.8 MiB x64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 62.2 MiB aarch64, 66.7 MiB x64; `anvil-v1.6.0`: 62.8 MiB aarch64, 68.7 MiB x64; the 1.7.0 release branch, built locally: 53.5 MiB aarch64 |
+| `anvil-desktop` binary | 64 MiB aarch64, 70 MiB x64 (from #744) | 54.7 MiB aarch64, 60.8 MiB x64 (`8a6291a4` with `codegen-units = 1`); `anvil-v1.1.0`: 62.2 MiB aarch64, 66.7 MiB x64; `anvil-v1.6.0`: 62.8 MiB aarch64, 68.7 MiB x64; `anvil-v1.7.0`: 53.5 MiB aarch64, 59.5 MiB x64 |
 | Desktop idle RSS at the lock screen | 150 MiB | 87–97 MiB |
 | Desktop peak RSS through the E2E suite | 350 MiB | 236 MiB |
 | Load worker peak RSS (small run) | 64 MiB | 21 MiB (up to 37 MiB in the heavier runs in load.md) |
