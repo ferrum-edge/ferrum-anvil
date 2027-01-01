@@ -551,7 +551,9 @@ How each route signs:
   (`bundle.windows.nsis.installerHooks`) makes an installer started by the
   in-app updater (`/UPDATE`) wait twice, up to 15 seconds each time. Its steps
   run in this order:
-  1. It waits until no process has the installed executable open.
+  1. It asks the Windows Restart Manager whether a process has the installed
+     executable open, and waits while the answer is yes. Without an answer it
+     goes on at once.
   2. The template's own running-app check follows. If a process still has the
      file open and the check cannot end it, for example a service or a scanner,
      the installer stops with "Failed to kill Ferrum Anvil".

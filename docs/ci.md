@@ -48,7 +48,7 @@ runs every profile against the default pin (about 11 to 12 minutes, inside the
 time the Rust jobs already take), and its macOS job runs the core profile. The
 scheduled run (Tuesday and Friday) runs every profile on both systems against
 the default pin in `lab/gateway/RELEASE.lock` only. Other supported pins
-(`lab/gateway/releases/*.lock`, currently `v1.5.0`, `v1.4.0`, `v1.2.0`, `v1.1.0` and `v1.0.1`) are exercised only when
+(`lab/gateway/releases/*.lock`, listed [below](#lab-gateway-on-ci)) are exercised only when
 the workflow is dispatched with that `release`. Before this,
 pull requests ran only the core profile, so a dependency bump that broke the
 `tls` profile's DTLS mTLS scenario (PROTO-022) merged green and failed every
@@ -272,11 +272,15 @@ takes a `release` input. `anvil-lab verify` prints the gateway's identity and
 `results/lab/**` (and the gateway logs under `lab/.run/`) are uploaded as one
 artifact per OS and release.
 
-To pin a new default release, add `lab/gateway/releases/<release>.lock` and copy
-its pins to `RELEASE.lock`. In the new delta audit, name the release's own lock
-file as its pin, and say that `RELEASE.lock` has the same pins while that release
-is the default. In the audit of the previous default, change that sentence to the
-past tense.
+To pin a new default release, first embed its diagnostics catalog, audited at the
+source commit that the lock pins: the lab refuses to start a release without a
+matching one. Then add `lab/gateway/releases/<release>.lock`, copy its pins to
+`RELEASE.lock`, and add the release to the list that the test
+`every_supported_release_has_a_lock_and_a_catalog` in
+`crates/anvil-lab/src/gateway.rs` expects. In the new delta audit, name the
+release's own lock file as its pin, and say that `RELEASE.lock` has the same pins
+while that release is the default. In the audit of the previous default, change
+that sentence to the past tense.
 
 ## Pinned versions
 
