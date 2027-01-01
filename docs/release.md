@@ -558,6 +558,10 @@ How each route signs:
   opening file for writing". Both wait for the user. Interactive and silent installs are
   unchanged. `updater-e2e.yml` tests the second wait with a file that it holds
   open (`scripts/tests/nsis-locked-executable.nsi`).
+- **NSIS upgrades from 1.7.0 and earlier**: the same hooks file deletes the
+  `licenses/LICENSE-COMMERCIAL.md` that those versions installed, because an
+  install over them replaces only the files that the new version ships. The same
+  test covers it.
 
 **Failure rules.** A half-configured route (for example `APPLE_API_KEY`
 without `APPLE_API_KEY_P8`, a certificate without notarization credentials,
@@ -1178,10 +1182,12 @@ crates.io ignores `[patch]`, so the workspace no longer patches crates.io: it
 depends on the forks by name (`h3 = { package = "ferrum-anvil-h3", version =
 "=0.0.8", path = "vendor/..." }`), and the graph contains no upstream `h3`,
 `h3-quinn`, `tungstenite` or `tokio-tungstenite`. A package contains only what
-its build needs and the license (`include` in each `Cargo.toml`: `src/` and
-`LICENSE`, a copy of the repository's that `node scripts/licenses.mjs` writes
-and CI checks, plus `crates/anvil-contract/rulesets/` and `crates/anvil-diagnostics/build.rs`, which
-compresses the Ferrum Edge catalogs), not its tests or fixtures. The data
+its build needs and its license (`include` in each `Cargo.toml`), not its tests
+or fixtures. For Anvil's own crates that is `src/` and `LICENSE`, a copy of the
+repository's that `node scripts/licenses.mjs` writes and CI checks, plus
+`crates/anvil-contract/rulesets/` and `crates/anvil-diagnostics/build.rs`, which
+compresses the Ferrum Edge catalogs. The forks keep the license and license
+files of their upstream projects. The data
 `ferrum-anvil-diagnostics` compiles in sits in
 `crates/anvil-diagnostics/data/`, byte-identical copies of `catalog/` and of
 the pinned `contracts/ferrum-contracts/` files it needs (a package cannot reach
@@ -1229,9 +1235,9 @@ a new patch release.
 each crate is packaged from exactly what would be uploaded and built from that
 package alone. A fork that is not on crates.io yet is overlaid from its
 `vendor/` directory (`--config patch.crates-io...`, command line only) for the
-crates that depend on it; nothing is uploaded and no token is needed. Versions
-already on crates.io are skipped, so after a release the dry run only covers
-crates whose version changed. It cannot check what only crates.io decides:
+crates that depend on it; nothing is uploaded and no token is needed. A version
+already on crates.io is skipped if its package matches and fails the run if it
+differs, so bump the version before a dry run of changed crates. It cannot check what only crates.io decides:
 name ownership, the token, rate limits. Locally:
 
 ```bash

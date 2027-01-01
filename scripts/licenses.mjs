@@ -43,7 +43,6 @@ const SLASH = /\//g;
 const SPDX_TOKEN = /\(|\)|[^\s()]+/g;
 const NOTICE_FILE = /^NOTICE/i;
 const NODE_MODULES_PREFIX = /^.*node_modules\//;
-const PUBLISHED = /^publish\s*=\s*true\s*$/m;
 const args = process.argv.slice(2);
 const check = args.includes("--check");
 const jsonAt = args.indexOf("--json");
@@ -122,12 +121,15 @@ function targets() {
 }
 
 // ---------------------------------------------------------------- cargo
-function crates() {
+function metadata() {
   // Dependencies only a platform Anvil does not ship for (wasm32, Android, …) are not compiled into any artifact.
   const platforms = targets().flatMap((t) => ["--filter-platform", t]);
-  const meta = JSON.parse(
+  return JSON.parse(
     execFileSync("cargo", ["metadata", "--format-version", "1", "--locked", ...platforms], { cwd: root, maxBuffer: 256 * 1024 * 1024, encoding: "utf8" }),
   );
+}
+
+function crates(meta) {
   const byId = new Map(meta.packages.map((p) => [p.id, p]));
   const nodes = new Map(meta.resolve.nodes.map((n) => [n.id, n]));
   const start = meta.packages.filter((p) => SHIPPED.includes(p.name) && meta.workspace_members.includes(p.id)).map((p) => p.id);
@@ -250,18 +252,24 @@ function render(rust, npm, pol) {
 }
 
 // ---------------------------------------------------------------- crate license copies
-/** LICENSE paths of the published crates that are not a regular copy of the repository's. */
-function staleCrateLicenses(license) {
-  return readdirSync(join(root, "crates"))
-    .map((name) => join(root, "crates", name))
-    .filter((dir) => existsSync(join(dir, "Cargo.toml")) && PUBLISHED.test(readFileSync(join(dir, "Cargo.toml"), "utf8")))
-    .map((dir) => join(dir, "LICENSE"))
+/**
+ * LICENSE paths of the published workspace crates that are not a regular copy of the repository's.
+ * A crate is published as .github/scripts/publish_crates.py decides: `publish` is null for any
+ * registry, a list of registries otherwise, and empty for `publish = false`.
+ */
+function staleCrateLicenses(meta, license) {
+  const published = meta.packages.filter((p) => meta.workspace_members.includes(p.id) && (!p.publish || p.publish.includes("crates-io")));
+  if (!published.length) throw new Error("cargo metadata lists no published workspace crate");
+  return published
+    .map((p) => join(dirname(p.manifest_path), "LICENSE"))
+    .sort()
     .filter((file) => !lstatSync(file, { throwIfNoEntry: false })?.isFile() || !readFileSync(file).equals(license));
 }
 
 // ---------------------------------------------------------------- main
 const pol = policy();
-const rust = crates();
+const meta = metadata();
+const rust = crates(meta);
 const npm = npmPackages();
 const violations = [...rust, ...npm].filter((c) => {
   const allowed = new Set([...pol.allow, ...(c.ecosystem === "cargo" ? (pol.exceptions.get(c.name) ?? []) : [])]);
@@ -287,7 +295,7 @@ if (jsonOut) {
 }
 let failed = false;
 const license = readFileSync(join(root, "LICENSE"));
-for (const file of staleCrateLicenses(license)) {
+for (const file of staleCrateLicenses(meta, license)) {
   if (check) {
     failed = true;
     console.error(`${relative(root, file)} is not a copy of LICENSE — run \`node scripts/licenses.mjs\` and commit the result.`);

@@ -2,8 +2,9 @@
 
 - Anvil is licensed under Apache-2.0 (`LICENSE`) on `main` and in every release
   after `1.7.0` (owner decision, 2027-01-01, to help adoption). Releases up to
-  and including `1.7.0` were dual-licensed under PolyForm Noncommercial 1.0.0 and a
-  commercial licence, which Ferrum Edge and the rest of the suite still use.
+  and including `1.7.0` were dual-licensed under PolyForm Noncommercial 1.0.0
+  and a commercial licence. Ferrum Edge and the rest of the suite still use
+  those, except Ferrum Alloy, which changed to Apache-2.0 with Anvil.
 - No gateway source is copied into Anvil. The gateway was audited read-only
   and is referenced by `path:line` citations only
   (`docs/audit/gateway-source-audit.md`). The lab runs the unmodified
