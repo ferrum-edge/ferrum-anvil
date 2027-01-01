@@ -272,15 +272,17 @@ takes a `release` input. `anvil-lab verify` prints the gateway's identity and
 `results/lab/**` (and the gateway logs under `lab/.run/`) are uploaded as one
 artifact per OS and release.
 
-To pin a new default release, first embed its diagnostics catalog, audited at the
-source commit that the lock pins: the lab refuses to start a release without a
-matching one. Then add `lab/gateway/releases/<release>.lock`, copy its pins to
-`RELEASE.lock`, and add the release to the list that the test
-`every_supported_release_has_a_lock_and_a_catalog` in
-`crates/anvil-lab/src/gateway.rs` expects. In the new delta audit, name the
-release's own lock file as its pin, and say that `RELEASE.lock` has the same pins
-while that release is the default. In the audit of the previous default, change
-that sentence to the past tense.
+A release can become the default pin only after Anvil supports it: it has an
+embedded diagnostics catalog, audited at the source commit that the lock pins,
+and the contracts pin covers it. Several lists name the supported releases, for
+example in the desktop profile dialog and in the list above. The workspace tests
+fail until the lists in the code are complete.
+
+For the pin itself, add `lab/gateway/releases/<release>.lock` and copy its pins
+to `RELEASE.lock`. In the new delta audit, name the release's own lock file as
+its pin, and say that `RELEASE.lock` has the same pins while that release is the
+default. In the audit of the previous default, change that sentence to the past
+tense.
 
 ## Pinned versions
 
