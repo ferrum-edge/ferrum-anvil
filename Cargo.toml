@@ -29,7 +29,7 @@ exclude = ["vendor"]
 version = "1.7.0"
 edition = "2024"
 rust-version = "1.90"
-license-file = "LICENSE"
+license = "Apache-2.0"
 repository = "https://github.com/ferrum-edge/ferrum-anvil"
 # Unpublished unless a crate says otherwise: the crates.io packages set
 # `publish = true` (docs/release.md, "crates.io"); anvil-desktop, anvil-lab and

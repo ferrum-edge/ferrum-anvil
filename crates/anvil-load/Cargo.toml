@@ -4,14 +4,14 @@ description = "Native load engine: open/closed/iteration scheduling over the sha
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
 # Published to crates.io (the workspace default is unpublished).
 publish = true
 keywords = ["load-testing", "benchmark", "http", "performance"]
 categories = ["development-tools::testing", "development-tools::profiling"]
 # Only what the build needs: tests, examples and their fixtures stay in the repository.
-include = ["src/**"]
+include = ["src/**", "LICENSE"]
 
 # The library keeps its pre-rename name, so `use anvil_load::` is unchanged.
 [lib]

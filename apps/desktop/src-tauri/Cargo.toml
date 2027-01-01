@@ -6,7 +6,7 @@ edition.workspace = true
 # Above the workspace's 1.90: tauri 2.13 needs Rust 1.92 and
 # tauri-plugin-dialog 2.9 / tauri-plugin-fs 2.8 need 1.94.
 rust-version = "1.94"
-license-file.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lib]

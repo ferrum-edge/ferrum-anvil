@@ -147,8 +147,8 @@ Each build job (bundle-windows and check-windows for Windows):
    run) and fails if it contains `libwayland-client`. A Tauri CLI that pins
    another `linuxdeploy` needs the cached file name and hash updated with it.
 2. `cargo build --release -p ferrum-anvil-cli --target <t>` (build job), packaged as
-   `anvil-cli-<version>-<t>.tar.gz` (`.zip` on Windows) with `LICENSE`,
-   `LICENSE-COMMERCIAL.md` and `THIRD_PARTY_LICENSES.md`. The standalone
+   `anvil-cli-<version>-<t>.tar.gz` (`.zip` on Windows) with `LICENSE`
+   and `THIRD_PARTY_LICENSES.md`. The standalone
    `anvil-load-worker` binary is not packaged: the desktop app and the CLI run
    load workers by re-launching themselves.
 3. `scripts/release-check.sh` (check-windows for Windows) over every installer, the macOS updater archive
@@ -868,8 +868,8 @@ release page once.
 
 ## SBOMs and licensing
 
-- **Project license**: PolyForm Noncommercial 1.0.0, with a separate commercial
-  license (`LICENSE`, `LICENSE-COMMERCIAL.md`).
+- **Project license**: Apache-2.0 (`LICENSE`), from the first release after
+  `1.7.0`.
 - **Dependency policy** (`deny.toml`): permissive licenses only (Apache-2.0,
   MIT, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, Unlicense, BSL-1.0, CC0-1.0,
   MIT-0, 0BSD, Apache-2.0 WITH LLVM-exception). Copyleft fails the check.
@@ -1178,7 +1178,8 @@ crates.io ignores `[patch]`, so the workspace no longer patches crates.io: it
 depends on the forks by name (`h3 = { package = "ferrum-anvil-h3", version =
 "=0.0.8", path = "vendor/..." }`), and the graph contains no upstream `h3`,
 `h3-quinn`, `tungstenite` or `tokio-tungstenite`. A package contains only what
-its build needs (`include` in each `Cargo.toml`: `src/`, plus
+its build needs and the license (`include` in each `Cargo.toml`: `src/` and
+`LICENSE`, a symbolic link whose target Cargo packages, plus
 `crates/anvil-contract/rulesets/` and `crates/anvil-diagnostics/build.rs`, which
 compresses the Ferrum Edge catalogs), not its tests or fixtures. The data
 `ferrum-anvil-diagnostics` compiles in sits in

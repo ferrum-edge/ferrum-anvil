@@ -89,7 +89,7 @@ try {
     $missing = @($recorded.Keys | Where-Object { $actual -notcontains $_ })
     if ($extra) { throw "unexpected files: $($extra -join ', ')" }
     if ($missing) { throw "missing files: $($missing -join ', ')" }
-    $allowed = '^(FerrumAnvil\.exe|resources\.pri|AppxManifest\.xml|licenses/(LICENSE|LICENSE-COMMERCIAL\.md|THIRD_PARTY_LICENSES\.md)|Assets/[A-Za-z0-9._-]+\.png)$'
+    $allowed = '^(FerrumAnvil\.exe|resources\.pri|AppxManifest\.xml|licenses/(LICENSE|THIRD_PARTY_LICENSES\.md)|Assets/[A-Za-z0-9._-]+\.png)$'
     $odd = @($recorded.Keys | Where-Object { $_ -notmatch $allowed })
     if ($odd) { throw "files outside the allowed set: $($odd -join ', ')" }
     foreach ($p in $recorded.Keys) {
@@ -97,7 +97,7 @@ try {
       $h = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $unpacked $p)).Hash.ToLowerInvariant()
       if ($h -ne $recorded[$p]) { throw "$p has sha256 $h, packaging recorded $($recorded[$p])" }
     }
-    foreach ($l in 'licenses/LICENSE', 'licenses/LICENSE-COMMERCIAL.md', 'licenses/THIRD_PARTY_LICENSES.md') { if ($actual -notcontains $l) { throw "license file $l is missing" } }
+    foreach ($l in 'licenses/LICENSE', 'licenses/THIRD_PARTY_LICENSES.md') { if ($actual -notcontains $l) { throw "license file $l is missing" } }
     "$($actual.Count) files: the executable, resources.pri, $(@($actual | Where-Object { $_ -like 'Assets/*' }).Count) logos, 3 license files and the package footprint"
   }
 
