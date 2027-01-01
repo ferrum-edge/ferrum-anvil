@@ -68,3 +68,10 @@ Var ReleaseTries
     File "${MAINBINARYSRCPATH}"
   ${EndIf}
 !macroend
+
+; Anvil 1.7.0 and earlier installed a commercial license file. Installing over
+; one of them replaces only the files this version ships, and the uninstaller
+; removes only those, so the old terms would stay beside the Apache license.
+!macro NSIS_HOOK_POSTINSTALL
+  Delete "$INSTDIR\licenses\LICENSE-COMMERCIAL.md"
+!macroend

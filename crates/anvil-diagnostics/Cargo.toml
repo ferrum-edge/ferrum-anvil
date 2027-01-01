@@ -4,14 +4,14 @@ description = "Deterministic, offline, evidence-based diagnostics: typed rules, 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
 # Published to crates.io (the workspace default is unpublished).
 publish = true
 keywords = ["api", "http", "diagnostics", "gateway", "ferrum"]
 categories = ["development-tools::testing", "development-tools::debugging"]
 # Only what the build needs: tests, examples and their fixtures stay in the repository.
-include = ["src/**", "data/**", "build.rs"]
+include = ["src/**", "data/**", "build.rs", "LICENSE"]
 
 # The library keeps its pre-rename name, so `use anvil_diagnostics::` is unchanged.
 [lib]

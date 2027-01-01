@@ -4,14 +4,14 @@ description = "Credential generation applied after final request serialization: 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
 # Published to crates.io (the workspace default is unpublished).
 publish = true
 keywords = ["oauth", "jwt", "hmac", "ws-security", "authentication"]
 categories = ["authentication", "web-programming"]
 # Only what the build needs: tests, examples and their fixtures stay in the repository.
-include = ["src/**"]
+include = ["src/**", "LICENSE"]
 
 # The library keeps its pre-rename name, so `use anvil_auth::` is unchanged.
 [lib]

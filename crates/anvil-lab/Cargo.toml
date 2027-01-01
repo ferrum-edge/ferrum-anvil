@@ -4,7 +4,7 @@ description = "Local failure laboratory: runs the real Ferrum Edge release binar
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[bin]]

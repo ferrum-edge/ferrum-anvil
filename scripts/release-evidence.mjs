@@ -315,7 +315,7 @@ const evidence = {
   shared_artifacts: shared,
   checksums: { file: "SHA256SUMS", algorithm: "sha256" },
   licensing: {
-    project: "PolyForm-Noncommercial-1.0.0 (commercial license available; see LICENSE-COMMERCIAL.md)",
+    project: "Apache-2.0",
     third_party_report: shared.find((a) => a.kind === "license-report")?.name ?? null,
     third_party_summary: "THIRD_PARTY_LICENSES.md (in the source tree at this commit)",
   },

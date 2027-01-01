@@ -8,6 +8,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ### Changed
 
+- **License:** Ferrum Anvil is now licensed under the Apache License 2.0
+  instead of PolyForm Noncommercial 1.0.0, so commercial use no longer needs a
+  separate license. `LICENSE-COMMERCIAL.md` is gone from the repository, the
+  installers and the CLI archives, and the crates declare `Apache-2.0` and ship
+  the license text. Releases up to and including `1.7.0` were published under
+  PolyForm Noncommercial 1.0.0.
 - **Hosted Lab results for Ferrum Edge `v1.7.0`:** The `ferrum-edge-1.7.0`
   catalog records its hosted Lab qualification against the published Edge
   binaries. No outcome changed.

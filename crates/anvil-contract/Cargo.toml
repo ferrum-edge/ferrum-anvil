@@ -4,14 +4,14 @@ description = "OpenAPI contract tooling for OpenAPI 3.0/3.1/3.2 and Swagger 2.0:
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
 # Published to crates.io (the workspace default is unpublished).
 publish = true
 keywords = ["openapi", "swagger", "lint", "api", "drift"]
 categories = ["development-tools::testing", "web-programming"]
 # Only what the build needs: tests, examples and their fixtures stay in the repository.
-include = ["src/**", "rulesets/**"]
+include = ["src/**", "rulesets/**", "LICENSE"]
 
 # The library keeps its pre-rename name, so `use anvil_contract::` is unchanged.
 [lib]

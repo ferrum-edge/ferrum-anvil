@@ -32,7 +32,7 @@ if [ "$RUNNER_OS" = "macOS" ] && { [ "${UPDATER:-false}" = "true" ] || [ -z "${T
 fi
 stage="$RUNNER_TEMP/anvil-cli-$VERSION-$TARGET"
 mkdir -p "$stage"
-cp LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_LICENSES.md "$stage/"
+cp LICENSE THIRD_PARTY_LICENSES.md "$stage/"
 if [ "$RUNNER_OS" = "Windows" ]; then
   cp "target/$TARGET/release/anvil.exe" "$stage/"
   (cd "$RUNNER_TEMP" && 7z a -tzip -bso0 "anvil-cli-$VERSION-$TARGET.zip" "anvil-cli-$VERSION-$TARGET")

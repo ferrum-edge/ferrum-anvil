@@ -50,7 +50,7 @@ $stage = Join-Path $work 'stage'
 New-Item -ItemType Directory -Force -Path $stage, (Join-Path $stage 'Assets'), (Join-Path $stage 'licenses'), $OutDir | Out-Null
 try {
   Copy-Item -LiteralPath $exePath -Destination (Join-Path $stage $identity.executable)
-  foreach ($f in 'LICENSE', 'LICENSE-COMMERCIAL.md', 'THIRD_PARTY_LICENSES.md') {
+  foreach ($f in 'LICENSE', 'THIRD_PARTY_LICENSES.md') {
     Copy-Item -LiteralPath (Join-Path $RepoRoot $f) -Destination (Join-Path $stage "licenses\$f")
   }
   $assets = @(Get-ChildItem -LiteralPath (Join-Path $here 'assets') -Filter '*.png' | Sort-Object Name)

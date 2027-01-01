@@ -4,14 +4,14 @@ description = "Encrypted local persistence: per-profile data key, passphrase/rec
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
 # Published to crates.io (the workspace default is unpublished).
 publish = true
 keywords = ["encryption", "storage", "sqlite", "keychain"]
 categories = ["cryptography", "database"]
 # Only what the build needs: tests, examples and their fixtures stay in the repository.
-include = ["src/**"]
+include = ["src/**", "LICENSE"]
 
 # The library keeps its pre-rename name, so `use anvil_storage::` is unchanged.
 [lib]

@@ -3,9 +3,8 @@
 #   cargo deny check                 # advisories, bans, licenses, sources
 #   cargo deny check licenses        # one check
 #
-# Ferrum Anvil is PolyForm Noncommercial 1.0.0 + a separate commercial
-# license (LICENSE, LICENSE-COMMERCIAL.md). Dependencies must be permissive so
-# that both the noncommercial and the commercial distribution remain possible:
+# Ferrum Anvil is Apache-2.0 (LICENSE). Dependencies must be permissive so that
+# whoever redistributes Anvil takes on no stricter terms than Anvil's own:
 # copyleft (GPL/LGPL/AGPL/EUPL/SSPL/...) is not on the allowlist and fails the
 # check. Weak (file-level) copyleft is accepted only as a reviewed per-crate
 # exception. scripts/licenses.mjs reads [licenses] below and applies the same
@@ -66,33 +65,13 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "dtoa-short" }, # Tauri (cssparser number formatting); unmodified
     { allow = ["MPL-2.0"], crate = "selectors" }, # Tauri (CSS selector matching for asset injection); unmodified
     { allow = ["MPL-2.0"], crate = "option-ext" }, # dirs-sys (platform data directories); unmodified
-    # Anvil's own crates published to crates.io (they are not `publish = false`,
-    # so [licenses.private] below no longer skips them). Their license-file is
-    # LICENSE, which cargo-deny reads as PolyForm Noncommercial 1.0.0: the
-    # project's own license, allowed for these crates only, never a dependency.
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-app" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-auth" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-cli" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-contract" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-diagnostics" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-domain" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-engine" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-identity" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-import" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-jmeter" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-load" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-portability" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-runner" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-storage" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-transport" },
-    { allow = ["PolyForm-Noncommercial-1.0.0"], crate = "ferrum-anvil-xml-limits" },
 ]
 
 [licenses.private]
 # Anvil's unpublished workspace crates (`publish = false`: anvil-desktop,
 # anvil-lab, anvil-fixtures) carry the project license (LICENSE); they are not
-# third-party dependencies. The published ferrum-anvil-* crates are listed in
-# the exceptions above.
+# third-party dependencies. The published ferrum-anvil-* crates pass the allow
+# list above as Apache-2.0.
 ignore = true
 registries = []
 

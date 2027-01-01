@@ -3,7 +3,7 @@
   "version": "4.1.2-anvil.1",
   "description": "Temporary shim: domutils 4 with the exports of domutils 3 that cheerio 1.2.0 still uses. See README.md.",
   "private": true,
-  "license": "SEE LICENSE IN ../../../../LICENSE",
+  "license": "Apache-2.0",
   "type": "module",
   "exports": {
     ".": "./index.js",
