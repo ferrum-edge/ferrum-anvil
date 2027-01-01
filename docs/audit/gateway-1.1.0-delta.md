@@ -82,8 +82,9 @@ reload PID lookup) have no failure-signal outcome and are not recorded.
 
 ## Lab profiles and pins
 
-- `lab/gateway/RELEASE.lock` and `lab/gateway/releases/v1.1.0.lock` pin Edge
-  `v1.1.0` (`2835498`). The five release asset checksums
+- `lab/gateway/releases/v1.1.0.lock` pins Edge `v1.1.0` (`2835498`).
+  `lab/gateway/RELEASE.lock` had the same pins while `v1.1.0` was the default
+  release. The five release asset checksums
   (`ferrum-edge-linux-x86_64`, `ferrum-edge-linux-aarch64`,
   `ferrum-edge-macos-x86_64`, `ferrum-edge-macos-aarch64`,
   `ferrum-edge-windows-x86_64.exe`) and the release id and date are filled from

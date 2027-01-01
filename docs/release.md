@@ -549,15 +549,21 @@ How each route signs:
   `@tauri-apps/cli` moves, so the template is refreshed with each CLI update.
 - **NSIS in-app updates**: `apps/desktop/src-tauri/windows/installer-hooks.nsh`
   (`bundle.windows.nsis.installerHooks`) makes an installer started by the
-  in-app updater (`/UPDATE`) wait twice, up to 15 seconds each time: before the
-  template's running-app check until no process has the installed executable
-  open, and then until the new executable could be written, by repeating the
-  write itself. After that the installer goes on as Tauri's own template does:
-  if a service or a scanner still has the file open, it stops with "Failed to
-  kill Ferrum Anvil"; if Windows still refuses the write, it stops with "Error
-  opening file for writing". Both wait for the user. Interactive and silent installs are
-  unchanged. `updater-e2e.yml` tests the second wait with a file that it holds
-  open (`scripts/tests/nsis-locked-executable.nsi`).
+  in-app updater (`/UPDATE`) wait twice, up to 15 seconds each time. Its steps
+  run in this order:
+  1. It waits until no process has the installed executable open.
+  2. The template's own running-app check follows. If a process still has the
+     file open and the check cannot end it, for example a service or a scanner,
+     the installer stops with "Failed to kill Ferrum Anvil".
+  3. It writes the new executable and repeats the write while Windows refuses it.
+  4. If Windows still refuses the write after that, the installer stops with
+     "Error opening file for writing".
+
+  Both messages wait for the user. Interactive and silent installs are
+  unchanged. `updater-e2e.yml` tests step 3 on its own, with a small installer
+  that contains only that step and a file that the test holds open
+  (`scripts/tests/nsis-locked-executable.nsi`). No test runs the whole update
+  with the executable held open.
 
 **Failure rules.** A half-configured route (for example `APPLE_API_KEY`
 without `APPLE_API_KEY_P8`, a certificate without notarization credentials,

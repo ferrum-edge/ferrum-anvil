@@ -82,8 +82,9 @@ catalog.
 
 ## Lab profiles and pins
 
-- `lab/gateway/RELEASE.lock` and `lab/gateway/releases/v1.5.0.lock` pin Edge
-  `v1.5.0` (`bb0ac8d`). The five release asset checksums are those of the
+- `lab/gateway/releases/v1.5.0.lock` pins Edge `v1.5.0` (`bb0ac8d`).
+  `lab/gateway/RELEASE.lock` had the same pins while `v1.5.0` was the default
+  release. The five release asset checksums are those of the
   published GitHub release.
 - `lab/gateway/releases/v1.4.0.lock`, `v1.2.0.lock`, `v1.1.0.lock` and
   `v1.0.1.lock` are kept as the supported pins.
