@@ -401,6 +401,31 @@ jobs:
             bash ../../scripts/release/macos-notarize-dmg.sh "../../target/$TARGET/release/bundle"
           fi
 
+      - name: License texts of the AppImage's system packages (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          UPDATER_CONFIG: ${{ steps.updater.outputs.config }}
+          LINUXDEPLOY_EXCLUDED_LIBRARIES: libwayland-client.so* # as in the step above
+        run: |
+          # Which packages of this runner end up in the AppImage is known only
+          # once it is bundled. So their texts are collected from that bundle,
+          # the AppImage is bundled again with them, and the result is checked.
+          shopt -s nullglob
+          bundle="../../target/$TARGET/release/bundle/appimage"
+          appdirs=("$bundle"/*.AppDir)
+          [ "${#appdirs[@]}" = 1 ] || { echo "::error::expected one AppDir, found ${#appdirs[@]}"; exit 1; }
+          texts="$RUNNER_TEMP/appimage-licenses"
+          python3 -I ../../scripts/release/appimage-licenses.py collect "${appdirs[0]}" "$texts"
+          files="$(jq -cn --arg t "$texts" '["/usr/share/doc", "/usr/share/common-licenses"] | map({(.): ($t + .)}) | add | {bundle: {linux: {appimage: {files: .}}}}')"
+          args=(bundle --ci --target "$TARGET" --bundles appimage)
+          if [ -n "${UPDATER_CONFIG:-}" ]; then args+=(--config "$UPDATER_CONFIG"); fi
+          npx tauri "${args[@]}" --config "$files"
+          images=("$bundle"/*.AppImage)
+          [ "${#images[@]}" = 1 ] || { echo "::error::expected one AppImage, found ${#images[@]}"; exit 1; }
+          python3 -I ../../scripts/release/appimage-licenses.py check "${images[0]}"
+
       - name: AppImage leaves libwayland-client to the host (Linux)
         if: runner.os == 'Linux'
         run: |

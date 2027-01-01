@@ -24,6 +24,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   and CLI archives ship, now includes the license texts and copyright notices of
   the bundled dependencies. Releases up to and including `1.7.0` listed each
   license but reproduced only `NOTICE` files.
+- **License texts of code outside the lockfiles:** `THIRD_PARTY_LICENSES.md` now
+  also covers the Rust standard library and what the packaging tools add to the
+  installers: the NSIS setup program and plugins, the WiX dialogs, the GStreamer
+  plugin in the `.deb` and `.rpm`, and the AppImage runtime. The AppImage also
+  carries the copyright file of every system package that it contains and the
+  license texts that those files refer to. Earlier AppImages lacked some of
+  them.
 
 ### Security
 

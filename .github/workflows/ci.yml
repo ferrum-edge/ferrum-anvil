@@ -206,6 +206,8 @@ jobs:
         run: node scripts/licenses.mjs --check
       - name: License inventory tests (a missing license text fails the check)
         run: node --test scripts/tests/licenses.test.mjs
+      - name: AppImage license text tests (a missing text or an unknown file fails the check)
+        run: python3 -I scripts/tests/test_appimage_licenses.py
       - name: Release notes generator tests
         run: node --test scripts/tests/release-notes.test.mjs
       - name: Updater signature verifier tests (latest.json)

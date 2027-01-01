@@ -29,6 +29,16 @@
 // at least one side of each OR and both sides of each AND. A package that falls
 // short fails the run until scripts/third-party-texts/index.json names the
 // reviewed texts for that exact version; a copyright line is never made up.
+//
+// Code that no lockfile lists is covered too:
+//   - the Rust standard library, from the sources of the active toolchain: its
+//     `rust-src` component, or that component's archive, which the toolchain's
+//     own manifest pins by hash. Its crates are listed without versions, so a new
+//     toolchain makes the inventory stale only when a text or a crate changes;
+//   - what the Tauri bundler and its tools add to the installers, listed in
+//     scripts/third-party-texts/bundled.json for one Tauri CLI version;
+//   - the AppImage's system libraries depend on the build machine, so
+//     scripts/release/appimage-licenses.py adds their texts when it is bundled.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -39,6 +49,10 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = join(root, "THIRD_PARTY_LICENSES.md");
 const TEXTS = join(root, "scripts/third-party-texts");
+const DOCS = 'docs/release.md "SBOMs and licensing"';
+/** What `std` is built with in the released toolchains. */
+const STD_FEATURES = "backtrace,profiler";
+const STD_LICENSE = "(MIT OR Apache-2.0) AND Apache-2.0 WITH LLVM-exception AND Unicode-3.0";
 const SHIPPED = ["anvil-desktop", "ferrum-anvil-cli"];
 const PATH_SEPARATOR = /[\\/]/;
 /** A third-party crate vendored under vendor/ (a path package that is not Anvil's). */
@@ -67,6 +81,13 @@ const SPACES = /\s+/g;
 const COMMENT_MARK = /^[ \t]*(?:\/\/+|#+|\*+|>+)(?=\s|$)/gm;
 const BACKTICKS = /`{3,}/g;
 const NODE_MODULES_PREFIX = /^.*node_modules\//;
+const TAG = /<[^>]*>/g;
+const ENTITY = /&(?:#(\d+)|(amp|lt|gt|quot));/g;
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"' };
+const RLIB = /^lib(.+)-[0-9a-f]+\.rlib$/;
+const DASH = /-/g;
+const RUST_SRC_PACKAGE = /^\[pkg\.rust-src\.target\."\*"\]\n(?:(?!\[).*\n)*?url = "([^"]+)"\nhash = "([0-9a-f]{64})"/m;
+const CRATE_LICENSE = /^license = "([^"]+)"/m;
 const args = process.argv.slice(2);
 const check = args.includes("--check");
 const jsonAt = args.indexOf("--json");
@@ -183,7 +204,8 @@ function licensesIn(text) {
     if (p.includes("to deal in the software without restriction")) ids.add(p.includes("shall be included in all") ? "MIT" : "MIT-0");
   }
   for (const p of passages(t, "redistribution and use in source and binary forms", "software is provided")) {
-    ids.add(p.includes("endorse or promote") ? "BSD-3-Clause" : "BSD-2-Clause");
+    if (p.includes("altered source versions must be plainly marked")) ids.add("bzip2-1.0.6");
+    else ids.add(p.includes("endorse or promote") ? "BSD-3-Clause" : "BSD-2-Clause");
   }
   for (const p of passages(t, "distribute this software for any purpose with or without fee is hereby granted", "software is provided")) {
     ids.add(p.startsWith(", provided that") ? "ISC" : "0BSD");
@@ -194,6 +216,9 @@ function licensesIn(text) {
   }
   if (has("boost software license - version 1.0", "permission is hereby granted")) ids.add("BSL-1.0");
   if (has("cc0 1.0 universal", "affirmer")) ids.add("CC0-1.0");
+  if (has("common public license version 1.0", "1. definitions", "7. general")) ids.add("CPL-1.0");
+  if (has("gnu lesser general public license", "version 2.1, february 1999", "0. this license agreement applies", "end of terms and conditions")) ids.add("LGPL-2.1-only");
+  if (has("microsoft reciprocal license (ms-rl)", "2. grant of rights", "(a) reciprocal grants")) ids.add("MS-RL");
   if (has("mozilla public license", "2.0", "1. definitions", "10. versions of the license")) ids.add("MPL-2.0");
   if (has("unicode license v3", "permission is hereby granted")) ids.add("Unicode-3.0");
   if (has("this is free and unencumbered software released into the public domain")) ids.add("Unlicense");
@@ -224,13 +249,19 @@ function reviewTexts(components) {
       c.texts.push(...texts.map(({ file, source }) => ({ file, source, text: normalized(readFileSync(join(TEXTS, file))) })));
     }
   }
+  return { problems, skipped: index.skip };
+}
+
+/** The components whose texts do not cover their declared license. */
+function missingTexts(components) {
+  const problems = [];
   for (const c of components) {
     const ids = new Set(c.texts.flatMap((t) => licensesIn(t.text)));
     if (c.license && !satisfied(c.license, ids)) {
       problems.push(`${c.ecosystem} ${c.name} ${c.version} (${c.license}): ${ids.size ? `has only the text of ${[...ids].join(", ")}` : "no license text found"}`);
     }
   }
-  return { problems, skipped: index.skip };
+  return problems;
 }
 
 /** The shipped target triples: deny.toml `[graph] targets`. */
@@ -251,24 +282,29 @@ function metadata() {
   );
 }
 
-function crates(meta) {
-  const byId = new Map(meta.packages.map((p) => [p.id, p]));
+/** Ids of the workspace members `names` and of what they reach through dependencies of `kinds` (null: normal). */
+function reachable(meta, names, kinds) {
   const nodes = new Map(meta.resolve.nodes.map((n) => [n.id, n]));
-  const start = meta.packages.filter((p) => SHIPPED.includes(p.name) && meta.workspace_members.includes(p.id)).map((p) => p.id);
-  if (start.length !== SHIPPED.length) throw new Error(`shipped packages not found: ${SHIPPED.join(", ")}`);
+  const start = meta.packages.filter((p) => names.includes(p.name) && meta.workspace_members.includes(p.id)).map((p) => p.id);
+  if (start.length !== names.length) throw new Error(`shipped packages not found: ${names.join(", ")}`);
   const seen = new Set(start);
   const queue = [...start];
   while (queue.length) {
     const n = nodes.get(queue.shift());
     for (const d of n?.deps ?? []) {
-      const shippedEdge = d.dep_kinds.some((k) => k.kind === null || k.kind === "build");
-      if (shippedEdge && !seen.has(d.pkg)) {
+      if (d.dep_kinds.some((k) => kinds.includes(k.kind)) && !seen.has(d.pkg)) {
         seen.add(d.pkg);
         queue.push(d.pkg);
       }
     }
   }
-  return [...seen]
+  return [...seen];
+}
+
+function crates(meta) {
+  const byId = new Map(meta.packages.map((p) => [p.id, p]));
+  const nodes = new Map(meta.resolve.nodes.map((n) => [n.id, n]));
+  return reachable(meta, SHIPPED, [null, "build"])
     .map((id) => byId.get(id))
     // Workspace members are Anvil's own code. Vendored third-party forks
     // (vendor/, published as ferrum-anvil-*) have no registry source but are
@@ -293,16 +329,14 @@ function crates(meta) {
 }
 
 // ---------------------------------------------------------------- npm
-/** The registry tarball that package-lock.json pins. Installed packages are not read: they may be absent or changed. */
-async function tarball(url, integrity) {
-  const [algorithm, want] = (integrity ?? "").split(/-(.*)/s);
-  if (algorithm !== "sha512") throw new Error(`package-lock.json has no sha512 integrity for ${url}`);
+/** A file from the network that has the expected hash. */
+async function download(url, algorithm, encoding, want, pinnedBy) {
   for (let attempt = 1; ; attempt++) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const bytes = Buffer.from(await res.arrayBuffer());
-      if (createHash(algorithm).update(bytes).digest("base64") !== want) throw new Error("it does not match the integrity in package-lock.json");
+      if (createHash(algorithm).update(bytes).digest(encoding) !== want) throw new Error(`it does not match the ${pinnedBy}`);
       return bytes;
     } catch (e) {
       if (attempt === 3) throw new Error(`cannot read ${url}: ${e.cause?.message ?? e.message}`);
@@ -310,19 +344,26 @@ async function tarball(url, integrity) {
   }
 }
 
-async function npmTexts(path, p) {
-  if (!p.resolved) return textFiles(join(root, "apps/desktop", path)); // a local package
-  const bytes = await tarball(p.resolved, p.integrity);
+/** What `read` returns for the directory that holds the unpacked .tar.gz `bytes`, without their top directory. */
+function unpacked(bytes, read) {
   const tmp = mkdtempSync(join(tmpdir(), "anvil-licenses-"));
   try {
     // Relative names: GNU tar on Windows takes the `C:` of an absolute path for a host.
     writeFileSync(join(tmp, "package.tgz"), bytes);
     mkdirSync(join(tmp, "package"));
     execFileSync("tar", ["-xzf", "package.tgz", "-C", "package", "--strip-components=1"], { cwd: tmp });
-    return textFiles(join(tmp, "package"));
+    return read(join(tmp, "package"));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/** Installed packages are not read: they may be absent or changed. */
+async function npmTexts(path, p) {
+  if (!p.resolved) return textFiles(join(root, "apps/desktop", path)); // a local package
+  const [algorithm, want] = (p.integrity ?? "").split(/-(.*)/s);
+  if (algorithm !== "sha512") throw new Error(`package-lock.json has no sha512 integrity for ${p.resolved}`);
+  return unpacked(await download(p.resolved, algorithm, "base64", want, "integrity in package-lock.json"), textFiles);
 }
 
 async function npmPackages() {
@@ -349,7 +390,128 @@ async function npmPackages() {
   return packages.sort((a, b) => compare(a.name, b.name) || compareVersions(a.version, b.version));
 }
 
+// ---------------------------------------------------------------- Rust standard library
+const reviewedTexts = (texts) => texts.map(({ file, source }) => ({ file, source, text: normalized(readFileSync(join(TEXTS, file))) }));
+
+/** The "In-tree files" part of the toolchain's COPYRIGHT-library.html as text: which copyright and license covers which path. */
+function inTreeNotice(sysroot) {
+  const html = readFileSync(join(sysroot, "share/doc/rust/COPYRIGHT-library.html"), "utf8");
+  const part = html.split('id="in-tree-files">')[1]?.split('<h2 id="out-of-tree-dependencies">')[0];
+  if (!part?.includes("<b>Copyright:</b>")) throw new Error("the toolchain's COPYRIGHT-library.html has no copyright list of the in-tree files");
+  const lines = part
+    .replace(TAG, "")
+    .replace(ENTITY, (_, code, name) => (code ? String.fromCodePoint(code) : ENTITIES[name]))
+    .split("\n")
+    .map((l) => l.replace(SPACES, " ").trim());
+  return lines.filter(Boolean).join("\n");
+}
+
+/** The standard library and the crates linked into it, read from `library/` of the toolchain's sources. */
+function stdComponents(sysroot, library, inTree) {
+  const meta = JSON.parse(
+    execFileSync(
+      "cargo",
+      [
+        ...["metadata", "--format-version", "1", "--locked", "--offline", "--manifest-path", join(library, "sysroot/Cargo.toml"), "--features", STD_FEATURES],
+        ...["--config", 'source.crates-io.replace-with="std-vendor"', "--config", `source.std-vendor.directory=${JSON.stringify(join(library, "vendor"))}`],
+        ...targets().flatMap((t) => ["--filter-platform", t]),
+      ],
+      // The library's own manifest uses unstable Cargo features, as in the toolchain's build.
+      { cwd: root, maxBuffer: 256 * 1024 * 1024, encoding: "utf8", env: { ...process.env, RUSTC_BOOTSTRAP: "1" } },
+    ),
+  );
+  const byId = new Map(meta.packages.map((p) => [p.id, p]));
+  const version = execFileSync("rustc", ["-V"], { cwd: root, encoding: "utf8" }).trim();
+
+  // The crates that the toolchain really ships must be the ones found above.
+  const known = new Set(reachable(meta, ["sysroot"], [null]).map((id) => byId.get(id).name.replace(DASH, "_")));
+  const problems = [];
+  for (const target of targets()) {
+    const dir = join(sysroot, "lib/rustlib", target, "lib");
+    if (!existsSync(dir)) continue; // not installed here
+    const unknown = readdirSync(dir).map((f) => f.match(RLIB)?.[1]).filter((name) => name && !known.has(name));
+    if (unknown.length) problems.push(`the Rust standard library for ${target} contains ${unknown.join(", ")}, which this script did not find in its sources: review STD_FEATURES`);
+  }
+
+  const own = readdirSync(library, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && e.name !== "vendor")
+    .map((e) => e.name)
+    .sort()
+    .flatMap((dir) => textFiles(join(library, dir)).map(({ file, text }) => ({ file: `library/${dir}/${file}`, text })));
+  const std = {
+    ecosystem: "rust-std",
+    name: "Rust standard library",
+    version,
+    label: "Rust standard library",
+    license: STD_LICENSE,
+    source: "https://github.com/rust-lang/rust/tree/main/library",
+    features: [],
+    texts: [{ file: "COPYRIGHT-library.html, in-tree files", text: inTreeNotice(sysroot) }, ...inTree, ...own],
+    reviewed: [],
+  };
+  const linked = reachable(meta, ["std"], [null])
+    .map((id) => byId.get(id))
+    .filter((p) => p.source)
+    .map((p) => ({
+      ecosystem: "rust-std",
+      name: p.name,
+      version: p.version,
+      label: `${p.name} in the Rust standard library`,
+      license: p.license,
+      source: p.repository ?? `https://crates.io/crates/${p.name}`,
+      features: [],
+      texts: textFiles(dirname(p.manifest_path)),
+      reviewed: [],
+    }))
+    .sort((a, b) => compare(a.name, b.name) || compareVersions(a.version, b.version));
+  return { components: [std, ...linked], problems };
+}
+
+async function rustStd(bundled) {
+  const sysroot = process.env.ANVIL_LICENSES_SYSROOT ?? execFileSync("rustc", ["--print", "sysroot"], { cwd: root, encoding: "utf8" }).trim();
+  const inTree = reviewedTexts(bundled.rust_std);
+  const installed = join(sysroot, "lib/rustlib/src/rust/library");
+  if (existsSync(join(installed, "vendor"))) return stdComponents(sysroot, installed, inTree);
+  const manifest = join(sysroot, "lib/rustlib/multirust-channel-manifest.toml");
+  const pin = existsSync(manifest) ? readFileSync(manifest, "utf8").match(RUST_SRC_PACKAGE) : null;
+  if (!pin) throw new Error("the Rust toolchain has neither its sources nor a rustup manifest that names them: run `rustup component add rust-src`");
+  const bytes = await download(pin[1], "sha256", "hex", pin[2], "hash in the toolchain's manifest");
+  return unpacked(bytes, (dir) => stdComponents(sysroot, join(dir, "rust-src/lib/rustlib/src/rust/library"), inTree));
+}
+
+// ---------------------------------------------------------------- code that the bundler adds
+/** A crate inside a prebuilt plugin: "<name> <version> <SHA-256 of its crates.io package>". */
+async function bundledCrate(pin) {
+  const [name, version, sha256] = pin.split(" ");
+  const bytes = await download(`https://static.crates.io/crates/${name}/${name}-${version}.crate`, "sha256", "hex", sha256, "checksum in bundled.json");
+  return unpacked(bytes, (dir) => ({
+    ecosystem: "bundled crate",
+    name,
+    version,
+    license: readFileSync(join(dir, "Cargo.toml"), "utf8").match(CRATE_LICENSE)?.[1] ?? null,
+    source: `https://crates.io/crates/${name}/${version}`,
+    features: [],
+    texts: textFiles(dir),
+    reviewed: [],
+  }));
+}
+
+async function bundledComponents(bundled) {
+  const lock = JSON.parse(readFileSync(join(root, "apps/desktop/package-lock.json"), "utf8"));
+  const cli = lock.packages["node_modules/@tauri-apps/cli"]?.version;
+  const problems = [];
+  if (cli !== bundled.tauri_cli) {
+    problems.push(`bundled.json lists what Tauri CLI ${bundled.tauri_cli} adds to the installers, but package-lock.json has ${cli}: review its entries, then change \`tauri_cli\``);
+  }
+  const components = bundled.components.map((c) => ({ ...c, ecosystem: "bundled", features: [], reviewed: [], texts: reviewedTexts(c.texts) }));
+  const pins = [...new Set(bundled.components.flatMap((c) => c.crates ?? []))];
+  const crates = await Promise.all(pins.map(bundledCrate));
+  return { components, crates: crates.sort((a, b) => compare(a.name, b.name) || compareVersions(a.version, b.version)), problems };
+}
+
 // ---------------------------------------------------------------- render
+const label = (c) => c.label ?? `${c.name} ${c.version}`;
+
 /** Each distinct text once, with every file it came from, in component order. */
 function groupTexts(components) {
   const groups = new Map();
@@ -357,8 +519,8 @@ function groupTexts(components) {
     for (const { file, source, text } of c.texts) {
       if (!groups.has(text)) groups.set(text, { text, ids: licensesIn(text), names: new Set(), files: [] });
       const g = groups.get(text);
-      g.names.add(`${c.name} ${c.version}`);
-      g.files.push(`${c.name} ${c.version} (${source ? `[${file}](${source})` : `\`${file}\``})`);
+      g.names.add(label(c));
+      g.files.push(`${label(c)} (${source ? `[${file}](${source})` : `\`${file}\``})`);
     }
   }
   return [...groups.values()];
@@ -372,9 +534,9 @@ function renderText({ text, ids, names, files }) {
   return [`### ${ids.join(", ") || "Notice"}: ${first}${more}`, "", `Applies to: ${files.join(", ")}.`, "", `${fence}text`, text, fence, ""];
 }
 
-function render(rust, npm, pol, skipped) {
+function render(rust, npm, std, bundled, pol, skipped) {
   const all = [...rust, ...npm];
-  const groups = groupTexts(all);
+  const groups = groupTexts([...all, ...std.components, ...bundled.components, ...bundled.crates]);
   const summary = new Map();
   for (const c of all) summary.set(c.license ?? "(none declared)", (summary.get(c.license ?? "(none declared)") ?? 0) + 1);
   const exceptionRows = rust.filter((c) => pol.exceptions.has(c.name));
@@ -392,7 +554,8 @@ function render(rust, npm, pol, skipped) {
     "**Scope.** Rust crates compiled into the shipped binaries — the desktop app (`anvil-desktop`, release feature set)",
     "and the `anvil` CLI — on any supported platform, and the npm packages bundled into the desktop UI. Build-only",
     "tooling, test-only and development dependencies (including the E2E-only WebDriver plugin) are not distributed and",
-    "are not listed. Inputs: `Cargo.lock` via `cargo metadata --locked` and `apps/desktop/package-lock.json`.",
+    "are not listed. Inputs: `Cargo.lock` via `cargo metadata --locked` and `apps/desktop/package-lock.json`. Code that",
+    "neither file lists, such as the Rust standard library and the installer programs, has its own section below.",
     "",
     "**Policy.** Every component must satisfy the permissive allowlist in `deny.toml` (`[licenses] allow`), or be a",
     "reviewed per-crate exception. `cargo deny check licenses` enforces the same list for the whole Rust graph.",
@@ -421,9 +584,43 @@ function render(rust, npm, pol, skipped) {
     "",
     table(npm),
     "",
+    "## Code outside the lockfiles",
+    "",
+    "### Rust standard library",
+    "",
+    `License of the library's own code: ${STD_LICENSE}.`,
+    "",
+    "Every Anvil program contains the Rust standard library and these crates, in the versions of the Rust toolchain that",
+    "built it.",
+    "",
+    "| Crate | License | Source |",
+    "| --- | --- | --- |",
+    ...std.components.slice(1).map((c) => `| ${esc(c.name)} | ${esc(c.license)} | ${c.source} |`),
+    "",
+    "### Code that the installers add",
+    "",
+    "The build tools put this code into some of the installers. The macOS disk images, the CLI archives and the Microsoft",
+    "Store package have none of it. The source column links the source code of each version.",
+    "",
+    "| Component | Version | License | Part of | What it is | Source |",
+    "| --- | --- | --- | --- | --- | --- |",
+    ...bundled.components.map((c) => `| ${esc(c.name)} | ${esc(c.version)} | ${esc(c.license)} | ${c.shipped_in.join(", ")} | ${esc(c.what)} | ${c.source} |`),
+    "",
+    "### Rust crates inside prebuilt plugins",
+    "",
+    `\`nsis_tauri_utils\` and \`gst-plugin-tauri\` contain or were built with these crates (${bundled.crates.length}).`,
+    "",
+    table(bundled.crates),
+    "",
+    "### System libraries in the AppImage",
+    "",
+    "The AppImage also carries the libraries of the Ubuntu system that built it, such as WebKitGTK and GTK. Their copyright",
+    "and license texts are inside the AppImage, in `usr/share/doc/<package>/copyright` and `usr/share/common-licenses`.",
+    "`./Ferrum-Anvil_*.AppImage --appimage-extract` unpacks them. The other installers and the archives have no such libraries.",
+    "",
     "## License texts and notices",
     "",
-    "Every license, copyright and notice file that the packages above ship, for their own code and for code bundled in",
+    "Every license, copyright and notice file of the packages above, for their own code and for code bundled in",
     "them. Identical texts appear once, with the packages and files they come from. Only line endings, trailing spaces",
     "and outer blank lines are changed. Where a package offers a choice of licenses (`A OR B`), every text that it ships",
     "is included, and you may use the package under any of them.",
@@ -468,12 +665,18 @@ const pol = policy();
 const meta = metadata();
 const rust = crates(meta);
 const npm = await npmPackages();
-const { problems, skipped } = reviewTexts([...rust, ...npm]);
-const violations = [...rust, ...npm].filter((c) => {
+const bundledIndex = JSON.parse(readFileSync(join(TEXTS, "bundled.json"), "utf8"));
+const [std, bundled] = await Promise.all([rustStd(bundledIndex), bundledComponents(bundledIndex)]);
+const { problems: reviewProblems, skipped } = reviewTexts([...rust, ...npm]);
+const all = [...rust, ...npm, ...std.components, ...bundled.components, ...bundled.crates];
+const problems = [...reviewProblems, ...std.problems, ...bundled.problems, ...missingTexts(all)];
+// bundled.json is itself the review of its components, whose licenses the allowlist for dependencies need not have.
+const violations = all.filter((c) => {
+  if (c.ecosystem === "bundled") return false;
   const allowed = new Set([...pol.allow, ...(c.ecosystem === "cargo" ? (pol.exceptions.get(c.name) ?? []) : [])]);
   return !satisfied(c.license, allowed);
 });
-const text = render(rust, npm, pol, skipped);
+const text = render(rust, npm, std, bundled, pol, skipped);
 if (jsonOut) {
   writeFileSync(
     jsonOut,
@@ -481,11 +684,17 @@ if (jsonOut) {
       {
         format: "anvil-license-report",
         version: 1,
-        scope: { rust_roots: SHIPPED, npm: "apps/desktop production dependencies" },
+        scope: {
+          rust_roots: SHIPPED,
+          npm: "apps/desktop production dependencies",
+          "rust-std": "Rust standard library of the active toolchain",
+          bundled: "code that the installers add",
+          "bundled crate": "crates inside prebuilt installer plugins",
+        },
         policy: { allow: [...pol.allow].sort(), exceptions: Object.fromEntries([...pol.exceptions].map(([k, v]) => [k, [...v]])) },
         violations: violations.map(({ ecosystem, name, version, license }) => ({ ecosystem, name, version, license })),
         missing_texts: problems,
-        components: [...rust, ...npm].map(({ ecosystem, name, version, license, source, texts }) => ({
+        components: all.map(({ ecosystem, name, version, license, source, texts }) => ({
           ecosystem,
           name,
           version,
@@ -501,6 +710,7 @@ if (jsonOut) {
   );
 }
 let failed = false;
+const summaryCounts = `${rust.length} crates, ${npm.length} npm packages, ${std.components.length - 1} standard library crates, ${bundled.components.length + bundled.crates.length} parts of installers`;
 const license = readFileSync(join(root, "LICENSE"));
 for (const file of staleCrateLicenses(meta, license)) {
   if (check) {
@@ -519,7 +729,7 @@ if (violations.length) {
 }
 if (problems.length) {
   failed = true;
-  console.error("License texts are missing or need review (scripts/third-party-texts/index.json, docs/release.md \"SBOMs and licensing\"):");
+  console.error("License texts are missing or need review (scripts/third-party-texts/index.json and bundled.json, " + DOCS + "):");
   for (const p of problems) console.error(`  ${p}`);
 }
 if (check) {
@@ -527,12 +737,12 @@ if (check) {
   const current = existsSync(OUT) ? readFileSync(OUT, "utf8").replaceAll("\r\n", "\n") : "";
   if (current !== text) {
     failed = true;
-    console.error(`${relative(root, OUT)} is stale — run \`node scripts/licenses.mjs\` and commit the result.`);
+    console.error(`${relative(root, OUT)} is stale — run \`node scripts/licenses.mjs\` and commit the result. Checked with ${std.components[0].version}.`);
   } else {
-    console.log(`${relative(root, OUT)} is up to date (${rust.length} crates, ${npm.length} npm packages).`);
+    console.log(`${relative(root, OUT)} is up to date (${summaryCounts}).`);
   }
 } else {
   writeFileSync(OUT, text);
-  console.log(`wrote ${relative(root, OUT)} (${rust.length} crates, ${npm.length} npm packages)`);
+  console.log(`wrote ${relative(root, OUT)} (${summaryCounts})`);
 }
 process.exit(failed ? 1 : 0);
