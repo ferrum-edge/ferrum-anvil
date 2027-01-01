@@ -3,3 +3,6 @@ crates/anvil-diagnostics/tests/fixtures/alloy/diagnose.rs -text
 crates/anvil-diagnostics/tests/fixtures/alloy/diagnosis-edge-1.0.1.json -text
 crates/anvil-diagnostics/tests/fixtures/alloy/diagnostic-report.v1.schema.json -text
 crates/anvil-diagnostics/data/contracts/ferrum-contracts/** -text
+# LF on every system, so each installer and archive ships the same bytes.
+THIRD_PARTY_LICENSES.md text eol=lf
+scripts/third-party-texts/** text eol=lf

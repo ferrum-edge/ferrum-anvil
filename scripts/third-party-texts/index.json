@@ -1,0 +1,233 @@
+{
+  "add": [
+    {
+      "packages": [
+        "alloc-stdlib 0.3.0"
+      ],
+      "reason": "The package omits the license file of its repository; the text is from the commit that the package was published from.",
+      "texts": [
+        {
+          "file": "rust-alloc-no-stdlib-LICENSE.txt",
+          "source": "https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "asn1-rs-impl 0.2.0"
+      ],
+      "reason": "The package omits the license file of its repository; the text is from the commit that the package was published from.",
+      "texts": [
+        {
+          "file": "asn1-rs-LICENSE-MIT.txt",
+          "source": "https://github.com/rusticata/asn1-rs/blob/a20e5f7319c896737ad0f2557037817b91ad854f/LICENSE-MIT"
+        },
+        {
+          "file": "asn1-rs-LICENSE-APACHE.txt",
+          "source": "https://github.com/rusticata/asn1-rs/blob/a20e5f7319c896737ad0f2557037817b91ad854f/LICENSE-APACHE"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "dlopen2 0.8.2",
+        "dlopen2_derive 0.4.3"
+      ],
+      "reason": "The package omits the license file of its repository; the text is from the commit that the package was published from.",
+      "texts": [
+        {
+          "file": "dlopen2-LICENSE.txt",
+          "source": "https://github.com/OpenByteDev/dlopen2/blob/cc80e4a0a90d499b677fdf7743699b4b3a43a989/LICENSE"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "jsonschema-graph 0.67.0",
+        "jsonschema-regex 0.67.0",
+        "jsonschema-value 0.67.0"
+      ],
+      "reason": "The package omits the license file of its repository; the text is from the commit that the package was published from.",
+      "texts": [
+        {
+          "file": "jsonschema-LICENSE.txt",
+          "source": "https://github.com/Stranger6667/jsonschema/blob/fbaca1d845dd9a5e74c61c6c87546c6fbe01bc0b/LICENSE"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "libappindicator-sys 0.10.0"
+      ],
+      "reason": "The package omits the license file of its repository; the text is from the commit that the package was published from.",
+      "texts": [
+        {
+          "file": "libappindicator-rs-LICENSE-MIT.txt",
+          "source": "https://github.com/tauri-apps/libappindicator-rs/blob/d9cfa26a20f9f1f91869d0253acd7d5adeda9999/LICENSE-MIT"
+        },
+        {
+          "file": "libappindicator-rs-LICENSE-APACHE.txt",
+          "source": "https://github.com/tauri-apps/libappindicator-rs/blob/d9cfa26a20f9f1f91869d0253acd7d5adeda9999/LICENSE-APACHE"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "block2 0.6.2",
+        "objc2 0.6.4",
+        "objc2-encode 4.1.0",
+        "objc2-foundation 0.3.2"
+      ],
+      "reason": "The package has no license file. Its repository had only a summary when this version was published, and added the texts in 2026. These MIT-only crates derive from Steven Sheldon's Objective-C crates, so the license file that the repository carried until 2025 is included too.",
+      "texts": [
+        {
+          "file": "objc2-LICENSE.md",
+          "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+        },
+        {
+          "file": "objc2-LICENSE-MIT.txt",
+          "source": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+        },
+        {
+          "file": "rust-objc-LICENSE.txt",
+          "source": "https://github.com/madsmtm/objc2/blob/757cd841d0293341dbefd9b99d7548dec244ffde/LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "dispatch2 0.3.1",
+        "objc2-app-kit 0.3.2",
+        "objc2-core-foundation 0.3.2",
+        "objc2-core-graphics 0.3.2",
+        "objc2-exception-helper 0.1.1",
+        "objc2-io-surface 0.3.2",
+        "objc2-osa-kit 0.3.2",
+        "objc2-quartz-core 0.3.2",
+        "objc2-uniform-type-identifiers 0.3.2",
+        "objc2-web-kit 0.3.2"
+      ],
+      "reason": "The package has no license file. Its repository had only a summary when this version was published, and added the texts in 2026.",
+      "texts": [
+        {
+          "file": "objc2-LICENSE.md",
+          "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+        },
+        {
+          "file": "objc2-LICENSE-MIT.txt",
+          "source": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+        },
+        {
+          "file": "objc2-LICENSE-APACHE.txt",
+          "source": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-APACHE.txt"
+        },
+        {
+          "file": "objc2-LICENSE-ZLIB.txt",
+          "source": "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-ZLIB.txt"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "p12-keystore 0.4.3"
+      ],
+      "reason": "Neither the package nor its repository has a license text or a copyright line. Used under Apache-2.0, whose standard text is reproduced.",
+      "texts": [
+        {
+          "file": "Apache-2.0.txt",
+          "source": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "selectors 0.41.0"
+      ],
+      "reason": "Neither the package nor its repository has the license text; the source files name MPL-2.0. The standard text is reproduced.",
+      "texts": [
+        {
+          "file": "MPL-2.0.txt",
+          "source": "https://www.mozilla.org/media/MPL/2.0/index.txt"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "tauri-plugin 2.8.1"
+      ],
+      "reason": "The package omits the license file of its repository; the text is from the commit that the package was published from.",
+      "texts": [
+        {
+          "file": "tauri-LICENSE-MIT.txt",
+          "source": "https://github.com/tauri-apps/tauri/blob/e8a798648533627cda58889c09ec970a47e56dc8/LICENSE-MIT"
+        },
+        {
+          "file": "tauri-LICENSE-APACHE-2.0.txt",
+          "source": "https://github.com/tauri-apps/tauri/blob/e8a798648533627cda58889c09ec970a47e56dc8/LICENSE-APACHE-2.0"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "uuid-simd 0.8.0",
+        "vsimd 0.8.0"
+      ],
+      "reason": "The package omits the license file of its repository; the text is from the commit that the package was published from.",
+      "texts": [
+        {
+          "file": "simd-LICENSE.txt",
+          "source": "https://github.com/Nugine/simd/blob/d74c030d9dc4f3cae02146d1f497ff62726ef09a/LICENSE"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "webview2-com 0.39.1",
+        "webview2-com-macros 0.8.1",
+        "webview2-com-sys 0.39.1"
+      ],
+      "reason": "The package omits the license file of its repository; the text is from its repository.",
+      "texts": [
+        {
+          "file": "webview2-rs-LICENSE.txt",
+          "source": "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "webview2-com-sys 0.39.1"
+      ],
+      "reason": "The crate links Microsoft's WebView2 loader into the Windows app without its license. The texts are from the WebView2 SDK 1.0.3800.47, whose x64 and arm64 loader libraries are byte-identical to the crate's.",
+      "texts": [
+        {
+          "file": "webview2-sdk-LICENSE.txt",
+          "source": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47"
+        },
+        {
+          "file": "webview2-sdk-NOTICE.txt",
+          "source": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47"
+        }
+      ]
+    }
+  ],
+  "skip": [
+    {
+      "package": "libdbus-sys",
+      "file": "vendor/dbus/COPYING",
+      "unless_feature": "vendored",
+      "reason": "The D-Bus C sources are compiled only with the `vendored` feature, which is off; Anvil links the system libdbus."
+    },
+    {
+      "package": "libdbus-sys",
+      "file": "vendor/dbus/cmake/modules/COPYING-CMAKE-SCRIPTS",
+      "unless_feature": "vendored",
+      "reason": "Part of the same unused D-Bus sources."
+    },
+    {
+      "package": "zstd-sys",
+      "file": "zstd/COPYING",
+      "reason": "Zstandard is offered under BSD or GPL-2.0; Anvil uses it under BSD (`zstd/LICENSE`), so the GPL text does not apply."
+    }
+  ]
+}
