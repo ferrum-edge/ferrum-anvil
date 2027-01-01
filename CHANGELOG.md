@@ -6,6 +6,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Security
+
+- **Dependency advisory on Linux:** `zbus` moves to `5.19.3`
+  (RUSTSEC-2026-0752). The deadlock that it fixes affects only programs that
+  offer a D-Bus service through `zbus`. Anvil only calls other services with it,
+  so earlier releases are not affected.
+
 ## [1.7.0] - 2027-01-01
 
 Minor release: Anvil `1.7.0` adds the `ferrum-edge-1.7.0` gateway
