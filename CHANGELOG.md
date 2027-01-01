@@ -6,6 +6,12 @@ and the [security and support policy](SECURITY.md#supported-versions).
 
 ## [Unreleased]
 
+### Changed
+
+- **Hosted Lab results for Ferrum Edge `v1.7.0`:** The `ferrum-edge-1.7.0`
+  catalog records its hosted Lab qualification against the published Edge
+  binaries. No outcome changed.
+
 ## [1.7.0] - 2027-01-01
 
 Minor release: Anvil `1.7.0` adds the `ferrum-edge-1.7.0` gateway
