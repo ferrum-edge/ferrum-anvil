@@ -1179,8 +1179,8 @@ depends on the forks by name (`h3 = { package = "ferrum-anvil-h3", version =
 "=0.0.8", path = "vendor/..." }`), and the graph contains no upstream `h3`,
 `h3-quinn`, `tungstenite` or `tokio-tungstenite`. A package contains only what
 its build needs and the license (`include` in each `Cargo.toml`: `src/` and
-`LICENSE`, a symbolic link whose target Cargo packages, plus
-`crates/anvil-contract/rulesets/` and `crates/anvil-diagnostics/build.rs`, which
+`LICENSE`, a copy of the repository's that `node scripts/licenses.mjs` writes
+and CI checks, plus `crates/anvil-contract/rulesets/` and `crates/anvil-diagnostics/build.rs`, which
 compresses the Ferrum Edge catalogs), not its tests or fixtures. The data
 `ferrum-anvil-diagnostics` compiles in sits in
 `crates/anvil-diagnostics/data/`, byte-identical copies of `catalog/` and of

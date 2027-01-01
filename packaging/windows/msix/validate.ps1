@@ -98,7 +98,7 @@ try {
       if ($h -ne $recorded[$p]) { throw "$p has sha256 $h, packaging recorded $($recorded[$p])" }
     }
     foreach ($l in 'licenses/LICENSE', 'licenses/THIRD_PARTY_LICENSES.md') { if ($actual -notcontains $l) { throw "license file $l is missing" } }
-    "$($actual.Count) files: the executable, resources.pri, $(@($actual | Where-Object { $_ -like 'Assets/*' }).Count) logos, 3 license files and the package footprint"
+    "$($actual.Count) files: the executable, resources.pri, $(@($actual | Where-Object { $_ -like 'Assets/*' }).Count) logos, 2 license files and the package footprint"
   }
 
   $exe = Join-Path $unpacked 'FerrumAnvil.exe'

@@ -5,6 +5,10 @@
 //   node scripts/licenses.mjs --check         fail if it is stale or a license is not allowed
 //   node scripts/licenses.mjs --json <file>   also write a machine-readable report (release evidence)
 //
+// It also keeps the LICENSE in each published crate equal to the repository's: a
+// package cannot reach outside its directory, and a symbolic link becomes a text
+// file holding its path in a checkout without symlinks (the default on Windows).
+//
 // Scope: Rust crates reachable through normal/build edges from the shipped
 // packages (anvil-desktop with its default = release feature set, and the
 // `anvil` CLI) on every shipped target platform (deny.toml `[graph] targets`,
@@ -17,7 +21,7 @@
 // crate check here and `cargo deny check licenses` cannot drift apart; npm
 // packages are held to the same allowlist.
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -39,6 +43,7 @@ const SLASH = /\//g;
 const SPDX_TOKEN = /\(|\)|[^\s()]+/g;
 const NOTICE_FILE = /^NOTICE/i;
 const NODE_MODULES_PREFIX = /^.*node_modules\//;
+const PUBLISHED = /^publish\s*=\s*true\s*$/m;
 const args = process.argv.slice(2);
 const check = args.includes("--check");
 const jsonAt = args.indexOf("--json");
@@ -244,6 +249,16 @@ function render(rust, npm, pol) {
   return lines.join("\n");
 }
 
+// ---------------------------------------------------------------- crate license copies
+/** LICENSE paths of the published crates that are not a regular copy of the repository's. */
+function staleCrateLicenses(license) {
+  return readdirSync(join(root, "crates"))
+    .map((name) => join(root, "crates", name))
+    .filter((dir) => existsSync(join(dir, "Cargo.toml")) && PUBLISHED.test(readFileSync(join(dir, "Cargo.toml"), "utf8")))
+    .map((dir) => join(dir, "LICENSE"))
+    .filter((file) => !lstatSync(file, { throwIfNoEntry: false })?.isFile() || !readFileSync(file).equals(license));
+}
+
 // ---------------------------------------------------------------- main
 const pol = policy();
 const rust = crates();
@@ -271,6 +286,17 @@ if (jsonOut) {
   );
 }
 let failed = false;
+const license = readFileSync(join(root, "LICENSE"));
+for (const file of staleCrateLicenses(license)) {
+  if (check) {
+    failed = true;
+    console.error(`${relative(root, file)} is not a copy of LICENSE — run \`node scripts/licenses.mjs\` and commit the result.`);
+  } else {
+    rmSync(file, { force: true });
+    writeFileSync(file, license);
+    console.log(`wrote ${relative(root, file)}`);
+  }
+}
 if (violations.length) {
   failed = true;
   console.error("License policy violations (not satisfiable by the deny.toml allowlist or a per-crate exception):");

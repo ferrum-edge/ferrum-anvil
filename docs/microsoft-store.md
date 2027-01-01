@@ -152,8 +152,10 @@ refuses to submit.
 
 Push the release tag as usual (or, for an existing tag, run **Microsoft Store
 package** from the tag: Actions → Microsoft Store package → Run workflow → Use
-workflow from: `anvil-vX.Y.Z`). With the variables set, the run builds the
-production package. Download its **msstore-package** artifact (the `.msix`,
+workflow from: `anvil-vX.Y.Z`). Use a release after `1.7.0`: the
+[listing](microsoft-store-listing.md) says Apache-2.0, and `1.7.0` and earlier
+shipped under PolyForm Noncommercial 1.0.0. With the variables set, the run
+builds the production package. Download its **msstore-package** artifact (the `.msix`,
 `package-info.json`, `SHA256SUMS`) and its **msstore-evidence** artifact.
 
 ## First submission (Phase A)
