@@ -422,6 +422,12 @@ test("a standard library crate that the script does not find fails", async (t) =
   await checkFails(w, /the Rust standard library for x86_64-unknown-linux-gnu contains new_crate, which/);
 });
 
+test("markup in the toolchain's copyright list that is not understood fails", async (t) => {
+  const w = await workspace(t);
+  w.put("toolchain/share/doc/rust/COPYRIGHT-library.html", COPYRIGHT_HTML.replace("2014 Stella", "2014 <b Stella").replace(/<h2 id="out[\s\S]*/, "<p"));
+  await checkFails(w, /COPYRIGHT-library\.html has markup that this script does not understand/);
+});
+
 test("the toolchain's sources are downloaded when they are not installed, and checked against its manifest", async (t) => {
   const w = await workspace(t);
   await passes(w);

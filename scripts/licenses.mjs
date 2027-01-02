@@ -516,8 +516,10 @@ function inTreeNotice(sysroot) {
   const html = readFileSync(join(sysroot, "share/doc/rust/COPYRIGHT-library.html"), "utf8");
   const part = html.split('id="in-tree-files">')[1]?.split('<h2 id="out-of-tree-dependencies">')[0];
   if (!part?.includes("<b>Copyright:</b>")) throw new Error("the toolchain's COPYRIGHT-library.html has no copyright list of the in-tree files");
-  const lines = part
-    .replace(TAG, "")
+  const text = part.split(TAG).join("");
+  // Text has its "<" as an entity, so one that is left belongs to a tag that TAG did not match.
+  if (text.includes("<")) throw new Error("the toolchain's COPYRIGHT-library.html has markup that this script does not understand");
+  const lines = text
     .replace(ENTITY, (_, code, name) => (code ? String.fromCodePoint(code) : ENTITIES[name]))
     .split("\n")
     .map((l) => l.replace(SPACES, " ").trim());
