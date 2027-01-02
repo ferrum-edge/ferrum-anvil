@@ -91,8 +91,8 @@ const BLOCK_ENDS = /^\/\*+|\*+\/$/g;
 const COMMENT_LINE = /^[ \t]*(?:\/\/+!?|#+|;+|\*+(?!\*))?[ \t]?/gm;
 /** Words of a license grant or its conditions, over a line break and its comment mark too. */
 const TERMS = /permission is hereby granted|permission to (?:use,? )?copy|redistribution and use in source|altered source versions/i;
-/** Words of the disclaimer that ends a license. */
-const DISCLAIMER = /["“'`]as is\b|dealings in the software|such damage|performance of this software|express or implied warranty/i;
+/** Words of the disclaimers that end a license. */
+const DISCLAIMER = /provided\b[^.]{0,80}["“'`]as[- ]is\b|dealings in the software|such damage|performance of this software|express or implied warranty/i;
 const COPYRIGHT = /copyright|\(c\)|©/i;
 /** The same in undecoded bytes, to skip most files quickly. */
 const COPYRIGHT_BYTES = /copyright|\(c\)|\xa9/i;
@@ -249,12 +249,8 @@ function noticesIn(group, credits) {
     let from = at;
     if (!COPYRIGHT.test(group[at])) for (let i = at - 1; i >= 0 && !terms[i]; i--) if (COPYRIGHT.test(group[i])) from = i;
     let to = at;
-    for (let i = at; i < group.length && (i === at || !terms[i]); i++) {
-      if (DISCLAIMER.test(group[i].replace(SPACES, " "))) {
-        to = i;
-        break;
-      }
-    }
+    // A license can have more than one disclaimer: the last one before the next notice ends it.
+    for (let i = at + 1; i < group.length && !terms[i]; i++) if (DISCLAIMER.test(group[i].replace(SPACES, " "))) to = i;
     const text = group.slice(from, to + 1).join("\n\n");
     if (COPYRIGHT.test(text)) notices.push(text);
   }
@@ -306,7 +302,7 @@ function licensesIn(text) {
   }
   if (has("apache license", "terms and conditions for use, reproduction, and distribution", "9. accepting warranty or additional liability", "accepting any such warranty or additional liability")) {
     ids.add("Apache-2.0");
-    if (has("llvm exceptions to the apache 2.0 license")) ids.add("Apache-2.0 WITH LLVM-exception");
+    if (has("llvm exceptions to the apache 2.0 license", "as an exception, if, as a result of your compiling your source code", "only with respect to the combined software")) ids.add("Apache-2.0 WITH LLVM-exception");
   }
   if (has("boost software license - version 1.0", "permission is hereby granted", "dealings in the software")) ids.add("BSL-1.0");
   if (has("cc0 1.0 universal", "affirmer", "no duty or obligation with respect to this cc0 or use of the work")) ids.add("CC0-1.0");
@@ -381,6 +377,7 @@ function missingTexts(components, allowedFor) {
     else if (!satisfied(c.license, ids)) problem(`has only the text of ${[...ids].join(", ")}`);
     else if (!satisfied(c.license, new Set([...ids].filter((id) => allowed.has(id))))) problem(`has no text of a license that deny.toml allows, only of ${[...ids].join(", ")}`);
     else if (!namedIds(c.license).some((id) => own.has(id))) problem("has license texts only for code bundled in it");
+    else if (!namedIds(c.license).some((id) => own.has(id) && allowed.has(id))) problem(`has its own text only of ${[...own].join(", ")}, which deny.toml does not allow`);
   }
   return problems;
 }
