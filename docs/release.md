@@ -231,8 +231,8 @@ For a tagged release only, the **attest** job signs a
 [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations)
 (SLSA provenance v1, through Sigstore) with `actions/attest-build-provenance`.
 It names this repository, the commit, the tag and `release.yml` as the source
-of every file that the workflow uploads to the release: installers, CLI archives, updater files and
-signatures, SBOMs, reports, `latest.json`, `release-evidence.json` and
+of every file that the workflow uploads to the release: installers, the source
+code of the AppImage's libraries, CLI archives, updater files and signatures, SBOMs, reports, `latest.json`, `release-evidence.json` and
 `SHA256SUMS`. A dry run shows the job as skipped.
 
 The job runs after `publish` and `website`, when every byte is final, and
@@ -298,7 +298,8 @@ generated parts and re-check for draft-only text.
   and report, and every artifact with its file name, kind, size and SHA-256;
 - `signed`, `signing` and `platform_signing`, the per-platform summary (see
   [Signing](#signing-and-what-unsigned-means));
-- shared artifacts (npm SBOM, license report, `latest.json`) and the
+- shared artifacts (npm SBOM, license report, source code of the AppImage's
+  libraries, `latest.json`) and the
   `SHA256SUMS` file;
 - updater: `signed`, `manifest`, minisign `key_id`, the `latest.json`
   platform keys and a `detail` line; per target, whether the build had the
@@ -984,9 +985,26 @@ release page once.
     each package's Debian `copyright` file in `usr/share/doc/<package>/` and the
     texts that those refer to in `usr/share/common-licenses/`. `check` then
     fails the build if a text is missing, if a file belongs to no known package,
-    or if the AppImage runtime names a library that `bundled.json` does not
-    have. Tauri downloads that runtime without a pinned version, so a new one
-    with the same libraries is not noticed; compare its versions on a CLI update.
+    or if the AppImage runtime has another version, or names another library,
+    than `bundled.json`. Tauri downloads that runtime without a pinned version,
+    so a new one can fail a release build: compare its
+    `scripts/common/install-dependencies.sh` with the entries of the runtime and
+    its libraries, and update their versions, texts and `source_archive`s.
+  - **Source code of the AppImage's libraries**: WebKitGTK, GTK, GLib, libfuse
+    and others are under the LGPL, and the AppImage has changed copies of them.
+    So each release also has `Ferrum-Anvil_<version>_appimage-sources.tar`. The
+    Linux build writes the source package and version of each package in the
+    AppImage (`appimage-licenses.py check --sources`). The **library-sources**
+    job (`scripts/release/appimage-sources.py`) downloads them all, whatever
+    their license, from Launchpad, which also keeps versions that Ubuntu has
+    replaced, and checks them against the SHA-256 in each `.dsc` file. It does
+    not check the signatures of those files. It adds
+    the `source_archive`s in `bundled.json` (the runtime and libfuse), the list
+    and a README with the changes that the bundler makes and how to use a
+    changed library. A missing source fails the release, and so does an AppImage
+    without the archive (`release-evidence.mjs`). If Launchpad is down, re-run
+    the failed job. Keep the archive on the release page for as long as the
+    AppImage is there.
   - **No text needed**: the `.dmg`, the `.msix` and the CLI archives add no
     third-party code. The WebView2 bootstrapper is downloaded by the installer,
     not shipped in it. The Microsoft C runtime that is linked into the Windows

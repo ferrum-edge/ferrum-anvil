@@ -57,6 +57,8 @@ const SIGNATURE_FILE = /\.sig$/;
 const UPDATER_BUNDLE_FILE = /\.app\.tar\.gz$/;
 const INSTALLER_FILE = /\.(dmg|msi|deb|rpm|AppImage)$/;
 const NSIS_INSTALLER_FILE = /-setup\.exe$/;
+const LIBRARY_SOURCES_FILE = /_appimage-sources\.tar$/;
+const APPIMAGE_FILE = /\.AppImage$/;
 const WHITESPACE = /\s+/;
 
 function kind(name) {
@@ -67,6 +69,7 @@ function kind(name) {
   if (name === "latest.json") return "updater-manifest";
   if (SIGNATURE_FILE.test(name)) return "updater-signature";
   if (UPDATER_BUNDLE_FILE.test(name)) return "updater-bundle";
+  if (LIBRARY_SOURCES_FILE.test(name)) return "library-sources";
   if (INSTALLER_FILE.test(name) || NSIS_INSTALLER_FILE.test(name)) return "desktop-installer";
   return "other";
 }
@@ -160,6 +163,11 @@ for (const t of targets) {
   if (!t.artifacts.some((a) => a.kind === "cli")) problems.push(`${t.target}: no CLI archive`);
   if (!t.artifacts.some((a) => a.kind === "sbom")) problems.push(`${t.target}: no SBOM`);
   if (t.signed && !t.signing_applicable) problems.push(`${t.target}: recorded as signed although its platform has no code signing`);
+}
+// The AppImage carries LGPL libraries, whose source must be offered with it
+// (scripts/release/appimage-sources.py).
+if (targets.some((t) => t.artifacts.some((a) => APPIMAGE_FILE.test(a.name))) && !shared.some((a) => a.kind === "library-sources")) {
+  problems.push("the AppImage has no archive with the source code of its libraries");
 }
 const allNames = [...targets.flatMap((t) => t.artifacts.map((a) => a.name)), ...shared.map((a) => a.name)];
 const dupes = allNames.filter((n, i) => allNames.indexOf(n) !== i);

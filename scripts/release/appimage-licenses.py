@@ -11,12 +11,13 @@ schemas, pixbuf loaders), and not the license texts in
       Write every missing text for the files of a bundled AppDir to <out>, as
       usr/share/doc/<package>/copyright and usr/share/common-licenses/<name>.
       The AppImage is then bundled again with them (release.yml).
-  appimage-licenses.py check <AppImage>
+  appimage-licenses.py check <AppImage> [--sources <list.json>]
       Fail if a file in the AppImage belongs to no package and is not a known
       one, if a text is missing or differs from the package's, or if the
-      libraries that the AppImage runtime names are not those in
-      scripts/third-party-texts/bundled.json. The AppImage is unpacked with
-      unsquashfs and never run.
+      AppImage runtime's version or the libraries that it names are not those
+      in scripts/third-party-texts/bundled.json. The AppImage is unpacked with
+      unsquashfs and never run. --sources writes the source package and version
+      of every package in the AppImage, for appimage-sources.py.
 
 Run it on the machine that bundled the AppImage: it reads the package database.
 """
@@ -54,6 +55,8 @@ NOT_PACKAGED = re.compile(
 )
 COMMON_REFERENCE = re.compile(r"/usr/share/common-licenses/([A-Za-z0-9][A-Za-z0-9.+-]*)")
 RUNTIME_PART = re.compile(rb"\* +([^\n\0]+?),? +licensed under")
+RUNTIME_COMMIT = re.compile(rb"https://github\.com/AppImage/type2-runtime/commit/([0-9a-f]{7,40})")
+SOURCE_FIELD = re.compile(r"(\S+)(?: \((?:= )?(\S+)\))?")
 
 
 class Packages:
@@ -92,6 +95,19 @@ class Packages:
         # also be in a directory of the same name.
         return self.by_name.get("/".join(rest.split("/")[-2:]), set())
 
+    def sources(self):
+        """{package: {(source package, version)}}, from dpkg's status file. `Built-Using` names code from another source package."""
+        sources = defaultdict(set)
+        for paragraph in (self.system / "var/lib/dpkg/status").read_text(encoding="utf-8").split("\n\n"):
+            fields = dict(line.split(": ", 1) for line in paragraph.splitlines() if ": " in line and not line.startswith(" "))
+            if "Package" not in fields or "Version" not in fields:
+                continue
+            name, version = SOURCE_FIELD.fullmatch(fields.get("Source", fields["Package"]).strip()).groups()
+            found = sources[fields["Package"]]
+            found.add((name, version or fields["Version"]))
+            found.update(SOURCE_FIELD.fullmatch(part.strip()).groups() for part in fields.get("Built-Using", "").split(",") if part.strip())
+        return sources
+
     def copyright(self, package: str):
         try:
             return (self.system / DOC / package / "copyright").read_bytes() or None
@@ -105,8 +121,8 @@ class Packages:
             return None
 
 
-def required_texts(tree: Path, packages: Packages):
-    """({path in the AppDir: text}, problems) for the files in `tree`."""
+def packages_in(tree: Path, packages: Packages):
+    """(names of the packages that the files in `tree` come from, problems)."""
     owners = set()
     problems = []
     for file in sorted(tree.rglob("*")):
@@ -119,6 +135,14 @@ def required_texts(tree: Path, packages: Packages):
         if not found:
             problems.append(f"{path}: no installed package owns it; find its license, then add it to this script or to bundled.json")
         owners |= found
+    if not owners:
+        problems.append("no file of a system package found: is this an AppDir?")
+    return owners, problems
+
+
+def required_texts(tree: Path, packages: Packages):
+    """({path in the AppDir: text}, problems) for the files in `tree`."""
+    owners, problems = packages_in(tree, packages)
     texts = {}
     for package in sorted(owners):
         text = packages.copyright(package)
@@ -134,9 +158,15 @@ def required_texts(tree: Path, packages: Packages):
             problems.append(f"{COMMON}/{name}: not on this system, but the copyright file of {', '.join(users)} refers to it")
         else:
             texts[f"{COMMON}/{name}"] = text
-    if not owners:
-        problems.append("no file of a system package found: is this an AppDir?")
     return texts, problems
+
+
+def source_list(tree: Path, packages: Packages):
+    """([{package, source, version}], problems) for the files in `tree`."""
+    found = packages.sources()
+    owners = sorted(packages_in(tree, packages)[0])
+    problems = [f"{package}: dpkg's status file does not have it, so its source package is unknown" for package in owners if package not in found]
+    return [{"package": p, "source": s, "version": v} for p in owners for s, v in sorted(found.get(p, ()))], problems
 
 
 def missing_texts(tree: Path, packages: Packages):
@@ -152,12 +182,15 @@ def missing_texts(tree: Path, packages: Packages):
 
 
 def runtime_problems(runtime: bytes, bundled: dict):
-    """Differences between the libraries that the AppImage runtime says it contains and bundled.json."""
+    """Differences between what the AppImage runtime says about itself and bundled.json: its version and its libraries."""
     named = {m.decode() for m in RUNTIME_PART.findall(runtime)}
     if not named:
         return ["the AppImage runtime no longer names its libraries: review its entries in bundled.json"]
     known = {c["runtime_name"] for c in bundled["components"] if "runtime_name" in c}
-    return [f"the AppImage runtime contains {n}, which bundled.json does not list" for n in sorted(named - known)] + [
+    listed = next((c["version"] for c in bundled["components"] if c.get("runtime_name") == "runtime"), None)
+    commits = {m.decode() for m in RUNTIME_COMMIT.findall(runtime)}
+    version = [] if listed and commits and all(c.startswith(listed) for c in commits) else [f"the AppImage runtime is version {', '.join(sorted(commits)) or 'unknown'}, but bundled.json has {listed}: review the runtime's entries and those of its libraries"]
+    return version + [f"the AppImage runtime contains {n}, which bundled.json does not list" for n in sorted(named - known)] + [
         f"the AppImage runtime no longer names {n}: review its entry in bundled.json" for n in sorted(known - named)
     ]
 
@@ -193,7 +226,7 @@ def collect(appdir: Path, out: Path, packages: Packages) -> int:
     return report([], f"wrote {len(texts)} license texts to {out}")
 
 
-def check(appimage: Path, packages: Packages, bundled: dict) -> int:
+def check(appimage: Path, packages: Packages, bundled: dict, sources: Path | None) -> int:
     image = appimage.read_bytes()
     offset = filesystem_offset(image)
     unsquashfs = shutil.which("unsquashfs")
@@ -204,7 +237,13 @@ def check(appimage: Path, packages: Packages, bundled: dict) -> int:
         command = [unsquashfs, "-no-progress", "-no-xattrs", "-strict-errors", "-quiet", "-d", str(tree), "-o", str(offset), str(appimage)]
         subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
         count, problems = missing_texts(tree, packages)
-    return report(problems + runtime_problems(image[:offset], bundled), f"ok: {appimage.name} has all {count} license texts of its system packages")
+        problems += runtime_problems(image[:offset], bundled)
+        if sources:
+            listed, unknown = source_list(tree, packages)
+            problems += unknown
+            if not problems:
+                sources.write_text(json.dumps({"appimage": appimage.name.replace(" ", "-"), "packages": listed}, indent=1) + "\n", encoding="utf-8")
+    return report(problems, f"ok: {appimage.name} has all {count} license texts of its system packages")
 
 
 def main(argv=None) -> int:
@@ -214,12 +253,14 @@ def main(argv=None) -> int:
     c = commands.add_parser("collect")
     c.add_argument("appdir", type=Path)
     c.add_argument("out", type=Path)
-    commands.add_parser("check").add_argument("appimage", type=Path)
+    c = commands.add_parser("check")
+    c.add_argument("appimage", type=Path)
+    c.add_argument("--sources", type=Path)
     args = parser.parse_args(argv)
     packages = Packages(args.system)
     if args.command == "collect":
         return collect(args.appdir, args.out, packages)
-    return check(args.appimage, packages, json.loads(BUNDLED.read_text(encoding="utf-8")))
+    return check(args.appimage, packages, json.loads(BUNDLED.read_text(encoding="utf-8")), args.sources)
 
 
 if __name__ == "__main__":
