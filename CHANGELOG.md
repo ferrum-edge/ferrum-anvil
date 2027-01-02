@@ -31,6 +31,11 @@ and the [security and support policy](SECURITY.md#supported-versions).
   carries the copyright file of every system package that it contains and the
   license texts that those files refer to. Earlier AppImages lacked some of
   them.
+- **Source code of the AppImage's libraries:** Each release now has
+  `Ferrum-Anvil_<version>_appimage-sources.tar`, with the source code of the
+  Ubuntu libraries in the AppImage, such as WebKitGTK and GTK, and of its runtime
+  and libfuse. Its README explains how to use a changed library. You do not need
+  it to run Anvil.
 
 ### Security
 

@@ -154,6 +154,18 @@ test("a tagged release needs a successful CI, Desktop E2E and Lab run on its com
     assert.match(tagged.stderr, /tests: no successful Lab run on the release commit \(dispatch it on the tag: gh workflow run lab\.yml --ref anvil-v1\.1\.0/);
     const withLab = evidence([...v110, { ...run("Lab"), event: "schedule" }], "anvil-v1.1.0");
     assert.equal(withLab.status, 0, withLab.stderr);
+
+    // An AppImage needs the archive with the source code of its libraries.
+    writeFileSync(join(target, "Ferrum-Anvil_1.1.0_amd64.AppImage"), "appimage");
+    const withoutSources = evidence(v110);
+    assert.equal(withoutSources.status, 1);
+    assert.match(withoutSources.stderr, /the AppImage has no archive with the source code of its libraries/);
+    writeFileSync(join(dist, "Ferrum-Anvil_1.1.0_appimage-sources.tar"), "sources");
+    const withSources = evidence(v110);
+    assert.equal(withSources.status, 0, withSources.stderr);
+    const { shared_artifacts } = JSON.parse(readFileSync(join(dist, "release-evidence.json"), "utf8"));
+    assert.deepEqual(shared_artifacts.map((a) => [a.name, a.kind]), [["Ferrum-Anvil_1.1.0_appimage-sources.tar", "library-sources"]]);
+    assert.match(readFileSync(join(dist, "SHA256SUMS"), "utf8"), /  Ferrum-Anvil_1\.1\.0_appimage-sources\.tar\n/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -620,7 +632,7 @@ test("the updater private key reaches only sign-updater, which runs no bundler",
   assert.ok(!/tauri (build|bundle)|cargo |\.\/\.github\/actions\/setup/.test(signer), "sign-updater compiles and bundles nothing");
   assert.match(signer, /npm ci --ignore-scripts/);
   assert.match(signer, /bash scripts\/release\/sign-updater\.sh dist sigs/);
-  assert.match(jobs.publish, /needs: \[preflight, build, check-windows, sign-updater\]/);
+  assert.match(jobs.publish, /needs: \[preflight, build, check-windows, sign-updater, library-sources\]/);
   assert.match(jobs.publish, /pattern: updater-signatures/);
   // The updater config gives the bundler the public key only.
   const config = readFileSync(join(root, "scripts", "release", "updater-config.sh"), "utf8");

@@ -22,6 +22,24 @@ appimage_licenses = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(appimage_licenses)
 
 LIBRARIES = "usr/lib/x86_64-linux-gnu"
+STATUS = """Package: libweb1
+Architecture: amd64
+Source: web (1:2.4-1)
+Version: 1:2.4-1+b2
+Built-Using: gcc-16 (= 16.1.0-2ubuntu1), icon-theme (= 48-1)
+Description: a library
+ Version: not a field
+
+Package: gio-tls
+Version: 2.80-1ubuntu1
+
+Package: libproxy1
+Source: libproxy
+Version: 0.5-3
+
+Package: unrelated
+Version: 9
+"""
 
 
 class AppImageLicenses(unittest.TestCase):
@@ -36,6 +54,7 @@ class AppImageLicenses(unittest.TestCase):
         self.package("gio-tls", [f"/{LIBRARIES}/gio/modules/libtls.so"], "TLS authors\n")
         self.package("libproxy1", [f"/{LIBRARIES}/libproxy/libbackend.so"], "Proxy authors\n")
         self.put(self.system, "usr/share/common-licenses/LGPL-2.1", "The LGPL\n")
+        self.put(self.system, "var/lib/dpkg/status", STATUS)
         for path in ("usr/lib/libweb.so.1", "usr/lib/gio/modules/libtls.so", "usr/lib/libbackend.so", "usr/bin/anvil-desktop", "AppRun", "usr/lib/gio/modules/giomodule.cache"):
             self.put(self.appdir, path, "x")
 
@@ -112,12 +131,33 @@ class AppImageLicenses(unittest.TestCase):
         bundled = json.loads((ROOT / "scripts/third-party-texts/bundled.json").read_text(encoding="utf-8"))
         part = b"  * %s, licensed under the terms of\n    https://example.test\n"
         names = [b"runtime", b"musl libc", b"libfuse", b"squashfuse", b"libzstd", b"zlib"]
-        listed = b"".join(part % n for n in names)
+        commit = b"https://github.com/AppImage/type2-runtime/commit/fedfad5\n"
+        listed = b"".join(part % n for n in names) + commit
         self.assertEqual(appimage_licenses.runtime_problems(listed, bundled), [])
         self.assertEqual(appimage_licenses.runtime_problems(listed + part % b"liblzma", bundled), ["the AppImage runtime contains liblzma, which bundled.json does not list"])
         self.assertEqual(appimage_licenses.runtime_problems(listed + part % b"liblzma (XZ Utils)", bundled), ["the AppImage runtime contains liblzma (XZ Utils), which bundled.json does not list"])
         self.assertEqual(appimage_licenses.runtime_problems(listed.replace(part % b"zlib", b""), bundled), ["the AppImage runtime no longer names zlib: review its entry in bundled.json"])
         self.assertEqual(len(appimage_licenses.runtime_problems(b"no list", bundled)), 1)
+        for other, version in ((commit.replace(b"fedfad5", b"0123456"), "0123456"), (b"", "unknown")):
+            found = appimage_licenses.runtime_problems(listed.replace(commit, other), bundled)
+            self.assertEqual(found, [f"the AppImage runtime is version {version}, but bundled.json has fedfad5: review the runtime's entries and those of its libraries"])
+
+    def test_lists_the_source_of_each_package(self):
+        packages = appimage_licenses.Packages(self.system)
+        listed, problems = appimage_licenses.source_list(self.appdir, packages)
+        self.assertEqual(problems, [])
+        self.assertEqual(
+            [tuple(p.values()) for p in listed],
+            [
+                ("gio-tls", "gio-tls", "2.80-1ubuntu1"),
+                ("libproxy1", "libproxy", "0.5-3"),
+                ("libweb1", "gcc-16", "16.1.0-2ubuntu1"),
+                ("libweb1", "icon-theme", "48-1"),
+                ("libweb1", "web", "1:2.4-1"),
+            ],
+        )
+        self.put(self.system, "var/lib/dpkg/status", STATUS.replace("Package: gio-tls", "Package: other"))
+        self.assertEqual(appimage_licenses.source_list(self.appdir, packages)[1], ["gio-tls: dpkg's status file does not have it, so its source package is unknown"])
 
     def test_the_filesystem_starts_after_the_section_headers(self):
         header = bytearray(64)

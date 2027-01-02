@@ -222,6 +222,7 @@
       "license": "MIT",
       "runtime_name": "runtime",
       "source": "https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef",
+      "source_archive": { "url": "https://github.com/AppImage/type2-runtime/archive/fedfad51acc2860b2916a1eef32ba4a500ff31ef.tar.gz", "file": "type2-runtime-fedfad5.tar.gz", "sha256": "e27ea3c837e9c660e1a9a2993b673ae93bbb53077330efba8654031e302d4e8e" },
       "shipped_in": [
         "AppImage"
       ],
@@ -256,6 +257,7 @@
       "license": "LGPL-2.1-only",
       "runtime_name": "libfuse",
       "source": "https://github.com/libfuse/libfuse/tree/fuse-3.15.0",
+      "source_archive": { "url": "https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz", "sha256": "70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0" },
       "shipped_in": [
         "AppImage"
       ],
