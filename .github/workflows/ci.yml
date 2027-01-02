@@ -204,6 +204,8 @@ jobs:
           node-version: 22.23.5
       - name: THIRD_PARTY_LICENSES.md is current and every license is allowed
         run: node scripts/licenses.mjs --check
+      - name: License inventory tests (a missing license text fails the check)
+        run: node --test scripts/tests/licenses.test.mjs
       - name: Release notes generator tests
         run: node --test scripts/tests/release-notes.test.mjs
       - name: Updater signature verifier tests (latest.json)

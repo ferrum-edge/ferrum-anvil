@@ -18,6 +18,13 @@ and the [security and support policy](SECURITY.md#supported-versions).
   catalog records its hosted Lab qualification against the published Edge
   binaries. No outcome changed.
 
+### Fixed
+
+- **Third-party license texts:** `THIRD_PARTY_LICENSES.md`, which the installers
+  and CLI archives ship, now includes the license texts and copyright notices of
+  the bundled dependencies. Releases up to and including `1.7.0` listed each
+  license but reproduced only `NOTICE` files.
+
 ### Security
 
 - **Dependency advisory on Linux:** `zbus` moves to `5.19.3`
