@@ -26,9 +26,13 @@
 // from the cargo registry or vendor/, npm packages from the tarballs that
 // package-lock.json pins by hash). Where a package offers a choice ("A OR B"),
 // every text that it ships is kept. The texts must cover the declared license:
-// at least one side of each OR and both sides of each AND. A package that falls
-// short fails the run until scripts/third-party-texts/index.json names the
-// reviewed texts for that exact version; a copyright line is never made up.
+// at least one side of each OR and both sides of each AND, by licenses that the
+// policy allows, and at least one of them from the package itself and not only
+// from code bundled in it. A package that falls short fails the run until
+// scripts/third-party-texts/index.json names the reviewed texts for that exact
+// version; a copyright line is never made up. Some notices are only comments in
+// source files (code copied from another project): those that state license terms
+// are collected too, and index.json adds the few that only refer to a license.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -53,13 +57,29 @@ const QUOTED = /"([^"]+)"/g;
 const EXCEPTION = /\{\s*allow\s*=\s*\[([^\]]*)\]\s*,\s*crate\s*=\s*"([^"]+)"[^}]*\}/g;
 const SLASH = /\//g;
 const SPDX_TOKEN = /\(|\)|[^\s()]+/g;
-const NOTICE_FILE = /^NOTICE/i;
+const SPDX_WORD = /^(?:\(|\)|AND|OR)$/;
+const WITH = /\s+WITH\s+/g;
+const NOTICE_FILE = /(?:^|-)NOTICES?(?:[.-]|$)/i;
+/** Files at the top of a package that are about code of others. */
+const OTHERS_FILE = /^NOTICE|THIRD[-_ ]?PARTY/i;
 /** License, copyright and notice files by name, without source code such as `copying.rs`. */
 const TEXT_FILE = /^(?:UN)?LICEN[SC]E|^COPYING|^COPYRIGHT|^NOTICE|^THIRD[-_ ]?PARTY/i;
 const CODE_FILE = /\.(?:rs|c|cc|cpp|h|hpp|js|mjs|cjs|ts|py|go|pl|sh|json|toml|ya?ml|lock|snap|png|svg)$/i;
 /** The directory of the REUSE convention: every file in it is a license text. */
 const TEXT_DIR = /(?:^|\/)LICENSES\/[^/]+$/;
 const SKIPPED_DIR = /^(?:\..*|target|node_modules)$/;
+const SOURCE_FILE = /\.(?:rs|c|cc|cpp|h|hpp|m|mm|s|asm|inc|js|mjs|cjs|ts)$/i;
+/** Directories whose source code is not compiled into a dependent. */
+const TEST_DIR = /^(?:tests?|examples?|benches|fuzz|docs?|testdata)$/i;
+/** A block comment, or line comments (`//`, `#`, `;`) on consecutive lines. */
+const COMMENT = /\/\*[\s\S]*?\*\/|(?:^[ \t]*(?:\/\/|#|;).*(?:\r?\n|$))+/gm;
+const BLOCK_ENDS = /^\/\*+|\*+\/$/g;
+const COMMENT_LINE = /^[ \t]*(?:\/\/+!?|#+|;+|\*+(?!\*))?[ \t]?/gm;
+/** Words of a license grant or its conditions, over a line break and its comment mark too. */
+const TERMS = /permission is hereby granted|permission to (?:use,? )?copy|redistribution and use in source|altered source versions/i;
+const COPYRIGHT = /copyright|\(c\)|©/i;
+/** The same in undecoded bytes, to skip most files quickly. */
+const COPYRIGHT_BYTES = /copyright|\(c\)|\xa9/i;
 const LINE_END = /[ \t]*(?:\r\n?|\n)/g;
 const OUTER_BLANK = /^\n+|\s+$/g;
 const SPACES = /\s+/g;
@@ -171,21 +191,51 @@ function textFiles(dir) {
     .filter((t) => t.text);
 }
 
-/** The passages of `text` from each `start` up to the next `end`. */
-const passages = (text, start, end) => text.split(start).slice(1).map((p) => p.split(end)[0]);
+/** The source files of a package, without tests and examples. */
+function sourceFiles(dir, prefix = "") {
+  return readdirSync(join(dir, prefix), { withFileTypes: true }).flatMap((e) => {
+    if (e.isDirectory()) return SKIPPED_DIR.test(e.name) || TEST_DIR.test(e.name) ? [] : sourceFiles(dir, `${prefix}${e.name}/`);
+    return SOURCE_FILE.test(e.name) ? [prefix + e.name] : [];
+  });
+}
+
+/** The comments in a package's source code that carry a copyright line and license terms, each once. */
+function sourceNotices(dir) {
+  const found = new Map();
+  for (const file of sourceFiles(dir).sort()) {
+    const code = readFileSync(join(dir, file), "latin1");
+    if (!COPYRIGHT_BYTES.test(code)) continue;
+    for (const [comment] of normalized(Buffer.from(code, "latin1")).matchAll(COMMENT)) {
+      const text = comment.replace(BLOCK_ENDS, "").replace(COMMENT_LINE, "").replace(LINE_END, "\n").replace(OUTER_BLANK, "");
+      if (!COPYRIGHT.test(text) || !TERMS.test(text.replace(SPACES, " "))) continue;
+      if (found.has(text)) found.get(text).more++;
+      else found.set(text, { file, text, more: 0, bundled: true });
+    }
+  }
+  return [...found.values()];
+}
+
+/** The passages of `text` from each `start` to its `end`. One that is cut off before `end` does not count. */
+const passages = (text, start, end) =>
+  text
+    .split(start)
+    .slice(1)
+    .filter((p) => p.includes(end))
+    .map((p) => p.split(end)[0]);
 
 /** SPDX ids of the full license texts in `text`. A mere mention ("MIT OR Apache-2.0", a link) is not a text. */
 function licensesIn(text) {
   const t = text.replace(COMMENT_MARK, "").replace(SPACES, " ").toLowerCase();
   const ids = new Set();
   const has = (...parts) => parts.every((p) => t.includes(p));
-  for (const p of passages(t, "permission is hereby granted, free of charge, to any person", "software is provided")) {
+  // Each ends with the last words of its disclaimer, which binaries must carry too.
+  for (const p of passages(t, "permission is hereby granted, free of charge, to any person", "dealings in the software")) {
     if (p.includes("to deal in the software without restriction")) ids.add(p.includes("shall be included in all") ? "MIT" : "MIT-0");
   }
-  for (const p of passages(t, "redistribution and use in source and binary forms", "software is provided")) {
+  for (const p of passages(t, "redistribution and use in source and binary forms", "such damage")) {
     ids.add(p.includes("endorse or promote") ? "BSD-3-Clause" : "BSD-2-Clause");
   }
-  for (const p of passages(t, "distribute this software for any purpose with or without fee is hereby granted", "software is provided")) {
+  for (const p of passages(t, "distribute this software for any purpose with or without fee is hereby granted", "performance of this software")) {
     ids.add(p.startsWith(", provided that") ? "ISC" : "0BSD");
   }
   if (has("apache license", "terms and conditions for use, reproduction, and distribution", "9. accepting warranty or additional liability")) {
@@ -196,24 +246,38 @@ function licensesIn(text) {
   if (has("cc0 1.0 universal", "affirmer")) ids.add("CC0-1.0");
   if (has("mozilla public license", "2.0", "1. definitions", "10. versions of the license")) ids.add("MPL-2.0");
   if (has("unicode license v3", "permission is hereby granted")) ids.add("Unicode-3.0");
-  if (has("this is free and unencumbered software released into the public domain")) ids.add("Unlicense");
-  if (has("without any express or implied warranty", "altered source versions must be plainly marked")) ids.add("Zlib");
+  if (has("this is free and unencumbered software released into the public domain", "dealings in the software")) ids.add("Unlicense");
+  if (has("without any express or implied warranty", "origin of this software must not be misrepresented", "altered source versions must be plainly marked", "may not be removed or altered from any source distribution")) ids.add("Zlib");
   return [...ids].sort();
 }
 
-/** Applies scripts/third-party-texts/index.json to the components and returns what is wrong with their texts. */
+/** The license ids that an SPDX expression names. */
+const namedIds = (expr) => (expr.replace(SLASH, " OR ").replace(WITH, "_WITH_").match(SPDX_TOKEN) ?? []).filter((x) => !SPDX_WORD.test(x)).map((x) => x.replace("_WITH_", " WITH "));
+
+/** A text for the package's own code: not one for code bundled in it, from a subdirectory or a third-party list. */
+const isOwn = (t) => !t.bundled && (t.source || TEXT_DIR.test(`/${t.file}`) || (!t.file.includes("/") && !OTHERS_FILE.test(t.file)));
+
+/** Text without layout, to compare notices. */
+const words = (text) => text.replace(COMMENT_MARK, "").replace(SPACES, " ").trim().toLowerCase();
+
+/** Applies scripts/third-party-texts/index.json to the components and returns its entries that need a review. */
 function reviewTexts(components) {
   const index = JSON.parse(readFileSync(join(TEXTS, "index.json"), "utf8"));
   const problems = [];
   for (const { package: name, file, unless_feature: feature } of index.skip) {
-    const hits = components.filter((c) => c.name === name && c.texts.some((t) => t.file === file));
+    // A `file` that ends with a slash is a directory.
+    const skips = (t) => (file.endsWith("/") ? t.file.startsWith(file) : t.file === file);
+    const hits = components.filter((c) => c.name === name && c.texts.some(skips));
     if (!hits.length) problems.push(`index.json skips ${file} of ${name}, which no shipped version has: remove the entry`);
     for (const c of hits) {
       if (feature && c.features.includes(feature)) problems.push(`index.json skips ${file} of ${name}, but ${c.version} is built with its \`${feature}\` feature: review the entry`);
-      else c.texts = c.texts.filter((t) => t.file !== file);
+      else {
+        c.texts = c.texts.filter((t) => !skips(t));
+        c.inSource = c.inSource.filter((t) => !skips(t));
+      }
     }
   }
-  for (const { packages, reason, texts } of index.add) {
+  for (const { packages, reason, bundled, texts } of index.add) {
     for (const id of packages) {
       const c = components.find((x) => `${x.name} ${x.version}` === id);
       if (!c) {
@@ -221,16 +285,31 @@ function reviewTexts(components) {
         continue;
       }
       c.reviewed.push(reason);
-      c.texts.push(...texts.map(({ file, source }) => ({ file, source, text: normalized(readFileSync(join(TEXTS, file))) })));
-    }
-  }
-  for (const c of components) {
-    const ids = new Set(c.texts.flatMap((t) => licensesIn(t.text)));
-    if (c.license && !satisfied(c.license, ids)) {
-      problems.push(`${c.ecosystem} ${c.name} ${c.version} (${c.license}): ${ids.size ? `has only the text of ${[...ids].join(", ")}` : "no license text found"}`);
+      c.texts.push(...texts.map(({ file, source }) => ({ file, source, bundled, text: normalized(readFileSync(join(TEXTS, file))) })));
     }
   }
   return { problems, skipped: index.skip };
+}
+
+/** Adds the notices in source files that no license file has, and returns the components whose texts do not cover their license. */
+function missingTexts(components, allowedFor) {
+  const problems = [];
+  for (const c of components) {
+    // Most files repeat a notice that the license file already has.
+    const known = c.texts.map((t) => words(t.text));
+    c.texts.push(...c.inSource.filter((t) => !known.some((k) => k.includes(words(t.text)))));
+    if (!c.license) continue;
+    const idsOf = (texts) => new Set(texts.flatMap((t) => licensesIn(t.text)));
+    const ids = idsOf(c.texts);
+    const own = idsOf(c.texts.filter(isOwn));
+    const allowed = allowedFor(c);
+    const problem = (what) => problems.push(`${c.ecosystem} ${c.name} ${c.version} (${c.license}): ${what}`);
+    if (!ids.size) problem("no license text found");
+    else if (!satisfied(c.license, ids)) problem(`has only the text of ${[...ids].join(", ")}`);
+    else if (!satisfied(c.license, new Set([...ids].filter((id) => allowed.has(id))))) problem(`has no text of a license that deny.toml allows, only of ${[...ids].join(", ")}`);
+    else if (!namedIds(c.license).some((id) => own.has(id))) problem("has license texts only for code bundled in it");
+  }
+  return problems;
 }
 
 /** The shipped target triples: deny.toml `[graph] targets`. */
@@ -286,6 +365,7 @@ function crates(meta) {
           : (p.repository ?? `https://crates.io/crates/${p.name}/${p.version}`),
         features: nodes.get(p.id).features,
         texts: textFiles(dirname(p.manifest_path)),
+        inSource: sourceNotices(dirname(p.manifest_path)),
         reviewed: [],
       };
     })
@@ -310,8 +390,10 @@ async function tarball(url, integrity) {
   }
 }
 
+/** The `texts` and `inSource` notices of an npm package. */
 async function npmTexts(path, p) {
-  if (!p.resolved) return textFiles(join(root, "apps/desktop", path)); // a local package
+  const read = (dir) => ({ texts: textFiles(dir), inSource: sourceNotices(dir) });
+  if (!p.resolved) return read(join(root, "apps/desktop", path)); // a local package
   const bytes = await tarball(p.resolved, p.integrity);
   const tmp = mkdtempSync(join(tmpdir(), "anvil-licenses-"));
   try {
@@ -319,7 +401,7 @@ async function npmTexts(path, p) {
     writeFileSync(join(tmp, "package.tgz"), bytes);
     mkdirSync(join(tmp, "package"));
     execFileSync("tar", ["-xzf", "package.tgz", "-C", "package", "--strip-components=1"], { cwd: tmp });
-    return textFiles(join(tmp, "package"));
+    return read(join(tmp, "package"));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -341,7 +423,7 @@ async function npmPackages() {
         license: p.license ?? null,
         source: `https://www.npmjs.com/package/${name}/v/${p.version}`,
         features: [],
-        texts: await npmTexts(path, p),
+        ...(await npmTexts(path, p)),
         reviewed: [],
       };
     }),
@@ -354,11 +436,11 @@ async function npmPackages() {
 function groupTexts(components) {
   const groups = new Map();
   for (const c of components) {
-    for (const { file, source, text } of c.texts) {
+    for (const { file, source, text, more } of c.texts) {
       if (!groups.has(text)) groups.set(text, { text, ids: licensesIn(text), names: new Set(), files: [] });
       const g = groups.get(text);
       g.names.add(`${c.name} ${c.version}`);
-      g.files.push(`${c.name} ${c.version} (${source ? `[${file}](${source})` : `\`${file}\``})`);
+      g.files.push(`${c.name} ${c.version} (${source ? `[${file}](${source})` : `\`${file}\`${more ? ` and ${more} more` : ""}`})`);
     }
   }
   return [...groups.values()];
@@ -423,10 +505,11 @@ function render(rust, npm, pol, skipped) {
     "",
     "## License texts and notices",
     "",
-    "Every license, copyright and notice file that the packages above ship, for their own code and for code bundled in",
-    "them. Identical texts appear once, with the packages and files they come from. Only line endings, trailing spaces",
-    "and outer blank lines are changed. Where a package offers a choice of licenses (`A OR B`), every text that it ships",
-    "is included, and you may use the package under any of them.",
+    "Every license, copyright and notice file that the packages above ship, and the license notices in the comments of",
+    "their source files, for their own code and for code bundled in them. Identical texts appear once, with the packages",
+    "and files they come from. Only line endings, trailing spaces, outer blank lines and comment marks are changed. Where",
+    "a package offers a choice (`A OR B` in its license expression above), every text that it ships is included, and the",
+    "choice is yours. A text for bundled code applies to that code, whatever the package's own license is.",
     "",
     "### Texts that are not in the package",
     "",
@@ -468,11 +551,10 @@ const pol = policy();
 const meta = metadata();
 const rust = crates(meta);
 const npm = await npmPackages();
+const allowedFor = (c) => new Set([...pol.allow, ...(c.ecosystem === "cargo" ? (pol.exceptions.get(c.name) ?? []) : [])]);
 const { problems, skipped } = reviewTexts([...rust, ...npm]);
-const violations = [...rust, ...npm].filter((c) => {
-  const allowed = new Set([...pol.allow, ...(c.ecosystem === "cargo" ? (pol.exceptions.get(c.name) ?? []) : [])]);
-  return !satisfied(c.license, allowed);
-});
+problems.push(...missingTexts([...rust, ...npm], allowedFor));
+const violations = [...rust, ...npm].filter((c) => !satisfied(c.license, allowedFor(c)));
 const text = render(rust, npm, pol, skipped);
 if (jsonOut) {
   writeFileSync(
@@ -491,8 +573,9 @@ if (jsonOut) {
           version,
           license,
           source,
-          license_files: texts.map((t) => t.source ?? t.file),
-          notice_files: texts.filter((t) => NOTICE_FILE.test(t.file)).map((t) => t.file),
+          // A reviewed text is not in the package: its file here and where it came from.
+          license_files: texts.map((t) => (t.source ? `${t.file} (${t.source})` : t.file)),
+          notice_files: texts.filter((t) => NOTICE_FILE.test(t.file.split("/").pop())).map((t) => t.file),
         })),
       },
       null,

@@ -24,14 +24,26 @@ in the Software without restriction, subject to the following conditions:
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM ARISING FROM THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `;
 const ZLIB = `Copyright (c) 2021 Zoe
 
 This software is provided 'as-is', without any express or implied warranty.
 
+1. The origin of this software must not be misrepresented.
 2. Altered source versions must be plainly marked as such.
+3. This notice may not be removed or altered from any source distribution.
 `;
+const MPL = `Mozilla Public License Version 2.0
+
+1. Definitions
+10. Versions of the License
+`;
+/** `text` as a comment in Rust or C source code. */
+const lineComment = (text) => text.trimEnd().replace(/^/gm, "// ");
+const blockComment = (text) => `/*\n${text.trimEnd().replace(/^/gm, " * ")}\n */`;
 
 /** A workspace whose packages all have their license text. `crates` maps a vendored crate to its license and files. */
 async function workspace(t, { crates = {}, npm = {}, index = {} } = {}) {
@@ -165,6 +177,67 @@ test("OR needs one of the texts, AND needs all of them", async (t) => {
   assert.match(w.inventory(), /both 1\.0\.0 \(`third_party\/z\/LICENSE`\)/);
 });
 
+test("a license that is cut off is not its text", async (t) => {
+  const cut = (text, end) => text.slice(0, text.indexOf(end));
+  const w = await workspace(t, {
+    crates: {
+      beta: { license: "MIT", files: { LICENSE: cut(mit("Bea"), "THE SOFTWARE IS PROVIDED") } },
+      gamma: { license: "Zlib", files: { LICENSE: cut(ZLIB, "3. ") } },
+    },
+  });
+  await checkFails(w, /beta 1\.0\.0 \(MIT\): no license text found[\s\S]*gamma 1\.0\.0 \(Zlib\): no license text found/);
+});
+
+test("a license of bundled code does not stand in for the package's own", async (t) => {
+  const w = await workspace(t, {
+    crates: {
+      nested: { license: "MIT", files: { "third_party/other/LICENSE": mit("Otto") } },
+      listed: { license: "MIT", files: { "LICENSE-THIRD-PARTY": mit("Otto") } },
+      copied: { license: "MIT", files: { "src/copied.rs": lineComment(mit("Otto")) } },
+      reuse: { license: "MIT", files: { "LICENSES/MIT.txt": mit("Rita") } },
+    },
+  });
+  const only = "has license texts only for code bundled in it";
+  await checkFails(w, new RegExp(["copied", "listed", "nested"].map((n) => `${n} 1\\.0\\.0 \\(MIT\\): ${only}`).join("[\\s\\S]*")));
+  assert.doesNotMatch((await w.run("--check")).stderr, /reuse/);
+});
+
+test("the text must be of a license that the policy allows", async (t) => {
+  const w = await workspace(t, { crates: { beta: { license: "MIT OR MPL-2.0", files: { LICENSE: MPL } } } });
+  await checkFails(w, /beta 1\.0\.0 \(MIT OR MPL-2\.0\): has no text of a license that deny\.toml allows, only of MPL-2\.0/);
+});
+
+test("license notices in source files are included, without those that the package's files already have", async (t) => {
+  const files = {
+    LICENSE: mit("Bea"),
+    "src/own.rs": `${lineComment(mit("Bea"))}\n\nfn own() {}\n`,
+    "src/queue.rs": `fn before() {}\n\n// Copied from elsewhere.\n${lineComment(mit("Quinn"))}\nfn after() {}\n`,
+    "src/table.c": `${blockComment(mit("Tess"))}\nint table;\n`,
+    "src/table.h": `${blockComment(mit("Tess"))}\nextern int table;\n`,
+    "src/plain.rs": "// Copyright (c) 2020 Pat, no terms here\n",
+    "tests/check.rs": lineComment(mit("Tim")),
+  };
+  const w = await workspace(t, { crates: { beta: { license: "MIT", files } } });
+  await passes(w);
+  await passes(w, "--check");
+  const text = w.inventory();
+  assert.equal(text.split("Copyright (c) 2020 Bea").length, 2, "one copy of the package's own license");
+  assert.match(text, /Applies to: beta 1\.0\.0 \(`src\/queue\.rs`\)\.\n\n```text\nCopied from elsewhere\.\nMIT License\n\nCopyright \(c\) 2020 Quinn\n/);
+  assert.match(text, /Applies to: beta 1\.0\.0 \(`src\/table\.c` and 1 more\)\./);
+  assert.doesNotMatch(text, /2020 (?:Pat|Tim)|fn (?:before|after)/);
+});
+
+test("the report names nested and reviewed notices", async (t) => {
+  const entry = { packages: ["beta 1.0.0"], bundled: true, reason: "Linked.", texts: [{ file: "sdk-NOTICE.txt", source: "https://example.test/sdk" }] };
+  const files = { LICENSE: mit("Bea"), "third_party/z/NOTICE": "Z notice" };
+  const w = await workspace(t, { crates: { beta: { license: "MIT", files } }, index: { add: [entry] } });
+  w.put("scripts/third-party-texts/sdk-NOTICE.txt", "SDK notice\n");
+  await passes(w, "--json", join(w.root, "report.json"));
+  const beta = JSON.parse(readFileSync(join(w.root, "report.json"), "utf8")).components.find((c) => c.name === "beta");
+  assert.deepEqual(beta.notice_files, ["third_party/z/NOTICE", "sdk-NOTICE.txt"]);
+  assert.deepEqual(beta.license_files, ["LICENSE", "third_party/z/NOTICE", "sdk-NOTICE.txt (https://example.test/sdk)"]);
+});
+
 test("line endings change neither the output nor the check", async (t) => {
   const w = await workspace(t);
   await passes(w);
@@ -199,4 +272,10 @@ test("a skipped file is left out while its condition holds, and a stale skip fai
   w.put("app/Cargo.toml", manifest);
   w.remove("vendor/alpha/bundled/COPYING");
   await checkFails(w, /skips bundled\/COPYING of alpha, which no shipped version has/);
+  // A directory: its license files and the notices in its source files.
+  w.put("vendor/alpha/bundled/COPYING", "Other terms");
+  w.put("vendor/alpha/bundled/lib.c", blockComment(mit("Otto")));
+  w.put("scripts/third-party-texts/index.json", JSON.stringify({ add: [], skip: [{ ...skip, file: "bundled/" }] }));
+  await passes(w);
+  assert.doesNotMatch(w.inventory(), /Other terms|Otto/);
 });
