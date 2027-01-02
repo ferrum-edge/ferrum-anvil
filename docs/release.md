@@ -948,8 +948,42 @@ release page once.
     source comment that only refers to a license: the script cannot find those.
     `skip` lists files, or directories with a `/` at the end, that do not apply
     to what Anvil ships.
-  - **Not covered**: the Rust standard library, the NSIS installer code and the
-    system libraries inside the AppImage are not packages in either lockfile.
+- **Code outside the lockfiles** has its own section in
+  `THIRD_PARTY_LICENSES.md`, and a missing text fails the same check:
+  - **Rust standard library**: linked into every binary. The script reads the
+    sources of the active toolchain: its `rust-src` component if installed,
+    otherwise that component's archive, checked against the hash in the
+    toolchain's own manifest. It fails if the toolchain's library contains a
+    crate that the script did not find. `rust-toolchain.toml` follows `stable`,
+    so the inventory lists these crates without versions: a new Rust release
+    makes it stale only when a crate, a text or a copyright comment changes.
+  - **Installer code**: `scripts/third-party-texts/bundled.json` lists what the
+    Tauri CLI, NSIS, WiX and linuxdeploy add to the installers, with versions,
+    sources and texts. It was made by unpacking the `1.7.0` installers and is
+    valid for one Tauri CLI version. Where an installer does not show a version,
+    the entry says how it was inferred (`nsis_tauri_utils`' crates, mimalloc).
+    After a CLI update the script fails until someone has compared the bundler's
+    pinned tool versions and a release build's installers with the file, and set
+    `tauri_cli`. Tauri prefers an NSIS that is already on the machine, so
+    `release.yml` and `updater-e2e.yml` check that it used its own, in the
+    listed version.
+  - **AppImage system libraries**: linuxdeploy copies them from the build
+    machine, so they are not in `THIRD_PARTY_LICENSES.md`. `release.yml` bundles
+    the AppImage, finds the package of every file in it
+    (`scripts/release/appimage-licenses.py collect`) and bundles it again with
+    each package's Debian `copyright` file in `usr/share/doc/<package>/` and the
+    texts that those refer to in `usr/share/common-licenses/`. `check` then
+    fails the build if a text is missing, if a file belongs to no known package,
+    or if the AppImage runtime names a library that `bundled.json` does not
+    have. Tauri downloads that runtime without a pinned version, so a new one
+    with the same libraries is not noticed; compare its versions on a CLI update.
+  - **No text needed**: the `.dmg`, the `.msix` and the CLI archives add no
+    third-party code. The WebView2 bootstrapper is downloaded by the installer,
+    not shipped in it. The Microsoft C runtime that is linked into the Windows
+    desktop program comes under the Visual Studio license terms, not under an
+    open source license with a text to reproduce (the CLI uses the system's
+    copy). The GCC and glibc startup code in Linux programs has exceptions that
+    allow linking it into programs under other terms.
 - **SBOMs**: CycloneDX 1.5 JSON per target for the desktop app and the CLI
   (`cargo cyclonedx`), plus one for the UI's npm production dependencies.
 
@@ -1085,7 +1119,8 @@ tag=anvil-vX.Y.Z`; no tag means the latest published release), from
 published, since `GITHUB_TOKEN` publication triggers no `on: release`
 workflow, and `crates-io` waits for it), when an `anvil-v*` release is
 published manually in the UI (`release: published`), and on PRs that change
-the workflow or `scripts/release-smoke/`.
+the workflow, `scripts/release-smoke/` or the license text scripts and texts
+(for the unit tests that the workflow also runs).
 
 | Target | Runner | Package and install |
 | --- | --- | --- |

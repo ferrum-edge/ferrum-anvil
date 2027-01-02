@@ -8,7 +8,8 @@
 #   manual (workflow_dispatch)     -> the given tag, or the latest published release
 #   called by release.yml          -> the release it just published (before crates.io)
 #   release published (anvil-v*)   -> that release
-#   PRs touching this workflow or scripts/release-smoke/ -> the latest published release
+#   PRs touching this workflow, scripts/release-smoke/ or the license text
+#   scripts and texts              -> the latest published release
 #
 # Nothing is built here: the inputs are the release's own assets, checked
 # against its SHA256SUMS. The packages are unsigned, so Gatekeeper and
@@ -37,6 +38,11 @@ on:
       - ".github/workflows/release-smoke.yml"
       - "scripts/release-smoke/**"
       - "scripts/tests/test_release_smoke_record.py"
+      - "scripts/licenses.mjs"
+      - "scripts/third-party-texts/**"
+      - "scripts/tests/licenses.test.mjs"
+      - "scripts/release/appimage-licenses.py"
+      - "scripts/tests/test_appimage_licenses.py"
 
 permissions:
   contents: read
@@ -46,11 +52,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The recorder and classifier unit tests. They also run in ci.yml's
+  # The recorder, classifier and license text unit tests. They also run in ci.yml's
   # supply-chain job, but CI on PRs runs ci.yml from main (repository
   # ruleset), so this job is what runs them against a PR's own scripts.
   unit-tests:
-    name: Recorder and classifier tests
+    name: Recorder, classifier and license text tests
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -61,6 +67,10 @@ jobs:
         run: python3 -I scripts/tests/test_release_smoke_record.py
       - name: Failure-matrix classifier tests (pinned, requires)
         run: python3 -I scripts/tests/test_matrix_coverage.py
+      - name: License inventory tests (a missing license text fails the check)
+        run: node --test scripts/tests/licenses.test.mjs
+      - name: AppImage license text tests (a missing text or an unknown file fails the check)
+        run: python3 -I scripts/tests/test_appimage_licenses.py
 
   fetch:
     name: Fetch release assets

@@ -1,0 +1,338 @@
+{
+  "tauri_cli": "2.13.1",
+  "rust_std": [
+    {
+      "file": "rust-COPYRIGHT.txt",
+      "source": "https://github.com/rust-lang/rust/blob/1.100.1/COPYRIGHT"
+    },
+    {
+      "file": "rust-LICENSE-MIT.txt",
+      "source": "https://github.com/rust-lang/rust/blob/1.100.1/LICENSE-MIT"
+    },
+    {
+      "file": "rust-LICENSE-APACHE.txt",
+      "source": "https://github.com/rust-lang/rust/blob/1.100.1/LICENSE-APACHE"
+    },
+    {
+      "file": "rust-Unicode-3.0.txt",
+      "source": "https://github.com/rust-lang/rust/blob/1.100.1/LICENSES/Unicode-3.0.txt"
+    }
+  ],
+  "components": [
+    {
+      "name": "Tauri bundler templates",
+      "version": "2.11.1 (Tauri CLI 2.13.1)",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://github.com/tauri-apps/tauri/tree/tauri-cli-v2.13.1/crates/tauri-bundler",
+      "shipped_in": [
+        "setup.exe",
+        "MSI",
+        "AppImage"
+      ],
+      "what": "The NSIS and WiX installer scripts and the AppImage's GTK start hook.",
+      "texts": [
+        {
+          "file": "tauri-LICENSE-MIT.txt",
+          "source": "https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.1/LICENSE-MIT"
+        },
+        {
+          "file": "tauri-bundler-LICENSE-MIT.txt",
+          "source": "https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.1/crates/tauri-bundler/LICENSE-MIT"
+        },
+        {
+          "file": "tauri-LICENSE-APACHE-2.0.txt",
+          "source": "https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.1/LICENSE-APACHE-2.0"
+        }
+      ]
+    },
+    {
+      "name": "NSIS",
+      "version": "3.13",
+      "license": "Zlib AND CPL-1.0",
+      "source": "https://github.com/NSIS-Dev/nsis/tree/v313",
+      "shipped_in": [
+        "setup.exe"
+      ],
+      "what": "The setup and uninstall program, its LZMA decompressor (CPL-1.0 with a linking exception), the System, nsDialogs, NSISdl and StartMenu plugins, and the wizard image.",
+      "texts": [
+        {
+          "file": "nsis-COPYING.txt",
+          "source": "https://github.com/NSIS-Dev/nsis/blob/v313/COPYING"
+        }
+      ]
+    },
+    {
+      "name": "nsis_tauri_utils",
+      "version": "0.6.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://github.com/tauri-apps/nsis-tauri-utils/tree/nsis_tauri_utils-v0.6.1",
+      "shipped_in": [
+        "setup.exe"
+      ],
+      "what": "Tauri's NSIS plugin. Upstream commits no Cargo.lock, so the crate versions are the newest ones that its manifest allowed when this entry was written.",
+      "texts": [
+        {
+          "file": "nsis-tauri-utils-LICENSE-MIT.txt",
+          "source": "https://github.com/tauri-apps/nsis-tauri-utils/blob/nsis_tauri_utils-v0.6.1/LICENSE_MIT"
+        },
+        {
+          "file": "tauri-LICENSE-APACHE-2.0.txt",
+          "source": "https://github.com/tauri-apps/nsis-tauri-utils/blob/nsis_tauri_utils-v0.6.1/LICENSE_APACHE-2.0"
+        }
+      ],
+      "crates": [
+        "nsis-plugin 0.1.2 0e852f681af8063801d7cc4d611e95eec8129e80987c038c4fb96e205a6e5e04",
+        "semver 1.0.28 8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd",
+        "windows-link 0.2.1 f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5",
+        "windows-sys 0.61.2 ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+      ]
+    },
+    {
+      "name": "WiX Toolset",
+      "version": "3.14.1",
+      "license": "MS-RL",
+      "source": "https://github.com/wixtoolset/wix3/tree/wix3141rtm",
+      "shipped_in": [
+        "MSI"
+      ],
+      "what": "The WixUI custom action library (`uica.dll`), dialogs, images and icons.",
+      "texts": [
+        {
+          "file": "wix-LICENSE.txt",
+          "source": "https://github.com/wixtoolset/wix3/blob/wix3141rtm/LICENSE.TXT"
+        }
+      ]
+    },
+    {
+      "name": "gst-plugin-tauri",
+      "version": "0.0.2",
+      "license": "MIT OR Apache-2.0",
+      "source": "https://github.com/tauri-apps/tauri-gstreamer-plugin/tree/gst-plugin-tauri-v0.0.2",
+      "shipped_in": [
+        "deb",
+        "rpm"
+      ],
+      "what": "`libgsttauriasset.so`, a prebuilt GStreamer plugin that the Tauri bundler adds. It also contains the Rust standard library.",
+      "texts": [
+        {
+          "file": "tauri-LICENSE-MIT.txt",
+          "source": "https://github.com/tauri-apps/tauri-gstreamer-plugin/blob/gst-plugin-tauri-v0.0.2/LICENSE-MIT"
+        },
+        {
+          "file": "tauri-LICENSE-APACHE-2.0.txt",
+          "source": "https://github.com/tauri-apps/tauri-gstreamer-plugin/blob/gst-plugin-tauri-v0.0.2/LICENSE-APACHE-2.0"
+        }
+      ],
+      "crates": [
+        "atomic_refcell 0.1.14 21e4227379beff4205943696e6c3e0cd809bacdf3f0edd6e3dd153e2269571a4",
+        "bitflags 2.13.2 3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06",
+        "cfg-if 1.0.5 4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
+        "either 1.18.0 252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34",
+        "futures-channel 0.3.34 b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4",
+        "futures-core 0.3.34 92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e",
+        "futures-executor 0.3.34 031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432",
+        "futures-macro 0.3.34 9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44",
+        "futures-task 0.3.34 cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd",
+        "futures-util 0.3.34 0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc",
+        "gio-sys 0.22.9 6c28739f914c15b87a9856000bed9cbd5b3a8afbca5e982d9a299e1601422cb5",
+        "glib 0.22.10 e4cf9e5bd8713f1990a92c422998826e0fb34824277b46bc59757373483c6694",
+        "glib-macros 0.22.9 c9597c68fa7bdf4154a3079642cd21c4dccac0b0bdd2897d82861523bf91e7b9",
+        "glib-sys 0.22.9 99b38907e67e40dec9b60f858bcada952598719cb512a13eb13d6cdcd16f8295",
+        "gobject-sys 0.22.9 07595c9ba696bd9819cb6a8df39f08078f3dd679508fe052dd558492c2053834",
+        "gstreamer 0.25.4 f4237e2066a25ecb7e54be6c066409e30615920265b9799b8d560ef8ac9857c6",
+        "gstreamer-base 0.25.4 17cbd8f59586a369c40d4b0d2f3a61cf9e9287b3cf5503cdcd8e7c5faa99265e",
+        "gstreamer-base-sys 0.25.4 3b05f77bfd76b5afee6b29c27dae19eaf5018b5cf8d0d17520f3de44c6385c32",
+        "gstreamer-sys 0.25.4 436d9532847489a8285d57b8c3670762c12a18f777fdc2ab159b52e0e6f521b9",
+        "heck 0.5.0 2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea",
+        "itertools 0.15.0 8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc",
+        "kstring 2.0.5 7a09b82a7f771ed02dc0dd9b27130a0fa5499fa15ed3027116c1e5e4e591bd9e",
+        "libc 0.2.190 ce5d3ddc6d3fa000eb1536d85e147bfe31aacaba692ed6a876f95cb7c855be78",
+        "memchr 2.8.3 cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98",
+        "muldiv 1.0.1 956787520e75e9bd233246045d19f42fb73242759cc57fba9611d940ae96d4b0",
+        "num-integer 0.1.47 7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b",
+        "num-rational 0.4.2 f83d14da390562dca69fc84082e73e548e1ad308d24accdedd2720017cb37824",
+        "num-traits 0.2.19 071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841",
+        "option-operations 0.6.1 aca39cf52b03268400c16eeb9b56382ea3c3353409309b63f5c8f0b1faf42754",
+        "pastey 0.2.3 2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4",
+        "percent-encoding 2.3.2 9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220",
+        "pin-project-lite 0.2.17 a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd",
+        "proc-macro2 1.0.107 985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9",
+        "quote 1.0.47 1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001",
+        "slab 0.4.12 0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5",
+        "smallvec 1.16.2 f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e",
+        "static_assertions 1.1.0 a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f",
+        "syn 3.0.6 8593e8e72159ed2257d083c7a454a85cbf854f37a0966d8d483aff8c8a3ebcee",
+        "thiserror 2.0.21 09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e",
+        "thiserror-impl 2.0.21 fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524",
+        "unicode-ident 1.0.26 d245f478577f809a851594d02313b640fb437e0bb33866753cff937863096954"
+      ]
+    },
+    {
+      "name": "LLVM libunwind",
+      "version": "in gst-plugin-tauri 0.0.2",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "source": "https://github.com/llvm/llvm-project/tree/llvmorg-22.1.8/libunwind",
+      "shipped_in": [
+        "deb",
+        "rpm"
+      ],
+      "what": "Linked into `libgsttauriasset.so`.",
+      "texts": [
+        {
+          "file": "llvm-libunwind-LICENSE.txt",
+          "source": "https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/libunwind/LICENSE.TXT"
+        }
+      ]
+    },
+    {
+      "name": "AppImageKit AppRun",
+      "version": "apprun-old",
+      "license": "MIT",
+      "source": "https://github.com/tauri-apps/binary-releases/releases/tag/apprun-old",
+      "shipped_in": [
+        "AppImage"
+      ],
+      "what": "The start program (`AppRun.wrapped`).",
+      "texts": [
+        {
+          "file": "AppImageKit-LICENSE.txt",
+          "source": "https://github.com/AppImage/AppImageKit/blob/2b8f5b39c41d3895e6b6b88a45b1905f4ffce4ef/LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "linuxdeploy-plugin-gtk",
+      "version": "as changed by Tauri 2.13.1",
+      "license": "MIT",
+      "source": "https://github.com/linuxdeploy/linuxdeploy-plugin-gtk",
+      "shipped_in": [
+        "AppImage"
+      ],
+      "what": "The origin of the GTK start hook.",
+      "texts": [
+        {
+          "file": "linuxdeploy-plugin-gtk-LICENSE.txt",
+          "source": "https://github.com/linuxdeploy/linuxdeploy-plugin-gtk/blob/87d45fbe85bfcb31d885c4c66baba34b26443997/LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "name": "AppImage type2-runtime",
+      "version": "fedfad5",
+      "license": "MIT",
+      "runtime_name": "runtime",
+      "source": "https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef",
+      "shipped_in": [
+        "AppImage"
+      ],
+      "what": "The program at the start of the AppImage that mounts it. The six libraries below are linked into it.",
+      "texts": [
+        {
+          "file": "type2-runtime-LICENSE.txt",
+          "source": "https://github.com/AppImage/type2-runtime/blob/fedfad51acc2860b2916a1eef32ba4a500ff31ef/LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "musl",
+      "version": "1.2.5",
+      "license": "MIT",
+      "runtime_name": "musl libc",
+      "source": "https://musl.libc.org/releases/musl-1.2.5.tar.gz",
+      "shipped_in": [
+        "AppImage"
+      ],
+      "what": "In the AppImage runtime.",
+      "texts": [
+        {
+          "file": "musl-COPYRIGHT.txt",
+          "source": "https://musl.libc.org/releases/musl-1.2.5.tar.gz"
+        }
+      ]
+    },
+    {
+      "name": "libfuse",
+      "version": "3.15.0",
+      "license": "LGPL-2.1-only",
+      "runtime_name": "libfuse",
+      "source": "https://github.com/libfuse/libfuse/tree/fuse-3.15.0",
+      "shipped_in": [
+        "AppImage"
+      ],
+      "what": "In the AppImage runtime, with the runtime's patch to `mount.c`.",
+      "texts": [
+        {
+          "file": "libfuse-LGPL2.txt",
+          "source": "https://github.com/libfuse/libfuse/blob/fuse-3.15.0/LGPL2.txt"
+        }
+      ]
+    },
+    {
+      "name": "squashfuse",
+      "version": "0.5.2",
+      "license": "BSD-2-Clause",
+      "runtime_name": "squashfuse",
+      "source": "https://github.com/vasi/squashfuse/tree/0.5.2",
+      "shipped_in": [
+        "AppImage"
+      ],
+      "what": "In the AppImage runtime.",
+      "texts": [
+        {
+          "file": "squashfuse-LICENSE.txt",
+          "source": "https://github.com/vasi/squashfuse/blob/0.5.2/LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "Zstandard",
+      "version": "1.5.6",
+      "license": "BSD-3-Clause",
+      "runtime_name": "libzstd",
+      "source": "https://github.com/facebook/zstd/tree/v1.5.6",
+      "shipped_in": [
+        "AppImage"
+      ],
+      "what": "In the AppImage runtime.",
+      "texts": [
+        {
+          "file": "zstd-LICENSE.txt",
+          "source": "https://github.com/facebook/zstd/blob/v1.5.6/LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "zlib",
+      "version": "1.3.2",
+      "license": "Zlib",
+      "runtime_name": "zlib",
+      "source": "https://github.com/madler/zlib/tree/v1.3.2",
+      "shipped_in": [
+        "AppImage"
+      ],
+      "what": "In the AppImage runtime.",
+      "texts": [
+        {
+          "file": "zlib-LICENSE.txt",
+          "source": "https://github.com/madler/zlib/blob/v1.3.2/LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "mimalloc",
+      "version": "2.1.7",
+      "license": "MIT",
+      "source": "https://github.com/microsoft/mimalloc/tree/v2.1.7",
+      "shipped_in": [
+        "AppImage"
+      ],
+      "what": "In the AppImage runtime, whose own license list does not name it. The version is the one that Alpine 3.21, the runtime's build system, packages.",
+      "texts": [
+        {
+          "file": "mimalloc-LICENSE.txt",
+          "source": "https://github.com/microsoft/mimalloc/blob/v2.1.7/LICENSE"
+        }
+      ]
+    }
+  ]
+}
