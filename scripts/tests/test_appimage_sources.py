@@ -97,7 +97,9 @@ class AppImageSources(unittest.TestCase):
         self.assertEqual(files["ubuntu/web_2.4-1/web_2.4.orig.tar.xz"], b"web")
         self.assertIn(b"Ferrum-Anvil_1.2.3_amd64.AppImage", files["README.md"])
         first = self.out.read_bytes()
-        self.run_script()
+        self.out.unlink()
+        again = self.run_script()
+        self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(self.out.read_bytes(), first)
 
     def test_a_source_that_is_not_there_fails(self):
