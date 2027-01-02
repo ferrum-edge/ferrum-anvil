@@ -70,10 +70,12 @@ release binaries and multi-arch container images.
 
 ## Lab profiles and pins
 
-- `lab/gateway/RELEASE.lock` and `lab/gateway/releases/v1.0.1.lock` pin the
-  five published Edge `v1.0.1` binary assets (`ferrum-edge-linux-x86_64`,
-  `ferrum-edge-linux-aarch64`, `ferrum-edge-macos-x86_64`,
-  `ferrum-edge-macos-aarch64`, `ferrum-edge-windows-x86_64.exe`).
+- `lab/gateway/releases/v1.0.1.lock` pins the five published Edge `v1.0.1`
+  binary assets (`ferrum-edge-linux-x86_64`, `ferrum-edge-linux-aarch64`,
+  `ferrum-edge-macos-x86_64`, `ferrum-edge-macos-aarch64`,
+  `ferrum-edge-windows-x86_64.exe`).
+  `lab/gateway/RELEASE.lock` had the same pins while `v1.0.1` was the default
+  release.
 - `lab/gateway/releases/v0.9.21.lock` is retired and removed.
 - All 15 YAML lab profiles pass `ruby lab/gateway/lint-profiles.rb` (which
   already excluded the passive health-check no-op keys removed in Edge 1.0).

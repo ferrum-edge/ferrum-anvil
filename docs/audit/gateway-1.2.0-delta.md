@@ -167,8 +167,9 @@ profile's own catalog:
 
 ## Lab profiles and pins
 
-- `lab/gateway/RELEASE.lock` and `lab/gateway/releases/v1.2.0.lock` pin Edge
-  `v1.2.0` (`409d89d`). The five release asset checksums, the release id and
+- `lab/gateway/releases/v1.2.0.lock` pins Edge `v1.2.0` (`409d89d`).
+  `lab/gateway/RELEASE.lock` had the same pins while `v1.2.0` was the default
+  release. The five release asset checksums, the release id and
   the date are filled from the published GitHub release before the Lab runs.
 - `lab/gateway/releases/v1.1.0.lock` and `lab/gateway/releases/v1.0.1.lock`
   are kept as the supported pins.

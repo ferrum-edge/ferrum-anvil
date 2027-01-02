@@ -549,15 +549,25 @@ How each route signs:
   `@tauri-apps/cli` moves, so the template is refreshed with each CLI update.
 - **NSIS in-app updates**: `apps/desktop/src-tauri/windows/installer-hooks.nsh`
   (`bundle.windows.nsis.installerHooks`) makes an installer started by the
-  in-app updater (`/UPDATE`) wait twice, up to 15 seconds each time: before the
-  template's running-app check until no process has the installed executable
-  open, and then until the new executable could be written, by repeating the
-  write itself. After that the installer goes on as Tauri's own template does:
-  if a service or a scanner still has the file open, it stops with "Failed to
-  kill Ferrum Anvil"; if Windows still refuses the write, it stops with "Error
-  opening file for writing". Both wait for the user. Interactive and silent installs are
-  unchanged. `updater-e2e.yml` tests the second wait with a file that it holds
-  open (`scripts/tests/nsis-locked-executable.nsi`).
+  in-app updater (`/UPDATE`) wait twice, up to 15 seconds each time. Its steps
+  run in this order:
+  1. It asks the Windows Restart Manager whether a process has the installed
+     executable open, and waits while the answer is yes. Without an answer it
+     goes on at once.
+  2. The template's own running-app check follows. If a process still has the
+     file open and the check cannot end it, for example a service or a scanner,
+     the installer stops with "Failed to kill Ferrum Anvil". If it has no
+     permission to end it, for example an elevated process, it does not try and
+     stops with "Insufficient permissions to close Ferrum Anvil".
+  3. It writes the new executable and repeats the write while Windows refuses it.
+  4. If Windows still refuses the write after that, the installer stops with
+     "Error opening file for writing".
+
+  Each message waits for the user. Interactive and silent installs are
+  unchanged. `updater-e2e.yml` tests step 3 with a small installer
+  (`scripts/tests/nsis-locked-executable.nsi`) and a file that the test holds
+  open. That installer contains only this step and the cleanup of the next
+  point. No test runs the whole update with the executable held open.
 - **NSIS upgrades from 1.7.0 and earlier**: the same hooks file deletes the
   `licenses/LICENSE-COMMERCIAL.md` that those versions installed, because an
   install over them replaces only the files that the new version ships. The same
