@@ -14,9 +14,9 @@ schemas, pixbuf loaders), and not the license texts in
   appimage-licenses.py check <AppImage>
       Fail if a file in the AppImage belongs to no package and is not a known
       one, if a text is missing or differs from the package's, or if the
-      AppImage runtime names a library that
-      scripts/third-party-texts/bundled.json does not have. The AppImage is
-      unpacked with unsquashfs and never run.
+      libraries that the AppImage runtime names are not those in
+      scripts/third-party-texts/bundled.json. The AppImage is unpacked with
+      unsquashfs and never run.
 
 Run it on the machine that bundled the AppImage: it reads the package database.
 """
@@ -53,7 +53,7 @@ NOT_PACKAGED = re.compile(
     re.VERBOSE,
 )
 COMMON_REFERENCE = re.compile(r"/usr/share/common-licenses/([A-Za-z0-9][A-Za-z0-9.+-]*)")
-RUNTIME_PART = re.compile(rb"\* ([\w .+-]+), licensed under the terms of")
+RUNTIME_PART = re.compile(rb"\* +([^\n\0]+?),? +licensed under")
 
 
 class Packages:
@@ -69,7 +69,9 @@ class Packages:
                 path = re.sub(r"^/lib", "/usr/lib", line)
                 self.by_path[path].add(package)
                 if path.startswith("/usr/lib/"):
-                    self.by_name[path.rsplit("/", 1)[1]].add(package)
+                    parts = path.split("/")
+                    self.by_name[parts[-1]].add(package)
+                    self.by_name["/".join(parts[-2:])].add(package)
         if not self.by_path:
             raise SystemExit(f"{system}: no dpkg package database")
         self.library_dirs = sorted(p.name for p in (system / "usr/lib").glob("*-linux-gnu*"))
@@ -83,8 +85,12 @@ class Packages:
         for candidate in candidates:
             if candidate in self.by_path:
                 return self.by_path[candidate]
-        # A library from a directory of its own, such as libproxy/libpxbackend-1.0.so.
-        return self.by_name.get(path.rsplit("/", 1)[1], set()) if path.startswith("usr/lib/") else set()
+        if not path.startswith("usr/lib/"):
+            return set()
+        # A library that linuxdeploy moved from a directory of its own, such as
+        # libproxy/libpxbackend-1.0.so, to usr/lib/ itself. Anything deeper must
+        # also be in a directory of the same name.
+        return self.by_name.get("/".join(rest.split("/")[-2:]), set())
 
     def copyright(self, package: str):
         try:
@@ -94,7 +100,7 @@ class Packages:
 
     def common_license(self, name: str):
         try:
-            return (self.system / COMMON / name).read_bytes()
+            return (self.system / COMMON / name).read_bytes() or None
         except OSError:
             return None
 
@@ -146,12 +152,14 @@ def missing_texts(tree: Path, packages: Packages):
 
 
 def runtime_problems(runtime: bytes, bundled: dict):
-    """Libraries that the AppImage runtime says it contains and bundled.json does not list."""
+    """Differences between the libraries that the AppImage runtime says it contains and bundled.json."""
     named = {m.decode() for m in RUNTIME_PART.findall(runtime)}
     if not named:
         return ["the AppImage runtime no longer names its libraries: review its entries in bundled.json"]
     known = {c["runtime_name"] for c in bundled["components"] if "runtime_name" in c}
-    return [f"the AppImage runtime contains {n}, which bundled.json does not list" for n in sorted(named - known)]
+    return [f"the AppImage runtime contains {n}, which bundled.json does not list" for n in sorted(named - known)] + [
+        f"the AppImage runtime no longer names {n}: review its entry in bundled.json" for n in sorted(known - named)
+    ]
 
 
 def filesystem_offset(image: bytes) -> int:

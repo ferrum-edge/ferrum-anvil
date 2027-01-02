@@ -805,6 +805,17 @@ jobs:
           if [ -n "${UPDATER_CONFIG:-}" ]; then args+=(--config "$UPDATER_CONFIG"); fi
           npx tauri "${args[@]}"
 
+      - name: The installer contains the NSIS version whose license texts are shipped
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # Tauri prefers an NSIS that is already on the machine to its own download.
+          $makensis = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'tauri') -Recurse -File -Filter 'makensis.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $makensis) { throw "Tauri did not download NSIS, so the installer may contain another version" }
+          $listed = ((Get-Content -Raw 'scripts/third-party-texts/bundled.json' | ConvertFrom-Json).components | Where-Object name -eq 'NSIS').version
+          $used = (& $makensis /VERSION | Out-String).Trim()
+          if ($used -ne "v$listed") { throw "Tauri used NSIS $used, but bundled.json has the license texts of v$listed" }
+
       - name: End the Azure session
         if: always() && steps.route.outputs.windows == 'artifact-signing-oidc'
         shell: bash

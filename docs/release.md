@@ -919,18 +919,24 @@ release page once.
 - **License texts**: the installers and CLI archives ship only that file, so it
   also reproduces the `LICENSE*`, `LICENCE*`, `UNLICENSE*`, `COPYING*`,
   `COPYRIGHT*`, `NOTICE*` and `THIRD-PARTY*` files of every listed package and
-  of the code bundled inside it (for example AWS-LC in `aws-lc-sys`). Crate
+  of the code bundled inside it (for example AWS-LC in `aws-lc-sys`), and the
+  comments in their source files that have a copyright line and license terms,
+  as code copied from another project often does. Crate
   files come from the cargo registry and `vendor/`. npm files come from the
   tarballs in `package-lock.json`, which the script downloads and checks against
   their hashes, so it needs network access but no `npm ci`. Identical texts
   appear once, with the packages they cover.
   - **`A OR B` licenses**: every text that the package ships is included. Anvil
     does not pick one, so no copyright notice is lost and the user keeps the
-    choice. The one exception is a GPL alternative that Anvil does not use
+    choice that the package offers. A text for bundled code still applies to
+    that code. The one exception is a GPL alternative that Anvil does not use
     (`zstd/COPYING`).
   - **Missing texts**: the run fails, with and without `--check`, unless the
     texts cover the declared license: one side of each `OR`, both sides of each
-    `AND`. A file that only names a license does not count.
+    `AND`, by licenses that `deny.toml` allows. At least one must be for the
+    package's own code and not only for code bundled in it. A file that only
+    names a license or is cut off before the end of its disclaimer does not
+    count.
   - **Reviewed texts**: `scripts/third-party-texts/index.json` names the texts
     for packages that ship none, for exact versions, with the source and the
     reason. When such a package changes version, find the license file in its
@@ -938,7 +944,10 @@ release page once.
     update the entry and the text, and run the script again. Never write a
     copyright line that upstream does not have. If upstream has no license file,
     use the standard text of a license that it declares and say so in `reason`.
-    `skip` lists files that do not apply to what Anvil ships.
+    `bundled: true` marks texts for code inside the package. Use it too for a
+    source comment that only refers to a license: the script cannot find those.
+    `skip` lists files, or directories with a `/` at the end, that do not apply
+    to what Anvil ships.
 - **Code outside the lockfiles** has its own section in
   `THIRD_PARTY_LICENSES.md`, and a missing text fails the same check:
   - **Rust standard library**: linked into every binary. The script reads the
@@ -947,13 +956,17 @@ release page once.
     toolchain's own manifest. It fails if the toolchain's library contains a
     crate that the script did not find. `rust-toolchain.toml` follows `stable`,
     so the inventory lists these crates without versions: a new Rust release
-    makes it stale only when a crate or a text changes.
+    makes it stale only when a crate, a text or a copyright comment changes.
   - **Installer code**: `scripts/third-party-texts/bundled.json` lists what the
-    Tauri CLI, NSIS, WiX and linuxdeploy add to the installers, with exact
-    versions, sources and texts. It was made by unpacking the `1.7.0`
-    installers and is valid for one Tauri CLI version. After a CLI update the
-    script fails until someone has compared the bundler's pinned tool versions
-    and a release build's installers with the file, and set `tauri_cli`.
+    Tauri CLI, NSIS, WiX and linuxdeploy add to the installers, with versions,
+    sources and texts. It was made by unpacking the `1.7.0` installers and is
+    valid for one Tauri CLI version. Where an installer does not show a version,
+    the entry says how it was inferred (`nsis_tauri_utils`' crates, mimalloc).
+    After a CLI update the script fails until someone has compared the bundler's
+    pinned tool versions and a release build's installers with the file, and set
+    `tauri_cli`. Tauri prefers an NSIS that is already on the machine, so
+    `release.yml` and `updater-e2e.yml` check that it used its own, in the
+    listed version.
   - **AppImage system libraries**: linuxdeploy copies them from the build
     machine, so they are not in `THIRD_PARTY_LICENSES.md`. `release.yml` bundles
     the AppImage, finds the package of every file in it
@@ -1106,7 +1119,8 @@ tag=anvil-vX.Y.Z`; no tag means the latest published release), from
 published, since `GITHUB_TOKEN` publication triggers no `on: release`
 workflow, and `crates-io` waits for it), when an `anvil-v*` release is
 published manually in the UI (`release: published`), and on PRs that change
-the workflow or `scripts/release-smoke/`.
+the workflow, `scripts/release-smoke/` or the license text scripts and texts
+(for the unit tests that the workflow also runs).
 
 | Target | Runner | Package and install |
 | --- | --- | --- |

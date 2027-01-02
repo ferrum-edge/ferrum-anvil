@@ -21,7 +21,7 @@
   "components": [
     {
       "name": "Tauri bundler templates",
-      "version": "2.13.1",
+      "version": "2.11.1 (Tauri CLI 2.13.1)",
       "license": "MIT OR Apache-2.0",
       "source": "https://github.com/tauri-apps/tauri/tree/tauri-cli-v2.13.1/crates/tauri-bundler",
       "shipped_in": [

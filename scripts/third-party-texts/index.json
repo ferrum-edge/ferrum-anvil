@@ -198,6 +198,7 @@
       "packages": [
         "webview2-com-sys 0.39.1"
       ],
+      "bundled": true,
       "reason": "The crate links Microsoft's WebView2 loader into the Windows app without its license. The texts are from the WebView2 SDK 1.0.3800.47, whose x64 and arm64 loader libraries are byte-identical to the crate's.",
       "texts": [
         {
@@ -209,20 +210,57 @@
           "source": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47"
         }
       ]
+    },
+    {
+      "packages": [
+        "aws-lc-sys 0.48.0"
+      ],
+      "bundled": true,
+      "reason": "Two source files of the bundled Jitter RNG name a second author, who is not in its license file, and refer to that file for the terms. The text is their header.",
+      "texts": [
+        {
+          "file": "jitterentropy-health-NOTICE.txt",
+          "source": "https://docs.rs/crate/aws-lc-sys/0.48.0/source/aws-lc/third_party/jitterentropy/jitterentropy-library/src/jitterentropy-health.c"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "brotli-decompressor 6.2.0"
+      ],
+      "bundled": true,
+      "reason": "A table in `src/context.rs` comes from Google's Brotli under the MIT license, whose text the package omits. The texts are the file's header and the license of the Brotli repository.",
+      "texts": [
+        {
+          "file": "brotli-context-NOTICE.txt",
+          "source": "https://docs.rs/crate/brotli-decompressor/6.2.0/source/src/context.rs"
+        },
+        {
+          "file": "brotli-LICENSE.txt",
+          "source": "https://github.com/google/brotli/blob/ed738e842d2fbdf2d6459e39267a633c4a9b2f5d/LICENSE"
+        }
+      ]
+    },
+    {
+      "packages": [
+        "tao 0.38.0"
+      ],
+      "bundled": true,
+      "reason": "`src/keyboard.rs` contains W3C specification text. The text is its full notice, with the W3C license and short notice.",
+      "texts": [
+        {
+          "file": "tao-keyboard-NOTICE.txt",
+          "source": "https://docs.rs/crate/tao/0.38.0/source/src/keyboard.rs"
+        }
+      ]
     }
   ],
   "skip": [
     {
       "package": "libdbus-sys",
-      "file": "vendor/dbus/COPYING",
+      "file": "vendor/dbus/",
       "unless_feature": "vendored",
       "reason": "The D-Bus C sources are compiled only with the `vendored` feature, which is off; Anvil links the system libdbus."
-    },
-    {
-      "package": "libdbus-sys",
-      "file": "vendor/dbus/cmake/modules/COPYING-CMAKE-SCRIPTS",
-      "unless_feature": "vendored",
-      "reason": "Part of the same unused D-Bus sources."
     },
     {
       "package": "zstd-sys",

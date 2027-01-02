@@ -89,6 +89,10 @@ class AppImageLicenses(unittest.TestCase):
         self.put(self.appdir, "usr/lib/libstray.so", "x")
         self.collect_fails("usr/lib/libstray.so: no installed package owns it")
 
+    def test_a_name_that_a_package_has_elsewhere_is_not_enough(self):
+        self.put(self.appdir, "usr/lib/unknown/libtls.so", "x")
+        self.collect_fails("usr/lib/unknown/libtls.so: no installed package owns it")
+
     def test_a_package_without_a_copyright_file_fails(self):
         (self.system / "usr/share/doc/gio-tls/copyright").unlink()
         self.collect_fails("gio-tls: has no usr/share/doc/gio-tls/copyright")
@@ -96,6 +100,8 @@ class AppImageLicenses(unittest.TestCase):
     def test_an_unknown_common_license_fails(self):
         (self.system / "usr/share/common-licenses/LGPL-2.1").unlink()
         self.collect_fails("usr/share/common-licenses/LGPL-2.1: not on this system, but the copyright file of libweb1 refers to it")
+        self.put(self.system, "usr/share/common-licenses/LGPL-2.1", "")
+        self.collect_fails("usr/share/common-licenses/LGPL-2.1: not on this system")
 
     def test_an_empty_appdir_fails(self):
         (self.tmp / "empty").mkdir()
@@ -109,6 +115,8 @@ class AppImageLicenses(unittest.TestCase):
         listed = b"".join(part % n for n in names)
         self.assertEqual(appimage_licenses.runtime_problems(listed, bundled), [])
         self.assertEqual(appimage_licenses.runtime_problems(listed + part % b"liblzma", bundled), ["the AppImage runtime contains liblzma, which bundled.json does not list"])
+        self.assertEqual(appimage_licenses.runtime_problems(listed + part % b"liblzma (XZ Utils)", bundled), ["the AppImage runtime contains liblzma (XZ Utils), which bundled.json does not list"])
+        self.assertEqual(appimage_licenses.runtime_problems(listed.replace(part % b"zlib", b""), bundled), ["the AppImage runtime no longer names zlib: review its entry in bundled.json"])
         self.assertEqual(len(appimage_licenses.runtime_problems(b"no list", bundled)), 1)
 
     def test_the_filesystem_starts_after_the_section_headers(self):

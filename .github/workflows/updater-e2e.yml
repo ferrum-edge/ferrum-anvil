@@ -284,6 +284,10 @@ jobs:
           # The NSIS that Tauri downloaded for the bundle above.
           $makensis = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'tauri') -Recurse -File -Filter 'makensis.exe' | Select-Object -First 1 -ExpandProperty FullName
           if (-not $makensis) { throw "no makensis.exe in Tauri's tool directory" }
+          # The same check as in release.yml.
+          $listed = ((Get-Content -Raw 'scripts/third-party-texts/bundled.json' | ConvertFrom-Json).components | Where-Object name -eq 'NSIS').version
+          $used = (& $makensis /VERSION | Out-String).Trim()
+          if ($used -ne "v$listed") { throw "Tauri used NSIS $used, but bundled.json has the license texts of v$listed" }
           $dir = [IO.Path]::GetFullPath((Join-Path $env:REL003 'locked'))
           $new = Join-Path $dir 'new/anvil-desktop.exe'
           $installed = Join-Path $dir 'installed/anvil-desktop.exe'

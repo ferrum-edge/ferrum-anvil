@@ -8,7 +8,8 @@
 #   manual (workflow_dispatch)     -> the given tag, or the latest published release
 #   called by release.yml          -> the release it just published (before crates.io)
 #   release published (anvil-v*)   -> that release
-#   PRs touching this workflow or scripts/release-smoke/ -> the latest published release
+#   PRs touching this workflow, scripts/release-smoke/ or the license text
+#   scripts and texts              -> the latest published release
 #
 # Nothing is built here: the inputs are the release's own assets, checked
 # against its SHA256SUMS. The packages are unsigned, so Gatekeeper and
