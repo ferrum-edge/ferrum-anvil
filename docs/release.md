@@ -556,12 +556,14 @@ How each route signs:
      goes on at once.
   2. The template's own running-app check follows. If a process still has the
      file open and the check cannot end it, for example a service or a scanner,
-     the installer stops with "Failed to kill Ferrum Anvil".
+     the installer stops with "Failed to kill Ferrum Anvil". If it has no
+     permission to end it, for example an elevated process, it does not try and
+     stops with "Insufficient permissions to close Ferrum Anvil".
   3. It writes the new executable and repeats the write while Windows refuses it.
   4. If Windows still refuses the write after that, the installer stops with
      "Error opening file for writing".
 
-  Both messages wait for the user. Interactive and silent installs are
+  Each message waits for the user. Interactive and silent installs are
   unchanged. `updater-e2e.yml` tests step 3 with a small installer
   (`scripts/tests/nsis-locked-executable.nsi`) and a file that the test holds
   open. That installer contains only this step and the cleanup of the next
