@@ -40,6 +40,7 @@ const MPL = `Mozilla Public License Version 2.0
 
 1. Definitions
 10. Versions of the License
+the notice described in Exhibit B of this License must be attached.
 `;
 /** `text` as a comment in Rust or C source code. */
 const lineComment = (text) => text.trimEnd().replace(/^/gm, "// ");
@@ -186,6 +187,20 @@ test("a license that is cut off is not its text", async (t) => {
     },
   });
   await checkFails(w, /beta 1\.0\.0 \(MIT\): no license text found[\s\S]*gamma 1\.0\.0 \(Zlib\): no license text found/);
+
+  // Each start is enough to recognize the license, but only its last words complete it.
+  const ends = {
+    "Unicode-3.0": ["UNICODE LICENSE V3\n\nPermission is hereby granted, free of charge, ...", "without prior written authorization of the copyright holder."],
+    "BSL-1.0": ["Boost Software License - Version 1.0\n\nPermission is hereby granted, free of charge, ...", "OTHER DEALINGS IN THE SOFTWARE."],
+    "CC0-1.0": ["CC0 1.0 Universal\n\nthe Affirmer ...", "no duty or obligation with respect to this CC0 or use of the Work."],
+    "MPL-2.0": ["Mozilla Public License Version 2.0\n\n1. Definitions ...\n\n10. Versions of the License ...", "the notice described in Exhibit B of this License must be attached."],
+  };
+  for (const [license, [start, end]] of Object.entries(ends)) {
+    const one = await workspace(t, { crates: { beta: { license, files: { LICENSE: start } } } });
+    await checkFails(one, new RegExp(`beta 1\\.0\\.0 \\(${license}\\): no license text found`));
+    one.put("vendor/beta/LICENSE", `${start}\n\n${end}`);
+    assert.doesNotMatch((await one.run("--check")).stderr, /no license text found/);
+  }
 });
 
 test("a license of bundled code does not stand in for the package's own", async (t) => {
@@ -225,6 +240,23 @@ test("license notices in source files are included, without those that the packa
   assert.match(text, /Applies to: beta 1\.0\.0 \(`src\/queue\.rs`\)\.\n\n```text\nCopied from elsewhere\.\nMIT License\n\nCopyright \(c\) 2020 Quinn\n/);
   assert.match(text, /Applies to: beta 1\.0\.0 \(`src\/table\.c` and 1 more\)\./);
   assert.doesNotMatch(text, /2020 (?:Pat|Tim)|fn (?:before|after)/);
+});
+
+test("a source notice that blank lines split is kept whole", async (t) => {
+  const split = (holder) => mit(holder).split("\n\n").map(lineComment).join("\n\n");
+  const files = {
+    LICENSE: mit("Bea"),
+    "src/queue.rs": `${split("Quinn")}\n\n/// Documentation.\nfn queue() {}\n`,
+    "src/stack.rs": `// Copyright (c) 2020 Pat, no terms here\nfn stack() {}\n${split("Sue")}\n`,
+  };
+  const w = await workspace(t, { crates: { beta: { license: "MIT", files } } });
+  await passes(w);
+  const text = w.inventory();
+  for (const holder of ["Quinn", "Sue"]) {
+    const block = text.split("```text\n").find((b) => b.includes(`2020 ${holder}`));
+    assert.match(block, /Permission is hereby granted[\s\S]*DEALINGS IN THE\s+SOFTWARE/, holder);
+  }
+  assert.doesNotMatch(text, /Documentation|2020 Pat/);
 });
 
 test("the report names nested and reviewed notices", async (t) => {
@@ -278,4 +310,12 @@ test("a skipped file is left out while its condition holds, and a stale skip fai
   w.put("scripts/third-party-texts/index.json", JSON.stringify({ add: [], skip: [{ ...skip, file: "bundled/" }] }));
   await passes(w);
   assert.doesNotMatch(w.inventory(), /Other terms|Otto/);
+  // The same notice in a file that is not skipped stays.
+  w.put("vendor/alpha/src/z.c", blockComment(mit("Otto")));
+  await passes(w);
+  assert.match(w.inventory(), /Applies to: alpha 1\.0\.0 \(`src\/z\.c`\)\./);
+  // A source file without a license file beside it can be skipped too.
+  w.put("scripts/third-party-texts/index.json", JSON.stringify({ add: [], skip: [{ ...skip, file: "src/z.c" }, { ...skip, file: "bundled/" }] }));
+  await passes(w);
+  assert.doesNotMatch(w.inventory(), /Otto/);
 });
