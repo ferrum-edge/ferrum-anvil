@@ -257,7 +257,8 @@ test("a source notice that blank lines split is kept whole", async (t) => {
   const split = (holder) => mit(holder).replace(" IN NO EVENT", "\n\nIN NO EVENT").split("\n\n").map(lineComment).join("\n\n");
   const files = {
     LICENSE: mit("Bea"),
-    "src/queue.rs": `${split("Quinn")}\n\n/// Queues work.\nfn queue() {}\n`,
+    "src/queue.rs": `${split("Quinn")}\n\n/// Queues work, \`as is\`.\nfn queue() {}\n`,
+    "src/heap.rs": `${lineComment(mit("Hal").split("\n\nTHE SOFTWARE")[0])}\n\n// THE SOFTWARE IS SUPPLIED "AS IS".\n\n// THE AUTHORS DISCLAIM ALL WARRANTIES.\n\n// Heaps work.\nfn heap() {}\n`,
     "src/stack.rs": `// Copyright (c) 2020 Pat, no terms here\nfn stack() {}\n${split("Sue")}\n`,
   };
   const w = await workspace(t, { crates: { beta: { license: "MIT", files } } });
@@ -267,7 +268,8 @@ test("a source notice that blank lines split is kept whole", async (t) => {
     const block = text.split("```text\n").find((b) => b.includes(`2020 ${holder}`));
     assert.match(block, /Permission is hereby granted[\s\S]*DEALINGS IN THE\s+SOFTWARE/, holder);
   }
-  assert.doesNotMatch(text, /Queues work|2020 Pat/);
+  assert.doesNotMatch(text, /Queues work|Heaps work|2020 Pat/);
+  assert.match(text, /Software\.\n\nTHE SOFTWARE IS SUPPLIED "AS IS"\.\n\nTHE AUTHORS DISCLAIM ALL WARRANTIES\.\n```/);
 });
 
 test("the report names nested and reviewed notices", async (t) => {

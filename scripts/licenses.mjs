@@ -77,8 +77,8 @@ const BLOCK_ENDS = /^\/\*+|\*+\/$/g;
 const COMMENT_LINE = /^[ \t]*(?:\/\/+!?|#+|;+|\*+(?!\*))?[ \t]?/gm;
 /** Words of a license grant or its conditions, over a line break and its comment mark too. */
 const TERMS = /permission is hereby granted|permission to (?:use,? )?copy|redistribution and use in source|altered source versions/i;
-/** Words of the disclaimers that end a license. */
-const DISCLAIMER = /provided\b[^.]{0,80}["“'`]as[- ]is\b|dealings in the software|such damage|performance of this software|express or implied warranty/i;
+/** Words of the disclaimers that end a license. Documentation can say `as is` too, in single backticks. */
+const DISCLAIMER = /(?:["“”']|``)as[- ]is\b|without (?:any )?(?:express(?:ed)? or implied )?warrant|warrant(?:y|ies)[^.]{0,80}disclaimed|disclaims? (?:all|any)\b[^.]{0,40}warrant|in no event (?:shall|will)|not be (?:held )?liable|dealings in the software|such damage|performance of this software/i;
 const COPYRIGHT = /copyright|\(c\)|©/i;
 /** The same in undecoded bytes, to skip most files quickly. */
 const COPYRIGHT_BYTES = /copyright|\(c\)|\xa9/i;
