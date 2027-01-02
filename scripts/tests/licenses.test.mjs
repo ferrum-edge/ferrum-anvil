@@ -201,6 +201,14 @@ test("a license that is cut off is not its text", async (t) => {
     one.put("vendor/beta/LICENSE", `${start}\n\n${end}`);
     assert.doesNotMatch((await one.run("--check")).stderr, /no license text found/);
   }
+
+  // The heading of the LLVM exception is not its text.
+  const license = "Apache-2.0 WITH LLVM-exception";
+  const heading = `${readFileSync(join(REPO, "scripts/third-party-texts/Apache-2.0.txt"), "utf8")}\n---- LLVM Exceptions to the Apache 2.0 License ----\n`;
+  const llvm = await workspace(t, { crates: { beta: { license, files: { LICENSE: heading } } } });
+  await checkFails(llvm, /beta 1\.0\.0 \(Apache-2\.0 WITH LLVM-exception\): has only the text of Apache-2\.0\n/);
+  llvm.put("vendor/beta/LICENSE", `${heading}\nAs an exception, if, as a result of your compiling your source code, ... and only with\nrespect to the Combined Software.\n`);
+  assert.doesNotMatch((await llvm.run("--check")).stderr, /has only the text of/);
 });
 
 test("a license of bundled code does not stand in for the package's own", async (t) => {
@@ -220,6 +228,9 @@ test("a license of bundled code does not stand in for the package's own", async 
 test("the text must be of a license that the policy allows", async (t) => {
   const w = await workspace(t, { crates: { beta: { license: "MIT OR MPL-2.0", files: { LICENSE: MPL } } } });
   await checkFails(w, /beta 1\.0\.0 \(MIT OR MPL-2\.0\): has no text of a license that deny\.toml allows, only of MPL-2\.0/);
+  // Code bundled in it has an allowed one, but that is not the package's own.
+  w.put("vendor/beta/third_party/other/LICENSE", mit("Otto"));
+  await checkFails(w, /beta 1\.0\.0 \(MIT OR MPL-2\.0\): has its own text only of MPL-2\.0, which deny\.toml does not allow/);
 });
 
 test("license notices in source files are included, without those that the package's files already have", async (t) => {
@@ -243,10 +254,10 @@ test("license notices in source files are included, without those that the packa
 });
 
 test("a source notice that blank lines split is kept whole", async (t) => {
-  const split = (holder) => mit(holder).split("\n\n").map(lineComment).join("\n\n");
+  const split = (holder) => mit(holder).replace(" IN NO EVENT", "\n\nIN NO EVENT").split("\n\n").map(lineComment).join("\n\n");
   const files = {
     LICENSE: mit("Bea"),
-    "src/queue.rs": `${split("Quinn")}\n\n/// Documentation.\nfn queue() {}\n`,
+    "src/queue.rs": `${split("Quinn")}\n\n/// Queues work.\nfn queue() {}\n`,
     "src/stack.rs": `// Copyright (c) 2020 Pat, no terms here\nfn stack() {}\n${split("Sue")}\n`,
   };
   const w = await workspace(t, { crates: { beta: { license: "MIT", files } } });
@@ -256,7 +267,7 @@ test("a source notice that blank lines split is kept whole", async (t) => {
     const block = text.split("```text\n").find((b) => b.includes(`2020 ${holder}`));
     assert.match(block, /Permission is hereby granted[\s\S]*DEALINGS IN THE\s+SOFTWARE/, holder);
   }
-  assert.doesNotMatch(text, /Documentation|2020 Pat/);
+  assert.doesNotMatch(text, /Queues work|2020 Pat/);
 });
 
 test("the report names nested and reviewed notices", async (t) => {
