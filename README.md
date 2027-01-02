@@ -11,7 +11,7 @@
   <a href="https://github.com/ferrum-edge/ferrum-anvil/actions/workflows/e2e.yml"><img src="https://github.com/ferrum-edge/ferrum-anvil/actions/workflows/e2e.yml/badge.svg?branch=main" alt="Desktop E2E" /></a>
   <a href="https://github.com/ferrum-edge/ferrum-anvil/actions/workflows/lab.yml"><img src="https://github.com/ferrum-edge/ferrum-anvil/actions/workflows/lab.yml/badge.svg?branch=main" alt="Lab" /></a>
   <a href="https://github.com/ferrum-edge/ferrum-anvil/actions/workflows/release.yml"><img src="https://github.com/ferrum-edge/ferrum-anvil/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue" alt="License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS, Linux" />
 </p>
 
@@ -77,8 +77,7 @@ x86_64 DMG on [Releases](https://github.com/ferrum-edge/ferrum-anvil/releases).
 The tap verifies every artifact against a pinned SHA-256 digest; that is not Apple
 Developer ID signing or notarization. Homebrew owns upgrades of what it installs:
 update the desktop app with `brew upgrade ferrum-edge/tap/ferrum-anvil-desktop`. Installing through Homebrew does not change the
-terms: PolyForm Noncommercial 1.0.0, with commercial use under a separate commercial
-license (see [License](#license)).
+terms (see [License](#license)).
 
 ## Getting started
 
@@ -186,5 +185,12 @@ Shared contract changes belong in ferrum-contracts first, then are re-vendored h
 
 ## License
 
-Free for noncommercial use under [PolyForm Noncommercial 1.0.0](LICENSE).
-Commercial use requires a [commercial license](LICENSE-COMMERCIAL.md).
+Copyright 2026 Ferrum Edge LLC. Ferrum Anvil is licensed under the
+[Apache License 2.0](LICENSE), so you can use, modify and distribute it, at work and in
+commercial products too. This covers the contract files from ferrum-contracts that this
+repository carries. Third-party components keep their own licenses
+([THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)).
+
+It applies to `main` and to every release after `1.7.0`; releases up to and including
+`1.7.0` were published under PolyForm Noncommercial 1.0.0. It does not cover Ferrum Edge
+itself, which has its own license: see [licensing](https://ferrumedge.com/licensing).

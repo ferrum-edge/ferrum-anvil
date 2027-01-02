@@ -152,8 +152,10 @@ refuses to submit.
 
 Push the release tag as usual (or, for an existing tag, run **Microsoft Store
 package** from the tag: Actions → Microsoft Store package → Run workflow → Use
-workflow from: `anvil-vX.Y.Z`). With the variables set, the run builds the
-production package. Download its **msstore-package** artifact (the `.msix`,
+workflow from: `anvil-vX.Y.Z`). Use a release after `1.7.0`: the
+[listing](microsoft-store-listing.md) says Apache-2.0, and `1.7.0` and earlier
+shipped under PolyForm Noncommercial 1.0.0. With the variables set, the run
+builds the production package. Download its **msstore-package** artifact (the `.msix`,
 `package-info.json`, `SHA256SUMS`) and its **msstore-evidence** artifact.
 
 ## First submission (Phase A)
@@ -297,7 +299,7 @@ CLI's Windows Credential Manager entries, and fails if one is left.
   validated, and the release pipeline has no ARM64 Windows runner yet. It is a
   separate enhancement.
 - **Contents:** `FerrumAnvil.exe` (the Store-channel build of
-  `anvil-desktop.exe`), `licenses/LICENSE`, `licenses/LICENSE-COMMERCIAL.md`,
+  `anvil-desktop.exe`), `licenses/LICENSE`,
   `licenses/THIRD_PARTY_LICENSES.md`, the logos and `resources.pri`.
   `validate.ps1` refuses any other file.
 - **Build:** the same release profile and default features as the GitHub
@@ -534,21 +536,13 @@ connections: it is a network tool.
 
 ### Licensing
 
-- Anvil's license is unchanged: PolyForm Noncommercial 1.0.0, with commercial
-  licenses from Ferrum Edge LLC (`LICENSE`, `LICENSE-COMMERCIAL.md`, both in
-  the package).
-- Proposed listing: **free** download. A free download is not a commercial
-  license, so the listing says so plainly (see the listing file) and links the
-  terms. Owner decision needed: confirm the free listing and the wording.
+- Anvil's license is Apache-2.0 (`LICENSE`, in the package). It applies to
+  every release after `1.7.0` and allows commercial use.
+- Proposed listing: **free** download. Owner decision needed: confirm the free
+  listing and the wording.
 - Partner Center lets you supply your own license terms (Properties → "Terms
   of use"/additional license terms); point it at the license so the Store's
-  standard application license terms are not the only terms shown. Owner to
-  confirm in the current App Developer Agreement and Store Policies that a
-  noncommercial-use license with separately sold commercial licenses is
-  acceptable, and that linking to ferrumedge.com for commercial licensing
-  (a purchase outside the Store, of a license rather than app content) fits
-  the current payment policy; if in doubt, describe how to contact Ferrum Edge
-  for commercial terms rather than linking a checkout.
+  standard application license terms are not the only terms shown.
 - No Store purchases, subscriptions, ads or payment integrations are added.
 
 ## Website

@@ -38,7 +38,7 @@ Ferrum Anvil also works with Ferrum Edge gateways for deeper gateway diagnostics
 
 Developed by Ferrum Edge LLC.
 
-Licensing: Ferrum Anvil is free to download and is licensed under the PolyForm Noncommercial License 1.0.0. Commercial use requires a commercial license from Ferrum Edge LLC; see https://ferrumedge.com for terms.
+Licensing: Ferrum Anvil is free to download and is open source under the Apache License 2.0, for personal and commercial use.
 
 ## Features (up to 20, one line each)
 
@@ -70,7 +70,7 @@ Windows 10 version 2004 or later, or Windows 11, x64. Uses the Microsoft Edge We
 
 ## Additional license terms
 
-Ferrum Anvil is licensed under the PolyForm Noncommercial License 1.0.0 (https://polyformproject.org/licenses/noncommercial/1.0.0/). Commercial use requires a separate commercial license from Ferrum Edge LLC. Third-party components are listed in THIRD_PARTY_LICENSES.md, installed with the app.
+Ferrum Anvil is licensed under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0). Third-party components are listed in THIRD_PARTY_LICENSES.md, installed with the app.
 
 ## Support and links
 

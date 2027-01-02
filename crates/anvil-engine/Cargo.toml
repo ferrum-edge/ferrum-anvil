@@ -4,14 +4,14 @@ description = "Shared request preparation and execution engine: variables, setti
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
 # Published to crates.io (the workspace default is unpublished).
 publish = true
 keywords = ["http", "api", "testing", "client"]
 categories = ["development-tools::testing", "web-programming::http-client"]
 # Only what the build needs: tests, examples and their fixtures stay in the repository.
-include = ["src/**"]
+include = ["src/**", "LICENSE"]
 
 # The library keeps its pre-rename name, so `use anvil_engine::` is unchanged.
 [lib]

@@ -290,6 +290,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Split-Path $new), (Split-Path $installed) | Out-Null
           Set-Content -NoNewline -LiteralPath $new -Value 'new'
           Set-Content -NoNewline -LiteralPath $installed -Value 'old'
+          # 1.7.0 and earlier installed a commercial license; an update must remove it and nothing else there.
+          $licenses = Join-Path (Split-Path $installed) 'licenses'
+          New-Item -ItemType Directory -Force -Path $licenses | Out-Null
+          Set-Content -NoNewline -LiteralPath (Join-Path $licenses 'LICENSE-COMMERCIAL.md') -Value 'old'
+          Set-Content -NoNewline -LiteralPath (Join-Path $licenses 'LICENSE') -Value 'current'
           $setup = Join-Path $dir 'locked-executable-test.exe'
           & $makensis /V2 "/DOUTFILE=$setup" "/DMAINBINARYSRCPATH=$new" 'scripts/tests/nsis-locked-executable.nsi'
           if ($LASTEXITCODE -ne 0) { throw "makensis exited with $LASTEXITCODE" }
@@ -304,7 +309,9 @@ jobs:
           if (-not $p.WaitForExit(20000)) { $p.Kill(); throw "the installer did not finish after the file was released" }
           $content = Get-Content -Raw -LiteralPath $installed
           if ($p.ExitCode -ne 0 -or $content -ne 'new') { throw "exit code $($p.ExitCode), installed file: $content" }
-          "the installer waited for the open file, then replaced it"
+          $left = @(Get-ChildItem -LiteralPath $licenses -Name)
+          if (($left -join ',') -ne 'LICENSE') { throw "license files after the update: $($left -join ', ')" }
+          "the installer waited for the open file, then replaced it and removed the old commercial license"
 
       - name: Profile and tauri-driver (release build)
         if: matrix.build == 'release'

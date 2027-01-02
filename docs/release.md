@@ -147,8 +147,8 @@ Each build job (bundle-windows and check-windows for Windows):
    run) and fails if it contains `libwayland-client`. A Tauri CLI that pins
    another `linuxdeploy` needs the cached file name and hash updated with it.
 2. `cargo build --release -p ferrum-anvil-cli --target <t>` (build job), packaged as
-   `anvil-cli-<version>-<t>.tar.gz` (`.zip` on Windows) with `LICENSE`,
-   `LICENSE-COMMERCIAL.md` and `THIRD_PARTY_LICENSES.md`. The standalone
+   `anvil-cli-<version>-<t>.tar.gz` (`.zip` on Windows) with `LICENSE`
+   and `THIRD_PARTY_LICENSES.md`. The standalone
    `anvil-load-worker` binary is not packaged: the desktop app and the CLI run
    load workers by re-launching themselves.
 3. `scripts/release-check.sh` (check-windows for Windows) over every installer, the macOS updater archive
@@ -562,10 +562,14 @@ How each route signs:
      "Error opening file for writing".
 
   Both messages wait for the user. Interactive and silent installs are
-  unchanged. `updater-e2e.yml` tests step 3 on its own, with a small installer
-  that contains only that step and a file that the test holds open
-  (`scripts/tests/nsis-locked-executable.nsi`). No test runs the whole update
-  with the executable held open.
+  unchanged. `updater-e2e.yml` tests step 3 with a small installer
+  (`scripts/tests/nsis-locked-executable.nsi`) and a file that the test holds
+  open. That installer contains only this step and the cleanup of the next
+  point. No test runs the whole update with the executable held open.
+- **NSIS upgrades from 1.7.0 and earlier**: the same hooks file deletes the
+  `licenses/LICENSE-COMMERCIAL.md` that those versions installed, because an
+  install over them replaces only the files that the new version ships. The same
+  test covers it.
 
 **Failure rules.** A half-configured route (for example `APPLE_API_KEY`
 without `APPLE_API_KEY_P8`, a certificate without notarization credentials,
@@ -876,8 +880,8 @@ release page once.
 
 ## SBOMs and licensing
 
-- **Project license**: PolyForm Noncommercial 1.0.0, with a separate commercial
-  license (`LICENSE`, `LICENSE-COMMERCIAL.md`).
+- **Project license**: Apache-2.0 (`LICENSE`), from the first release after
+  `1.7.0`.
 - **Dependency policy** (`deny.toml`): permissive licenses only (Apache-2.0,
   MIT, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, Unlicense, BSL-1.0, CC0-1.0,
   MIT-0, 0BSD, Apache-2.0 WITH LLVM-exception). Copyleft fails the check.
@@ -1186,9 +1190,12 @@ crates.io ignores `[patch]`, so the workspace no longer patches crates.io: it
 depends on the forks by name (`h3 = { package = "ferrum-anvil-h3", version =
 "=0.0.8", path = "vendor/..." }`), and the graph contains no upstream `h3`,
 `h3-quinn`, `tungstenite` or `tokio-tungstenite`. A package contains only what
-its build needs (`include` in each `Cargo.toml`: `src/`, plus
+its build needs and its license (`include` in each `Cargo.toml`), not its tests
+or fixtures. For Anvil's own crates that is `src/` and `LICENSE`, a copy of the
+repository's that `node scripts/licenses.mjs` writes and CI checks, plus
 `crates/anvil-contract/rulesets/` and `crates/anvil-diagnostics/build.rs`, which
-compresses the Ferrum Edge catalogs), not its tests or fixtures. The data
+compresses the Ferrum Edge catalogs. The forks keep the license and license
+files of their upstream projects. The data
 `ferrum-anvil-diagnostics` compiles in sits in
 `crates/anvil-diagnostics/data/`, byte-identical copies of `catalog/` and of
 the pinned `contracts/ferrum-contracts/` files it needs (a package cannot reach
@@ -1236,9 +1243,9 @@ a new patch release.
 each crate is packaged from exactly what would be uploaded and built from that
 package alone. A fork that is not on crates.io yet is overlaid from its
 `vendor/` directory (`--config patch.crates-io...`, command line only) for the
-crates that depend on it; nothing is uploaded and no token is needed. Versions
-already on crates.io are skipped, so after a release the dry run only covers
-crates whose version changed. It cannot check what only crates.io decides:
+crates that depend on it; nothing is uploaded and no token is needed. A version
+already on crates.io is skipped if its package matches and fails the run if it
+differs, so bump the version before a dry run of changed crates. It cannot check what only crates.io decides:
 name ownership, the token, rate limits. Locally:
 
 ```bash
