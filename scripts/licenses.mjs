@@ -85,12 +85,14 @@ const SKIPPED_DIR = /^(?:\..*|target|node_modules)$/;
 const SOURCE_FILE = /\.(?:rs|c|cc|cpp|h|hpp|m|mm|s|asm|inc|js|mjs|cjs|ts)$/i;
 /** Directories whose source code is not compiled into a dependent. */
 const TEST_DIR = /^(?:tests?|examples?|benches|fuzz|docs?|testdata)$/i;
-/** A block comment, or line comments (`//`, `#`, `;`) on consecutive lines. */
-const COMMENT = /\/\*[\s\S]*?\*\/|(?:^[ \t]*(?:\/\/|#|;).*(?:\r?\n|$))+/gm;
+/** A block comment, or line comments (`//`, `#`, `;`) on consecutive lines. `#include` and `#[allow]` are code. */
+const COMMENT = /\/\*[\s\S]*?\*\/|(?:^[ \t]*(?:\/\/|#(?![a-z!\[])|;).*(?:\r?\n|$))+/gm;
 const BLOCK_ENDS = /^\/\*+|\*+\/$/g;
 const COMMENT_LINE = /^[ \t]*(?:\/\/+!?|#+|;+|\*+(?!\*))?[ \t]?/gm;
 /** Words of a license grant or its conditions, over a line break and its comment mark too. */
 const TERMS = /permission is hereby granted|permission to (?:use,? )?copy|redistribution and use in source|altered source versions/i;
+/** Words of the disclaimer that ends a license. */
+const DISCLAIMER = /["“'`]as is\b|dealings in the software|such damage|performance of this software|express or implied warranty/i;
 const COPYRIGHT = /copyright|\(c\)|©/i;
 /** The same in undecoded bytes, to skip most files quickly. */
 const COPYRIGHT_BYTES = /copyright|\(c\)|\xa9/i;
@@ -222,21 +224,57 @@ function sourceFiles(dir, prefix = "") {
   });
 }
 
-/** The comments in a package's source code that carry a copyright line and license terms (with `credits`, also those without terms), each once. */
+/** The comments of a source file, in groups with only blank space between them, as text. */
+function commentGroups(code) {
+  const groups = [];
+  let end = -1;
+  for (const m of code.matchAll(COMMENT)) {
+    const text = m[0].replace(BLOCK_ENDS, "").replace(COMMENT_LINE, "").replace(LINE_END, "\n").replace(OUTER_BLANK, "");
+    if (end < 0 || code.slice(end, m.index).trim()) groups.push([]);
+    groups.at(-1).push(text);
+    end = m.index + m[0].length;
+  }
+  return groups;
+}
+
+/** The license notices in a group of comments: license terms, with the copyright lines before them if they have none, and the rest of the license after them. With `credits`, also comments that only credit an author. */
+function noticesIn(group, credits) {
+  const terms = group.map((text) => TERMS.test(text.replace(SPACES, " ")));
+  const notices = [];
+  for (let at = 0; at < group.length; at++) {
+    if (!terms[at]) {
+      if (credits && CREDIT.test(group[at])) notices.push(group[at]);
+      continue;
+    }
+    let from = at;
+    if (!COPYRIGHT.test(group[at])) for (let i = at - 1; i >= 0 && !terms[i]; i--) if (COPYRIGHT.test(group[i])) from = i;
+    let to = at;
+    for (let i = at; i < group.length && (i === at || !terms[i]); i++) {
+      if (DISCLAIMER.test(group[i].replace(SPACES, " "))) {
+        to = i;
+        break;
+      }
+    }
+    const text = group.slice(from, to + 1).join("\n\n");
+    if (COPYRIGHT.test(text)) notices.push(text);
+  }
+  // A credit that became part of a notice is not listed again.
+  return notices.filter((n) => !notices.some((m) => m.length > n.length && m.includes(n)));
+}
+
+/** The notices in a package's source code that carry a copyright line and license terms (with `credits`, also those without terms), each once with all its `files`. */
 function sourceNotices(dir, credits = false) {
   const found = new Map();
   for (const file of sourceFiles(dir).sort()) {
     const code = readFileSync(join(dir, file), "latin1");
     if (!COPYRIGHT_BYTES.test(code)) continue;
-    for (const [comment] of normalized(Buffer.from(code, "latin1")).matchAll(COMMENT)) {
-      const text = comment.replace(BLOCK_ENDS, "").replace(COMMENT_LINE, "").replace(LINE_END, "\n").replace(OUTER_BLANK, "");
-      const withTerms = COPYRIGHT.test(text) && TERMS.test(text.replace(SPACES, " "));
-      if (!withTerms && !(credits && CREDIT.test(text))) continue;
-      if (found.has(text)) found.get(text).more++;
-      else found.set(text, { file, text, more: 0, bundled: true });
+    for (const text of commentGroups(normalized(Buffer.from(code, "latin1"))).flatMap((group) => noticesIn(group, credits))) {
+      if (!found.has(text)) found.set(text, { files: [], text, bundled: true });
+      const { files } = found.get(text);
+      if (!files.includes(file)) files.push(file);
     }
   }
-  return [...found.values()];
+  return [...found.values()].map((t) => ({ ...t, file: t.files[0] }));
 }
 
 /** The `texts` of a package and the notices `inSource` code. */
@@ -266,17 +304,17 @@ function licensesIn(text) {
   for (const p of passages(t, "distribute this software for any purpose with or without fee is hereby granted", "performance of this software")) {
     ids.add(p.startsWith(", provided that") ? "ISC" : "0BSD");
   }
-  if (has("apache license", "terms and conditions for use, reproduction, and distribution", "9. accepting warranty or additional liability")) {
+  if (has("apache license", "terms and conditions for use, reproduction, and distribution", "9. accepting warranty or additional liability", "accepting any such warranty or additional liability")) {
     ids.add("Apache-2.0");
     if (has("llvm exceptions to the apache 2.0 license")) ids.add("Apache-2.0 WITH LLVM-exception");
   }
-  if (has("boost software license - version 1.0", "permission is hereby granted")) ids.add("BSL-1.0");
-  if (has("cc0 1.0 universal", "affirmer")) ids.add("CC0-1.0");
-  if (has("common public license version 1.0", "1. definitions", "7. general")) ids.add("CPL-1.0");
+  if (has("boost software license - version 1.0", "permission is hereby granted", "dealings in the software")) ids.add("BSL-1.0");
+  if (has("cc0 1.0 universal", "affirmer", "no duty or obligation with respect to this cc0 or use of the work")) ids.add("CC0-1.0");
+  if (has("common public license version 1.0", "1. definitions", "7. general", "waives its rights to a jury trial in any resulting litigation")) ids.add("CPL-1.0");
   if (has("gnu lesser general public license", "version 2.1, february 1999", "0. this license agreement applies", "end of terms and conditions")) ids.add("LGPL-2.1-only");
-  if (has("microsoft reciprocal license (ms-rl)", "2. grant of rights", "(a) reciprocal grants")) ids.add("MS-RL");
-  if (has("mozilla public license", "2.0", "1. definitions", "10. versions of the license")) ids.add("MPL-2.0");
-  if (has("unicode license v3", "permission is hereby granted")) ids.add("Unicode-3.0");
+  if (has("microsoft reciprocal license (ms-rl)", "2. grant of rights", "(a) reciprocal grants", "fitness for a particular purpose and non-infringement")) ids.add("MS-RL");
+  if (has("mozilla public license", "2.0", "1. definitions", "10. versions of the license", "the notice described in exhibit b of this license must be attached")) ids.add("MPL-2.0");
+  if (has("unicode license v3", "permission is hereby granted", "without prior written authorization of the copyright holder")) ids.add("Unicode-3.0");
   if (has("this is free and unencumbered software released into the public domain", "dealings in the software")) ids.add("Unlicense");
   if (has("without any express or implied warranty", "origin of this software must not be misrepresented", "altered source versions must be plainly marked", "may not be removed or altered from any source distribution")) ids.add("Zlib");
   return [...ids].sort();
@@ -297,14 +335,18 @@ function reviewTexts(components) {
   const problems = [];
   for (const { package: name, file, unless_feature: feature } of index.skip) {
     // A `file` that ends with a slash is a directory.
-    const skips = (t) => (file.endsWith("/") ? t.file.startsWith(file) : t.file === file);
-    const hits = components.filter((c) => c.name === name && c.texts.some(skips));
+    const skips = (path) => (file.endsWith("/") ? path.startsWith(file) : path === file);
+    const hits = components.filter((c) => c.name === name && (c.texts.some((t) => skips(t.file)) || c.inSource.some((t) => t.files.some(skips))));
     if (!hits.length) problems.push(`index.json skips ${file} of ${name}, which no shipped version has: remove the entry`);
     for (const c of hits) {
       if (feature && c.features.includes(feature)) problems.push(`index.json skips ${file} of ${name}, but ${c.version} is built with its \`${feature}\` feature: review the entry`);
       else {
-        c.texts = c.texts.filter((t) => !skips(t));
-        c.inSource = c.inSource.filter((t) => !skips(t));
+        c.texts = c.texts.filter((t) => !skips(t.file));
+        // A notice that another file has too stays.
+        c.inSource = c.inSource
+          .map((t) => ({ ...t, files: t.files.filter((f) => !skips(f)) }))
+          .filter((t) => t.files.length)
+          .map((t) => ({ ...t, file: t.files[0] }));
       }
     }
   }
@@ -516,7 +558,7 @@ function stdComponents(sysroot, library, inTree) {
     .filter((e) => e.isDirectory() && e.name !== "vendor")
     .map((e) => e.name)
     .sort();
-  const inLibrary = (read) => dirs.flatMap((dir) => read(join(library, dir)).map(({ file, text }) => ({ file: `library/${dir}/${file}`, text, bundled: true })));
+  const inLibrary = (read) => dirs.flatMap((dir) => read(join(library, dir)).map((t) => ({ ...t, file: `library/${dir}/${t.file}`, bundled: true })));
   const std = {
     ecosystem: "rust-std",
     name: "Rust standard library",
@@ -597,11 +639,11 @@ const label = (c) => c.label ?? `${c.name} ${c.version}`;
 function groupTexts(components) {
   const groups = new Map();
   for (const c of components) {
-    for (const { file, source, text, more } of c.texts) {
+    for (const { file, files, source, text } of c.texts) {
       if (!groups.has(text)) groups.set(text, { text, ids: licensesIn(text), names: new Set(), files: [] });
       const g = groups.get(text);
       g.names.add(label(c));
-      g.files.push(`${label(c)} (${source ? `[${file}](${source})` : `\`${file}\`${more ? ` and ${more} more` : ""}`})`);
+      g.files.push(`${label(c)} (${source ? `[${file}](${source})` : `\`${file}\`${files?.length > 1 ? ` and ${files.length - 1} more` : ""}`})`);
     }
   }
   return [...groups.values()];
